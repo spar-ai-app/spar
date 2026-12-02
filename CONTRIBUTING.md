@@ -9,6 +9,8 @@ npm test                 # uses stand-in CLIs, no accounts needed
 node bin/spar.js doctor  # checks your real Claude Code / Codex
 ```
 
+**Working with AI agents:** read `AGENTS.md` first (Claude Code also loads `CLAUDE.md`). Turn on the commit checks once per clone with `git config core.hooksPath .githooks`.
+
 **Ground rules**
 - No runtime dependencies. Node built-ins only.
 - Never touch people's credentials. spar runs the CLIs people already signed in to; it never reads or stores tokens.

@@ -1,0 +1,11 @@
+{
+  "checks": [
+    { "name": "tests", "cmd": "npm test", "timeoutSeconds": 900 }
+  ],
+  "review": {
+    "enabled": true,
+    "reviewer": "codex",
+    "minChangedLines": 60,
+    "cooldownMinutes": 90
+  }
+}
