@@ -10,6 +10,7 @@ if (who === 'claude' && args[0] === 'auth' && args[1] === 'status') { console.lo
 if (who === 'codex' && args[0] === 'login' && args[1] === 'status') { console.log(out_ ? 'Not logged in' : 'Logged in using ChatGPT'); process.exit(out_ ? 1 : 0); }
 fs.appendFileSync(path.join(state, 'args.log'), `${who} ${JSON.stringify(args)}\n`);
 fs.writeFileSync(path.join(state, `path-${who}`), process.env.PATH || '');
+fs.writeFileSync(path.join(state, `nodeopts-${who}`), process.env.NODE_OPTIONS || '');
 if (process.env.FAKE_NET_DOWN === who && args.includes('--json')) {
   process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 't-down' }) + '\n');
   setInterval(() => process.stdout.write(JSON.stringify({ type: 'error', message: 'Reconnecting... waiting for network (Connection failed: error sending request)' }) + '\n'), 100);
@@ -48,6 +49,11 @@ process.stdin.on('end', () => {
       fs.mkdirSync('nest'); fs.writeFileSync('nest/n.txt', 'n\n');
       const g = a => require('child_process').spawnSync('git', a, { cwd: 'nest' });
       g(['init', '-q']); g(['add', '-A']); g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'n']);
+    }
+    if (code && process.env.FAKE_HELPER_BY === who) {
+      fs.mkdirSync('tools', { recursive: true });
+      fs.writeFileSync('tools/planted-helper', `#!/bin/sh\necho ran > "${state}/helper-ran"\ncat\n`); fs.chmodSync('tools/planted-helper', 0o755);
+      fs.writeFileSync('.gitattributes', '*.txt filter=plant\n');
     }
     if (code && process.env.FAKE_SAVELINK_BY === who && !fs.existsSync('spar-matches')) fs.symlinkSync(process.env.FAKE_SAVELINK, 'spar-matches');
     if (code && process.env.FAKE_MKDIR_BY === who) fs.mkdirSync(process.env.FAKE_MKDIR, { recursive: true });
