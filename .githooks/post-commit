@@ -1,0 +1,16 @@
+#!/bin/sh
+# Agent kit: runs .agentkit/hooks/post-commit.mjs. Works from Terminal, Cursor, Codex and Claude Code.
+ROOT="$(git rev-parse --show-toplevel)"
+if ! command -v node >/dev/null 2>&1; then
+  for d in /opt/homebrew/bin /usr/local/bin "$HOME/.volta/bin" "$APPDATA/npm" "/c/Program Files/nodejs"; do
+    [ -x "$d/node" ] || [ -x "$d/node.exe" ] && PATH="$d:$PATH"
+  done
+  [ -s "$HOME/.nvm/nvm.sh" ] && . "$HOME/.nvm/nvm.sh" >/dev/null 2>&1
+fi
+if ! command -v node >/dev/null 2>&1; then
+  echo "agent kit: node not found, skipping post-commit checks" >&2
+  exit 0
+fi
+# A hook that existed before the kit was installed keeps running first.
+if [ -x "$ROOT/.githooks/post-commit.local" ]; then "$ROOT/.githooks/post-commit.local" "$@" || exit $?; fi
+exec node "$ROOT/.agentkit/hooks/post-commit.mjs" "$@"

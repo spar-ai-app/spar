@@ -1,0 +1,23 @@
+# Decisions
+
+Short records of choices. Each says what was chosen, why, and who decided.
+
+1. **Subscriptions, not API keys.** spar runs the official Claude Code and Codex CLIs on the person's own sign-in and strips API-key variables unless `--use-api-keys`. (Maintainer, from the start.)
+
+2. **No runtime dependencies.** Node built-ins only, Node 18 or later. (Maintainer, CONTRIBUTING.)
+
+3. **Code mode follows the 0.7 fix agreement** (Claude and Codex agreed, the maintainer approved): each agent's OS sandbox with no network and no `.git` writes, web off unless `--web`, spar's own git without repo hooks and with a config allowlist, one commit per turn on a `spar/…` branch. spar commits with `--no-verify` inside the user's repo on purpose, so the repo's hooks never run.
+
+4. **Deviations from 0.7, measured on 1 Dec 2026:** Codex uses `--ignore-user-config` because a `trust_level` override did not stop a trusted repo's `.codex/config.toml`; `--safe-mode` is not added until its interaction with the sandbox settings is tested; Claude gets `--setting-sources ""` (no user, project or local settings). (Claude Code, accepted in Codex review.)
+
+5. **macOS only for code mode** until each platform's sandbox release check has run. (Codex review round 1, agreed.)
+
+6. **Submodules are never recorded.** `git add` would otherwise inspect submodule worktrees and run their filters, so spar leaves them out and resets any staged pointer. (Codex accepted the trade-off in review round 2.)
+
+7. **Managed Claude policy: refuse when a visible managed source is present, with `--allow-managed-claude`.** A full policy parser would copy Claude Code's merge rules and still miss sources; documenting only would leave common Team and Enterprise setups silently unsafe. Recommended by the independent Fable audit, chosen by Claude Code at the maintainer's request, accepted by Codex in review round 3.
+
+8. **One vendor authors, the other reviews; at most two disagreement rounds, then both positions to the maintainer.** (Maintainer.)
+
+9. **Security review split (2 Dec 2026).** Codex reviews one named defensive property per pass, with the diff, the relevant code and tests; Claude is an independent second reviewer and does the open-ended adversarial pass; the maintainer does hands-on testing and decides on shipping. A pass a reviewer can't complete is recorded as incomplete, never reworded and retried. (Fable and ChatGPT agreed after two rounds; Claude Code adopted it.)
+
+10. **Code mode for this release, judged against spar's goals (2 Dec 2026).** Agents keep editing the live checkout (so tests run with the setup you already have), with one plain line before the first turn and a README note that ignored files aren't backed up. spar's git keeps system and global git config off, and runs Git LFS through a pinned git-lfs (clean side only, no downloads); any other filter refuses the match. The report lists every attribute rule a turn added, because your own git uses them when you merge. This changes the earlier 0.7 design, which kept global config. Next: `spar keep` / `spar undo`, then an opt-in `--copy` pilot that becomes the default only on evidence. (Codex, Fable and Claude Code debated it; the maintainer delegated the final call.)
