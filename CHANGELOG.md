@@ -7,7 +7,7 @@
 - Web search is off by default in code matches; `--web` turns it on.
 - spar's git runs no repo hooks, uses one pinned git binary bound to the checked repo, never looks inside submodules, and refuses `.git/commondir` and repo config it doesn't allow, before the match and before every add and commit. Failed git commands at the start stop the match before any branch is created. A failed `git add` or commit stops the match instead of being counted as recorded.
 - `npm run`, `pnpm run`, `ls` and `cat` are no longer on Claude's command allowlist.
-- The `claude` and `codex` CLIs are found once at the start and refused if they're inside the repo, and in code mode the agents' PATH drops relative folders and folders inside the repo.
+- The `claude` and `codex` CLIs are found once at the start and refused if they're inside the repo, and in code mode the agents get a PATH worked out once per match: no relative or `..` folders, nothing inside the repo or the temp folders, system folders always included.
 - spar never commits submodule pointers, including a nested repo a turn creates and pointers hidden by `.gitmodules` settings.
 - Two matches started in the same second get separate branches.
 - A turn that creates a nested repo, even without a commit, no longer stops the match. With `--allow-dirty`, a file whose staged and working versions differ is refused instead of overwritten. A match started from a detached HEAD prints hints that go back to the starting commit.
