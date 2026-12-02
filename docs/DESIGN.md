@@ -33,6 +33,9 @@ After the workflow lands on the base branch, require Contributor Agreement
 Acceptance in GitHub. Use a ruleset that requires the workflow from a trusted
 ref where available, since a pull request can change its own workflow file.
 
+## 2026-12-02: Code-match API keys (task 1.6)
+
+Reject the conflicting flags before match setup in `bin/spar.js`. In `lib/run.js`, strip the listed provider credentials from code-mode sign-in checks and turns, while preserving chat behavior. The fake CLIs record variable names only. Tests cover early refusal, clean code-mode environments for both CLIs, and chat key passthrough.
 
 ## 2026-12-01: Code-mode sandbox and git hardening (task 1.1, branch `fix/code-mode-sandbox`)
 **Goal:** a code match can't write outside the repo or into `.git`, reach the network, run the repo's hooks or filters, or swap in its own tools, with either agent, on fresh or resumed turns.

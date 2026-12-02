@@ -1,5 +1,9 @@
 # Progress (for resuming)
 
+## Done
+
+- **Task 1.6:** Code matches refuse `--use-api-keys` and strip known provider credentials before launching either CLI.
+
 ## Now
 
 - Task 1.3 replays recorded Claude Code and Codex events in the stand-ins, checks for drift and adds an opt-in two-turn smoke test outside CI.
