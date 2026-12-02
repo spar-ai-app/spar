@@ -1,10 +1,11 @@
 # Changelog
 
-## 0.1.3 (unreleased)
+## 0.1.3 (2026-12-02)
 
 - The stand-in CLIs used by the tests now stream the recorded real Claude Code and Codex events, a test catches drift from those recordings, and `SPAR_REAL_CLI=1 npm test` adds one match against the real CLIs.
 - Chat and code review turns put the other agent's output in a marked data block.
 - Add the spar Contributor Agreement and a PR check for author acceptance.
+- Add a private-material check: pull requests are checked against a synthetic canary in CI, and the maintainer's own computer checks every commit against a private list of fingerprints. Only counts are reported.
 - Code matches refuse `--use-api-keys` and remove known provider credentials from the agents' environment.
 - Code matches are sandboxed: Claude's commands run in Claude Code's sandbox with no network and no unsandboxed fallback, its file tools can't write inside `.git`, and Codex runs with no network, no approvals and none of your or the repo's Codex config. Claude loads no user, project or local settings in code matches.
 - Code matches only run on macOS for now; Linux and other platforms are refused until their release check has run.
@@ -24,7 +25,6 @@
 - `--code doctor` and `--code` outside a repo stop before anything is started; sign-in checks run from `/`.
 - A turn that creates a nested repo, even without a commit, no longer stops the match. With `--allow-dirty`, a file whose staged and working versions differ is refused instead of overwritten. A match started from a detached HEAD prints hints that go back to the starting commit.
 - Code matches stop when your organisation manages Claude Code on the computer, unless you pass `--allow-managed-claude`. The check includes `CLAUDE_CONFIG_DIR` and runs again before every Claude turn.
-- Pull requests are checked for the maintainer's private preset material: a private list of fingerprints, and the check shows only a count and pass or fail.
 - Code matches need git 2.26 or later. With `--allow-dirty`, the undo hint puts your starting changes back, unstaged, before deleting the branch.
 
 ## 0.1.2 (2026-11-14)
