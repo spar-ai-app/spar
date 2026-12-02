@@ -86,6 +86,8 @@ spar --code "the date parser fails on leap years. fix it and add a test"
 
 They take turns in your repo: one edits, the other reads the diff, runs the tests and fixes what's wrong. Every turn is a commit on its own `spar/…` branch, so nothing touches your work until you merge it.
 
+Code matches run on macOS and Linux; spar refuses them on other platforms. Claude's commands run in Claude Code's sandbox and Codex runs in its own, with no network and no writes outside the repo or inside `.git`. Web search is off unless you pass `--web`. spar's own git runs no repo hooks and refuses repo config it doesn't allow. The branch records tracked changes only: it doesn't undo side effects or keep secrets apart, so don't run code matches on untrusted checkouts from a machine that holds credentials.
+
 ## How a match ends
 
 - **Someone concedes.** A side says `VERDICT: PASS` and changes nothing: the other side's version stands.

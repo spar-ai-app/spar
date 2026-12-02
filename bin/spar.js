@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 'use strict';
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { AGENTS } = require('../lib/agents');
 const openrouter = require('../lib/openrouter');
-const { which, runCli, agentEnv } = require('../lib/run');
+const { which, runCli, agentEnv, CODE_PLATFORMS } = require('../lib/run');
 const { play, report, save } = require('../lib/match');
 const ui = require('../lib/ui');
 const { c } = ui;
@@ -31,6 +32,7 @@ const HELP = `
     -a, --auto                 no pauses: play until someone concedes
     -t, --turns <n>            stop after n turns (default with --auto: 6)
         --no-web               no web search
+        --web                  allow web search in a code match (off by default)
         --left-model <m>       e.g. opus, sonnet, haiku, or a GPT model
         --right-model <m>
         --left-effort <e>      low · medium · high · xhigh · max
@@ -52,7 +54,7 @@ const HELP = `
 `;
 
 function parseArgs(argv) {
-  const o = { files: [], left: 'claude', right: null, web: true, webExplicit: false, code: false, auto: false, turns: 0, save: false, models: {}, efforts: {}, rest: [] };
+  const o = { files: [], left: 'claude', right: null, web: null, webExplicit: false, code: false, auto: false, turns: 0, save: false, models: {}, efforts: {}, rest: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const val = () => { const v = argv[++i]; if (v === undefined) throw new Error(`${a} needs a value`); return v; };
@@ -80,6 +82,7 @@ function parseArgs(argv) {
         o.rest.push(a);
     }
   }
+  if (o.web === null) o.web = !o.code;   // web is off by default in code matches
   const valid = x => AGENTS[x] || /^openrouter:\S+\/\S+$/.test(x);
   if (!valid(o.left)) throw new Error('--left must be claude, codex or openrouter:<provider>/<model>');
   if (!o.right) o.right = o.left === 'claude' ? 'codex' : 'claude';
@@ -147,10 +150,14 @@ async function main() {
       if (!(await openrouter.knownModel(a.model))) { ui.say(c.red(`  OpenRouter has no model called ${a.model}.`) + c.dim(' See https://openrouter.ai/models')); return 1; }
     } else if (!which(a.bin)) { ui.say(c.red(`  ${a.name} isn't installed.`) + c.dim(` Install: ${a.install}, then sign in with: ${a.login}`)); return 1; }
   }
+  // Code matches rely on each agent's OS sandbox; refuse where that hasn't been verified, before
+  // anything runs in the repo.
+  if (o.code && !CODE_PLATFORMS.includes(process.platform)) { ui.say(c.red("  Code matches aren't supported on this platform yet.")); return 1; }
   // Signed out is the most common first-run problem: catch it before the match, not halfway through.
+  // In code mode the checks run from the temp folder, so nothing starts inside the checkout.
   if (!o.keepKeys) {
     const cli = [L, R].filter((a, i, all) => !a.api && all.findIndex(b => b.id === a.id) === i);
-    const signed = await Promise.all(cli.map(a => a.signedIn()));
+    const signed = await Promise.all(cli.map(a => a.signedIn(undefined, o.code ? os.tmpdir() : undefined)));
     const out = cli.filter((a, i) => signed[i] === false);
     if (out.length) { for (const a of out) ui.say(c.red(`  ${a.name} isn't signed in.`) + c.dim(` Run: ${a.login}  (uses your ${a.id === 'claude' ? 'Claude' : 'ChatGPT'} plan)`)); return 1; }
   }

@@ -5,6 +5,29 @@ const { spawnSync } = require('child_process');
 const BIN = path.join(__dirname, '..', 'bin', 'spar.js');
 let n = 0; const ok = m => console.log(`  ✓ ${++n}. ${m}`);
 
+// One line of the fake CLIs' args.log, with the per-run Codex output path masked.
+function parseCall(line) {
+  const sp = line.indexOf(' '); const args = JSON.parse(line.slice(sp + 1));
+  const o = args.indexOf('-o'); if (o >= 0) args[o + 1] = 'OUT';
+  return [line.slice(0, sp), ...args];
+}
+const CODE_TESTS = ['Bash(npm test:*)', 'Bash(pnpm test:*)', 'Bash(yarn test:*)', 'Bash(pytest:*)', 'Bash(python -m pytest:*)', 'Bash(cargo test:*)', 'Bash(go test:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)'];
+function claudeCodeArgs(root, resume, web) {
+  const r = root.replace(/^\/+/, '');
+  const settings = JSON.stringify({ permissions: { deny: [`Edit(//${r}/.git)`, `Edit(//${r}/.git/**)`] },
+    sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [], network: { allowedDomains: [] } } });
+  return ['claude', '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-prompts', 'none', ...(resume ? ['--resume', resume] : []),
+    '--setting-sources', 'user', '--strict-mcp-config', '--permission-mode', 'acceptEdits', '--tools', 'Read,Glob,Grep,Edit,Write,Bash' + (web ? ',WebSearch' : ''),
+    '--disallowedTools', 'WebFetch,mcp__*', '--settings', settings, '--allowedTools', ['Read', 'Glob', 'Grep', 'Edit', 'Write', ...CODE_TESTS, ...(web ? ['WebSearch'] : [])].join(',')];
+}
+function codexCodeArgs(resume, web) {
+  const pre = ['codex', '-c', 'approval_policy=never', '-c', `web_search="${web ? 'live' : 'disabled'}"`];
+  const tail = ['-c', 'sandbox_workspace_write.network_access=false', '-c', 'sandbox_workspace_write.writable_roots=[]'];
+  return resume
+    ? [...pre, 'exec', 'resume', '--json', '--skip-git-repo-check', '--ignore-user-config', '-o', 'OUT', '-c', 'sandbox_mode=workspace-write', ...tail, resume, '-']
+    : [...pre, 'exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '-o', 'OUT', '--sandbox', 'workspace-write', ...tail, '-'];
+}
+
 function run(args, { input = '', pass = 99, fail = '', cwd, env: extra = {} } = {}) {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-'));
   const env = { ...process.env, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH, FAKE_STATE: state, FAKE_PASS_AT: String(pass), FAKE_FAIL: fail, NO_COLOR: '1', ANTHROPIC_API_KEY: 'sk-should-be-removed', ...extra };
@@ -53,6 +76,10 @@ r = run(['--auto', '--swap', 'x'], { env: { FAKE_AUTHFAIL: 'claude' } });
 assert.match(r.stderr, /Claude's sign-in on this computer has expired or is missing\. Run: claude auth login/);
 ok('an expired sign-in names the exact command to fix it');
 
+const { CODE_PLATFORMS, configKeyAllowed } = require('../lib/run');
+const { TEST_COMMANDS, claudeCodeSettings } = require('../lib/agents');
+const CODE_OK = CODE_PLATFORMS.includes(process.platform);
+if (CODE_OK) {
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'sparrepo-'));
 const g = a => spawnSync('git', a, { cwd: repo, encoding: 'utf8' });
 g(['init', '-q']); fs.writeFileSync(path.join(repo, 'app.js'), '1\n'); g(['add', '-A']); g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start']);
@@ -62,7 +89,8 @@ assert.match(r.stderr, /Changes are on branch spar\//);
 const commits = g(['log', '--oneline']).stdout.trim().split('\n');
 assert.equal(commits.length, 3, commits.join('|'));
 assert.ok(r.prompt(2).includes('+claude 1'), 'reviewer sees the diff');
-assert.ok(r.log.includes('"acceptEdits"') && r.log.includes('"workspace-write"'));
+{ const [c1, c2] = r.log.trim().split('\n').map(parseCall); const root = fs.realpathSync(repo);
+  assert.deepStrictEqual(c1, claudeCodeArgs(root, null), 'Claude code-mode arguments'); assert.deepStrictEqual(c2, codexCodeArgs(null), 'Codex code-mode arguments'); }
 ok('code match: own branch, one commit per turn, reviewer gets the diff');
 
 fs.writeFileSync(path.join(repo, 'dirty.txt'), 'x');
@@ -71,6 +99,68 @@ assert.equal(r.status, 1); assert.match(r.stderr, /uncommitted changes/);
 assert.match(r.stderr, /\n  \(Or pass --allow-dirty/, 'second line of the message is indented');
 assert.doesNotMatch(r.stderr, /SPAR/, 'no banner for a match that never starts');
 ok('code match refuses to start on uncommitted changes');
+fs.rmSync(path.join(repo, 'dirty.txt'));
+
+// Repo hooks never run, and both CLIs get exactly the pinned code-mode arguments.
+{
+  const hr = fs.mkdtempSync(path.join(os.tmpdir(), 'sparhooks-'));
+  const marks = fs.mkdtempSync(path.join(os.tmpdir(), 'sparmarks-'));
+  const hg = a => spawnSync('git', a, { cwd: hr, encoding: 'utf8' });
+  hg(['init', '-q']); fs.writeFileSync(path.join(hr, 'app.js'), '1\n'); fs.mkdirSync(path.join(hr, '.husky'));
+  for (const h of ['post-checkout', 'pre-commit', 'post-commit']) {
+    const f = path.join(hr, '.husky', h); fs.writeFileSync(f, `#!/bin/sh\necho ran > "${path.join(marks, h)}"\n`); fs.chmodSync(f, 0o755);
+  }
+  hg(['add', '-A']); hg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start']);   // no hooks active yet
+  hg(['config', 'core.hooksPath', '.husky']);
+  r = run(['--code', '--auto', '--turns', '4', 'x'], { cwd: hr });
+  assert.equal(r.status, 0, r.stderr);
+  for (const h of ['post-checkout', 'pre-commit', 'post-commit']) assert.ok(!fs.existsSync(path.join(marks, h)), `${h} hook ran`);
+  assert.equal(hg(['log', '--oneline']).stdout.trim().split('\n').length, 5);
+  const calls = r.log.trim().split('\n').map(parseCall); const root = fs.realpathSync(hr);
+  assert.deepStrictEqual(calls[0], claudeCodeArgs(root, null), 'turn 1: Claude fresh');
+  assert.deepStrictEqual(calls[1], codexCodeArgs(null), 'turn 2: Codex fresh');
+  assert.deepStrictEqual(calls[2], claudeCodeArgs(root, 'sess-claude-1'), 'turn 3: Claude resumed');
+  assert.deepStrictEqual(calls[3], codexCodeArgs('thread-codex-2'), 'turn 4: Codex resumed');
+  assert.ok(!r.log.includes('--search') && !r.log.includes('WebSearch'), 'web is off by default in code mode');
+  r = run(['--code', '--auto', '--turns', '2', '--web', 'x'], { cwd: hr });
+  const wc = r.log.trim().split('\n').map(parseCall);
+  assert.deepStrictEqual(wc[0], claudeCodeArgs(root, null, true)); assert.deepStrictEqual(wc[1], codexCodeArgs(null, true));
+  ok('code mode runs no repo hooks and pins both CLI policies');
+}
+
+// Repo config spar doesn't allow is refused at the start, and after any turn that writes it.
+{
+  const cr = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcfg-'));
+  const cg = a => spawnSync('git', a, { cwd: cr, encoding: 'utf8' });
+  cg(['init', '-q']); fs.writeFileSync(path.join(cr, 'a.txt'), '1\n'); cg(['add', '-A']); cg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start']);
+  cg(['config', 'filter.evil.clean', 'touch /tmp/never']);
+  r = run(['--code', '--auto', 'x'], { cwd: cr });
+  assert.equal(r.status, 1); assert.match(r.stderr, /sets filter\.evil\.clean, which spar doesn't allow/); assert.equal(r.log, '', 'no turn was played');
+  cg(['config', '--unset', 'filter.evil.clean']); cg(['config', 'include.path', '/tmp/other.cfg']);
+  r = run(['--code', '--auto', 'x'], { cwd: cr });
+  assert.equal(r.status, 1); assert.match(r.stderr, /sets include\.path/);
+  cg(['config', '--unset', 'include.path']);
+  r = run(['--code', '--auto', '--turns', '4', 'x'], { cwd: cr, env: { FAKE_TAMPER: 'codex' } });
+  assert.equal(r.status, 1); assert.match(r.stderr, /sets alias\.st/);
+  assert.equal(r.log.trim().split('\n').length, 2, 'the match stopped after the turn that wrote .git/config');
+  const wt = fs.mkdtempSync(path.join(os.tmpdir(), 'sparwt-'));
+  fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(cr, '.git')}\n`);
+  r = run(['--code', '--auto', 'x'], { cwd: wt });
+  assert.equal(r.status, 1); assert.match(r.stderr, /own \.git folder/);
+  assert.ok(configKeyAllowed('remote.origin.url', 'x') && configKeyAllowed('branch.My.Feature.merge', 'x') && configKeyAllowed('core.bare', 'false'));
+  assert.ok(!configKeyAllowed('core.bare', 'true') && !configKeyAllowed('core.sshcommand', 'x') && !configKeyAllowed('remote.origin.uploadpack', 'x') && !configKeyAllowed('extensions.worktreeconfig', 'true'));
+  ok('repo config spar does not allow is refused, at the start and after a turn');
+}
+}
+
+// The Claude sandbox settings: exact keys, since Claude Code silently ignores misspelt ones.
+{
+  const st = JSON.parse(claudeCodeSettings('/Users/me/my repo'));
+  assert.deepStrictEqual(st, { permissions: { deny: ['Edit(//Users/me/my repo/.git)', 'Edit(//Users/me/my repo/.git/**)'] },
+    sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [], network: { allowedDomains: [] } } });
+  assert.ok(!TEST_COMMANDS.some(t => /npm run|pnpm run|\(ls|\(cat/.test(t)), 'no npm run, ls or cat in the allowlist');
+  ok('code-mode sandbox settings are spelled exactly and the allowlist has no npm run, ls or cat');
+}
 
 r = run(['--turns', 'abc', 'x']);
 assert.equal(r.status, 2); assert.match(r.stderr, /--turns needs a whole number/);
