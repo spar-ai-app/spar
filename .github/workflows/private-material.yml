@@ -14,6 +14,7 @@ permissions:
   contents: read
 jobs:
   check:
+    name: Private material
     runs-on: ubuntu-latest
     steps:
       - name: Check out the base commit (trusted code only)
