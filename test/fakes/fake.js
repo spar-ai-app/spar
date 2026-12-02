@@ -4,6 +4,8 @@
 const fs = require('fs'), path = require('path');
 const who = process.argv[2], args = process.argv.slice(3);
 const state = process.env.FAKE_STATE;
+const keyNames = Object.keys(process.env).filter(name => name.endsWith('_API_KEY') || name === 'ANTHROPIC_AUTH_TOKEN');
+fs.appendFileSync(path.join(state, `keys-${who}`), JSON.stringify(keyNames) + '\n');
 // Sign-in checks: answered before anything is logged, like the real CLIs do.
 const out_ = process.env.FAKE_SIGNED_OUT === who;
 if ((args[0] === 'auth' || args[0] === 'login') && args[1] === 'status') fs.appendFileSync(path.join(state, 'status.log'), `${who} ${process.cwd()}\n`);
