@@ -8,6 +8,7 @@ git clone https://github.com/spar-ai-app/spar && cd spar
 npm test                 # uses stand-in CLIs, no accounts needed
 node bin/spar.js doctor  # checks your real Claude Code / Codex
 ```
+To also run one short chat match with your real `claude` and `codex` (uses your plans, never runs in CI): `SPAR_REAL_CLI=1 npm test`.
 
 **Working with AI agents:** read `AGENTS.md` first (Claude Code also loads `CLAUDE.md`). Turn on the commit checks once per clone with `git config core.hooksPath .githooks`.
 

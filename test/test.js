@@ -698,6 +698,49 @@ if (hasScript) {
   ok('in the terminal, your answer to a question goes back to the side that asked');
 }
 
+// The fake CLIs' event streams have the same event types, order and field names as the
+// recorded real ones in test/fixtures, apart from the extra web-search step.
+{
+  const read = f => fs.readFileSync(path.join(__dirname, 'fixtures', f), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  const kind = e => [e.type, e.subtype, e.event && e.event.type, e.item && e.item.type, e.message && e.message.content[0] && e.message.content[0].type].filter(Boolean).join(':');
+  const shape = (v, at = '') => Array.isArray(v) ? [...new Set(v.flatMap(x => shape(x, at + '[]')))].sort()
+    : v && typeof v === 'object' ? Object.keys(v).flatMap(k => [at + '.' + k, ...shape(v[k], at + '.' + k)]).sort() : [];
+  const fake = (who, args) => {
+    const state = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-shape-'));
+    const r = spawnSync('node', [path.join(__dirname, 'fakes', 'fake.js'), who, ...args], { input: 'You go first', env: { ...process.env, FAKE_STATE: state }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim().split('\n').map(l => JSON.parse(l));
+  };
+  const check = (got, want, steps) => {
+    const main = got.filter(e => !steps.includes(kind(e)));
+    assert.deepEqual(main.map(kind), want.map(kind));
+    main.forEach((e, i) => assert.deepEqual(shape(e), shape(want[i]), `fields of ${kind(e)}`));
+    for (const s of steps) assert.ok(got.some(e => kind(e) === s), `step ${s}`);
+  };
+  const claude = fake('claude', ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages']);
+  check(claude, read('claude-chat.jsonl'), ['assistant:tool_use']);
+  const tool = claude.find(e => kind(e) === 'assistant:tool_use'), text = claude.find(e => kind(e) === 'assistant:text');
+  assert.deepEqual(Object.keys(tool), Object.keys(text)); assert.deepEqual(Object.keys(tool.message), Object.keys(text.message));
+  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-shape-')), 'out.txt');
+  check(fake('codex', ['exec', '--json', '-o', out, '-']), read('codex-chat.jsonl'), ['item.started:web_search', 'item.completed:web_search']);
+  ok('the fake CLIs stream the same event types, order and field names as the recorded real CLIs');
+}
+
+// Opt-in: a short chat match against the real claude and codex on PATH. Never runs in CI.
+if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-real-'));
+  try {
+    const r = spawnSync(process.execPath, [BIN, '--auto', '--turns', '2', '--no-web', 'Reply with one word: pong'], { cwd, encoding: 'utf8', timeout: 600000 });
+    if (r.error) throw r.error;
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /\b2 turns · /, 'both turns completed\n' + r.stderr);
+    assert.ok(r.stdout.trim(), 'a final answer on stdout');
+    ok('real CLIs: a two-turn chat match finishes with an answer');
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+} else console.log('  - real CLI test skipped (set SPAR_REAL_CLI=1 outside CI to run it)');
+
 // OpenRouter: any model with your own key
 {
   const { spawn } = require('child_process');
