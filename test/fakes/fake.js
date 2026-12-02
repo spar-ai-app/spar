@@ -6,6 +6,7 @@ const who = process.argv[2], args = process.argv.slice(3);
 const state = process.env.FAKE_STATE;
 // Sign-in checks: answered before anything is logged, like the real CLIs do.
 const out_ = process.env.FAKE_SIGNED_OUT === who;
+if ((args[0] === 'auth' || args[0] === 'login') && args[1] === 'status') fs.appendFileSync(path.join(state, 'status.log'), `${who} ${process.cwd()}\n`);
 if (who === 'claude' && args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: !out_ })); process.exit(out_ ? 1 : 0); }
 if (who === 'codex' && args[0] === 'login' && args[1] === 'status') { console.log(out_ ? 'Not logged in' : 'Logged in using ChatGPT'); process.exit(out_ ? 1 : 0); }
 fs.appendFileSync(path.join(state, 'args.log'), `${who} ${JSON.stringify(args)}\n`);
@@ -28,6 +29,7 @@ process.stdin.on('end', () => {
     if (process.env.FAKE_POLICY) fs.writeFileSync(process.env.FAKE_POLICY, '{}');
     console.error('No conversation found with session ID'); process.exit(1);
   }
+  if (process.env.FAKE_FAIL_AFTER_WRITE === who && n > 1) { fs.appendFileSync('notes.txt', `${who} half-done\n`); console.error('Error: something broke'); process.exit(1); }
   if (process.env.FAKE_FAIL === who) { console.error('Error: You have hit your usage limit.'); process.exit(1); }
   if (process.env.FAKE_AUTHFAIL === who) { console.error('Failed to authenticate: OAuth session expired and could not be refreshed'); process.exit(1); }
   const pass = n >= +(process.env.FAKE_PASS_AT || 99);
@@ -43,13 +45,16 @@ process.stdin.on('end', () => {
     out = code ? `- added notes.txt (${who})` : `Approach: short.\n<answer>Version 1 by ${who}</answer>`;
   } else if (pass) out = 'It holds up.\nVERDICT: PASS';
   else {
-    if (code) fs.appendFileSync('notes.txt', `${who} ${n}\n`);
+    if (code && process.env.FAKE_QUIET !== who) fs.appendFileSync('notes.txt', `${who} ${n}\n`);
     if (code && process.env.FAKE_POLICY_BY === who) fs.writeFileSync(process.env.FAKE_POLICY, '{}');
     if (code && process.env.FAKE_NEST === who && !fs.existsSync('nest')) {
       fs.mkdirSync('nest'); fs.writeFileSync('nest/n.txt', 'n\n');
       const g = a => require('child_process').spawnSync('git', a, { cwd: 'nest' });
       g(['init', '-q']); g(['add', '-A']); g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'n']);
     }
+    if (code && process.env.FAKE_BG_BY === who) require('child_process').spawn('sh', ['-c', `sleep 1; echo late > "${state}/bg-ran"`], { stdio: 'ignore' }).unref();
+    if (code && process.env.FAKE_SWITCH_BY === who) require('child_process').spawnSync('git', ['symbolic-ref', 'HEAD', `refs/heads/${process.env.FAKE_SWITCH_TO}`]);
+    if (code && process.env.FAKE_HOOK_BY === who) { try { fs.writeFileSync('.git/hooks/post-checkout', '#!/bin/sh\n'); } catch { /* none */ } }
     if (code && process.env.FAKE_HELPER_BY === who) {
       fs.mkdirSync('tools', { recursive: true });
       fs.writeFileSync('tools/planted-helper', `#!/bin/sh\necho ran > "${state}/helper-ran"\ncat\n`); fs.chmodSync('tools/planted-helper', 0o755);

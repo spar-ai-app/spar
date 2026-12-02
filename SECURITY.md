@@ -14,3 +14,8 @@ In `--code` mode the agents can edit files in the current git repository and run
 - The branch records tracked changes. It doesn't isolate side effects or keep secrets apart. Don't run code matches on untrusted checkouts from a machine that holds credentials.
 
 Found a vulnerability? Email sumer@mercedesandsingh.com rather than opening a public issue. We'll reply within 3 business days.
+- spar's own git reads no system or global git config and no global attributes file, so a `.gitattributes` a turn writes can't switch on a filter you defined globally. Only your global ignore file and `core.autocrlf` are carried over. Repos that use git filters (Git LFS, for example) are refused in code mode for now.
+- Before every commit spar checks it is still on its own branch and that `.git/hooks` is unchanged. The printed keep and undo commands run git with hooks off and quote branch names.
+- A turn's background jobs are stopped when the turn ends. spar's own scratch files (the ChatGPT persona, Codex's reply) live in a fresh private folder per run, never at a fixed name in the temp folder.
+- `HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `XDG_CONFIG_HOME` must not point into the repo or a temp folder. Variables that make a program load code or a shell run a file at start (`NODE_OPTIONS`, `BASH_ENV`, `CLAUDE_ENV_FILE`, `PYTHONPATH`, any `DYLD_*` or `LD_*`, and similar) are dropped in code mode. A CLI that is a Node script is started with node's real binary, so a version-manager shim can't choose an interpreter from the repo's settings.
+- Known limits: spar can't see managed Claude policy delivered from the server on Claude's first run, or managed Codex config; agents edit your live checkout, so ignored files and nested repos have no backup copy.

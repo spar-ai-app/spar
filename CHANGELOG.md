@@ -12,6 +12,11 @@
 - Two matches started in the same second get separate branches.
 - `--save` won't write through a `spar-matches` symlink, and a CLI or git in a temp folder is refused in code matches.
 - In code matches spar's own git uses the same pinned PATH as the agents, and `NODE_OPTIONS`, `NODE_PATH` and dynamic-loader variables are dropped.
+- spar's own git no longer reads your global git config (only your global ignore file and `core.autocrlf` carry over); repos that use git filters such as Git LFS are refused in code mode.
+- spar stops if the repo leaves its branch or `.git/hooks` changes during a match; printed keep and undo commands run with hooks off and quote branch names.
+- A turn that fails after editing has its edits committed, and the keep and undo hints are always printed once a branch exists.
+- Background jobs from a turn are stopped with it; spar's scratch files use a private folder per run; config folders in the repo or temp are refused; more start-up variables are dropped; Node-script CLIs start with node's real binary.
+- `--code doctor` and `--code` outside a repo stop before anything is started; sign-in checks run from `/`.
 - A turn that creates a nested repo, even without a commit, no longer stops the match. With `--allow-dirty`, a file whose staged and working versions differ is refused instead of overwritten. A match started from a detached HEAD prints hints that go back to the starting commit.
 - Code matches stop when your organisation manages Claude Code on the computer, unless you pass `--allow-managed-claude`. The check includes `CLAUDE_CONFIG_DIR` and runs again before every Claude turn.
 - Code matches need git 2.26 or later. With `--allow-dirty`, the undo hint puts your starting changes back, unstaged, before deleting the branch.
