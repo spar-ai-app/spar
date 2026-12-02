@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const { AGENTS } = require('../lib/agents');
 const openrouter = require('../lib/openrouter');
-const { which, runCli, agentEnv, CODE_PLATFORMS, pinCli, inside, findRepoTop, managedClaudeSources } = require('../lib/run');
+const { which, runCli, agentEnv, CODE_PLATFORMS, pinCli, inside, inWritable, findRepoTop, managedClaudeSources } = require('../lib/run');
 const { play, report, save } = require('../lib/match');
 const ui = require('../lib/ui');
 const { c } = ui;
@@ -161,6 +161,7 @@ async function main() {
     for (const a of [L, R].filter(x => !x.api)) {
       const exe = pinCli(a.bin);
       if (top && inside(exe, top)) { ui.say(c.red(`  The ${a.bin} on your PATH (${exe}) is inside this repository. spar won't run it.`)); return 1; }
+      if (top && inWritable(exe, top)) { ui.say(c.red(`  The ${a.bin} on your PATH (${exe}) is in a temp folder the agents can write to. spar won't run it.`)); return 1; }
     }
     const managed = [L, R].some(x => x.id === 'claude') ? managedClaudeSources() : [];
     if (managed.length && !o.allowManagedClaude) {
@@ -197,7 +198,10 @@ async function main() {
   if (!res.turns) return 1;
 
   report(opts, res);
-  if (o.save) ui.say(c.dim(`  Saved: ${path.relative(process.cwd(), save(opts, res))}`));
+  if (o.save) {
+    try { ui.say(c.dim(`  Saved: ${path.relative(process.cwd(), save(opts, res))}`)); }
+    catch (e) { ui.say(c.red(`  Couldn't save the match report: ${e.message}`)); }
+  }
   if (!o.code && res.answer) {
     if (process.stdout.isTTY) ui.say(`  ${c.bold('FINAL ANSWER')}\n`);
     process.stdout.write(res.answer.trim() + '\n');

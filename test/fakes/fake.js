@@ -49,6 +49,7 @@ process.stdin.on('end', () => {
       const g = a => require('child_process').spawnSync('git', a, { cwd: 'nest' });
       g(['init', '-q']); g(['add', '-A']); g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'n']);
     }
+    if (code && process.env.FAKE_SAVELINK_BY === who && !fs.existsSync('spar-matches')) fs.symlinkSync(process.env.FAKE_SAVELINK, 'spar-matches');
     if (code && process.env.FAKE_MKDIR_BY === who) fs.mkdirSync(process.env.FAKE_MKDIR, { recursive: true });
     if (code && process.env.FAKE_NEST_EMPTY === who && !fs.existsSync('fresh')) {
       fs.mkdirSync('fresh/inner', { recursive: true }); require('child_process').spawnSync('git', ['init', '-q'], { cwd: 'fresh/inner' });
