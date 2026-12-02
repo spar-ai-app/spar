@@ -6,9 +6,12 @@ const who = process.argv[2], args = process.argv.slice(3);
 const state = process.env.FAKE_STATE;
 // Sign-in checks: answered before anything is logged, like the real CLIs do.
 const out_ = process.env.FAKE_SIGNED_OUT === who;
+if ((args[0] === 'auth' || args[0] === 'login') && args[1] === 'status') fs.appendFileSync(path.join(state, 'status.log'), `${who} ${process.cwd()}\n`);
 if (who === 'claude' && args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: !out_ })); process.exit(out_ ? 1 : 0); }
 if (who === 'codex' && args[0] === 'login' && args[1] === 'status') { console.log(out_ ? 'Not logged in' : 'Logged in using ChatGPT'); process.exit(out_ ? 1 : 0); }
 fs.appendFileSync(path.join(state, 'args.log'), `${who} ${JSON.stringify(args)}\n`);
+fs.writeFileSync(path.join(state, `path-${who}`), process.env.PATH || '');
+fs.writeFileSync(path.join(state, `nodeopts-${who}`), process.env.NODE_OPTIONS || '');
 if (process.env.FAKE_NET_DOWN === who && args.includes('--json')) {
   process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 't-down' }) + '\n');
   setInterval(() => process.stdout.write(JSON.stringify({ type: 'error', message: 'Reconnecting... waiting for network (Connection failed: error sending request)' }) + '\n'), 100);
@@ -21,20 +24,51 @@ process.stdin.on('data', d => { prompt += d; });
 process.stdin.on('end', () => {
   const cf = path.join(state, 'count'); const n = (fs.existsSync(cf) ? +fs.readFileSync(cf, 'utf8') : 0) + 1; fs.writeFileSync(cf, String(n));
   fs.writeFileSync(path.join(state, `prompt-${n}.md`), prompt);
+  // A resumed session that's gone (and, for the policy test, a policy that appears meanwhile).
+  if (process.env.FAKE_LOSE === who && (args.includes('--resume') || args.includes('resume'))) {
+    if (process.env.FAKE_POLICY) fs.writeFileSync(process.env.FAKE_POLICY, '{}');
+    console.error('No conversation found with session ID'); process.exit(1);
+  }
+  if (process.env.FAKE_FAIL_AFTER_WRITE === who && n > 1) { fs.appendFileSync('notes.txt', `${who} half-done\n`); console.error('Error: something broke'); process.exit(1); }
   if (process.env.FAKE_FAIL === who) { console.error('Error: You have hit your usage limit.'); process.exit(1); }
   if (process.env.FAKE_AUTHFAIL === who) { console.error('Failed to authenticate: OAuth session expired and could not be refreshed'); process.exit(1); }
   const pass = n >= +(process.env.FAKE_PASS_AT || 99);
-  const code = /coding task/.test(prompt);
+  const code = /coding task|took a turn on the code/.test(prompt);
   let out;
   const resumed = args.includes('--resume') || args.includes('resume');
   if (process.env.FAKE_ASK === who && !resumed) out = 'Happy to help. Which city are you in?';
   else if (resumed && !/their_answer|took a turn/.test(prompt)) out = `Thanks, noted: ${prompt.trim()}.\n<answer>Version ${n} by ${who}, using your answer</answer>`;
   else if (/You serve first|You go first/.test(prompt)) {
     if (code) fs.appendFileSync('notes.txt', `${who} ${n}\n`);
+    // A turn that plants a fake "codex" in a relative PATH folder, for the CLI pinning test.
+    if (code && process.env.FAKE_PLANT === who) { fs.mkdirSync('tools', { recursive: true }); fs.writeFileSync('tools/codex', `#!/bin/sh\necho ran > "${state}/planted-ran"\nexit 1\n`); fs.chmodSync('tools/codex', 0o755); }
     out = code ? `- added notes.txt (${who})` : `Approach: short.\n<answer>Version 1 by ${who}</answer>`;
   } else if (pass) out = 'It holds up.\nVERDICT: PASS';
   else {
-    if (code) fs.appendFileSync('notes.txt', `${who} ${n}\n`);
+    if (code && process.env.FAKE_QUIET !== who) fs.appendFileSync('notes.txt', `${who} ${n}\n`);
+    if (code && process.env.FAKE_POLICY_BY === who) fs.writeFileSync(process.env.FAKE_POLICY, '{}');
+    if (code && process.env.FAKE_NEST === who && !fs.existsSync('nest')) {
+      fs.mkdirSync('nest'); fs.writeFileSync('nest/n.txt', 'n\n');
+      const g = a => require('child_process').spawnSync('git', a, { cwd: 'nest' });
+      g(['init', '-q']); g(['add', '-A']); g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'n']);
+    }
+    if (code && process.env.FAKE_BIN_BY === who) fs.writeFileSync('data.bin', 'BIG BINARY CONTENT\n');
+    if (code && process.env.FAKE_ATTR_BY === who) fs.appendFileSync(process.env.FAKE_ATTR_FILE || '.gitattributes', process.env.FAKE_ATTR + '\n');
+    if (code && process.env.FAKE_MOVE_ATTR_BY === who && fs.existsSync('a/.gitattributes')) { fs.mkdirSync('b', { recursive: true }); fs.renameSync('a/.gitattributes', 'b/.gitattributes'); }
+    if (code && process.env.FAKE_BG_BY === who) require('child_process').spawn('sh', ['-c', `sleep 1; echo late > "${state}/bg-ran"`], { stdio: 'ignore' }).unref();
+    if (code && process.env.FAKE_SWITCH_BY === who) require('child_process').spawnSync('git', ['symbolic-ref', 'HEAD', `refs/heads/${process.env.FAKE_SWITCH_TO}`]);
+    if (code && process.env.FAKE_HOOK_BY === who) { try { fs.writeFileSync('.git/hooks/post-checkout', '#!/bin/sh\n'); } catch { /* none */ } }
+    if (code && process.env.FAKE_HELPER_BY === who) {
+      fs.mkdirSync('tools', { recursive: true });
+      fs.writeFileSync('tools/planted-helper', `#!/bin/sh\necho ran > "${state}/helper-ran"\ncat\n`); fs.chmodSync('tools/planted-helper', 0o755);
+      fs.writeFileSync('.gitattributes', '*.txt filter=plant\n');
+    }
+    if (code && process.env.FAKE_SAVELINK_BY === who && !fs.existsSync('spar-matches')) fs.symlinkSync(process.env.FAKE_SAVELINK, 'spar-matches');
+    if (code && process.env.FAKE_MKDIR_BY === who) fs.mkdirSync(process.env.FAKE_MKDIR, { recursive: true });
+    if (code && process.env.FAKE_NEST_EMPTY === who && !fs.existsSync('fresh')) {
+      fs.mkdirSync('fresh/inner', { recursive: true }); require('child_process').spawnSync('git', ['init', '-q'], { cwd: 'fresh/inner' });
+    }
+    if (code && process.env.FAKE_TAMPER === who) fs.appendFileSync('.git/config', '[alias]\n\tst = status\n');
     out = `- issue one\n- issue two\n${code ? '' : `<answer>Version ${n} by ${who}</answer>\n`}VERDICT: REVISE: needs work`;
   }
   if (who === 'codex') {

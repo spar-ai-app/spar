@@ -3,11 +3,36 @@ const assert = require('assert');
 const fs = require('fs'), os = require('os'), path = require('path');
 const { spawnSync } = require('child_process');
 const BIN = path.join(__dirname, '..', 'bin', 'spar.js');
+// Run from a git hook, GIT_DIR and GIT_INDEX_FILE would point every fixture's git at this repo.
+for (const k of Object.keys(process.env)) if (k.toUpperCase().startsWith('GIT_')) delete process.env[k];
 let n = 0; const ok = m => console.log(`  ✓ ${++n}. ${m}`);
+
+// One line of the fake CLIs' args.log, with the per-run Codex output path masked.
+function parseCall(line) {
+  const sp = line.indexOf(' '); const args = JSON.parse(line.slice(sp + 1));
+  const o = args.indexOf('-o'); if (o >= 0) args[o + 1] = 'OUT';
+  return [line.slice(0, sp), ...args];
+}
+const CODE_TESTS = ['Bash(npm test:*)', 'Bash(pnpm test:*)', 'Bash(yarn test:*)', 'Bash(pytest:*)', 'Bash(python -m pytest:*)', 'Bash(cargo test:*)', 'Bash(go test:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)'];
+function claudeCodeArgs(root, resume, web) {
+  const r = root.replace(/^\/+/, '');
+  const settings = JSON.stringify({ permissions: { deny: [`Edit(//${r}/.git)`, `Edit(//${r}/.git/**)`] },
+    sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [], network: { allowedDomains: [] } } });
+  return ['claude', '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-prompts', 'none', ...(resume ? ['--resume', resume] : []),
+    '--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'acceptEdits', '--tools', 'Read,Glob,Grep,Edit,Write,Bash' + (web ? ',WebSearch' : ''),
+    '--disallowedTools', 'WebFetch,mcp__*', '--settings', settings, '--allowedTools', ['Read', 'Glob', 'Grep', 'Edit', 'Write', ...CODE_TESTS, ...(web ? ['WebSearch'] : [])].join(',')];
+}
+function codexCodeArgs(resume, web) {
+  const pre = ['codex', '-c', 'approval_policy=never', '-c', `web_search="${web ? 'live' : 'disabled'}"`];
+  const tail = ['-c', 'sandbox_workspace_write.network_access=false', '-c', 'sandbox_workspace_write.writable_roots=[]'];
+  return resume
+    ? [...pre, 'exec', 'resume', '--json', '--skip-git-repo-check', '--ignore-user-config', '-o', 'OUT', '-c', 'sandbox_mode=workspace-write', ...tail, resume, '-']
+    : [...pre, 'exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '-o', 'OUT', '--sandbox', 'workspace-write', ...tail, '-'];
+}
 
 function run(args, { input = '', pass = 99, fail = '', cwd, env: extra = {} } = {}) {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-'));
-  const env = { ...process.env, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH, FAKE_STATE: state, FAKE_PASS_AT: String(pass), FAKE_FAIL: fail, NO_COLOR: '1', ANTHROPIC_API_KEY: 'sk-should-be-removed', ...extra };
+  const env = { ...process.env, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH, FAKE_STATE: state, FAKE_PASS_AT: String(pass), FAKE_FAIL: fail, NO_COLOR: '1', ANTHROPIC_API_KEY: 'sk-should-be-removed', SPAR_MANAGED_PATHS: '', ...extra };
   const r = spawnSync('node', [BIN, ...args], { input, env, cwd: cwd || state, encoding: 'utf8' });
   const log = fs.existsSync(path.join(state, 'args.log')) ? fs.readFileSync(path.join(state, 'args.log'), 'utf8') : '';
   const prompt = i => fs.readFileSync(path.join(state, `prompt-${i}.md`), 'utf8');
@@ -53,6 +78,10 @@ r = run(['--auto', '--swap', 'x'], { env: { FAKE_AUTHFAIL: 'claude' } });
 assert.match(r.stderr, /Claude's sign-in on this computer has expired or is missing\. Run: claude auth login/);
 ok('an expired sign-in names the exact command to fix it');
 
+const { CODE_PLATFORMS, configKeyAllowed } = require('../lib/run');
+const { TEST_COMMANDS, claudeCodeSettings } = require('../lib/agents');
+const CODE_OK = CODE_PLATFORMS.includes(process.platform);
+if (CODE_OK) {
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'sparrepo-'));
 const g = a => spawnSync('git', a, { cwd: repo, encoding: 'utf8' });
 g(['init', '-q']); fs.writeFileSync(path.join(repo, 'app.js'), '1\n'); g(['add', '-A']); g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start']);
@@ -62,7 +91,8 @@ assert.match(r.stderr, /Changes are on branch spar\//);
 const commits = g(['log', '--oneline']).stdout.trim().split('\n');
 assert.equal(commits.length, 3, commits.join('|'));
 assert.ok(r.prompt(2).includes('+claude 1'), 'reviewer sees the diff');
-assert.ok(r.log.includes('"acceptEdits"') && r.log.includes('"workspace-write"'));
+{ const [c1, c2] = r.log.trim().split('\n').map(parseCall); const root = fs.realpathSync(repo);
+  assert.deepStrictEqual(c1, claudeCodeArgs(root, null), 'Claude code-mode arguments'); assert.deepStrictEqual(c2, codexCodeArgs(null), 'Codex code-mode arguments'); }
 ok('code match: own branch, one commit per turn, reviewer gets the diff');
 
 fs.writeFileSync(path.join(repo, 'dirty.txt'), 'x');
@@ -71,6 +101,515 @@ assert.equal(r.status, 1); assert.match(r.stderr, /uncommitted changes/);
 assert.match(r.stderr, /\n  \(Or pass --allow-dirty/, 'second line of the message is indented');
 assert.doesNotMatch(r.stderr, /SPAR/, 'no banner for a match that never starts');
 ok('code match refuses to start on uncommitted changes');
+fs.rmSync(path.join(repo, 'dirty.txt'));
+
+// Repo hooks never run, and both CLIs get exactly the pinned code-mode arguments.
+{
+  const hr = fs.mkdtempSync(path.join(os.tmpdir(), 'sparhooks-'));
+  const marks = fs.mkdtempSync(path.join(os.tmpdir(), 'sparmarks-'));
+  const hg = a => spawnSync('git', a, { cwd: hr, encoding: 'utf8' });
+  hg(['init', '-q']); fs.writeFileSync(path.join(hr, 'app.js'), '1\n'); fs.mkdirSync(path.join(hr, '.husky'));
+  for (const h of ['post-checkout', 'pre-commit', 'post-commit']) {
+    const f = path.join(hr, '.husky', h); fs.writeFileSync(f, `#!/bin/sh\necho ran > "${path.join(marks, h)}"\n`); fs.chmodSync(f, 0o755);
+  }
+  hg(['add', '-A']); hg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start']);   // no hooks active yet
+  hg(['config', 'core.hooksPath', '.husky']);
+  r = run(['--code', '--auto', '--turns', '4', 'x'], { cwd: hr });
+  assert.equal(r.status, 0, r.stderr);
+  for (const h of ['post-checkout', 'pre-commit', 'post-commit']) assert.ok(!fs.existsSync(path.join(marks, h)), `${h} hook ran`);
+  assert.equal(hg(['log', '--oneline']).stdout.trim().split('\n').length, 5);
+  const calls = r.log.trim().split('\n').map(parseCall); const root = fs.realpathSync(hr);
+  assert.deepStrictEqual(calls[0], claudeCodeArgs(root, null), 'turn 1: Claude fresh');
+  assert.deepStrictEqual(calls[1], codexCodeArgs(null), 'turn 2: Codex fresh');
+  assert.deepStrictEqual(calls[2], claudeCodeArgs(root, 'sess-claude-1'), 'turn 3: Claude resumed');
+  assert.deepStrictEqual(calls[3], codexCodeArgs('thread-codex-2'), 'turn 4: Codex resumed');
+  assert.ok(!r.log.includes('--search') && !r.log.includes('WebSearch'), 'web is off by default in code mode');
+  // A fresh repo for --web, so the two matches can't collide on a branch name within one second.
+  const wr = fs.mkdtempSync(path.join(os.tmpdir(), 'sparweb-'));
+  const wg = a => spawnSync('git', a, { cwd: wr, encoding: 'utf8' });
+  wg(['init', '-q']); fs.writeFileSync(path.join(wr, 'app.js'), '1\n'); wg(['add', '-A']); wg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start']);
+  r = run(['--code', '--auto', '--turns', '2', '--web', 'x'], { cwd: wr });
+  assert.equal(r.status, 0, r.stderr);
+  const wc = r.log.trim().split('\n').map(parseCall);
+  assert.deepStrictEqual(wc[0], claudeCodeArgs(fs.realpathSync(wr), null, true)); assert.deepStrictEqual(wc[1], codexCodeArgs(null, true));
+  ok('code mode runs no repo hooks and pins both CLI policies');
+}
+
+// Repo config spar doesn't allow is refused at the start, and after any turn that writes it.
+{
+  const cr = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcfg-'));
+  const cg = a => spawnSync('git', a, { cwd: cr, encoding: 'utf8' });
+  cg(['init', '-q']); fs.writeFileSync(path.join(cr, 'a.txt'), '1\n'); cg(['add', '-A']); cg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start']);
+  cg(['config', 'filter.evil.clean', 'touch /tmp/never']);
+  r = run(['--code', '--auto', 'x'], { cwd: cr });
+  assert.equal(r.status, 1); assert.match(r.stderr, /sets filter\.evil\.clean, which spar doesn't allow/); assert.equal(r.log, '', 'no turn was played');
+  cg(['config', '--unset', 'filter.evil.clean']); cg(['config', 'include.path', '/tmp/other.cfg']);
+  r = run(['--code', '--auto', 'x'], { cwd: cr });
+  assert.equal(r.status, 1); assert.match(r.stderr, /sets include\.path/);
+  cg(['config', '--unset', 'include.path']);
+  r = run(['--code', '--auto', '--turns', '4', 'x'], { cwd: cr, env: { FAKE_TAMPER: 'codex' } });
+  assert.equal(r.status, 1); assert.match(r.stderr, /sets alias\.st/);
+  assert.equal(r.log.trim().split('\n').length, 2, 'the match stopped after the turn that wrote .git/config');
+  const wt = fs.mkdtempSync(path.join(os.tmpdir(), 'sparwt-'));
+  fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(cr, '.git')}\n`);
+  r = run(['--code', '--auto', 'x'], { cwd: wt });
+  assert.equal(r.status, 1); assert.match(r.stderr, /own \.git folder/);
+  assert.ok(configKeyAllowed('remote.origin.url', 'x') && configKeyAllowed('branch.My.Feature.merge', 'x') && configKeyAllowed('core.bare', 'false'));
+  assert.ok(!configKeyAllowed('core.bare', 'true') && !configKeyAllowed('core.sshcommand', 'x') && !configKeyAllowed('remote.origin.uploadpack', 'x') && !configKeyAllowed('extensions.worktreeconfig', 'true'));
+  ok('repo config spar does not allow is refused, at the start and after a turn');
+}
+
+// git itself can't be redirected: no commondir, no git binary from inside the checkout, no submodule
+// worktree inspection, failed git commands stop the start, and launches from a subfolder still work.
+{
+  const mk = name => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), name));
+    const gg = a => spawnSync('git', a, { cwd: d, encoding: 'utf8' });
+    gg(['init', '-q']); fs.writeFileSync(path.join(d, 'a.txt'), '1\n'); gg(['add', '-A']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start']);
+    return [d, gg];
+  };
+  const branches = gg => gg(['branch', '--list', 'spar/*']).stdout.trim();
+  const marks = fs.mkdtempSync(path.join(os.tmpdir(), 'sparmarks-'));
+
+  let [d, gg] = mk('sparcd-');
+  fs.writeFileSync(path.join(d, '.git', 'commondir'), '/tmp/elsewhere\n');
+  r = run(['--code', '--auto', 'x'], { cwd: d });
+  assert.equal(r.status, 1); assert.match(r.stderr, /commondir/); assert.equal(r.log, '');
+
+  [d, gg] = mk('sparbin-');
+  fs.mkdirSync(path.join(d, 'tools'));
+  const evil = path.join(d, 'tools', 'git'); fs.writeFileSync(evil, `#!/bin/sh\necho ran > "${path.join(marks, 'evil-git')}"\nexit 1\n`); fs.chmodSync(evil, 0o755);
+  r = run(['--code', '--auto', 'x'], { cwd: d, env: { PATH: [path.join(d, 'tools'), path.join(__dirname, 'fakes', 'bin'), process.env.PATH].join(path.delimiter) } });
+  assert.equal(r.status, 1); assert.match(r.stderr, /inside this repository/); assert.ok(!fs.existsSync(path.join(marks, 'evil-git')), 'git from the checkout ran');
+  // A folder named "..tools", and the repo spelled in another letter case, are still inside.
+  fs.mkdirSync(path.join(d, '..tools')); fs.copyFileSync(evil, path.join(d, '..tools', 'git')); fs.chmodSync(path.join(d, '..tools', 'git'), 0o755);
+  r = run(['--code', '--auto', 'x'], { cwd: d, env: { PATH: [path.join(d, '..tools'), path.join(__dirname, 'fakes', 'bin'), process.env.PATH].join(path.delimiter) } });
+  assert.equal(r.status, 1); assert.match(r.stderr, /inside this repository/);
+  const upper = path.join(d.toUpperCase(), 'tools');
+  if (fs.existsSync(upper)) {
+    r = run(['--code', '--auto', 'x'], { cwd: d, env: { PATH: [upper, path.join(__dirname, 'fakes', 'bin'), process.env.PATH].join(path.delimiter) } });
+    assert.equal(r.status, 1); assert.match(r.stderr, /inside this repository/);
+  }
+  assert.ok(!fs.existsSync(path.join(marks, 'evil-git')), 'git from the checkout ran');
+
+  // A populated submodule whose own config has a clean filter: spar's git must never run it.
+  [d, gg] = mk('sparsub-');
+  const sub = path.join(d, 'süb-日本語'); fs.mkdirSync(sub);
+  const sg = a => spawnSync('git', a, { cwd: sub, encoding: 'utf8' });
+  sg(['init', '-q']); fs.writeFileSync(path.join(sub, 'f.txt'), 'aaaa\n'); fs.writeFileSync(path.join(sub, '.gitattributes'), '* filter=evil\n');
+  sg(['add', '-A']); sg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'sub']);
+  sg(['config', 'filter.evil.clean', `touch "${path.join(marks, 'sub-filter')}"; cat`]);
+  gg(['add', path.basename(sub)]); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'add sub']);
+  fs.writeFileSync(path.join(sub, 'f.txt'), 'bbbb\n');   // same size, new content: a stat-dirty file
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!fs.existsSync(path.join(marks, 'sub-filter')), "the submodule's clean filter ran");
+  // A submodule change you staged yourself is refused, not committed by spar.
+  sg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'move']);   // the test's own git runs the filter here
+  gg(['add', path.basename(sub)]); fs.writeFileSync(path.join(sub, 'f.txt'), 'cccc\n');
+  fs.rmSync(path.join(marks, 'sub-filter'), { force: true });
+  r = run(['--code', '--auto', '--allow-dirty', 'x'], { cwd: d });
+  assert.equal(r.status, 1, r.stderr); assert.match(r.stderr, /staged submodule change/); assert.equal(r.log, '');
+  assert.ok(!fs.existsSync(path.join(marks, 'sub-filter')), "the submodule's clean filter ran");
+
+  // Launched from a subfolder: the match still records turns in the repo it checked.
+  [d, gg] = mk('sparsubdir-');
+  fs.mkdirSync(path.join(d, 'src')); fs.writeFileSync(path.join(d, 'src', 'k.txt'), 'k\n'); gg(['add', '-A']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'src']);
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: path.join(d, 'src') });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(gg(['log', '--oneline']).stdout.trim().split('\n').length, 4);
+
+  // git status fails (a corrupt index): no branch is created and the git error is shown.
+  [d, gg] = mk('sparbad-');
+  fs.writeFileSync(path.join(d, '.git', 'index'), 'garbage');
+  r = run(['--code', '--auto', 'x'], { cwd: d });
+  assert.equal(r.status, 1); assert.match(r.stderr, /git (status|diff|ls-files) failed, so the match didn.t start: .*index/); assert.equal(r.log, '');
+  fs.rmSync(path.join(d, '.git', 'index')); assert.equal(branches(gg), '', 'a branch was created');
+
+  // A merge in progress is refused; so is a repo with no commits, and a broken HEAD shows git's error.
+  [d, gg] = mk('sparmerge-');
+  fs.writeFileSync(path.join(d, '.git', 'MERGE_HEAD'), gg(['rev-parse', 'HEAD']).stdout);
+  r = run(['--code', '--auto', '--allow-dirty', 'x'], { cwd: d });
+  assert.equal(r.status, 1); assert.match(r.stderr, /in progress in this repo \(\.git\/MERGE_HEAD\)/); assert.equal(branches(gg), '');
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'sparempty-')); spawnSync('git', ['init', '-q'], { cwd: empty });
+  r = run(['--code', '--auto', 'x'], { cwd: empty });
+  assert.equal(r.status, 1); assert.match(r.stderr, /git init && git add -A/);
+  [d, gg] = mk('sparhead-');
+  fs.writeFileSync(path.join(d, '.git', 'HEAD'), '0123456789012345678901234567890123456789\n');
+  r = run(['--code', '--auto', 'x'], { cwd: d });
+  assert.equal(r.status, 1); assert.doesNotMatch(r.stderr, /git init && git add -A/);
+  ok("git can't be redirected: commondir, a git inside the repo, submodule filters and staged pointers, pending merges, bad status or HEAD, subfolder launch");
+}
+
+// The agent CLIs are pinned before the match and refused if they live in the repo; managed Claude
+// policy stops a code match unless you allow it; small start-up and report details.
+{
+  const mk = name => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), name));
+    const gg = a => spawnSync('git', a, { cwd: d, encoding: 'utf8' });
+    gg(['init', '-q']); fs.writeFileSync(path.join(d, 'a.txt'), '1\n'); gg(['add', '-A']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start']);
+    return [d, gg];
+  };
+  const FAKES = path.join(__dirname, 'fakes', 'bin');
+  let [d, gg] = mk('sparpin-');
+  fs.mkdirSync(path.join(d, 'tools')); fs.writeFileSync(path.join(d, 'tools', 'codex'), '#!/bin/sh\nexit 1\n'); fs.chmodSync(path.join(d, 'tools', 'codex'), 0o755);
+  gg(['add', '-A']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'tools']);
+  r = run(['--code', '--auto', 'x'], { cwd: d, env: { PATH: ['tools', FAKES, process.env.PATH].join(path.delimiter) } });
+  assert.equal(r.status, 1); assert.match(r.stderr, /The codex on your PATH .* is inside this repository/); assert.equal(r.log, '');
+
+  // Planted by a turn into a relative PATH folder that didn't exist at the start: never run.
+  [d, gg] = mk('sparplant-');
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { PATH: ['tools', FAKES, process.env.PATH].join(path.delimiter), FAKE_PLANT: 'claude' } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(fs.existsSync(path.join(d, 'tools', 'codex')), 'the turn planted a codex');
+  assert.ok(!fs.existsSync(path.join(r.state, 'planted-ran')), 'spar ran the planted codex');
+  assert.equal(r.log.trim().split('\n').length, 2); assert.ok(r.log.trim().split('\n')[1].startsWith('codex '));
+  // A PATH folder outside the repo that is a symlink into it, or that doesn't exist yet, is dropped too.
+  [d, gg] = mk('sparsym-');
+  fs.mkdirSync(path.join(d, 'tools'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'sparout-')); fs.symlinkSync(path.join(d, 'tools'), path.join(outside, 'lnk'));
+  const ghost = path.join(outside, 'not-yet');
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { PATH: [path.join(outside, 'lnk'), ghost, FAKES, process.env.PATH].join(path.delimiter) } });
+  assert.equal(r.status, 0, r.stderr);
+  for (const who of ['claude', 'codex']) {
+    const ps = fs.readFileSync(path.join(r.state, `path-${who}`), 'utf8').split(path.delimiter);
+    assert.ok(!ps.includes(path.join(outside, 'lnk')), `${who} PATH kept a symlink into the repo`);
+    assert.ok(!ps.includes(ghost), `${who} PATH kept a folder that doesn't exist`);
+  }
+  // A symlink followed by "..", a temp folder, and a temp folder a turn creates mid-match are all left
+  // out; the system folders are always there, so the PATH is never empty.
+  [d, gg] = mk('sparsym2-');
+  fs.mkdirSync(path.join(d, 'tools'));
+  const out2 = fs.mkdtempSync(path.join(os.tmpdir(), 'sparout2-')); fs.symlinkSync(path.join(d, 'tools'), path.join(out2, 'lnk'));
+  const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), 'spartmpbin-'));
+  // "later" is outside both the repo and temp, so only pinning (not the temp rule) keeps it out after turn 2 creates it.
+  const lateRoot = path.join(__dirname, `.late-${process.pid}`), later = path.join(lateRoot, 'bin');
+  // A ".." entry whose lexical parent is outside both the repo and temp, so only the ".." rule drops it.
+  fs.mkdirSync(lateRoot); fs.symlinkSync(path.join(d, 'tools'), path.join(lateRoot, 'lnk'));
+  const dotdot = [lateRoot, 'lnk', '..'].join(path.sep);   // spelled out: path.join would remove the ..
+  const tmpLink = path.join(out2, 'toolchain'); fs.symlinkSync(FAKES, tmpLink);   // a temp symlink to a real folder
+  r = run(['--code', '--auto', '--turns', '3', 'x'], { cwd: d, env: { PATH: [dotdot, tmpBin, later, '../rel', FAKES, tmpLink, process.env.PATH].join(path.delimiter), FAKE_MKDIR: later, FAKE_MKDIR_BY: 'codex' } });
+  const lateMade = fs.existsSync(later);
+  fs.rmSync(lateRoot, { recursive: true, force: true });
+  assert.ok(lateMade, 'turn 2 created the late folder: ' + r.stderr.slice(-1500));
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.log.trim().split('\n').length, 3);
+  for (const who of ['claude', 'codex']) {
+    const ps = fs.readFileSync(path.join(r.state, `path-${who}`), 'utf8').split(path.delimiter);
+    assert.ok(!ps.some(x => x.includes('..') || x === lateRoot || x === tmpBin || x === later || x === tmpLink || x.startsWith(os.tmpdir())), `${who} PATH: ${ps.join(' ')}`);
+    assert.ok(ps.includes(fs.realpathSync(FAKES)), `${who} PATH lost the real toolchain folder`);
+    assert.ok(ps.includes('/usr/bin') && ps.includes('/bin'), `${who} PATH is missing the system folders`);
+  }
+  // spar's own git uses the pinned PATH: a helper a turn plants in a repo-relative PATH folder never runs,
+  // even when a global git filter names it. And loader variables like NODE_OPTIONS never reach the agents.
+  [d, gg] = mk('sparhelper-');
+  // The global filter runs a script out of the repo (like nbstripout or an npx tool would): spar's git
+  // must not read your global config at all. HOME sits outside temp (a HOME in temp is refused, below).
+  const home = path.join(__dirname, `.home-${process.pid}`); fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, '.gitconfig'), '[filter "plant"]\n\tclean = sh tools/planted-helper\n');
+  r = run(['--code', '--auto', '--turns', '3', 'x'], { cwd: d, env: { HOME: home, PATH: ['tools', FAKES, process.env.PATH].join(path.delimiter), FAKE_HELPER_BY: 'codex', NODE_OPTIONS: '--no-deprecation' } });
+  fs.rmSync(home, { recursive: true, force: true });
+  // The turn that set up the filter is stopped before spar records it, and the helper never runs.
+  assert.equal(r.status, 1, r.stderr); assert.match(r.stderr, /A turn set up the git filter "plant"/);
+  assert.ok(fs.existsSync(path.join(d, 'tools', 'planted-helper')), 'the turn planted the helper');
+  assert.ok(!fs.existsSync(path.join(r.state, 'helper-ran')), "spar's git ran a helper from the repo");
+  for (const who of ['claude', 'codex']) assert.equal(fs.readFileSync(path.join(r.state, `nodeopts-${who}`), 'utf8'), '', `${who} got NODE_OPTIONS`);
+  // HOME (or a Claude, Codex or XDG config folder) in a temp folder is refused.
+  [d, gg] = mk('sparhometmp-');
+  r = run(['--code', '--auto', 'x'], { cwd: d, env: { HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'sparhome-')) } });
+  assert.equal(r.status, 1); assert.match(r.stderr, /HOME points into this repo or a temp folder/); assert.equal(r.log, '');
+  // ...even when the folder doesn't exist yet (a turn could create it).
+  r = run(['--code', '--auto', 'x'], { cwd: d, env: { CODEX_HOME: path.join(d, '.codex-home') } });
+  assert.equal(r.status, 1); assert.match(r.stderr, /CODEX_HOME points into this repo/); assert.equal(r.log, '');
+  // A CLI that lives in a temp folder is refused: a turn could replace it.
+  [d, gg] = mk('spartmpcli-');
+  const tcli = fs.mkdtempSync(path.join(os.tmpdir(), 'spartmpcli-bin-'));
+  fs.writeFileSync(path.join(tcli, 'codex'), `#!/bin/sh\nexec node "${path.join(__dirname, 'fakes', 'fake.js')}" codex "$@"\n`); fs.chmodSync(path.join(tcli, 'codex'), 0o755);
+  r = run(['--code', '--auto', 'x'], { cwd: d, env: { PATH: [tcli, FAKES, process.env.PATH].join(path.delimiter) } });
+  assert.equal(r.status, 1); assert.match(r.stderr, /The codex on your PATH .* is in a temp folder/); assert.equal(r.log, '');
+  // --save doesn't follow a spar-matches symlink a turn planted.
+  [d, gg] = mk('sparsave-');
+  const target = fs.mkdtempSync(path.join(os.tmpdir(), 'sparsavetarget-'));
+  r = run(['--code', '--auto', '--turns', '2', '--save', 'x'], { cwd: d, env: { FAKE_SAVELINK: target, FAKE_SAVELINK_BY: 'codex' } });
+  assert.match(r.stderr, /Couldn't save the match report/); assert.deepStrictEqual(fs.readdirSync(target), [], 'the report went through the symlink');
+  [d, gg] = mk('sparplant2-');
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { PATH: ['tools', FAKES, process.env.PATH].join(path.delimiter), FAKE_PLANT: 'claude' } });
+  // The agents get a PATH with no relative folders and nothing inside the repo.
+  for (const who of ['claude', 'codex']) {
+    const ps = fs.readFileSync(path.join(r.state, `path-${who}`), 'utf8').split(path.delimiter);
+    assert.ok(!ps.includes('tools') && ps.every(x => path.isAbsolute(x)), `${who} PATH has a relative entry`);
+    assert.ok(!ps.some(x => fs.realpathSync.native && x.startsWith(fs.realpathSync(d))), `${who} PATH has a folder inside the repo`);
+  }
+
+  // Managed Claude policy present: refused, unless --allow-managed-claude.
+  [d, gg] = mk('sparmanaged-');
+  const pol = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sparpol-')), 'managed-settings.json'); fs.writeFileSync(pol, '{}');
+  r = run(['--code', '--auto', 'x'], { cwd: d, env: { SPAR_MANAGED_PATHS: pol } });
+  assert.equal(r.status, 1); assert.match(r.stderr, /organisation manages Claude Code/); assert.ok(r.stderr.includes(pol)); assert.equal(r.log, '');
+  r = run(['--code', '--auto', '--turns', '1', '--allow-managed-claude', 'x'], { cwd: d, env: { SPAR_MANAGED_PATHS: pol } });
+  assert.equal(r.status, 0, r.stderr);
+  r = run(['--auto', 'x'], { pass: 2, env: { SPAR_MANAGED_PATHS: pol } });
+  assert.equal(r.status, 0, 'chat matches are not affected');
+  // A policy cache in your CLAUDE_CONFIG_DIR counts too.
+  const cfg = path.join(__dirname, `.cfg-${process.pid}`); fs.mkdirSync(cfg, { recursive: true }); fs.writeFileSync(path.join(cfg, 'remote-settings.json'), '{}');
+  r = run(['--code', '--auto', 'x'], { cwd: d, env: { CLAUDE_CONFIG_DIR: cfg } });
+  fs.rmSync(cfg, { recursive: true, force: true });
+  assert.equal(r.status, 1); assert.match(r.stderr, /organisation manages Claude Code/);
+  // A policy that appears mid-match stops it before Claude's next turn.
+  const late = path.join(path.dirname(pol), 'late.json');
+  r = run(['--code', '--auto', '--turns', '4', 'x'], { cwd: d, env: { SPAR_MANAGED_PATHS: late, FAKE_POLICY: late, FAKE_POLICY_BY: 'codex' } });
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /policy appeared during the match/); assert.equal(r.log.trim().split('\n').length, 2);
+
+  // A lost Claude session is retried fresh, and that retry checks for managed policy too.
+  [d, gg] = mk('sparlose-');
+  const late2 = path.join(path.dirname(pol), 'late2.json');
+  r = run(['--code', '--auto', '--turns', '4', 'x'], { cwd: d, env: { SPAR_MANAGED_PATHS: late2, FAKE_POLICY: late2, FAKE_LOSE: 'claude' } });
+  assert.match(r.stderr, /policy appeared during the match/);
+  assert.equal(r.log.trim().split('\n').length, 3, 'no fresh Claude launch after the policy appeared');
+
+  // A branch ref that exists but is broken shows git's error, not the "git init" hint.
+  [d, gg] = mk('sparref-');
+  const head = gg(['symbolic-ref', 'HEAD']).stdout.trim();
+  fs.writeFileSync(path.join(d, '.git', head), 'not-a-sha\n');
+  r = run(['--code', '--auto', 'x'], { cwd: d });
+  assert.equal(r.status, 1); assert.doesNotMatch(r.stderr, /git init && git add -A/); assert.match(r.stderr, /couldn't read HEAD/);
+
+  // --allow-dirty: the undo line puts your starting changes back before deleting the branch.
+  [d, gg] = mk('spardirty-');
+  fs.writeFileSync(path.join(d, 'wip.txt'), 'mine\n');
+  r = run(['--code', '--auto', '--turns', '1', '--allow-dirty', 'x'], { cwd: d });
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /undo all: +git -c core\.hooksPath=\/dev\/null checkout \S+ && git -c core\.hooksPath=\/dev\/null cherry-pick -n [0-9a-f]{8} && git -c core\.hooksPath=\/dev\/null reset -q && git -c core\.hooksPath=\/dev\/null branch -D spar\//);
+  // Submodule pointers are never committed: a nested repo made mid-match, and a staged pointer hidden by .gitmodules ignore=all.
+  [d, gg] = mk('sparnest-');
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { FAKE_NEST: 'codex' } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(fs.existsSync(path.join(d, 'nest', 'n.txt')));
+  assert.ok(!/^160000 /m.test(gg(['ls-tree', '-r', 'HEAD']).stdout), 'a submodule pointer was committed');
+  [d, gg] = mk('sparign-');
+  const sm = path.join(d, 'sm'); fs.mkdirSync(sm);
+  const smg = a => spawnSync('git', a, { cwd: sm, encoding: 'utf8' });
+  smg(['init', '-q']); fs.writeFileSync(path.join(sm, 'f'), '1'); smg(['add', '-A']); smg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', '1']);
+  fs.writeFileSync(path.join(d, '.gitmodules'), '[submodule "sm"]\n\tpath = sm\n\turl = ./sm\n\tignore = all\n');
+  gg(['add', '.gitmodules', 'sm']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'sm']);
+  fs.writeFileSync(path.join(sm, 'f'), '2'); smg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', '2']);
+  // Staged directly: newer git won't `git add` a submodule marked ignore = all.
+  gg(['update-index', '--cacheinfo', `160000,${smg(['rev-parse', 'HEAD']).stdout.trim()},sm`]); fs.writeFileSync(path.join(d, 'a.txt'), 'changed\n'); gg(['add', 'a.txt']);
+  r = run(['--code', '--auto', '--allow-dirty', 'x'], { cwd: d });
+  assert.equal(r.status, 1, r.stderr); assert.match(r.stderr, /staged submodule change/);
+  // A turn that runs git init without committing doesn't stop the match; its other edits are recorded.
+  [d, gg] = mk('sparempty2-');
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { FAKE_NEST_EMPTY: 'codex' } });
+  assert.equal(r.status, 0, r.stderr); assert.doesNotMatch(r.stderr, /git add failed/);
+  assert.equal(gg(['log', '--oneline']).stdout.trim().split('\n').length, 3);
+  assert.match(gg(['show', '--stat', 'HEAD']).stdout, /notes\.txt/);
+  // --allow-dirty refuses a file whose staged and working versions differ.
+  [d, gg] = mk('sparstaged-');
+  fs.writeFileSync(path.join(d, 'a.txt'), 'staged\n'); gg(['add', 'a.txt']); fs.writeFileSync(path.join(d, 'a.txt'), '1\n');
+  r = run(['--code', '--auto', '--allow-dirty', 'x'], { cwd: d });
+  assert.equal(r.status, 1, r.stderr); assert.match(r.stderr, /a\.txt has staged changes and different unstaged changes/); assert.equal(r.log, '');
+  // ...including a staged deletion whose file was recreated (it shows up as untracked).
+  [d, gg] = mk('spardel-');
+  gg(['rm', '-q', 'a.txt']); fs.writeFileSync(path.join(d, 'a.txt'), '1\n');
+  r = run(['--code', '--auto', '--allow-dirty', 'x'], { cwd: d });
+  assert.equal(r.status, 1, r.stderr); assert.match(r.stderr, /a\.txt has staged changes/);
+  // ...and a staged rename whose old file was recreated.
+  [d, gg] = mk('sparmv-');
+  gg(['mv', 'a.txt', 'b.txt']); fs.writeFileSync(path.join(d, 'a.txt'), '1\n');
+  r = run(['--code', '--auto', '--allow-dirty', 'x'], { cwd: d });
+  assert.equal(r.status, 1, r.stderr); assert.match(r.stderr, /a\.txt has staged changes/);
+  // A detached start: the hints go back to the starting commit, not "HEAD".
+  [d, gg] = mk('spardetach-');
+  gg(['checkout', '-q', '--detach']); const startSha = gg(['rev-parse', 'HEAD']).stdout.trim();
+  r = run(['--code', '--auto', '--turns', '1', 'x'], { cwd: d });
+  assert.equal(r.status, 0, r.stderr); assert.ok(r.stderr.includes(`undo all:   git -c core.hooksPath=/dev/null checkout --detach '${startSha}^{commit}' && git -c core.hooksPath=/dev/null branch -D`), r.stderr);
+  ok('agent CLIs are pinned and refused inside the repo; managed Claude policy needs --allow-managed-claude; clearer HEAD and undo messages');
+}
+
+// Findings from the scoped Codex passes and the fresh Claude review (2 Dec 2026).
+{
+  const mk = name => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), name));
+    const gg = a => spawnSync('git', a, { cwd: d, encoding: 'utf8' });
+    gg(['init', '-q']); fs.writeFileSync(path.join(d, 'a.txt'), '1\n'); gg(['add', '-A']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start']);
+    return [d, gg];
+  };
+  const FAKES = path.join(__dirname, 'fakes', 'bin');
+  const local = name => { const x = path.join(__dirname, `.${name}-${process.pid}`); fs.mkdirSync(x, { recursive: true }); return x; };
+  let d, gg;
+
+  // A symlink planted in the temp folder (where code-mode turns can write) is never followed.
+  const tdir = fs.mkdtempSync(path.join(os.tmpdir(), 'spartmpdir-'));
+  const victim = path.join(local('victim'), 'zshrc'); fs.writeFileSync(victim, 'mine\n');
+  fs.symlinkSync(victim, path.join(tdir, `spar-persona-chatgpt-${process.getuid()}.md`));
+  r = run(['--auto', '--swap', 'x'], { pass: 2, env: { TMPDIR: tdir } });
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'mine\n', 'a planted symlink overwrote a file');
+  fs.rmSync(path.dirname(victim), { recursive: true, force: true });
+
+  // A background job a turn leaves behind is stopped with it.
+  [d, gg] = mk('sparbg-');
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { FAKE_BG_BY: 'codex' } });
+  assert.equal(r.status, 0, r.stderr);
+  spawnSync('sleep', ['2']);
+  assert.ok(!fs.existsSync(path.join(r.state, 'bg-ran')), 'a background job outlived its turn');
+
+  // A turn that writes and then fails: its edits are committed and the hints are printed.
+  [d, gg] = mk('sparhalf-');
+  r = run(['--code', '--auto', '--turns', '3', 'x'], { cwd: d, env: { FAKE_FAIL_AFTER_WRITE: 'codex' } });
+  assert.match(gg(['log', '--format=%s', '-1']).stdout, /stopped early/); assert.match(r.stderr, /undo all:/);
+  // turn 1 fails with --allow-dirty: your changes are on the branch and the hints say how to get back.
+  [d, gg] = mk('sparfail1-');
+  fs.writeFileSync(path.join(d, 'wip.txt'), 'mine\n');
+  r = run(['--code', '--auto', '--allow-dirty', 'x'], { cwd: d, env: { FAKE_FAIL: 'claude' } });
+  assert.equal(r.status, 1); assert.match(r.stderr, /undo all: .*cherry-pick -n/);
+
+  // Switching branches mid-match, or a written .git/hooks file, stops spar before it commits.
+  [d, gg] = mk('sparswitch-');
+  const startBranch = gg(['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim();
+  r = run(['--code', '--auto', '--turns', '3', 'x'], { cwd: d, env: { FAKE_SWITCH_BY: 'codex', FAKE_SWITCH_TO: startBranch } });
+  assert.equal(r.status, 1); assert.match(r.stderr, /no longer on spar's branch/);
+  assert.equal(gg(['log', '--oneline', startBranch]).stdout.trim().split('\n').length, 1, 'spar committed onto your branch');
+  [d, gg] = mk('sparhook-');
+  r = run(['--code', '--auto', '--turns', '3', 'x'], { cwd: d, env: { FAKE_HOOK_BY: 'codex' } });
+  assert.equal(r.status, 1); assert.match(r.stderr, /changed \.git\/hooks/);
+
+  // A repo that uses git filters (LFS) is refused; so is a symlinked .git/config.
+  // A repo with a filter other than LFS is refused at the start.
+  [d, gg] = mk('sparnb-');
+  fs.mkdirSync(path.join(d, 'nb')); fs.writeFileSync(path.join(d, 'nb', '.gitattributes'), '*.ipynb filter=nbstripout\n'); fs.writeFileSync(path.join(d, 'nb', 'x.ipynb'), '{}\n');
+  gg(['add', '-A']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'nb']);
+  r = run(['--code', '--auto', 'x'], { cwd: d });
+  assert.equal(r.status, 1); assert.match(r.stderr, /uses the git filter "nbstripout"/); assert.equal(r.log, '');
+  // Git LFS repos work again: spar's pinned git-lfs stores the file (clean side only, no downloads).
+  const lfsDir = local('lfs');
+  fs.writeFileSync(path.join(lfsDir, 'git-lfs'), `#!/bin/sh\necho "$* skip=$GIT_LFS_SKIP_SMUDGE" >> "${path.join(lfsDir, 'calls')}"\ncat > /dev/null\nprintf 'version https://git-lfs.github.com/spec/v1\\noid sha256:fake\\nsize 19\\n'\n`);
+  fs.chmodSync(path.join(lfsDir, 'git-lfs'), 0o755);
+  [d, gg] = mk('sparlfs-');
+  fs.writeFileSync(path.join(d, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n'); gg(['add', '-A']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'lfs']);
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { PATH: [lfsDir, FAKES, process.env.PATH].join(path.delimiter), FAKE_BIN_BY: 'codex' } });
+  const lfsCalls = fs.existsSync(path.join(lfsDir, 'calls')) ? fs.readFileSync(path.join(lfsDir, 'calls'), 'utf8') : '';
+  fs.rmSync(lfsDir, { recursive: true, force: true });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(gg(['show', 'HEAD:data.bin']).stdout, /^version https:\/\/git-lfs/, 'data.bin was committed as an LFS pointer');
+  assert.match(lfsCalls, /^clean -- data\.bin skip=1$/m, lfsCalls);
+  // Without git-lfs installed, an LFS repo is refused with a clear message (skipped where git-lfs exists).
+  if (!spawnSync('sh', ['-c', 'command -v git-lfs']).stdout.length) {
+    [d, gg] = mk('sparlfs2-');
+    fs.writeFileSync(path.join(d, '.gitattributes'), '*.bin filter=lfs -text\n'); fs.writeFileSync(path.join(d, 'old.bin'), 'x\n'); gg(['add', '-A']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'lfs']);
+    r = run(['--code', '--auto', 'x'], { cwd: d });
+    assert.equal(r.status, 1); assert.match(r.stderr, /uses Git LFS, but git-lfs isn't installed/);
+  }
+  // A turn that adds a diff or merge driver line is flagged before you merge; "see them" uses no converters.
+  [d, gg] = mk('sparattr-');
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { FAKE_ATTR_BY: 'codex', FAKE_ATTR: '*.md diff=fancy' } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /The agents changed \.gitattributes/); assert.match(r.stderr, /\*\.md diff=fancy/);
+  // ...also when a turn renames an attributes file, uses another letter case, or reuses a macro.
+  [d, gg] = mk('sparattrmv-');
+  fs.mkdirSync(path.join(d, 'a')); fs.writeFileSync(path.join(d, 'a', '.gitattributes'), '*.js merge=evil\n[attr]m merge=evil\n');
+  gg(['add', '-A']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'attrs']);
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { FAKE_MOVE_ATTR_BY: 'codex' } });
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /\*\.js merge=evil/, 'a renamed .gitattributes was not reported');
+  [d, gg] = mk('sparattrcase-');
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { FAKE_ATTR_BY: 'codex', FAKE_ATTR: '*.txt m', FAKE_ATTR_FILE: '.GitAttributes' } });
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /\*\.txt m/, 'a .GitAttributes file or a macro use was not reported');
+  assert.match(r.stderr, /see them: +git -c core\.hooksPath=\/dev\/null diff --no-ext-diff --no-textconv /);
+  // The plain warning is shown before the first turn.
+  assert.match(r.stderr, /Agents will edit this folder\. Undo covers changes recorded in Git\./);
+  [d, gg] = mk('sparcfglink-');
+  const realCfg = path.join(local('cfglink'), 'config'); fs.copyFileSync(path.join(d, '.git', 'config'), realCfg);
+  fs.rmSync(path.join(d, '.git', 'config')); fs.symlinkSync(realCfg, path.join(d, '.git', 'config'));
+  r = run(['--code', '--auto', 'x'], { cwd: d });
+  fs.rmSync(path.dirname(realCfg), { recursive: true, force: true });
+  assert.equal(r.status, 1); assert.match(r.stderr, /\.git\/config isn't a plain file/);
+
+  // --code doctor is refused, and --code outside a repo starts nothing, not even a sign-in check.
+  r = run(['--code', 'doctor']);
+  assert.equal(r.status, 2); assert.equal(r.log, '');
+  const norepo = fs.mkdtempSync(path.join(os.tmpdir(), 'sparnorepo-'));
+  r = run(['--code', '--auto', 'x'], { cwd: norepo });
+  assert.equal(r.status, 1); assert.ok(!fs.existsSync(path.join(r.state, 'status.log')), 'a sign-in check ran outside a repo');
+  // In a repo, the sign-in checks run from "/".
+  [d, gg] = mk('sparstatus-');
+  r = run(['--code', '--auto', '--turns', '1', 'x'], { cwd: d });
+  assert.ok(fs.readFileSync(path.join(r.state, 'status.log'), 'utf8').trim().split('\n').every(l => l.endsWith(' /')), 'a sign-in check ran outside /');
+
+  // Branch names are quoted in the hints.
+  [d, gg] = mk('sparquote-');
+  gg(['checkout', '-q', '-b', 'work&review']);
+  r = run(['--code', '--auto', '--turns', '1', 'x'], { cwd: d });
+  assert.equal(r.status, 0, r.stderr); assert.ok(r.stderr.includes("checkout 'work&review'"), r.stderr);
+
+  // A turn that changed nothing: the next side sees no diff, not an older commit.
+  [d, gg] = mk('sparquiet-');
+  r = run(['--code', '--auto', '--turns', '3', 'x'], { cwd: d, env: { FAKE_QUIET: 'codex' } });
+  assert.equal(r.status, 0, r.stderr); assert.ok(!r.prompt(3).includes('+claude 1'), 'turn 3 saw turn 1 again as the latest change');
+
+  // A Node-script CLI starts with node's real binary, never through a node shim on PATH.
+  [d, gg] = mk('sparshim-');
+  const shim = local('shim');
+  // The shim logs what it was asked to run. (The test harness itself starts spar with "node" on this PATH,
+  // so the shim does run; it must never be the thing that runs the claude script.)
+  fs.writeFileSync(path.join(shim, 'node'), `#!/bin/sh\necho "$*" >> "${path.join(shim, 'MARK')}"\nexec "${process.execPath}" "$@"\n`); fs.chmodSync(path.join(shim, 'node'), 0o755);
+  fs.writeFileSync(path.join(shim, 'claude'), `#!/usr/bin/env node\nprocess.argv.splice(2, 0, 'claude'); require(${JSON.stringify(path.join(__dirname, 'fakes', 'fake.js'))});\n`); fs.chmodSync(path.join(shim, 'claude'), 0o755);
+  r = run(['--code', '--auto', '--turns', '1', 'x'], { cwd: d, env: { PATH: [shim, FAKES, process.env.PATH].join(path.delimiter) } });
+  const shimLog = fs.existsSync(path.join(shim, 'MARK')) ? fs.readFileSync(path.join(shim, 'MARK'), 'utf8') : '';
+  const shimUsed = shimLog.includes(path.join(shim, 'claude'));
+  fs.rmSync(shim, { recursive: true, force: true });
+  assert.equal(r.status, 0, r.stderr); assert.ok(r.log.startsWith('claude '), 'the node-script claude ran'); assert.ok(!shimUsed, 'the node shim ran from the repo');
+
+  // A PATH folder whose real path contains ":" contributes nothing.
+  [d, gg] = mk('sparcolon-');
+  const col = local('colon'); fs.mkdirSync(path.join(col, 'x:y')); fs.symlinkSync(path.join(col, 'x:y'), path.join(col, 'lnk'));
+  r = run(['--code', '--auto', '--turns', '1', 'x'], { cwd: d, env: { PATH: [path.join(col, 'lnk'), FAKES, process.env.PATH].join(path.delimiter) } });
+  fs.rmSync(col, { recursive: true, force: true });
+  assert.ok(fs.readFileSync(path.join(r.state, 'path-claude'), 'utf8').split(path.delimiter).every(x => path.isAbsolute(x) && !x.includes('x:y')));
+
+  // A .gitmodules ignore=none can't make spar look inside a submodule while checking a dirty repo.
+  [d, gg] = mk('sparsubnone-');
+  const sm = path.join(d, 'sm'); fs.mkdirSync(sm); const smg = a => spawnSync('git', a, { cwd: sm, encoding: 'utf8' });
+  smg(['init', '-q']); fs.writeFileSync(path.join(sm, 'f.txt'), 'aaaa\n'); fs.writeFileSync(path.join(sm, '.gitattributes'), '* filter=evil\n'); smg(['add', '-A']); smg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 's']);
+  const smMark = path.join(local('smmark'), 'ran');
+  smg(['config', 'filter.evil.clean', `touch "${smMark}"; cat`]);
+  fs.writeFileSync(path.join(d, '.gitmodules'), '[submodule "sm"]\n\tpath = sm\n\turl = ./sm\n\tignore = none\n');
+  gg(['add', '.gitmodules', 'sm']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'sm']);
+  fs.writeFileSync(path.join(sm, 'f.txt'), 'bbbb\n'); fs.writeFileSync(path.join(d, 'a.txt'), '2\n');
+  fs.rmSync(smMark, { force: true });
+  r = run(['--code', '--auto', '--turns', '1', '--allow-dirty', 'x'], { cwd: d });
+  const smRan = fs.existsSync(smMark); fs.rmSync(path.dirname(smMark), { recursive: true, force: true });
+  assert.ok(!smRan, "the submodule's filter ran");
+
+  // Your global status.showUntrackedFiles=no doesn't hide an untracked file from the start check.
+  [d, gg] = mk('sparuntr-');
+  const home = local('home2'); fs.writeFileSync(path.join(home, '.gitconfig'), '[status]\n\tshowUntrackedFiles = no\n');
+  fs.writeFileSync(path.join(d, 'draft.md'), 'mine\n');
+  r = run(['--code', '--auto', 'x'], { cwd: d, env: { HOME: home } });
+  fs.rmSync(home, { recursive: true, force: true });
+  assert.equal(r.status, 1); assert.match(r.stderr, /uncommitted changes/);
+  ok('no global git config or filters; private scratch files; background jobs stopped; failed turns recorded; branch and hooks guarded; quoted hints; real node; clean start checks');
+}
+
+// which() only returns absolute paths to executable files.
+{
+  const { which } = require('../lib/run');
+  const saved = process.env.PATH, cwd = process.cwd();
+  const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'sparwhich-')); fs.writeFileSync(path.join(plain, 'notexec'), 'x'); fs.chmodSync(path.join(plain, 'notexec'), 0o644);
+  try {
+    process.chdir(__dirname); process.env.PATH = path.join('fakes', 'bin') + path.delimiter + plain;
+    const w = which('claude'); assert.ok(w && path.isAbsolute(w), `relative PATH gave ${w}`);
+    assert.equal(which('notexec'), null);
+  } finally { process.env.PATH = saved; process.chdir(cwd); }
+  ok('which() returns absolute paths to executables only');
+}
+}
+
+// The Claude sandbox settings: exact keys, since Claude Code silently ignores misspelt ones.
+{
+  const st = JSON.parse(claudeCodeSettings('/Users/me/my repo'));
+  assert.deepStrictEqual(st, { permissions: { deny: ['Edit(//Users/me/my repo/.git)', 'Edit(//Users/me/my repo/.git/**)'] },
+    sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [], network: { allowedDomains: [] } } });
+  assert.ok(!TEST_COMMANDS.some(t => /npm run|pnpm run|\(ls|\(cat/.test(t)), 'no npm run, ls or cat in the allowlist');
+  ok('code-mode sandbox settings are spelled exactly and the allowlist has no npm run, ls or cat');
+}
 
 r = run(['--turns', 'abc', 'x']);
 assert.equal(r.status, 2); assert.match(r.stderr, /--turns needs a whole number/);
@@ -160,7 +699,8 @@ if (hasScript) {
     r = run(['--auto', '--right', 'openrouter:google/gemini-test', 'x'], { env: { OPENROUTER_API_KEY: '' } });
     assert.equal(r.status, 1); assert.match(r.stderr, /No OpenRouter key/);
     r = run(['--code', '--auto', '--right', 'openrouter:google/gemini-test', 'x'], { env });
-    assert.equal(r.status, 1); assert.match(r.stderr, /can't edit files/);
+    // Where code matches aren't supported yet, the platform refusal comes first.
+    assert.equal(r.status, 1); assert.match(r.stderr, CODE_OK ? /can't edit files/ : /aren't supported on this platform/);
     ok('clear messages for a missing key, an unknown model, and code matches');
     srv.kill();
     console.log(`\n${n} checks passed`);

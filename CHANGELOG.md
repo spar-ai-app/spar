@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.3 (unreleased)
+
+- Code matches are sandboxed: Claude's commands run in Claude Code's sandbox with no network and no unsandboxed fallback, its file tools can't write inside `.git`, and Codex runs with no network, no approvals and none of your or the repo's Codex config. Claude loads no user, project or local settings in code matches.
+- Code matches only run on macOS for now; Linux and other platforms are refused until their release check has run.
+- Web search is off by default in code matches; `--web` turns it on.
+- spar's git runs no repo hooks, uses one pinned git binary bound to the checked repo, never looks inside submodules, and refuses `.git/commondir` and repo config it doesn't allow, before the match and before every add and commit. Failed git commands at the start stop the match before any branch is created. A failed `git add` or commit stops the match instead of being counted as recorded.
+- `npm run`, `pnpm run`, `ls` and `cat` are no longer on Claude's command allowlist.
+- The `claude` and `codex` CLIs are found once at the start and refused if they're inside the repo, and in code mode the agents get a PATH worked out once per match: no relative or `..` folders, nothing inside the repo or the temp folders, system folders always included.
+- spar never commits submodule pointers, including a nested repo a turn creates and pointers hidden by `.gitmodules` settings.
+- Two matches started in the same second get separate branches.
+- `--save` won't write through a `spar-matches` symlink, and a CLI or git in a temp folder is refused in code matches.
+- In code matches spar's own git uses the same pinned PATH as the agents, and `NODE_OPTIONS`, `NODE_PATH` and dynamic-loader variables are dropped.
+- spar's own git no longer reads your global git config (only your global ignore file and `core.autocrlf` carry over). Git LFS works through a pinned `git-lfs` (clean side only, no downloads); any other git filter refuses the match, checked with `git check-attr`.
+- Before the first turn spar says plainly that the agents edit this folder and undo covers what Git recorded. The report flags attribute lines a turn added that pick a filter, diff or merge driver, since your own git uses them when you merge.
+- spar stops if the repo leaves its branch or `.git/hooks` changes during a match; printed keep and undo commands run with hooks off and quote branch names.
+- A turn that fails after editing has its edits committed, and the keep and undo hints are always printed once a branch exists.
+- Background jobs from a turn are stopped with it; spar's scratch files use a private folder per run; config folders in the repo or temp are refused; more start-up variables are dropped; Node-script CLIs start with node's real binary.
+- `--code doctor` and `--code` outside a repo stop before anything is started; sign-in checks run from `/`.
+- A turn that creates a nested repo, even without a commit, no longer stops the match. With `--allow-dirty`, a file whose staged and working versions differ is refused instead of overwritten. A match started from a detached HEAD prints hints that go back to the starting commit.
+- Code matches stop when your organisation manages Claude Code on the computer, unless you pass `--allow-managed-claude`. The check includes `CLAUDE_CONFIG_DIR` and runs again before every Claude turn.
+- Code matches need git 2.26 or later. With `--allow-dirty`, the undo hint puts your starting changes back, unstaged, before deleting the branch.
+
 ## 0.1.2 (2026-11-14)
 
 - The match report says "Turn limit reached" when `--turns` (or the `--auto` default of 6) ends the match, and "Stopped early" when a side fails, instead of "You called it".
