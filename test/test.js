@@ -262,6 +262,12 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   assert.ok(fs.existsSync(path.join(d, 'tools', 'codex')), 'the turn planted a codex');
   assert.ok(!fs.existsSync(path.join(r.state, 'planted-ran')), 'spar ran the planted codex');
   assert.equal(r.log.trim().split('\n').length, 2); assert.ok(r.log.trim().split('\n')[1].startsWith('codex '));
+  // The agents get a PATH with no relative folders and nothing inside the repo.
+  for (const who of ['claude', 'codex']) {
+    const ps = fs.readFileSync(path.join(r.state, `path-${who}`), 'utf8').split(path.delimiter);
+    assert.ok(!ps.includes('tools') && ps.every(x => path.isAbsolute(x)), `${who} PATH has a relative entry`);
+    assert.ok(!ps.some(x => fs.realpathSync.native && x.startsWith(fs.realpathSync(d))), `${who} PATH has a folder inside the repo`);
+  }
 
   // Managed Claude policy present: refused, unless --allow-managed-claude.
   [d, gg] = mk('sparmanaged-');
@@ -272,6 +278,14 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   assert.equal(r.status, 0, r.stderr);
   r = run(['--auto', 'x'], { pass: 2, env: { SPAR_MANAGED_PATHS: pol } });
   assert.equal(r.status, 0, 'chat matches are not affected');
+  // A policy cache in your CLAUDE_CONFIG_DIR counts too.
+  const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcfgdir-')); fs.writeFileSync(path.join(cfg, 'remote-settings.json'), '{}');
+  r = run(['--code', '--auto', 'x'], { cwd: d, env: { CLAUDE_CONFIG_DIR: cfg } });
+  assert.equal(r.status, 1); assert.match(r.stderr, /organisation manages Claude Code/);
+  // A policy that appears mid-match stops it before Claude's next turn.
+  const late = path.join(path.dirname(pol), 'late.json');
+  r = run(['--code', '--auto', '--turns', '4', 'x'], { cwd: d, env: { SPAR_MANAGED_PATHS: late, FAKE_POLICY: late, FAKE_POLICY_BY: 'codex' } });
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /policy appeared during the match/); assert.equal(r.log.trim().split('\n').length, 2);
 
   // A branch ref that exists but is broken shows git's error, not the "git init" hint.
   [d, gg] = mk('sparref-');
@@ -284,7 +298,23 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   [d, gg] = mk('spardirty-');
   fs.writeFileSync(path.join(d, 'wip.txt'), 'mine\n');
   r = run(['--code', '--auto', '--turns', '1', '--allow-dirty', 'x'], { cwd: d });
-  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /undo all: +git checkout \S+ && git cherry-pick -n [0-9a-f]{8} && git branch -D spar\//);
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /undo all: +git checkout \S+ && git cherry-pick -n [0-9a-f]{8} && git reset -q && git branch -D spar\//);
+  // Submodule pointers are never committed: a nested repo made mid-match, and a staged pointer hidden by .gitmodules ignore=all.
+  [d, gg] = mk('sparnest-');
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { FAKE_NEST: 'codex' } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(fs.existsSync(path.join(d, 'nest', 'n.txt')));
+  assert.ok(!/^160000 /m.test(gg(['ls-tree', '-r', 'HEAD']).stdout), 'a submodule pointer was committed');
+  [d, gg] = mk('sparign-');
+  const sm = path.join(d, 'sm'); fs.mkdirSync(sm);
+  const smg = a => spawnSync('git', a, { cwd: sm, encoding: 'utf8' });
+  smg(['init', '-q']); fs.writeFileSync(path.join(sm, 'f'), '1'); smg(['add', '-A']); smg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', '1']);
+  fs.writeFileSync(path.join(d, '.gitmodules'), '[submodule "sm"]\n\tpath = sm\n\turl = ./sm\n\tignore = all\n');
+  gg(['add', '.gitmodules', 'sm']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'sm']);
+  fs.writeFileSync(path.join(sm, 'f'), '2'); smg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', '2']);
+  gg(['add', 'sm']); fs.writeFileSync(path.join(d, 'a.txt'), 'changed\n'); gg(['add', 'a.txt']);
+  r = run(['--code', '--auto', '--allow-dirty', 'x'], { cwd: d });
+  assert.equal(r.status, 1, r.stderr); assert.match(r.stderr, /staged submodule change/);
   ok('agent CLIs are pinned and refused inside the repo; managed Claude policy needs --allow-managed-claude; clearer HEAD and undo messages');
 }
 

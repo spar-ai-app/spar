@@ -9,6 +9,7 @@ const out_ = process.env.FAKE_SIGNED_OUT === who;
 if (who === 'claude' && args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: !out_ })); process.exit(out_ ? 1 : 0); }
 if (who === 'codex' && args[0] === 'login' && args[1] === 'status') { console.log(out_ ? 'Not logged in' : 'Logged in using ChatGPT'); process.exit(out_ ? 1 : 0); }
 fs.appendFileSync(path.join(state, 'args.log'), `${who} ${JSON.stringify(args)}\n`);
+fs.writeFileSync(path.join(state, `path-${who}`), process.env.PATH || '');
 if (process.env.FAKE_NET_DOWN === who && args.includes('--json')) {
   process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 't-down' }) + '\n');
   setInterval(() => process.stdout.write(JSON.stringify({ type: 'error', message: 'Reconnecting... waiting for network (Connection failed: error sending request)' }) + '\n'), 100);
@@ -37,6 +38,12 @@ process.stdin.on('end', () => {
   } else if (pass) out = 'It holds up.\nVERDICT: PASS';
   else {
     if (code) fs.appendFileSync('notes.txt', `${who} ${n}\n`);
+    if (code && process.env.FAKE_POLICY_BY === who) fs.writeFileSync(process.env.FAKE_POLICY, '{}');
+    if (code && process.env.FAKE_NEST === who && !fs.existsSync('nest')) {
+      fs.mkdirSync('nest'); fs.writeFileSync('nest/n.txt', 'n\n');
+      const g = a => require('child_process').spawnSync('git', a, { cwd: 'nest' });
+      g(['init', '-q']); g(['add', '-A']); g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'n']);
+    }
     if (code && process.env.FAKE_TAMPER === who) fs.appendFileSync('.git/config', '[alias]\n\tst = status\n');
     out = `- issue one\n- issue two\n${code ? '' : `<answer>Version ${n} by ${who}</answer>\n`}VERDICT: REVISE: needs work`;
   }
