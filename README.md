@@ -84,9 +84,9 @@ Any model on [openrouter.ai/models](https://openrouter.ai/models) can play eithe
 spar --code "the date parser fails on leap years. fix it and add a test"
 ```
 
-They take turns in your repo: one edits, the other reads the diff, runs the tests and fixes what's wrong. Every turn is a commit on its own `spar/…` branch, so nothing touches your work until you merge it.
+They take turns in your repo: one edits, the other reads the diff, runs the tests and fixes what's wrong. spar switches your checkout to a new `spar/…` branch and the agents edit it in place. Each turn that changes tracked or new files becomes a commit on that branch, so your original branch is untouched until you merge.
 
-Code matches run on macOS and Linux; spar refuses them on other platforms. Claude's commands run in Claude Code's sandbox and Codex runs in its own, with no network and no writes outside the repo or inside `.git`. Web search is off unless you pass `--web`. spar's own git runs no repo hooks and refuses repo config it doesn't allow. The branch records tracked changes only: it doesn't undo side effects or keep secrets apart, so don't run code matches on untrusted checkouts from a machine that holds credentials.
+Code matches run on macOS only for now; spar refuses them on other platforms until each one passes its release check. Claude's commands run in Claude Code's sandbox and Codex runs in its own, with no network and no writes inside `.git` or elsewhere outside the repo, except the system temp folders both sandboxes allow. Claude loads none of your Claude settings files for the match, though an organisation's managed policy still applies. Web search is off unless you pass `--web`. spar's own git runs no repo hooks, never looks inside submodules and refuses repo config it doesn't allow. The branch records file changes only, not ignored files, temp folders or submodules moved to another commit: it doesn't undo side effects or keep secrets apart, so don't run code matches on untrusted checkouts from a machine that holds credentials.
 
 ## How a match ends
 

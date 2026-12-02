@@ -17,7 +17,7 @@ function claudeCodeArgs(root, resume, web) {
   const settings = JSON.stringify({ permissions: { deny: [`Edit(//${r}/.git)`, `Edit(//${r}/.git/**)`] },
     sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [], network: { allowedDomains: [] } } });
   return ['claude', '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-prompts', 'none', ...(resume ? ['--resume', resume] : []),
-    '--setting-sources', 'user', '--strict-mcp-config', '--permission-mode', 'acceptEdits', '--tools', 'Read,Glob,Grep,Edit,Write,Bash' + (web ? ',WebSearch' : ''),
+    '--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'acceptEdits', '--tools', 'Read,Glob,Grep,Edit,Write,Bash' + (web ? ',WebSearch' : ''),
     '--disallowedTools', 'WebFetch,mcp__*', '--settings', settings, '--allowedTools', ['Read', 'Glob', 'Grep', 'Edit', 'Write', ...CODE_TESTS, ...(web ? ['WebSearch'] : [])].join(',')];
 }
 function codexCodeArgs(resume, web) {
@@ -122,9 +122,14 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   assert.deepStrictEqual(calls[2], claudeCodeArgs(root, 'sess-claude-1'), 'turn 3: Claude resumed');
   assert.deepStrictEqual(calls[3], codexCodeArgs('thread-codex-2'), 'turn 4: Codex resumed');
   assert.ok(!r.log.includes('--search') && !r.log.includes('WebSearch'), 'web is off by default in code mode');
-  r = run(['--code', '--auto', '--turns', '2', '--web', 'x'], { cwd: hr });
+  // A fresh repo for --web, so the two matches can't collide on a branch name within one second.
+  const wr = fs.mkdtempSync(path.join(os.tmpdir(), 'sparweb-'));
+  const wg = a => spawnSync('git', a, { cwd: wr, encoding: 'utf8' });
+  wg(['init', '-q']); fs.writeFileSync(path.join(wr, 'app.js'), '1\n'); wg(['add', '-A']); wg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start']);
+  r = run(['--code', '--auto', '--turns', '2', '--web', 'x'], { cwd: wr });
+  assert.equal(r.status, 0, r.stderr);
   const wc = r.log.trim().split('\n').map(parseCall);
-  assert.deepStrictEqual(wc[0], claudeCodeArgs(root, null, true)); assert.deepStrictEqual(wc[1], codexCodeArgs(null, true));
+  assert.deepStrictEqual(wc[0], claudeCodeArgs(fs.realpathSync(wr), null, true)); assert.deepStrictEqual(wc[1], codexCodeArgs(null, true));
   ok('code mode runs no repo hooks and pins both CLI policies');
 }
 
@@ -150,6 +155,71 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   assert.ok(configKeyAllowed('remote.origin.url', 'x') && configKeyAllowed('branch.My.Feature.merge', 'x') && configKeyAllowed('core.bare', 'false'));
   assert.ok(!configKeyAllowed('core.bare', 'true') && !configKeyAllowed('core.sshcommand', 'x') && !configKeyAllowed('remote.origin.uploadpack', 'x') && !configKeyAllowed('extensions.worktreeconfig', 'true'));
   ok('repo config spar does not allow is refused, at the start and after a turn');
+}
+
+// git itself can't be redirected: no commondir, no git binary from inside the checkout, no submodule
+// worktree inspection, failed git commands stop the start, and launches from a subfolder still work.
+{
+  const mk = name => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), name));
+    const gg = a => spawnSync('git', a, { cwd: d, encoding: 'utf8' });
+    gg(['init', '-q']); fs.writeFileSync(path.join(d, 'a.txt'), '1\n'); gg(['add', '-A']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start']);
+    return [d, gg];
+  };
+  const branches = gg => gg(['branch', '--list', 'spar/*']).stdout.trim();
+  const marks = fs.mkdtempSync(path.join(os.tmpdir(), 'sparmarks-'));
+
+  let [d, gg] = mk('sparcd-');
+  fs.writeFileSync(path.join(d, '.git', 'commondir'), '/tmp/elsewhere\n');
+  r = run(['--code', '--auto', 'x'], { cwd: d });
+  assert.equal(r.status, 1); assert.match(r.stderr, /commondir/); assert.equal(r.log, '');
+
+  [d, gg] = mk('sparbin-');
+  fs.mkdirSync(path.join(d, 'tools'));
+  const evil = path.join(d, 'tools', 'git'); fs.writeFileSync(evil, `#!/bin/sh\necho ran > "${path.join(marks, 'evil-git')}"\nexit 1\n`); fs.chmodSync(evil, 0o755);
+  r = run(['--code', '--auto', 'x'], { cwd: d, env: { PATH: [path.join(d, 'tools'), path.join(__dirname, 'fakes', 'bin'), process.env.PATH].join(path.delimiter) } });
+  assert.equal(r.status, 1); assert.match(r.stderr, /inside this repository/); assert.ok(!fs.existsSync(path.join(marks, 'evil-git')), 'git from the checkout ran');
+
+  // A populated submodule whose own config has a clean filter: spar's git must never run it.
+  [d, gg] = mk('sparsub-');
+  const sub = path.join(d, 'sub'); fs.mkdirSync(sub);
+  const sg = a => spawnSync('git', a, { cwd: sub, encoding: 'utf8' });
+  sg(['init', '-q']); fs.writeFileSync(path.join(sub, 'f.txt'), 'aaaa\n'); fs.writeFileSync(path.join(sub, '.gitattributes'), '* filter=evil\n');
+  sg(['add', '-A']); sg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'sub']);
+  sg(['config', 'filter.evil.clean', `touch "${path.join(marks, 'sub-filter')}"; cat`]);
+  gg(['add', 'sub']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'add sub']);
+  fs.writeFileSync(path.join(sub, 'f.txt'), 'bbbb\n');   // same size, new content: a stat-dirty file
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!fs.existsSync(path.join(marks, 'sub-filter')), "the submodule's clean filter ran");
+
+  // Launched from a subfolder: the match still records turns in the repo it checked.
+  [d, gg] = mk('sparsubdir-');
+  fs.mkdirSync(path.join(d, 'src')); fs.writeFileSync(path.join(d, 'src', 'k.txt'), 'k\n'); gg(['add', '-A']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'src']);
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: path.join(d, 'src') });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(gg(['log', '--oneline']).stdout.trim().split('\n').length, 4);
+
+  // git status fails (a corrupt index): no branch is created and the git error is shown.
+  [d, gg] = mk('sparbad-');
+  fs.writeFileSync(path.join(d, '.git', 'index'), 'garbage');
+  r = run(['--code', '--auto', 'x'], { cwd: d });
+  assert.equal(r.status, 1); assert.match(r.stderr, /git status failed/); assert.equal(r.log, '');
+  fs.rmSync(path.join(d, '.git', 'index')); assert.equal(branches(gg), '', 'a branch was created');
+  ok("git can't be redirected: commondir, a git inside the repo, submodule filters, bad status, subfolder launch");
+}
+
+// which() only returns absolute paths to executable files.
+{
+  const { which } = require('../lib/run');
+  const saved = process.env.PATH, cwd = process.cwd();
+  const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'sparwhich-')); fs.writeFileSync(path.join(plain, 'notexec'), 'x'); fs.chmodSync(path.join(plain, 'notexec'), 0o644);
+  try {
+    process.chdir(__dirname); process.env.PATH = path.join('fakes', 'bin') + path.delimiter + plain;
+    const w = which('claude'); assert.ok(w && path.isAbsolute(w), `relative PATH gave ${w}`);
+    assert.equal(which('notexec'), null);
+  } finally { process.env.PATH = saved; process.chdir(cwd); }
+  ok('which() returns absolute paths to executables only');
 }
 }
 

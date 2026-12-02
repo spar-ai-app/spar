@@ -129,6 +129,9 @@ async function main() {
   if (o.help) { ui.say(HELP); return 0; }
   if (o.version) { console.log(pkg.version); return 0; }
   if (o.rest[0] === 'doctor') return doctor();
+  // Code matches rely on each agent's OS sandbox; refuse where that hasn't been verified, before
+  // checking players or running anything in the repo.
+  if (o.code && !CODE_PLATFORMS.includes(process.platform)) { ui.say(c.red("  Code matches aren't supported on this platform yet.")); return 1; }
 
   const materials = [];
   for (const f of o.files) {
@@ -150,9 +153,6 @@ async function main() {
       if (!(await openrouter.knownModel(a.model))) { ui.say(c.red(`  OpenRouter has no model called ${a.model}.`) + c.dim(' See https://openrouter.ai/models')); return 1; }
     } else if (!which(a.bin)) { ui.say(c.red(`  ${a.name} isn't installed.`) + c.dim(` Install: ${a.install}, then sign in with: ${a.login}`)); return 1; }
   }
-  // Code matches rely on each agent's OS sandbox; refuse where that hasn't been verified, before
-  // anything runs in the repo.
-  if (o.code && !CODE_PLATFORMS.includes(process.platform)) { ui.say(c.red("  Code matches aren't supported on this platform yet.")); return 1; }
   // Signed out is the most common first-run problem: catch it before the match, not halfway through.
   // In code mode the checks run from the temp folder, so nothing starts inside the checkout.
   if (!o.keepKeys) {
