@@ -15,3 +15,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - When changing a prompt marker, check the fake CLIs for code that uses it to distinguish review turns from user replies.
 - For a two-turn chat smoke test, check the reported turn count. A failed review can still leave a first answer and exit 0.
 - Validate digit strings after numeric conversion. A long agreement version can become Infinity and pass a minimum version check.
+- Test both private-material coverage and realistic ordinary prose. Single-word fingerprints can match unrelated contributions.
+- Strip file extensions only from file names when classifying private-material names.

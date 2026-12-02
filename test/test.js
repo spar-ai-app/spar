@@ -819,6 +819,145 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
   }
 } else console.log('  - real CLI test skipped (set SPAR_REAL_CLI=1 outside CI to run it)');
 
+// Private-material guard, with synthetic fixtures only.
+{
+  const CHECK = path.join(__dirname, '..', 'scripts', 'check-private-material.js');
+  const MAKE = path.join(__dirname, '..', 'scripts', 'make-private-fingerprints.js');
+  const SEEDS = /synthetic|protected|alpha|lantern|orchard|keeper/i;
+  const node = (script, args, opts = {}) => {
+    const r = spawnSync('node', [script, ...args], { encoding: 'utf8', ...opts, env: { ...process.env, SPAR_PRIVATE_FINGERPRINTS: '', ...opts.env } });
+    assert.doesNotMatch(r.stdout + r.stderr, SEEDS, 'output never shows the seeded text');
+    return r;
+  };
+  const priv = fs.mkdtempSync(path.join(os.tmpdir(), 'sparpriv-'));
+  fs.mkdirSync(path.join(priv, 'presets', 'notes'), { recursive: true });
+  fs.mkdirSync(path.join(priv, 'presets', 'notes.synthetic-orbit'));
+  fs.writeFileSync(path.join(priv, 'presets', 'synthetic-protected-alpha.md'), '# Notes\nThe quiet lantern hums at noon for the orchard keeper.\nok\n');
+  fs.writeFileSync(path.join(priv, 'presets', 'README.md'), 'readme\n');
+  const terms = path.join(priv, 'terms.txt'); fs.writeFileSync(terms, '# synthetic names\nSynthetic Protected Alpha\n');
+  const list = path.join(priv, 'fingerprints.txt');
+  let r = node(MAKE, [path.join(priv, 'presets'), '--terms', terms, '--out', list]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /wrote \d+ fingerprints/);
+  assert.ok(r.stdout.split('\n').every(l => !l || /\d/.test(l)), 'every output line is a count');
+  const fps = fs.readFileSync(list, 'utf8').trim().split('\n');
+  assert.ok(fps.length > 5 && fps.every(l => /^[0-9a-f]{16}$/.test(l)));
+  const fingerprint = s => require('crypto').createHash('sha256').update(s).digest('hex').slice(0, 16);
+  for (const s of ['synthetic protected alpha', 'synthetic-protected-alpha.md', 'notes.synthetic-orbit', 'quiet lantern hums at', 'the quiet lantern hums at noon for the orchard keeper.']) {
+    assert.ok(fps.includes(fingerprint(s)), `missing synthetic fingerprint for ${s}`);
+  }
+  // Ordinary words, short lines and generic names would fail every contribution.
+  for (const s of ['the', 'ok', '# notes', 'notes', 'readme', 'readme.md', 'presets', 'quiet lantern', 'for the orchard']) {
+    assert.ok(!fps.includes(fingerprint(s)), `generic fingerprint for ${s}`);
+  }
+  const blockedOut = path.join(priv, 'sealed', 'synthetic-output.txt');
+  r = node(MAKE, [path.join(priv, 'presets'), '--out', blockedOut]);
+  assert.equal(r.status, 2, 'an unavailable output path gives a safe error');
+  r = node(MAKE, [path.join(priv, 'presets'), '--out', path.join(__dirname, 'leak.txt')]);
+  assert.equal(r.status, 2); assert.ok(!fs.existsSync(path.join(__dirname, 'leak.txt')));
+  r = node(MAKE, [path.join(priv, 'presets'), '--terms', terms, '--out', path.join(priv, 'small.txt'), '--max-bytes', '600']);
+  assert.equal(r.status, 0, r.stderr); assert.ok(fs.statSync(path.join(priv, 'small.txt')).size <= 600);
+  ok('make-private-fingerprints writes 16-character fingerprints, prints counts only, stays under the size limit, refuses the public repo');
+
+  const g = fs.mkdtempSync(path.join(os.tmpdir(), 'sparguard-'));
+  const sh = (...a) => { const x = spawnSync('git', a, { cwd: g, encoding: 'utf8' }); assert.equal(x.status, 0, x.stderr); return x.stdout.trim(); };
+  const commit = (file, text, msg = 'c') => { fs.mkdirSync(path.dirname(path.join(g, file)), { recursive: true }); fs.writeFileSync(path.join(g, file), text); sh('add', '-A'); sh('commit', '-qm', msg); return sh('rev-parse', 'HEAD'); };
+  sh('init', '-q'); sh('config', 'user.email', 't@example.com'); sh('config', 'user.name', 't');
+  const c0 = commit('app.js', 'console.log("hello");\n');
+  const check = (args, env) => node(CHECK, ['--list', list, ...args], { cwd: g, env });
+  const c1 = commit('app.js', 'console.log("hello");\n// For the team: notes on the noon build. ok\n');
+  r = check(['--diff', c0, c1]);
+  assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /0 matches\. PASS/);
+  const c2 = commit('app.js', 'console.log("hello");\nconst tip = "quiet  Lantern hums at noon for";\n');
+  r = check(['--diff', c1, c2]);
+  assert.equal(r.status, 1); assert.match(r.stdout, /^private-material check: \d+ match(es)?\. FAIL\n$/);
+  const c3 = commit('docs/Synthetic_Protected_Alpha-v2.txt', 'nothing here\n');
+  r = check(['--diff', c2, c3]); assert.equal(r.status, 1);
+  ok('the guard rejects a seeded phrase in an added line and a seeded file name, passes a clean change, and prints only a count');
+
+  const c4 = commit('app.js', 'console.log("hello");\n');
+  r = check(['--diff', c3, c4]); assert.equal(r.status, 0, 'removing the phrase is clean on its own');
+  r = check(['--diff', c0, c4]); assert.equal(r.status, 1, 'every commit in the range is checked, not just the net diff');
+  // A fresh repo: the main branch is clean, the seed sits only in an older commit on another branch.
+  sh('checkout', '-q', '--orphan', 'fresh'); sh('rm', '-rfq', '.'); const h0 = commit('a.txt', 'hello world\n');
+  r = check(['--history']); assert.equal(r.status, 1, 'the main history above still holds the seed');
+  for (const ref of ['master', 'main']) spawnSync('git', ['branch', '-D', ref], { cwd: g });
+  sh('reflog', 'expire', '--expire=now', '--all'); sh('gc', '-q', '--prune=now');
+  r = check(['--history']); assert.equal(r.status, 0, r.stdout + r.stderr);
+  sh('checkout', '-q', '-b', 'side'); commit('side.txt', 'note: at noon for the orchard keeper\n'); commit('side.txt', 'note\n'); sh('checkout', '-q', 'fresh');
+  r = check(['--diff', h0, 'fresh']); assert.equal(r.status, 0);
+  r = check(['--history']); assert.equal(r.status, 1);
+  ok('--history catches a seeded phrase in an older commit on any branch and passes a clean history');
+
+  r = node(CHECK, ['--diff', h0, 'side'], { cwd: g });
+  assert.equal(r.status, 2); assert.match(r.stderr, /no fingerprint list/);
+  r = node(CHECK, ['--stdin'], { cwd: g, input: 'x\n', env: { SPAR_PRIVATE_FINGERPRINTS: '# nothing but a comment\n' } }); assert.equal(r.status, 2);
+  r = node(CHECK, ['--diff', h0, 'side', '--allow-empty'], { cwd: g }); assert.equal(r.status, 0);
+  r = node(CHECK, ['--stdin'], { cwd: g, input: 'x\n', env: { SPAR_PRIVATE_FINGERPRINTS: 'synthetic protected alpha\n' } });
+  assert.equal(r.status, 2); assert.match(r.stderr, /3 entries/);
+  r = node(CHECK, ['--diff', h0], { cwd: g, env: { SPAR_PRIVATE_FINGERPRINTS: fps.join('\n') } }); assert.equal(r.status, 2);
+  r = node(CHECK, ['--diff', '--all', 'side'], { cwd: g, env: { SPAR_PRIVATE_FINGERPRINTS: fps.join('\n') } }); assert.equal(r.status, 2);
+  r = node(CHECK, ['--diff', 'no-such-ref', 'side'], { cwd: g, env: { SPAR_PRIVATE_FINGERPRINTS: fps.join('\n') } }); assert.equal(r.status, 2);
+  ok('the guard fails closed without a list or with a malformed one, and usage errors exit 2');
+
+  const full = require('crypto').createHash('sha256').update('synthetic protected alpha').digest('hex');
+  r = node(CHECK, ['--stdin'], { input: 'Notes on SYNTHETIC-protected-alpha, v2\nclean line\n', env: { SPAR_PRIVATE_FINGERPRINTS: `# synthetic\n${full}\n` } });
+  assert.equal(r.status, 1); assert.match(r.stdout, /1 match\. FAIL/);
+  r = node(CHECK, ['--stdin'], { input: 'nothing to see\n', env: { SPAR_PRIVATE_FINGERPRINTS: full } }); assert.equal(r.status, 0);
+  ok('--stdin reads the list from SPAR_PRIVATE_FINGERPRINTS and accepts full 64-character fingerprints');
+
+  // Public CI uses only the synthetic canary list, never a secret; the canary is caught.
+  const wf = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'private-material.yml'), 'utf8');
+  assert.ok(!/secrets\./.test(wf), 'the public private-material workflow must not read secrets');
+  assert.match(wf, /--list \.github\/private-material\/canary-fingerprints\.txt/);
+  const canary = path.join(__dirname, '..', '.github', 'private-material', 'canary-fingerprints.txt');
+  r = node(CHECK, ['--stdin', '--list', canary], { input: 'notes: synthetic canary preset seven\n' }); assert.equal(r.status, 1); assert.doesNotMatch(r.stdout + r.stderr, /canary preset/);
+  r = node(CHECK, ['--stdin', '--list', canary], { input: 'ordinary change\n' }); assert.equal(r.status, 0);
+
+  // The exact command public CI runs (--diff with the canary list) rejects a seeded commit.
+  {
+    const cr = fs.mkdtempSync(path.join(os.tmpdir(), 'sparci-'));
+    const cg = a => spawnSync('git', a, { cwd: cr, encoding: 'utf8' });
+    cg(['init', '-q']); fs.writeFileSync(path.join(cr, 'a.txt'), '1\n'); cg(['add', '-A']); cg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base']);
+    const b0 = cg(['rev-parse', 'HEAD']).stdout.trim();
+    fs.writeFileSync(path.join(cr, 'b.txt'), 'see synthetic canary preset seven\n'); cg(['add', '-A']); cg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'seeded']);
+    r = node(CHECK, ['--list', canary, '--diff', b0, 'HEAD'], { cwd: cr }); assert.equal(r.status, 1); assert.doesNotMatch(r.stdout + r.stderr, /canary preset/);
+    fs.rmSync(path.join(cr, 'b.txt')); cg(['add', '-A']); cg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'removed']);
+    r = node(CHECK, ['--list', canary, '--diff', b0, 'HEAD'], { cwd: cr }); assert.equal(r.status, 1, 'a canary added then removed in a later commit is still caught');
+  }
+
+  // On the maintainer's computer the agent kit's pre-commit check runs the guard against a private list.
+  {
+    const kr = fs.mkdtempSync(path.join(os.tmpdir(), 'sparkit-'));
+    const kg = a => spawnSync('git', a, { cwd: kr, encoding: 'utf8' });
+    kg(['init', '-q']); fs.writeFileSync(path.join(kr, 'a.txt'), 'notes with synthetic canary preset seven\n');
+    fs.cpSync(path.join(__dirname, '..', '.agentkit'), path.join(kr, '.agentkit'), { recursive: true });
+    fs.mkdirSync(path.join(kr, 'scripts')); fs.copyFileSync(CHECK, path.join(kr, 'scripts', 'check-private-material.js'));
+    kg(['add', '-A']); kg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start']);
+    const hook = env => spawnSync(process.execPath, [path.join(kr, '.agentkit', 'hooks', 'pre-commit.mjs')], { cwd: kr, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: kr, AGENTKIT_SKIP_CHECKS: '1', SPAR_PRIVATE_FINGERPRINTS_FILE: canary, ...env } });
+    const reset = () => { kg(['reset', '-q']); kg(['checkout', '-q', '--', 'a.txt']); kg(['clean', '-qfd', '--', '.']); };
+    // A staged line that matches: blocked, count only.
+    fs.writeFileSync(path.join(kr, 'leak.txt'), 'draft with synthetic canary preset seven inside\n'); kg(['add', 'leak.txt']);
+    let h = hook({}); assert.equal(h.status, 1, h.stderr); assert.match(h.stderr, /private-material check: 1 match with the private list/); assert.doesNotMatch(h.stderr, /canary preset/);
+    // The same staged match, but no private list on this computer: the guard is skipped.
+    h = hook({ SPAR_PRIVATE_FINGERPRINTS_FILE: path.join(kr, 'no-such-list.txt') }); assert.equal(h.status, 0, h.stderr);
+    reset();
+    // Only a file name matches: blocked.
+    fs.writeFileSync(path.join(kr, 'synthetic canary preset seven.md'), 'ordinary text\n'); kg(['add', '-A']);
+    h = hook({}); assert.equal(h.status, 1, h.stderr);
+    reset();
+    // Removing a line that matches is not a leak: passes.
+    fs.writeFileSync(path.join(kr, 'a.txt'), 'clean now\n'); kg(['add', 'a.txt']);
+    h = hook({}); assert.equal(h.status, 0, h.stderr);
+    reset();
+    // The list exists but the checker is missing: blocked, not skipped.
+    fs.renameSync(path.join(kr, 'scripts', 'check-private-material.js'), path.join(kr, 'scripts', 'moved.js'));
+    fs.writeFileSync(path.join(kr, 'ok.txt'), 'ordinary change\n'); kg(['add', 'ok.txt']);
+    h = hook({}); assert.equal(h.status, 1, h.stderr); assert.match(h.stderr, /could not run, so the commit is blocked/);
+  }
+  ok('public CI checks only the synthetic canary; the agent kit blocks a commit that matches the private list');
+}
+
 // OpenRouter: any model with your own key
 {
   const { spawn } = require('child_process');

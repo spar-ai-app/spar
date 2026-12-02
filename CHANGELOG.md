@@ -24,6 +24,7 @@
 - `--code doctor` and `--code` outside a repo stop before anything is started; sign-in checks run from `/`.
 - A turn that creates a nested repo, even without a commit, no longer stops the match. With `--allow-dirty`, a file whose staged and working versions differ is refused instead of overwritten. A match started from a detached HEAD prints hints that go back to the starting commit.
 - Code matches stop when your organisation manages Claude Code on the computer, unless you pass `--allow-managed-claude`. The check includes `CLAUDE_CONFIG_DIR` and runs again before every Claude turn.
+- Pull requests are checked for the maintainer's private preset material: a private list of fingerprints, and the check shows only a count and pass or fail.
 - Code matches need git 2.26 or later. With `--allow-dirty`, the undo hint puts your starting changes back, unstaged, before deleting the branch.
 
 ## 0.1.2 (2026-11-14)
