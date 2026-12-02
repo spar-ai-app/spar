@@ -156,6 +156,21 @@ r = run(['--auto', '--swap', 'x'], { env: { FAKE_AUTHFAIL: 'claude' } });
 assert.match(r.stderr, /Claude's sign-in on this computer has expired or is missing\. Run: claude auth login/);
 ok('an expired sign-in names the exact command to fix it');
 
+function recordedKeys(result, who) {
+  return fs.readFileSync(path.join(result.state, `keys-${who}`), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+}
+
+r = run(['--code', '--use-api-keys', '--auto', 'x']);
+assert.equal(r.status, 2);
+assert.equal(r.stderr.trim(), "API keys aren't allowed in code matches. Run code matches on your plans.");
+assert.deepStrictEqual(fs.readdirSync(r.state), [], 'neither CLI starts');
+ok('code matches refuse --use-api-keys before launching either CLI');
+
+r = run(['--use-api-keys', '--auto', '--turns', '1', 'x']);
+assert.equal(r.status, 0, r.stderr);
+assert.ok(recordedKeys(r, 'claude')[0].includes('ANTHROPIC_API_KEY'));
+ok('chat matches with --use-api-keys pass the Anthropic key through');
+
 const { CODE_PLATFORMS, configKeyAllowed } = require('../lib/run');
 const { TEST_COMMANDS, claudeCodeSettings } = require('../lib/agents');
 const CODE_OK = CODE_PLATFORMS.includes(process.platform);
@@ -163,7 +178,10 @@ if (CODE_OK) {
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'sparrepo-'));
 const g = a => spawnSync('git', a, { cwd: repo, encoding: 'utf8' });
 g(['init', '-q']); fs.writeFileSync(path.join(repo, 'app.js'), '1\n'); g(['add', '-A']); g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start']);
-r = run(['--code', '--auto', 'add notes'], { cwd: repo, pass: 3, env: { FAKE_CODE_ANSWER: '1' } });
+const providerKeys = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_API_KEY',
+  'OPENROUTER_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'XAI_API_KEY'];
+const keyEnv = Object.fromEntries(providerKeys.map(name => [name, 'fake-key']));
+r = run(['--code', '--auto', 'add notes'], { cwd: repo, pass: 3, env: { FAKE_CODE_ANSWER: '1', ...keyEnv } });
 assert.equal(r.status, 0, r.stderr);
 assert.match(r.stderr, /Changes are on branch spar\//);
 const commits = g(['log', '--oneline']).stdout.trim().split('\n');
@@ -174,6 +192,14 @@ assert.doesNotMatch(r.prompt(3), /Peer code answer/, 'the previous peer answer i
 { const [c1, c2] = r.log.trim().split('\n').map(parseCall); const root = fs.realpathSync(repo);
   assert.deepStrictEqual(c1, claudeCodeArgs(root, null), 'Claude code-mode arguments'); assert.deepStrictEqual(c2, codexCodeArgs(null), 'Codex code-mode arguments'); }
 ok('code match: own branch, one commit per turn, reviewer gets the diff');
+for (const who of ['claude', 'codex']) {
+  const calls = recordedKeys(r, who);
+  assert.ok(calls.length >= 2, `${who} sign-in check and turn recorded`);
+  for (const names of calls) {
+    assert.deepStrictEqual(names.filter(name => providerKeys.includes(name)), [], `${who} received provider credentials`);
+  }
+}
+ok('code match sign-in checks and turns strip provider credentials from both CLIs');
 
 fs.writeFileSync(path.join(repo, 'dirty.txt'), 'x');
 r = run(['--code', '--auto', 'x'], { cwd: repo });

@@ -2,7 +2,7 @@
 
 Short records of choices. Each says what was chosen, why, and who decided.
 
-1. **Subscriptions, not API keys.** spar runs the official Claude Code and Codex CLIs on the person's own sign-in and strips API-key variables unless `--use-api-keys`. (Maintainer, from the start.)
+1. **Subscriptions, not API keys.** spar runs the official Claude Code and Codex CLIs on the person's own sign-in and strips API-key variables. Chat matches can opt in with `--use-api-keys`. Code matches refuse the flag and strip known provider credentials on every launch. (Maintainer, task 1.6.)
 
 2. **No runtime dependencies.** Node built-ins only, Node 18 or later. (Maintainer, CONTRIBUTING.)
 

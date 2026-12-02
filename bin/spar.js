@@ -39,7 +39,7 @@ const HELP = `
         --right-effort <e>
     -s, --save                 keep a match report in ./spar-matches
         --allow-dirty          code match with uncommitted changes
-        --use-api-keys         let the CLIs use API keys from your shell
+        --use-api-keys         let chat matches use API keys from your shell
         --allow-managed-claude code match even though your organisation manages Claude Code
     -v, --version
     -h, --help
@@ -130,6 +130,10 @@ async function main() {
   try { o = parseArgs(process.argv.slice(2)); } catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
   if (o.help) { ui.say(HELP); return 0; }
   if (o.version) { console.log(pkg.version); return 0; }
+  if (o.code && o.keepKeys) {
+    ui.say(c.red("  API keys aren't allowed in code matches. Run code matches on your plans."));
+    return 2;
+  }
   if (o.rest[0] === 'doctor') {
     if (o.code) { ui.say(c.red('  doctor checks your setup; run it without --code.')); return 2; }
     return doctor();
