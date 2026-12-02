@@ -1,7 +1,10 @@
 // Git pre-commit hook (any tool: Claude Code, Codex, Cursor, you). Blocks secrets and private data,
 // then runs the checks if code changed. Skip the checks for one commit with AGENTKIT_SKIP_CHECKS=1.
-import { IN_REVIEW, loadConfig, git, matchesAny, isCodeFile, runChecks, formatFailures, treeFingerprint, readJson, STATE, log } from './lib.mjs';
+import { ROOT, IN_REVIEW, loadConfig, git, matchesAny, isCodeFile, runChecks, formatFailures, treeFingerprint, readJson, STATE, log } from './lib.mjs';
 import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 
 if (IN_REVIEW) process.exit(0);
 const cfg = loadConfig();
@@ -32,6 +35,24 @@ for (const line of diff.split('\n')) {
     if (hit) problems.push(`${file}:${lineNo}: looks like a secret (an API key, token, password or private key). Move it to an untracked .env file. If it's a false alarm, add the comment "agentkit:allow-secret" on that line.`);
   }
   lineNo++;
+}
+// 3. The private-material guard: runs only on the maintainer's computer, where the private
+// fingerprint list lives outside the repository (~/.config/spar/private-fingerprints.txt, or the
+// path in SPAR_PRIVATE_FINGERPRINTS_FILE). It checks only what is staged (added lines and new or
+// renamed paths) and reports a count only, never what matched. If the list exists but the scan
+// can't run, the commit is blocked.
+const fpList = process.env.SPAR_PRIVATE_FINGERPRINTS_FILE || path.join(os.homedir(), '.config', 'spar', 'private-fingerprints.txt');
+if (fs.existsSync(fpList)) {
+  const checker = path.join(ROOT, 'scripts', 'check-private-material.js');
+  const r = fs.existsSync(checker)
+    ? spawnSync(process.execPath, [checker, '--staged', '--list', fpList], { cwd: ROOT, encoding: 'utf8' })
+    : { status: 2, stdout: '', stderr: '' };
+  if (r.status === 1) {
+    const m = /^private-material check: (\d+) match(?:es)?\. FAIL$/m.exec(r.stdout || '');
+    problems.push(`private-material check: ${m ? m[1] : 'some'} ${m && m[1] === '1' ? 'match' : 'matches'} with the private list. Remove that material from this commit.`);
+  } else if (r.status !== 0) {
+    problems.push('private-material check could not run, so the commit is blocked. Check scripts/check-private-material.js and the private list.');
+  }
 }
 if (problems.length) {
   console.error(`\n✋ Commit blocked: possible secrets or private files\n\n${problems.map(p => `  - ${p}`).join('\n')}\n`);
