@@ -1,0 +1,22 @@
+# Progress (for resuming)
+
+## Now
+
+- **Code-mode security fix** (branch `fix/code-mode-sandbox`, draft PR). Frozen scope: Claude Code and Codex run in their OS sandboxes with pinned arguments; spar's own git is hardened (no hooks, no system or global config, config allowlist, Git LFS as the only filter); agents edit the live checkout on a `spar/…` branch with a plain warning first; the report lists attribute rules a turn added before you merge. 25/25 tests; real two-turn matches with Claude Code and Codex pass on macOS.
+- **Agent kit** (branch `chore/agent-kit`, draft PR): AGENTS.md, CLAUDE.md, skills, hooks and these docs.
+
+## Next
+
+1. Read CI on both PRs (Linux, Windows, Node 18, 20, 22) and fix any failures; then the maintainer decides on merging.
+2. `spar keep` and `spar undo`: one-command keep and undo after a code match, run through spar's hardened git.
+3. `--copy` pilot: an opt-in separate checkout. It becomes the default only if tests run in the copy on at least 8 of 10 real repos (5 Node, 5 Python) and the macOS isolation checks pass.
+4. A real git-lfs check on a Mac that has git-lfs installed (the tests use a stand-in).
+
+## Known issues
+
+- Code matches run on macOS only; Linux and Windows are refused until their sandbox checks pass.
+- Codex network blocking through spar is unverified: node exits with 139 inside the Codex sandbox before the network probe runs. Direct Codex probes show it blocked.
+- Real git-lfs untested (see Next 4).
+- spar can't see managed Claude policy delivered from the server on Claude's first run, or managed Codex config.
+- Ignored files and nested repos in the live checkout have no backup copy.
+- The test suite must run from a checkout outside the system temp folders.

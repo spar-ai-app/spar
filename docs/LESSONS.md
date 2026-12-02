@@ -1,0 +1,14 @@
+# Lessons
+
+One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest at the bottom. Keep each line short and specific.
+
+- Claude Code silently accepts misspelt settings keys. Prove a setting works by behaviour (a blocked write, a refused command), never by "it was accepted".
+- zsh doesn't word-split `$VAR`, so `G="git -c x"; $G status` runs nothing. Use arrays in bash, or spell the command out, in probe scripts.
+- When a test checks that a filter or hook never runs, the test's own setup git commands (`commit -a`, `add`) can run it. Clear the marker after setup, right before the step under test.
+- A new test run against old code must fail for the reason it tests, not at an unrelated earlier assertion. Read the failure before calling it proof.
+- Codex may run a probe in its own temp copy with Node's permission flags, which proves nothing about the Codex sandbox. Tell it to run the probe directly in the repo.
+- Both Claude Code's and Codex's sandboxes allow writes to the system temp folders. Nothing spar relies on for safety may live there.
+- Two code matches started in the same second collided on the branch name. Anything named from a timestamp needs a uniqueness check.
+- The agent kit picks its reviewer from `Co-Authored-By` trailers; this repo forbids them, so the reviewer is set explicitly in `.agentkit/config.json`.
+- Editing the real `~/.claude/settings.json` changes every running Claude session (it hot-reloads). Use inert marker entries, restore byte for byte, and never put "sandbox off" there.
+- Git hooks run with GIT_DIR and GIT_INDEX_FILE set. The kit's pre-commit check passed them on to `npm test`, whose fixture `git init` then re-initialised this repo as bare and moved a branch (1 Dec 2026, repaired). The kit now strips GIT_* before running checks or reviewers.
