@@ -284,18 +284,32 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), 'spartmpbin-'));
   // "later" is outside both the repo and temp, so only pinning (not the temp rule) keeps it out after turn 2 creates it.
   const lateRoot = path.join(__dirname, `.late-${process.pid}`), later = path.join(lateRoot, 'bin');
-  const dotdot = [out2, 'lnk', '..'].join(path.sep);   // spelled out: path.join would remove the ..
+  // A ".." entry whose lexical parent is outside both the repo and temp, so only the ".." rule drops it.
+  fs.mkdirSync(lateRoot); fs.symlinkSync(path.join(d, 'tools'), path.join(lateRoot, 'lnk'));
+  const dotdot = [lateRoot, 'lnk', '..'].join(path.sep);   // spelled out: path.join would remove the ..
   const tmpLink = path.join(out2, 'toolchain'); fs.symlinkSync(FAKES, tmpLink);   // a temp symlink to a real folder
   r = run(['--code', '--auto', '--turns', '3', 'x'], { cwd: d, env: { PATH: [dotdot, tmpBin, later, '../rel', tmpLink, FAKES, process.env.PATH].join(path.delimiter), FAKE_MKDIR: later, FAKE_MKDIR_BY: 'codex' } });
+  const lateMade = fs.existsSync(later);
   fs.rmSync(lateRoot, { recursive: true, force: true });
+  assert.ok(lateMade, 'turn 2 created the late folder');
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.log.trim().split('\n').length, 3);
   for (const who of ['claude', 'codex']) {
     const ps = fs.readFileSync(path.join(r.state, `path-${who}`), 'utf8').split(path.delimiter);
-    assert.ok(!ps.some(x => x.includes('..') || x === tmpBin || x === later || x === tmpLink || x.startsWith(os.tmpdir())), `${who} PATH: ${ps.join(' ')}`);
+    assert.ok(!ps.some(x => x.includes('..') || x === lateRoot || x === tmpBin || x === later || x === tmpLink || x.startsWith(os.tmpdir())), `${who} PATH: ${ps.join(' ')}`);
     assert.ok(ps.includes(fs.realpathSync(FAKES)), `${who} PATH lost the real toolchain folder`);
     assert.ok(ps.includes('/usr/bin') && ps.includes('/bin'), `${who} PATH is missing the system folders`);
   }
+  // spar's own git uses the pinned PATH: a helper a turn plants in a repo-relative PATH folder never runs,
+  // even when a global git filter names it. And loader variables like NODE_OPTIONS never reach the agents.
+  [d, gg] = mk('sparhelper-');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sparhome-'));
+  fs.writeFileSync(path.join(home, '.gitconfig'), '[filter "plant"]\n\tclean = planted-helper\n');
+  r = run(['--code', '--auto', '--turns', '3', 'x'], { cwd: d, env: { HOME: home, PATH: ['tools', FAKES, process.env.PATH].join(path.delimiter), FAKE_HELPER_BY: 'codex', NODE_OPTIONS: '--no-deprecation' } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(fs.existsSync(path.join(d, 'tools', 'planted-helper')), 'the turn planted the helper');
+  assert.ok(!fs.existsSync(path.join(r.state, 'helper-ran')), "spar's git ran a helper from the repo");
+  for (const who of ['claude', 'codex']) assert.equal(fs.readFileSync(path.join(r.state, `nodeopts-${who}`), 'utf8'), '', `${who} got NODE_OPTIONS`);
   // A CLI that lives in a temp folder is refused: a turn could replace it.
   [d, gg] = mk('spartmpcli-');
   const tcli = fs.mkdtempSync(path.join(os.tmpdir(), 'spartmpcli-bin-'));
@@ -394,7 +408,7 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   [d, gg] = mk('spardetach-');
   gg(['checkout', '-q', '--detach']); const startSha = gg(['rev-parse', 'HEAD']).stdout.trim();
   r = run(['--code', '--auto', '--turns', '1', 'x'], { cwd: d });
-  assert.equal(r.status, 0, r.stderr); assert.ok(r.stderr.includes(`undo all:   git checkout --detach ${startSha} && git branch -D`), r.stderr);
+  assert.equal(r.status, 0, r.stderr); assert.ok(r.stderr.includes(`undo all:   git checkout --detach '${startSha}^{commit}' && git branch -D`), r.stderr);
   ok('agent CLIs are pinned and refused inside the repo; managed Claude policy needs --allow-managed-claude; clearer HEAD and undo messages');
 }
 
