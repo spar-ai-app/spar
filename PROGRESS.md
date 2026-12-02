@@ -7,6 +7,10 @@
 - **Code-mode security fix** (branch `fix/code-mode-sandbox`, draft PR). Frozen scope: Claude Code and Codex run in their OS sandboxes with pinned arguments; spar's own git is hardened (no hooks, no system or global config, config allowlist, Git LFS as the only filter); agents edit the live checkout on a `spar/…` branch with a plain warning first; the report lists attribute rules a turn added before you merge. 25/25 tests; real two-turn matches with Claude Code and Codex pass on macOS.
 - **Agent kit** (branch `chore/agent-kit`, draft PR): AGENTS.md, CLAUDE.md, skills, hooks and these docs.
 
+## Done
+
+- Task 1.4 adds contributor agreement v1 and the read-only PR acceptance workflow. Acceptance covers the required version and later safe integer versions. GitHub execution and merge enforcement still need verification.
+
 ## Next
 
 1. Read CI on both PRs (Linux, Windows, Node 18, 20, 22) and fix any failures; then the maintainer decides on merging.

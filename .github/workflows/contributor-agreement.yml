@@ -1,0 +1,32 @@
+name: Contributor Agreement
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+  issue_comment:
+    types: [created, edited, deleted]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  acceptance:
+    name: Contributor Agreement Acceptance
+    if: github.event_name == 'pull_request' || github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check PR author acceptance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/pulls/$PR_NUMBER" > pr.json
+          jq '.user' pr.json > author.json
+          base_sha=$(jq -er '.base.sha' pr.json)
+          gh api --paginate --slurp "$repo/issues/$PR_NUMBER/comments?per_page=100" | jq 'add // []' > comments.json
+          for file in scripts/check-contributor-agreement.js .github/contributor-agreement/accepted.json .github/contributor-agreement/maintainers.json; do
+            gh api -H 'Accept: application/vnd.github.raw+json' "$repo/contents/$file?ref=$base_sha" > "${file##*/}"
+          done
+          node ./check-contributor-agreement.js author.json comments.json accepted.json maintainers.json
