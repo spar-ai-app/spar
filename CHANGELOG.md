@@ -2,10 +2,10 @@
 
 ## 0.1.3 (unreleased)
 
-- Code matches are sandboxed: Claude's commands run in Claude Code's sandbox with no network and no unsandboxed fallback, its file tools can't write inside `.git`, and Codex runs with no network, no approvals and none of your or the repo's Codex config.
-- Code matches only run on macOS and Linux; other platforms are refused.
+- Code matches are sandboxed: Claude's commands run in Claude Code's sandbox with no network and no unsandboxed fallback, its file tools can't write inside `.git`, and Codex runs with no network, no approvals and none of your or the repo's Codex config. Claude loads no user, project or local settings in code matches.
+- Code matches only run on macOS for now; Linux and other platforms are refused until their release check has run.
 - Web search is off by default in code matches; `--web` turns it on.
-- spar's git runs no repo hooks and refuses repo config it doesn't allow, before the match and after every turn. A failed `git add` or commit stops the match instead of being counted as recorded.
+- spar's git runs no repo hooks, uses one pinned git binary bound to the checked repo, never looks inside submodules, and refuses `.git/commondir` and repo config it doesn't allow, before the match and before every add and commit. Failed git commands at the start stop the match before any branch is created. A failed `git add` or commit stops the match instead of being counted as recorded.
 - `npm run`, `pnpm run`, `ls` and `cat` are no longer on Claude's command allowlist.
 
 ## 0.1.2 (2026-11-14)
