@@ -309,7 +309,8 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   fs.writeFileSync(path.join(home, '.gitconfig'), '[filter "plant"]\n\tclean = sh tools/planted-helper\n');
   r = run(['--code', '--auto', '--turns', '3', 'x'], { cwd: d, env: { HOME: home, PATH: ['tools', FAKES, process.env.PATH].join(path.delimiter), FAKE_HELPER_BY: 'codex', NODE_OPTIONS: '--no-deprecation' } });
   fs.rmSync(home, { recursive: true, force: true });
-  assert.equal(r.status, 0, r.stderr);
+  // The turn that set up the filter is stopped before spar records it, and the helper never runs.
+  assert.equal(r.status, 1, r.stderr); assert.match(r.stderr, /A turn set up the git filter "plant"/);
   assert.ok(fs.existsSync(path.join(d, 'tools', 'planted-helper')), 'the turn planted the helper');
   assert.ok(!fs.existsSync(path.join(r.state, 'helper-ran')), "spar's git ran a helper from the repo");
   for (const who of ['claude', 'codex']) assert.equal(fs.readFileSync(path.join(r.state, `nodeopts-${who}`), 'utf8'), '', `${who} got NODE_OPTIONS`);
@@ -471,10 +472,39 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   assert.equal(r.status, 1); assert.match(r.stderr, /changed \.git\/hooks/);
 
   // A repo that uses git filters (LFS) is refused; so is a symlinked .git/config.
+  // A repo with a filter other than LFS is refused at the start.
+  [d, gg] = mk('sparnb-');
+  fs.mkdirSync(path.join(d, 'nb')); fs.writeFileSync(path.join(d, 'nb', '.gitattributes'), '*.ipynb filter=nbstripout\n'); fs.writeFileSync(path.join(d, 'nb', 'x.ipynb'), '{}\n');
+  gg(['add', '-A']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'nb']);
+  r = run(['--code', '--auto', 'x'], { cwd: d });
+  assert.equal(r.status, 1); assert.match(r.stderr, /uses the git filter "nbstripout"/); assert.equal(r.log, '');
+  // Git LFS repos work again: spar's pinned git-lfs stores the file (clean side only, no downloads).
+  const lfsDir = local('lfs');
+  fs.writeFileSync(path.join(lfsDir, 'git-lfs'), `#!/bin/sh\necho "$* skip=$GIT_LFS_SKIP_SMUDGE" >> "${path.join(lfsDir, 'calls')}"\ncat > /dev/null\nprintf 'version https://git-lfs.github.com/spec/v1\\noid sha256:fake\\nsize 19\\n'\n`);
+  fs.chmodSync(path.join(lfsDir, 'git-lfs'), 0o755);
   [d, gg] = mk('sparlfs-');
   fs.writeFileSync(path.join(d, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n'); gg(['add', '-A']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'lfs']);
-  r = run(['--code', '--auto', 'x'], { cwd: d });
-  assert.equal(r.status, 1); assert.match(r.stderr, /uses git filters/); assert.equal(r.log, '');
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { PATH: [lfsDir, FAKES, process.env.PATH].join(path.delimiter), FAKE_BIN_BY: 'codex' } });
+  const lfsCalls = fs.existsSync(path.join(lfsDir, 'calls')) ? fs.readFileSync(path.join(lfsDir, 'calls'), 'utf8') : '';
+  fs.rmSync(lfsDir, { recursive: true, force: true });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(gg(['show', 'HEAD:data.bin']).stdout, /^version https:\/\/git-lfs/, 'data.bin was committed as an LFS pointer');
+  assert.match(lfsCalls, /^clean -- data\.bin skip=1$/m, lfsCalls);
+  // Without git-lfs installed, an LFS repo is refused with a clear message (skipped where git-lfs exists).
+  if (!spawnSync('sh', ['-c', 'command -v git-lfs']).stdout.length) {
+    [d, gg] = mk('sparlfs2-');
+    fs.writeFileSync(path.join(d, '.gitattributes'), '*.bin filter=lfs -text\n'); fs.writeFileSync(path.join(d, 'old.bin'), 'x\n'); gg(['add', '-A']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'lfs']);
+    r = run(['--code', '--auto', 'x'], { cwd: d });
+    assert.equal(r.status, 1); assert.match(r.stderr, /uses Git LFS, but git-lfs isn't installed/);
+  }
+  // A turn that adds a diff or merge driver line is flagged before you merge; "see them" uses no converters.
+  [d, gg] = mk('sparattr-');
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { FAKE_ATTR_BY: 'codex', FAKE_ATTR: '*.md diff=fancy' } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /added git attributes that pick a filter, diff or merge driver/); assert.match(r.stderr, /\*\.md diff=fancy/);
+  assert.match(r.stderr, /see them: +git -c core\.hooksPath=\/dev\/null diff --no-ext-diff --no-textconv /);
+  // The plain warning is shown before the first turn.
+  assert.match(r.stderr, /Agents will edit this folder\. Undo covers changes recorded in Git\./);
   [d, gg] = mk('sparcfglink-');
   const realCfg = path.join(local('cfglink'), 'config'); fs.copyFileSync(path.join(d, '.git', 'config'), realCfg);
   fs.rmSync(path.join(d, '.git', 'config')); fs.symlinkSync(realCfg, path.join(d, '.git', 'config'));
