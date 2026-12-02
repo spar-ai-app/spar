@@ -174,7 +174,8 @@ async function main() {
   // In code mode the checks run from the temp folder, so nothing starts inside the checkout.
   if (!o.keepKeys) {
     const cli = [L, R].filter((a, i, all) => !a.api && all.findIndex(b => b.id === a.id) === i);
-    const signed = await Promise.all(cli.map(a => a.signedIn(undefined, o.code ? os.tmpdir() : undefined)));
+    let top = null; if (o.code) { try { top = findRepoTop(process.cwd()); } catch { /* checked later */ } }
+    const signed = await Promise.all(cli.map(a => a.signedIn(undefined, o.code ? os.tmpdir() : undefined, top)));
     const out = cli.filter((a, i) => signed[i] === false);
     if (out.length) { for (const a of out) ui.say(c.red(`  ${a.name} isn't signed in.`) + c.dim(` Run: ${a.login}  (uses your ${a.id === 'claude' ? 'Claude' : 'ChatGPT'} plan)`)); return 1; }
   }
@@ -188,7 +189,7 @@ async function main() {
   const opts = {
     task, materials, left: o.left, right: o.right, leftAgent: L, rightAgent: R, code: o.code, web: o.web, webExplicit: o.webExplicit, turns: o.turns,
     interactive: !o.auto && !piped && ui.TTY && !!process.stdin.isTTY,
-    models: o.models, efforts: o.efforts, keepKeys: o.keepKeys, allowDirty: o.allowDirty,
+    models: o.models, efforts: o.efforts, keepKeys: o.keepKeys, allowDirty: o.allowDirty, allowManagedClaude: o.allowManagedClaude,
     user: 'the user', cwd: process.cwd(),
   };
   let res;
