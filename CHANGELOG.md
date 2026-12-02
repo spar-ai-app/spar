@@ -7,6 +7,9 @@
 - Web search is off by default in code matches; `--web` turns it on.
 - spar's git runs no repo hooks, uses one pinned git binary bound to the checked repo, never looks inside submodules, and refuses `.git/commondir` and repo config it doesn't allow, before the match and before every add and commit. Failed git commands at the start stop the match before any branch is created. A failed `git add` or commit stops the match instead of being counted as recorded.
 - `npm run`, `pnpm run`, `ls` and `cat` are no longer on Claude's command allowlist.
+- The `claude` and `codex` CLIs are found once at the start and refused if they're inside the repo.
+- Code matches stop when your organisation manages Claude Code on the computer, unless you pass `--allow-managed-claude`.
+- Code matches need git 2.26 or later. With `--allow-dirty`, the undo hint puts your starting changes back before deleting the branch.
 
 ## 0.1.2 (2026-11-14)
 

@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const { AGENTS } = require('../lib/agents');
 const openrouter = require('../lib/openrouter');
-const { which, runCli, agentEnv, CODE_PLATFORMS } = require('../lib/run');
+const { which, runCli, agentEnv, CODE_PLATFORMS, pinCli, inside, findRepoTop, managedClaudeSources } = require('../lib/run');
 const { play, report, save } = require('../lib/match');
 const ui = require('../lib/ui');
 const { c } = ui;
@@ -40,6 +40,7 @@ const HELP = `
     -s, --save                 keep a match report in ./spar-matches
         --allow-dirty          code match with uncommitted changes
         --use-api-keys         let the CLIs use API keys from your shell
+        --allow-managed-claude code match even though your organisation manages Claude Code
     -v, --version
     -h, --help
 
@@ -77,6 +78,7 @@ function parseArgs(argv) {
       case '-s': case '--save': o.save = true; break;
       case '--allow-dirty': o.allowDirty = true; break;
       case '--use-api-keys': o.keepKeys = true; break;
+      case '--allow-managed-claude': o.allowManagedClaude = true; break;
       default:
         if (a.startsWith('-') && a.length > 1) throw new Error(`Unknown option ${a}. See ${SPAR} --help`);
         o.rest.push(a);
@@ -151,7 +153,22 @@ async function main() {
       if (!process.env.OPENROUTER_API_KEY) { ui.say(c.red('  No OpenRouter key.') + c.dim(' Get one at https://openrouter.ai/settings/keys and set OPENROUTER_API_KEY.')); return 1; }
       if (o.code) { ui.say(c.red(`  ${a.name} can't edit files.`) + c.dim(' Code matches need Claude Code or Codex on both sides.')); return 1; }
       if (!(await openrouter.knownModel(a.model))) { ui.say(c.red(`  OpenRouter has no model called ${a.model}.`) + c.dim(' See https://openrouter.ai/models')); return 1; }
-    } else if (!which(a.bin)) { ui.say(c.red(`  ${a.name} isn't installed.`) + c.dim(` Install: ${a.install}, then sign in with: ${a.login}`)); return 1; }
+    } else if (!pinCli(a.bin)) { ui.say(c.red(`  ${a.name} isn't installed.`) + c.dim(` Install: ${a.install}, then sign in with: ${a.login}`)); return 1; }
+  }
+  if (o.code) {
+    // An agent CLI that lives inside the repo is one the agents can rewrite: refuse it.
+    let top = null; try { top = findRepoTop(process.cwd()); } catch { /* checked later */ }
+    for (const a of [L, R].filter(x => !x.api)) {
+      const exe = pinCli(a.bin);
+      if (top && inside(exe, top)) { ui.say(c.red(`  The ${a.bin} on your PATH (${exe}) is inside this repository. spar won't run it.`)); return 1; }
+    }
+    const managed = [L, R].some(x => x.id === 'claude') ? managedClaudeSources() : [];
+    if (managed.length && !o.allowManagedClaude) {
+      ui.say(c.red("  Your organisation manages Claude Code on this computer, so spar can't confirm Claude's sandbox settings will be in force."));
+      ui.say(c.dim(`  Found: ${managed.join(', ')}
+  If you know the policy keeps the sandbox on with no network, pass --allow-managed-claude.`));
+      return 1;
+    }
   }
   // Signed out is the most common first-run problem: catch it before the match, not halfway through.
   // In code mode the checks run from the temp folder, so nothing starts inside the checkout.
