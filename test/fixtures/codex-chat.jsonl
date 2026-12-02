@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"thread-16"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"id-17","type":"agent_message","text":"pong"}}
+{"type":"turn.completed","usage":{"input_tokens":20647,"cached_input_tokens":15232,"cache_write_input_tokens":0,"output_tokens":5,"reasoning_output_tokens":0}}

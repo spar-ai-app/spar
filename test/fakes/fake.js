@@ -75,13 +75,40 @@ process.stdin.on('end', () => {
   if (who === 'codex') {
     fs.writeFileSync(args[args.indexOf('-o') + 1], out);
     const ri = args.indexOf('resume'); const tid = ri >= 0 ? args[args.indexOf('-', ri) - 1] : `thread-${who}-${n}`;
-    if (args.includes('--json')) process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: tid }) + '\n' + JSON.stringify({ type: 'item.started', item: { type: 'web_search', query: 'best dog names' } }) + '\n');
+    if (args.includes('--json')) process.stdout.write(lines(codexStream(tid, out)));
   } else if (args.includes('stream-json')) {
     const sid = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : `sess-${who}-${n}`;
-    const half = Math.floor(out.length / 2);
-    process.stdout.write([{ type: 'system', subtype: 'init', session_id: sid }, { type: 'assistant', session_id: sid, message: { content: [{ type: 'tool_use', id: 't1', name: 'WebSearch', input: { query: 'dog names 2026' } }] } },
-      { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: out.slice(0, half) } } },
-      { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: out.slice(half) } } },
-      { type: 'result', result: out, session_id: sid }].map(e => JSON.stringify(e)).join('\n') + '\n');
+    process.stdout.write(lines(claudeStream(sid, out)));
   } else process.stdout.write(out);
 });
+
+// The streams are the recorded real ones (test/fixtures) with our own ids and text put in,
+// plus one web-search step so the live-steps display has something to show.
+function fixture(name) {
+  return fs.readFileSync(path.join(__dirname, '..', 'fixtures', name), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+}
+function lines(events) { return events.map(e => JSON.stringify(e)).join('\n') + '\n'; }
+function claudeStream(sid, text) {
+  const events = fixture('claude-chat.jsonl').map(e => {
+    if (e.session_id) e.session_id = sid;
+    if (e.type === 'stream_event' && e.event.type === 'content_block_delta') e.event.delta.text = text;
+    if (e.type === 'assistant') e.message.content = [{ type: 'text', text }];
+    if (e.type === 'result') e.result = text;
+    return e;
+  });
+  // A tool step is an assistant event whose content is a tool_use block.
+  const tool = JSON.parse(JSON.stringify(events.find(e => e.type === 'assistant')));
+  tool.message.content = [{ type: 'tool_use', id: 'toolu-1', name: 'WebSearch', input: { query: 'dog names 2026' } }];
+  events.splice(events.findIndex(e => e.type === 'stream_event'), 0, tool);
+  return events;
+}
+function codexStream(tid, text) {
+  const events = fixture('codex-chat.jsonl').map(e => {
+    if (e.type === 'thread.started') e.thread_id = tid;
+    if (e.type === 'item.completed') e.item.text = text;
+    return e;
+  });
+  const search = { id: 'item-search', type: 'web_search', query: 'best dog names' };
+  events.splice(events.findIndex(e => e.type === 'item.completed'), 0, { type: 'item.started', item: search }, { type: 'item.completed', item: search });
+  return events;
+}

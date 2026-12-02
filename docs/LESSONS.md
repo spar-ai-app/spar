@@ -13,3 +13,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Editing the real `~/.claude/settings.json` changes every running Claude session (it hot-reloads). Use inert marker entries, restore byte for byte, and never put "sandbox off" there.
 - Git hooks run with GIT_DIR and GIT_INDEX_FILE set. The kit's pre-commit check passed them on to `npm test`, whose fixture `git init` then re-initialised this repo as bare and moved a branch (1 Dec 2026, repaired). The kit now strips GIT_* before running checks or reviewers.
 - When changing a prompt marker, check the fake CLIs for code that uses it to distinguish review turns from user replies.
+- For a two-turn chat smoke test, check the reported turn count. A failed review can still leave a first answer and exit 0.
