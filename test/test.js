@@ -392,7 +392,8 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   fs.writeFileSync(path.join(d, '.gitmodules'), '[submodule "sm"]\n\tpath = sm\n\turl = ./sm\n\tignore = all\n');
   gg(['add', '.gitmodules', 'sm']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'sm']);
   fs.writeFileSync(path.join(sm, 'f'), '2'); smg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', '2']);
-  gg(['add', 'sm']); fs.writeFileSync(path.join(d, 'a.txt'), 'changed\n'); gg(['add', 'a.txt']);
+  // Staged directly: newer git won't `git add` a submodule marked ignore = all.
+  gg(['update-index', '--cacheinfo', `160000,${smg(['rev-parse', 'HEAD']).stdout.trim()},sm`]); fs.writeFileSync(path.join(d, 'a.txt'), 'changed\n'); gg(['add', 'a.txt']);
   r = run(['--code', '--auto', '--allow-dirty', 'x'], { cwd: d });
   assert.equal(r.status, 1, r.stderr); assert.match(r.stderr, /staged submodule change/);
   // A turn that runs git init without committing doesn't stop the match; its other edits are recorded.
@@ -698,7 +699,8 @@ if (hasScript) {
     r = run(['--auto', '--right', 'openrouter:google/gemini-test', 'x'], { env: { OPENROUTER_API_KEY: '' } });
     assert.equal(r.status, 1); assert.match(r.stderr, /No OpenRouter key/);
     r = run(['--code', '--auto', '--right', 'openrouter:google/gemini-test', 'x'], { env });
-    assert.equal(r.status, 1); assert.match(r.stderr, /can't edit files/);
+    // Where code matches aren't supported yet, the platform refusal comes first.
+    assert.equal(r.status, 1); assert.match(r.stderr, CODE_OK ? /can't edit files/ : /aren't supported on this platform/);
     ok('clear messages for a missing key, an unknown model, and code matches');
     srv.kill();
     console.log(`\n${n} checks passed`);
