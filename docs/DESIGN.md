@@ -1,5 +1,20 @@
 # Design
 
+## 2026-12-02: Contributor agreement
+
+Require express acceptance of the current agreement before merging a PR.
+Use a dependency-free Node checker with GitHub-shaped author and comment inputs,
+a login-to-acceptance registry, and a maintainer list. Fetch all comment pages
+and load the checker and registry from the PR base commit via the GitHub API.
+API and input errors fail the check. The comment event runs on the default
+branch, so rerun the PR check after acceptance to refresh its result.
+Test missing, exact, third-party, recorded, maintainer, bot, stale and later
+acceptance. Require safe integer versions in both comments and the registry.
+After the workflow lands on the base branch, require Contributor Agreement
+Acceptance in GitHub. Use a ruleset that requires the workflow from a trusted
+ref where available, since a pull request can change its own workflow file.
+
+
 ## 2026-12-01: Code-mode sandbox and git hardening (task 1.1, branch `fix/code-mode-sandbox`)
 **Goal:** a code match can't write outside the repo or into `.git`, reach the network, run the repo's hooks or filters, or swap in its own tools, with either agent, on fresh or resumed turns.
 **Not doing:** Linux and Windows code mode (refused until their release checks pass); recording submodule changes; parsing managed Claude policy.

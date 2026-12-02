@@ -20,3 +20,5 @@ node bin/spar.js doctor  # checks your real Claude Code / Codex
 **Good first issues:** new commentary lines in `lib/ui.js`, Windows quirks, more stand-in tests.
 
 By contributing you agree your work is licensed under Apache 2.0.
+
+PR authors must accept the [spar Contributor Agreement](./CONTRIBUTOR_AGREEMENT.md).

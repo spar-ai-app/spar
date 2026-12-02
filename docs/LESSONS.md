@@ -12,3 +12,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - The agent kit picks its reviewer from `Co-Authored-By` trailers; this repo forbids them, so the reviewer is set explicitly in `.agentkit/config.json`.
 - Editing the real `~/.claude/settings.json` changes every running Claude session (it hot-reloads). Use inert marker entries, restore byte for byte, and never put "sandbox off" there.
 - Git hooks run with GIT_DIR and GIT_INDEX_FILE set. The kit's pre-commit check passed them on to `npm test`, whose fixture `git init` then re-initialised this repo as bare and moved a branch (1 Dec 2026, repaired). The kit now strips GIT_* before running checks or reviewers.
+- Validate digit strings after numeric conversion. A long agreement version can become Infinity and pass a minimum version check.

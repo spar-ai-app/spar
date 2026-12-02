@@ -7,6 +7,58 @@ const BIN = path.join(__dirname, '..', 'bin', 'spar.js');
 for (const k of Object.keys(process.env)) if (k.toUpperCase().startsWith('GIT_')) delete process.env[k];
 let n = 0; const ok = m => console.log(`  ✓ ${++n}. ${m}`);
 
+{
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-agreement-'));
+  const checker = path.join(__dirname, '..', 'scripts', 'check-contributor-agreement.js');
+  const author = { login: 'contributor', type: 'User' };
+  const acceptance = 'I have read and accept the spar Contributor Agreement v1';
+  const comment = { user: author, body: acceptance };
+
+  function check({ who = author, comments = [], accepted = {}, version = '1' } = {}) {
+    const files = Object.entries({ author: who, comments, accepted }).map(([name, data]) => {
+      const file = path.join(fixture, name + '.json');
+      fs.writeFileSync(file, JSON.stringify(data));
+      return file;
+    });
+    const maintainers = path.join(__dirname, '..', '.github', 'contributor-agreement', 'maintainers.json');
+    return spawnSync(process.execPath, [checker, ...files, maintainers, version], { encoding: 'utf8' });
+  }
+
+  try {
+    const missing = check();
+    assert.equal(missing.status, 1);
+    assert.ok(missing.stderr.includes(acceptance), missing.stderr);
+    ok('contributor agreement: missing acceptance fails with the exact line to post');
+
+    assert.equal(check({ comments: [comment] }).status, 0);
+    assert.equal(check({ comments: [{ ...comment, body: acceptance + ' ' }] }).status, 1);
+    assert.equal(check({ comments: [{ ...comment, body: acceptance + '\n' }] }).status, 1);
+    assert.equal(check({ comments: [{ ...comment, body: acceptance + '9'.repeat(400) }] }).status, 1);
+    ok('contributor agreement: the comment must match exactly');
+
+    assert.equal(check({ comments: [{ ...comment, user: { login: 'someone-else' } }] }).status, 1);
+    ok('contributor agreement: someone else cannot accept for the author');
+
+    const accepted = { contributor: { version: 1, date: '2026-12-02' } };
+    assert.equal(check({ accepted }).status, 0);
+    assert.equal(check({ accepted: { contributor: { version: 1 } } }).status, 1);
+    ok('contributor agreement: the registry needs a version and date');
+
+    assert.equal(check({ who: { ...author, login: 'sumerian12345' } }).status, 0);
+    assert.equal(check({ who: { ...author, type: 'Bot' } }).status, 0);
+    ok('contributor agreement: maintainers and bots are exempt');
+
+    assert.equal(check({ version: '2', comments: [comment], accepted }).status, 1);
+    assert.equal(check({ version: '2', comments: [{ ...comment, body: acceptance.slice(0, -1) + '2' }] }).status, 0);
+    assert.equal(check({ comments: [{ ...comment, body: acceptance.slice(0, -1) + '2' }] }).status, 0);
+    assert.equal(check({ accepted: { contributor: { version: 2, date: '2026-12-02' } } }).status, 0);
+    assert.equal(check({ comments: [{ ...comment, body: acceptance + '0' }], version: '11' }).status, 1);
+    ok('contributor agreement: an older version does not count, the required or a later one does');
+  } finally {
+    fs.rmSync(fixture, { recursive: true, force: true });
+  }
+}
+
 // One line of the fake CLIs' args.log, with the per-run Codex output path masked.
 function parseCall(line) {
   const sp = line.indexOf(' '); const args = JSON.parse(line.slice(sp + 1));
