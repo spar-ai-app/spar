@@ -8,6 +8,8 @@
 
 - Task 1.3 replays recorded Claude Code and Codex events in the stand-ins, checks for drift and adds an opt-in two-turn smoke test outside CI.
 - Task 1.2 wraps peer output in a single data block on fresh and resumed review turns.
+- **Private-material guard** (task 1.5): public CI checks pull requests against a synthetic canary list; the real fingerprint list stays on the maintainer's computer, where the agent kit's pre-commit check scans staged changes. The generator fingerprints names, lines of 3 or more words and runs of 4 to 8 words; short private names go in its terms file. The GitHub job runs once the workflow is on main.
+
 - **Code-mode security fix** (branch `fix/code-mode-sandbox`, draft PR). Frozen scope: Claude Code and Codex run in their OS sandboxes with pinned arguments; spar's own git is hardened (no hooks, no system or global config, config allowlist, Git LFS as the only filter); agents edit the live checkout on a `spar/…` branch with a plain warning first; the report lists attribute rules a turn added before you merge. 25/25 tests; real two-turn matches with Claude Code and Codex pass on macOS.
 - **Agent kit** (branch `chore/agent-kit`, draft PR): AGENTS.md, CLAUDE.md, skills, hooks and these docs.
 

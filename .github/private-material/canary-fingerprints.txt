@@ -1,0 +1,3 @@
+# Synthetic canary fingerprints for public CI only. Not real private material.
+# Built from the made-up term "synthetic canary preset seven". The real list stays on the maintainer's computer.
+cd9bbd2e352752be

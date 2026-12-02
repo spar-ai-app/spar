@@ -1,0 +1,37 @@
+# Private-material guard, public part. Fails a pull request whose commits add text or file names
+# matching the synthetic canary list in .github/private-material/canary-fingerprints.txt. The real
+# fingerprint list never comes near public CI (not even as a secret): it stays on the maintainer's
+# computer, where the agent kit's pre-commit check uses it. This job proves the mechanism works.
+# Safety: with pull_request_target GitHub loads this workflow from the default branch, and the job
+# checks out the base commit for the checker and the canary list.
+# The pull request's commits are fetched as data and only read with git log; nothing from the pull
+# request is checked out or run. The log shows only a count and PASS or FAIL.
+name: Private material
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the base commit (trusted code only)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch the pull request's commits as data
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if ! git fetch --quiet --no-tags --no-recurse-submodules origin "$HEAD_SHA" >/dev/null 2>&1; then
+            echo "::error::Could not fetch the pull request commits. FAIL"
+            exit 1
+          fi
+      - name: Check the pull request's commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/check-private-material.js --list .github/private-material/canary-fingerprints.txt --diff "$BASE_SHA" "$HEAD_SHA"
