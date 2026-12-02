@@ -14,3 +14,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Git hooks run with GIT_DIR and GIT_INDEX_FILE set. The kit's pre-commit check passed them on to `npm test`, whose fixture `git init` then re-initialised this repo as bare and moved a branch (1 Dec 2026, repaired). The kit now strips GIT_* before running checks or reviewers.
 - When changing a prompt marker, check the fake CLIs for code that uses it to distinguish review turns from user replies.
 - For a two-turn chat smoke test, check the reported turn count. A failed review can still leave a first answer and exit 0.
+- Validate digit strings after numeric conversion. A long agreement version can become Infinity and pass a minimum version check.

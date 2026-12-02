@@ -4,6 +4,7 @@
 
 - The stand-in CLIs used by the tests now stream the recorded real Claude Code and Codex events, a test catches drift from those recordings, and `SPAR_REAL_CLI=1 npm test` adds one match against the real CLIs.
 - Chat and code review turns put the other agent's output in a marked data block.
+- Add the spar Contributor Agreement and a PR check for author acceptance.
 - Code matches are sandboxed: Claude's commands run in Claude Code's sandbox with no network and no unsandboxed fallback, its file tools can't write inside `.git`, and Codex runs with no network, no approvals and none of your or the repo's Codex config. Claude loads no user, project or local settings in code matches.
 - Code matches only run on macOS for now; Linux and other platforms are refused until their release check has run.
 - Web search is off by default in code matches; `--web` turns it on.
