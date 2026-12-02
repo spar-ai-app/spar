@@ -282,15 +282,31 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   fs.mkdirSync(path.join(d, 'tools'));
   const out2 = fs.mkdtempSync(path.join(os.tmpdir(), 'sparout2-')); fs.symlinkSync(path.join(d, 'tools'), path.join(out2, 'lnk'));
   const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), 'spartmpbin-'));
-  const later = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sparlater-')), 'bin');
-  r = run(['--code', '--auto', '--turns', '3', 'x'], { cwd: d, env: { PATH: [path.join(out2, 'lnk', '..'), tmpBin, later, '../rel', FAKES, process.env.PATH].join(path.delimiter), FAKE_MKDIR: later, FAKE_MKDIR_BY: 'codex' } });
+  // "later" is outside both the repo and temp, so only pinning (not the temp rule) keeps it out after turn 2 creates it.
+  const lateRoot = path.join(__dirname, `.late-${process.pid}`), later = path.join(lateRoot, 'bin');
+  const dotdot = [out2, 'lnk', '..'].join(path.sep);   // spelled out: path.join would remove the ..
+  const tmpLink = path.join(out2, 'toolchain'); fs.symlinkSync(FAKES, tmpLink);   // a temp symlink to a real folder
+  r = run(['--code', '--auto', '--turns', '3', 'x'], { cwd: d, env: { PATH: [dotdot, tmpBin, later, '../rel', tmpLink, FAKES, process.env.PATH].join(path.delimiter), FAKE_MKDIR: later, FAKE_MKDIR_BY: 'codex' } });
+  fs.rmSync(lateRoot, { recursive: true, force: true });
   assert.equal(r.status, 0, r.stderr);
-  assert.ok(fs.existsSync(later), 'turn 2 created the folder'); assert.equal(r.log.trim().split('\n').length, 3);
+  assert.equal(r.log.trim().split('\n').length, 3);
   for (const who of ['claude', 'codex']) {
     const ps = fs.readFileSync(path.join(r.state, `path-${who}`), 'utf8').split(path.delimiter);
-    assert.ok(!ps.some(x => x.includes('..') || x === tmpBin || x === later || x.startsWith(os.tmpdir())), `${who} PATH: ${ps.join(' ')}`);
+    assert.ok(!ps.some(x => x.includes('..') || x === tmpBin || x === later || x === tmpLink || x.startsWith(os.tmpdir())), `${who} PATH: ${ps.join(' ')}`);
+    assert.ok(ps.includes(fs.realpathSync(FAKES)), `${who} PATH lost the real toolchain folder`);
     assert.ok(ps.includes('/usr/bin') && ps.includes('/bin'), `${who} PATH is missing the system folders`);
   }
+  // A CLI that lives in a temp folder is refused: a turn could replace it.
+  [d, gg] = mk('spartmpcli-');
+  const tcli = fs.mkdtempSync(path.join(os.tmpdir(), 'spartmpcli-bin-'));
+  fs.writeFileSync(path.join(tcli, 'codex'), `#!/bin/sh\nexec node "${path.join(__dirname, 'fakes', 'fake.js')}" codex "$@"\n`); fs.chmodSync(path.join(tcli, 'codex'), 0o755);
+  r = run(['--code', '--auto', 'x'], { cwd: d, env: { PATH: [tcli, FAKES, process.env.PATH].join(path.delimiter) } });
+  assert.equal(r.status, 1); assert.match(r.stderr, /The codex on your PATH .* is in a temp folder/); assert.equal(r.log, '');
+  // --save doesn't follow a spar-matches symlink a turn planted.
+  [d, gg] = mk('sparsave-');
+  const target = fs.mkdtempSync(path.join(os.tmpdir(), 'sparsavetarget-'));
+  r = run(['--code', '--auto', '--turns', '2', '--save', 'x'], { cwd: d, env: { FAKE_SAVELINK: target, FAKE_SAVELINK_BY: 'codex' } });
+  assert.match(r.stderr, /Couldn't save the match report/); assert.deepStrictEqual(fs.readdirSync(target), [], 'the report went through the symlink');
   [d, gg] = mk('sparplant2-');
   r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { PATH: ['tools', FAKES, process.env.PATH].join(path.delimiter), FAKE_PLANT: 'claude' } });
   // The agents get a PATH with no relative folders and nothing inside the repo.
@@ -367,6 +383,11 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   // ...including a staged deletion whose file was recreated (it shows up as untracked).
   [d, gg] = mk('spardel-');
   gg(['rm', '-q', 'a.txt']); fs.writeFileSync(path.join(d, 'a.txt'), '1\n');
+  r = run(['--code', '--auto', '--allow-dirty', 'x'], { cwd: d });
+  assert.equal(r.status, 1, r.stderr); assert.match(r.stderr, /a\.txt has staged changes/);
+  // ...and a staged rename whose old file was recreated.
+  [d, gg] = mk('sparmv-');
+  gg(['mv', 'a.txt', 'b.txt']); fs.writeFileSync(path.join(d, 'a.txt'), '1\n');
   r = run(['--code', '--auto', '--allow-dirty', 'x'], { cwd: d });
   assert.equal(r.status, 1, r.stderr); assert.match(r.stderr, /a\.txt has staged changes/);
   // A detached start: the hints go back to the starting commit, not "HEAD".
