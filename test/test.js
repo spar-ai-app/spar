@@ -179,18 +179,35 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   const evil = path.join(d, 'tools', 'git'); fs.writeFileSync(evil, `#!/bin/sh\necho ran > "${path.join(marks, 'evil-git')}"\nexit 1\n`); fs.chmodSync(evil, 0o755);
   r = run(['--code', '--auto', 'x'], { cwd: d, env: { PATH: [path.join(d, 'tools'), path.join(__dirname, 'fakes', 'bin'), process.env.PATH].join(path.delimiter) } });
   assert.equal(r.status, 1); assert.match(r.stderr, /inside this repository/); assert.ok(!fs.existsSync(path.join(marks, 'evil-git')), 'git from the checkout ran');
+  // A folder named "..tools", and the repo spelled in another letter case, are still inside.
+  fs.mkdirSync(path.join(d, '..tools')); fs.copyFileSync(evil, path.join(d, '..tools', 'git')); fs.chmodSync(path.join(d, '..tools', 'git'), 0o755);
+  r = run(['--code', '--auto', 'x'], { cwd: d, env: { PATH: [path.join(d, '..tools'), path.join(__dirname, 'fakes', 'bin'), process.env.PATH].join(path.delimiter) } });
+  assert.equal(r.status, 1); assert.match(r.stderr, /inside this repository/);
+  const upper = path.join(d.toUpperCase(), 'tools');
+  if (fs.existsSync(upper)) {
+    r = run(['--code', '--auto', 'x'], { cwd: d, env: { PATH: [upper, path.join(__dirname, 'fakes', 'bin'), process.env.PATH].join(path.delimiter) } });
+    assert.equal(r.status, 1); assert.match(r.stderr, /inside this repository/);
+  }
+  assert.ok(!fs.existsSync(path.join(marks, 'evil-git')), 'git from the checkout ran');
 
   // A populated submodule whose own config has a clean filter: spar's git must never run it.
   [d, gg] = mk('sparsub-');
-  const sub = path.join(d, 'sub'); fs.mkdirSync(sub);
+  const sub = path.join(d, 'süb-日本語'); fs.mkdirSync(sub);
   const sg = a => spawnSync('git', a, { cwd: sub, encoding: 'utf8' });
   sg(['init', '-q']); fs.writeFileSync(path.join(sub, 'f.txt'), 'aaaa\n'); fs.writeFileSync(path.join(sub, '.gitattributes'), '* filter=evil\n');
   sg(['add', '-A']); sg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'sub']);
   sg(['config', 'filter.evil.clean', `touch "${path.join(marks, 'sub-filter')}"; cat`]);
-  gg(['add', 'sub']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'add sub']);
+  gg(['add', path.basename(sub)]); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'add sub']);
   fs.writeFileSync(path.join(sub, 'f.txt'), 'bbbb\n');   // same size, new content: a stat-dirty file
   r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d });
   assert.equal(r.status, 0, r.stderr);
+  assert.ok(!fs.existsSync(path.join(marks, 'sub-filter')), "the submodule's clean filter ran");
+  // A submodule change you staged yourself is refused, not committed by spar.
+  sg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'move']);   // the test's own git runs the filter here
+  gg(['add', path.basename(sub)]); fs.writeFileSync(path.join(sub, 'f.txt'), 'cccc\n');
+  fs.rmSync(path.join(marks, 'sub-filter'), { force: true });
+  r = run(['--code', '--auto', '--allow-dirty', 'x'], { cwd: d });
+  assert.equal(r.status, 1, r.stderr); assert.match(r.stderr, /staged submodule change/); assert.equal(r.log, '');
   assert.ok(!fs.existsSync(path.join(marks, 'sub-filter')), "the submodule's clean filter ran");
 
   // Launched from a subfolder: the match still records turns in the repo it checked.
@@ -204,9 +221,22 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   [d, gg] = mk('sparbad-');
   fs.writeFileSync(path.join(d, '.git', 'index'), 'garbage');
   r = run(['--code', '--auto', 'x'], { cwd: d });
-  assert.equal(r.status, 1); assert.match(r.stderr, /git status failed/); assert.equal(r.log, '');
+  assert.equal(r.status, 1); assert.match(r.stderr, /git (status|diff) failed, so the match didn.t start: .*index/); assert.equal(r.log, '');
   fs.rmSync(path.join(d, '.git', 'index')); assert.equal(branches(gg), '', 'a branch was created');
-  ok("git can't be redirected: commondir, a git inside the repo, submodule filters, bad status, subfolder launch");
+
+  // A merge in progress is refused; so is a repo with no commits, and a broken HEAD shows git's error.
+  [d, gg] = mk('sparmerge-');
+  fs.writeFileSync(path.join(d, '.git', 'MERGE_HEAD'), gg(['rev-parse', 'HEAD']).stdout);
+  r = run(['--code', '--auto', '--allow-dirty', 'x'], { cwd: d });
+  assert.equal(r.status, 1); assert.match(r.stderr, /in progress in this repo \(\.git\/MERGE_HEAD\)/); assert.equal(branches(gg), '');
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'sparempty-')); spawnSync('git', ['init', '-q'], { cwd: empty });
+  r = run(['--code', '--auto', 'x'], { cwd: empty });
+  assert.equal(r.status, 1); assert.match(r.stderr, /git init && git add -A/);
+  [d, gg] = mk('sparhead-');
+  fs.writeFileSync(path.join(d, '.git', 'HEAD'), '0123456789012345678901234567890123456789\n');
+  r = run(['--code', '--auto', 'x'], { cwd: d });
+  assert.equal(r.status, 1); assert.doesNotMatch(r.stderr, /git init && git add -A/);
+  ok("git can't be redirected: commondir, a git inside the repo, submodule filters and staged pointers, pending merges, bad status or HEAD, subfolder launch");
 }
 
 // which() only returns absolute paths to executable files.
