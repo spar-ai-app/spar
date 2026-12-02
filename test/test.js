@@ -30,7 +30,7 @@ function codexCodeArgs(resume, web) {
 
 function run(args, { input = '', pass = 99, fail = '', cwd, env: extra = {} } = {}) {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-'));
-  const env = { ...process.env, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH, FAKE_STATE: state, FAKE_PASS_AT: String(pass), FAKE_FAIL: fail, NO_COLOR: '1', ANTHROPIC_API_KEY: 'sk-should-be-removed', ...extra };
+  const env = { ...process.env, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH, FAKE_STATE: state, FAKE_PASS_AT: String(pass), FAKE_FAIL: fail, NO_COLOR: '1', ANTHROPIC_API_KEY: 'sk-should-be-removed', SPAR_MANAGED_PATHS: '', ...extra };
   const r = spawnSync('node', [BIN, ...args], { input, env, cwd: cwd || state, encoding: 'utf8' });
   const log = fs.existsSync(path.join(state, 'args.log')) ? fs.readFileSync(path.join(state, 'args.log'), 'utf8') : '';
   const prompt = i => fs.readFileSync(path.join(state, `prompt-${i}.md`), 'utf8');
@@ -237,6 +237,55 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   r = run(['--code', '--auto', 'x'], { cwd: d });
   assert.equal(r.status, 1); assert.doesNotMatch(r.stderr, /git init && git add -A/);
   ok("git can't be redirected: commondir, a git inside the repo, submodule filters and staged pointers, pending merges, bad status or HEAD, subfolder launch");
+}
+
+// The agent CLIs are pinned before the match and refused if they live in the repo; managed Claude
+// policy stops a code match unless you allow it; small start-up and report details.
+{
+  const mk = name => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), name));
+    const gg = a => spawnSync('git', a, { cwd: d, encoding: 'utf8' });
+    gg(['init', '-q']); fs.writeFileSync(path.join(d, 'a.txt'), '1\n'); gg(['add', '-A']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start']);
+    return [d, gg];
+  };
+  const FAKES = path.join(__dirname, 'fakes', 'bin');
+  let [d, gg] = mk('sparpin-');
+  fs.mkdirSync(path.join(d, 'tools')); fs.writeFileSync(path.join(d, 'tools', 'codex'), '#!/bin/sh\nexit 1\n'); fs.chmodSync(path.join(d, 'tools', 'codex'), 0o755);
+  gg(['add', '-A']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'tools']);
+  r = run(['--code', '--auto', 'x'], { cwd: d, env: { PATH: ['tools', FAKES, process.env.PATH].join(path.delimiter) } });
+  assert.equal(r.status, 1); assert.match(r.stderr, /The codex on your PATH .* is inside this repository/); assert.equal(r.log, '');
+
+  // Planted by a turn into a relative PATH folder that didn't exist at the start: never run.
+  [d, gg] = mk('sparplant-');
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { PATH: ['tools', FAKES, process.env.PATH].join(path.delimiter), FAKE_PLANT: 'claude' } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(fs.existsSync(path.join(d, 'tools', 'codex')), 'the turn planted a codex');
+  assert.ok(!fs.existsSync(path.join(r.state, 'planted-ran')), 'spar ran the planted codex');
+  assert.equal(r.log.trim().split('\n').length, 2); assert.ok(r.log.trim().split('\n')[1].startsWith('codex '));
+
+  // Managed Claude policy present: refused, unless --allow-managed-claude.
+  [d, gg] = mk('sparmanaged-');
+  const pol = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sparpol-')), 'managed-settings.json'); fs.writeFileSync(pol, '{}');
+  r = run(['--code', '--auto', 'x'], { cwd: d, env: { SPAR_MANAGED_PATHS: pol } });
+  assert.equal(r.status, 1); assert.match(r.stderr, /organisation manages Claude Code/); assert.ok(r.stderr.includes(pol)); assert.equal(r.log, '');
+  r = run(['--code', '--auto', '--turns', '1', '--allow-managed-claude', 'x'], { cwd: d, env: { SPAR_MANAGED_PATHS: pol } });
+  assert.equal(r.status, 0, r.stderr);
+  r = run(['--auto', 'x'], { pass: 2, env: { SPAR_MANAGED_PATHS: pol } });
+  assert.equal(r.status, 0, 'chat matches are not affected');
+
+  // A branch ref that exists but is broken shows git's error, not the "git init" hint.
+  [d, gg] = mk('sparref-');
+  const head = gg(['symbolic-ref', 'HEAD']).stdout.trim();
+  fs.writeFileSync(path.join(d, '.git', head), 'not-a-sha\n');
+  r = run(['--code', '--auto', 'x'], { cwd: d });
+  assert.equal(r.status, 1); assert.doesNotMatch(r.stderr, /git init && git add -A/); assert.match(r.stderr, /couldn't read HEAD/);
+
+  // --allow-dirty: the undo line puts your starting changes back before deleting the branch.
+  [d, gg] = mk('spardirty-');
+  fs.writeFileSync(path.join(d, 'wip.txt'), 'mine\n');
+  r = run(['--code', '--auto', '--turns', '1', '--allow-dirty', 'x'], { cwd: d });
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /undo all: +git checkout \S+ && git cherry-pick -n [0-9a-f]{8} && git branch -D spar\//);
+  ok('agent CLIs are pinned and refused inside the repo; managed Claude policy needs --allow-managed-claude; clearer HEAD and undo messages');
 }
 
 // which() only returns absolute paths to executable files.
