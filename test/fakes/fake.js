@@ -24,7 +24,7 @@ process.stdin.on('end', () => {
   if (process.env.FAKE_FAIL === who) { console.error('Error: You have hit your usage limit.'); process.exit(1); }
   if (process.env.FAKE_AUTHFAIL === who) { console.error('Failed to authenticate: OAuth session expired and could not be refreshed'); process.exit(1); }
   const pass = n >= +(process.env.FAKE_PASS_AT || 99);
-  const code = /coding task/.test(prompt);
+  const code = /coding task|took a turn on the code/.test(prompt);
   let out;
   const resumed = args.includes('--resume') || args.includes('resume');
   if (process.env.FAKE_ASK === who && !resumed) out = 'Happy to help. Which city are you in?';
@@ -35,6 +35,7 @@ process.stdin.on('end', () => {
   } else if (pass) out = 'It holds up.\nVERDICT: PASS';
   else {
     if (code) fs.appendFileSync('notes.txt', `${who} ${n}\n`);
+    if (code && process.env.FAKE_TAMPER === who) fs.appendFileSync('.git/config', '[alias]\n\tst = status\n');
     out = `- issue one\n- issue two\n${code ? '' : `<answer>Version ${n} by ${who}</answer>\n`}VERDICT: REVISE: needs work`;
   }
   if (who === 'codex') {
