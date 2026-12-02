@@ -501,7 +501,16 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   [d, gg] = mk('sparattr-');
   r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { FAKE_ATTR_BY: 'codex', FAKE_ATTR: '*.md diff=fancy' } });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stderr, /added git attributes that pick a filter, diff or merge driver/); assert.match(r.stderr, /\*\.md diff=fancy/);
+  assert.match(r.stderr, /The agents changed \.gitattributes/); assert.match(r.stderr, /\*\.md diff=fancy/);
+  // ...also when a turn renames an attributes file, uses another letter case, or reuses a macro.
+  [d, gg] = mk('sparattrmv-');
+  fs.mkdirSync(path.join(d, 'a')); fs.writeFileSync(path.join(d, 'a', '.gitattributes'), '*.js merge=evil\n[attr]m merge=evil\n');
+  gg(['add', '-A']); gg(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'attrs']);
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { FAKE_MOVE_ATTR_BY: 'codex' } });
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /\*\.js merge=evil/, 'a renamed .gitattributes was not reported');
+  [d, gg] = mk('sparattrcase-');
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { FAKE_ATTR_BY: 'codex', FAKE_ATTR: '*.txt m', FAKE_ATTR_FILE: '.GitAttributes' } });
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /\*\.txt m/, 'a .GitAttributes file or a macro use was not reported');
   assert.match(r.stderr, /see them: +git -c core\.hooksPath=\/dev\/null diff --no-ext-diff --no-textconv /);
   // The plain warning is shown before the first turn.
   assert.match(r.stderr, /Agents will edit this folder\. Undo covers changes recorded in Git\./);
