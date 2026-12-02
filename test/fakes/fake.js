@@ -53,7 +53,8 @@ process.stdin.on('end', () => {
       g(['init', '-q']); g(['add', '-A']); g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'n']);
     }
     if (code && process.env.FAKE_BIN_BY === who) fs.writeFileSync('data.bin', 'BIG BINARY CONTENT\n');
-    if (code && process.env.FAKE_ATTR_BY === who) fs.appendFileSync('.gitattributes', process.env.FAKE_ATTR + '\n');
+    if (code && process.env.FAKE_ATTR_BY === who) fs.appendFileSync(process.env.FAKE_ATTR_FILE || '.gitattributes', process.env.FAKE_ATTR + '\n');
+    if (code && process.env.FAKE_MOVE_ATTR_BY === who && fs.existsSync('a/.gitattributes')) { fs.mkdirSync('b', { recursive: true }); fs.renameSync('a/.gitattributes', 'b/.gitattributes'); }
     if (code && process.env.FAKE_BG_BY === who) require('child_process').spawn('sh', ['-c', `sleep 1; echo late > "${state}/bg-ran"`], { stdio: 'ignore' }).unref();
     if (code && process.env.FAKE_SWITCH_BY === who) require('child_process').spawnSync('git', ['symbolic-ref', 'HEAD', `refs/heads/${process.env.FAKE_SWITCH_TO}`]);
     if (code && process.env.FAKE_HOOK_BY === who) { try { fs.writeFileSync('.git/hooks/post-checkout', '#!/bin/sh\n'); } catch { /* none */ } }
