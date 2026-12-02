@@ -2,6 +2,7 @@
 
 ## 0.1.3 (unreleased)
 
+- Chat and code review turns put the other agent's output in a marked data block.
 - Code matches are sandboxed: Claude's commands run in Claude Code's sandbox with no network and no unsandboxed fallback, its file tools can't write inside `.git`, and Codex runs with no network, no approvals and none of your or the repo's Codex config. Claude loads no user, project or local settings in code matches.
 - Code matches only run on macOS for now; Linux and other platforms are refused until their release check has run.
 - Web search is off by default in code matches; `--web` turns it on.
