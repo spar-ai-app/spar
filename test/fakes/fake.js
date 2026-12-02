@@ -22,6 +22,11 @@ process.stdin.on('data', d => { prompt += d; });
 process.stdin.on('end', () => {
   const cf = path.join(state, 'count'); const n = (fs.existsSync(cf) ? +fs.readFileSync(cf, 'utf8') : 0) + 1; fs.writeFileSync(cf, String(n));
   fs.writeFileSync(path.join(state, `prompt-${n}.md`), prompt);
+  // A resumed session that's gone (and, for the policy test, a policy that appears meanwhile).
+  if (process.env.FAKE_LOSE === who && (args.includes('--resume') || args.includes('resume'))) {
+    if (process.env.FAKE_POLICY) fs.writeFileSync(process.env.FAKE_POLICY, '{}');
+    console.error('No conversation found with session ID'); process.exit(1);
+  }
   if (process.env.FAKE_FAIL === who) { console.error('Error: You have hit your usage limit.'); process.exit(1); }
   if (process.env.FAKE_AUTHFAIL === who) { console.error('Failed to authenticate: OAuth session expired and could not be refreshed'); process.exit(1); }
   const pass = n >= +(process.env.FAKE_PASS_AT || 99);
@@ -43,6 +48,9 @@ process.stdin.on('end', () => {
       fs.mkdirSync('nest'); fs.writeFileSync('nest/n.txt', 'n\n');
       const g = a => require('child_process').spawnSync('git', a, { cwd: 'nest' });
       g(['init', '-q']); g(['add', '-A']); g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'n']);
+    }
+    if (code && process.env.FAKE_NEST_EMPTY === who && !fs.existsSync('fresh')) {
+      fs.mkdirSync('fresh/inner', { recursive: true }); require('child_process').spawnSync('git', ['init', '-q'], { cwd: 'fresh/inner' });
     }
     if (code && process.env.FAKE_TAMPER === who) fs.appendFileSync('.git/config', '[alias]\n\tst = status\n');
     out = `- issue one\n- issue two\n${code ? '' : `<answer>Version ${n} by ${who}</answer>\n`}VERDICT: REVISE: needs work`;

@@ -3,6 +3,8 @@ const assert = require('assert');
 const fs = require('fs'), os = require('os'), path = require('path');
 const { spawnSync } = require('child_process');
 const BIN = path.join(__dirname, '..', 'bin', 'spar.js');
+// Run from a git hook, GIT_DIR and GIT_INDEX_FILE would point every fixture's git at this repo.
+for (const k of Object.keys(process.env)) if (k.toUpperCase().startsWith('GIT_')) delete process.env[k];
 let n = 0; const ok = m => console.log(`  ✓ ${++n}. ${m}`);
 
 // One line of the fake CLIs' args.log, with the per-run Codex output path masked.
@@ -262,6 +264,20 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   assert.ok(fs.existsSync(path.join(d, 'tools', 'codex')), 'the turn planted a codex');
   assert.ok(!fs.existsSync(path.join(r.state, 'planted-ran')), 'spar ran the planted codex');
   assert.equal(r.log.trim().split('\n').length, 2); assert.ok(r.log.trim().split('\n')[1].startsWith('codex '));
+  // A PATH folder outside the repo that is a symlink into it, or that doesn't exist yet, is dropped too.
+  [d, gg] = mk('sparsym-');
+  fs.mkdirSync(path.join(d, 'tools'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'sparout-')); fs.symlinkSync(path.join(d, 'tools'), path.join(outside, 'lnk'));
+  const ghost = path.join(outside, 'not-yet');
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { PATH: [path.join(outside, 'lnk'), ghost, FAKES, process.env.PATH].join(path.delimiter) } });
+  assert.equal(r.status, 0, r.stderr);
+  for (const who of ['claude', 'codex']) {
+    const ps = fs.readFileSync(path.join(r.state, `path-${who}`), 'utf8').split(path.delimiter);
+    assert.ok(!ps.includes(path.join(outside, 'lnk')), `${who} PATH kept a symlink into the repo`);
+    assert.ok(!ps.includes(ghost), `${who} PATH kept a folder that doesn't exist`);
+  }
+  [d, gg] = mk('sparplant2-');
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { PATH: ['tools', FAKES, process.env.PATH].join(path.delimiter), FAKE_PLANT: 'claude' } });
   // The agents get a PATH with no relative folders and nothing inside the repo.
   for (const who of ['claude', 'codex']) {
     const ps = fs.readFileSync(path.join(r.state, `path-${who}`), 'utf8').split(path.delimiter);
@@ -286,6 +302,13 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   const late = path.join(path.dirname(pol), 'late.json');
   r = run(['--code', '--auto', '--turns', '4', 'x'], { cwd: d, env: { SPAR_MANAGED_PATHS: late, FAKE_POLICY: late, FAKE_POLICY_BY: 'codex' } });
   assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /policy appeared during the match/); assert.equal(r.log.trim().split('\n').length, 2);
+
+  // A lost Claude session is retried fresh, and that retry checks for managed policy too.
+  [d, gg] = mk('sparlose-');
+  const late2 = path.join(path.dirname(pol), 'late2.json');
+  r = run(['--code', '--auto', '--turns', '4', 'x'], { cwd: d, env: { SPAR_MANAGED_PATHS: late2, FAKE_POLICY: late2, FAKE_LOSE: 'claude' } });
+  assert.match(r.stderr, /policy appeared during the match/);
+  assert.equal(r.log.trim().split('\n').length, 3, 'no fresh Claude launch after the policy appeared');
 
   // A branch ref that exists but is broken shows git's error, not the "git init" hint.
   [d, gg] = mk('sparref-');
@@ -315,6 +338,22 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   gg(['add', 'sm']); fs.writeFileSync(path.join(d, 'a.txt'), 'changed\n'); gg(['add', 'a.txt']);
   r = run(['--code', '--auto', '--allow-dirty', 'x'], { cwd: d });
   assert.equal(r.status, 1, r.stderr); assert.match(r.stderr, /staged submodule change/);
+  // A turn that runs git init without committing doesn't stop the match; its other edits are recorded.
+  [d, gg] = mk('sparempty2-');
+  r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { FAKE_NEST_EMPTY: 'codex' } });
+  assert.equal(r.status, 0, r.stderr); assert.doesNotMatch(r.stderr, /git add failed/);
+  assert.equal(gg(['log', '--oneline']).stdout.trim().split('\n').length, 3);
+  assert.match(gg(['show', '--stat', 'HEAD']).stdout, /notes\.txt/);
+  // --allow-dirty refuses a file whose staged and working versions differ.
+  [d, gg] = mk('sparstaged-');
+  fs.writeFileSync(path.join(d, 'a.txt'), 'staged\n'); gg(['add', 'a.txt']); fs.writeFileSync(path.join(d, 'a.txt'), '1\n');
+  r = run(['--code', '--auto', '--allow-dirty', 'x'], { cwd: d });
+  assert.equal(r.status, 1, r.stderr); assert.match(r.stderr, /a\.txt has staged changes and different unstaged changes/); assert.equal(r.log, '');
+  // A detached start: the hints go back to the starting commit, not "HEAD".
+  [d, gg] = mk('spardetach-');
+  gg(['checkout', '-q', '--detach']); const start8 = gg(['rev-parse', 'HEAD']).stdout.trim().slice(0, 8);
+  r = run(['--code', '--auto', '--turns', '1', 'x'], { cwd: d });
+  assert.equal(r.status, 0, r.stderr); assert.ok(r.stderr.includes(`undo all:   git checkout ${start8} && git branch -D`), r.stderr);
   ok('agent CLIs are pinned and refused inside the repo; managed Claude policy needs --allow-managed-claude; clearer HEAD and undo messages');
 }
 
