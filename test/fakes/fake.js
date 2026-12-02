@@ -37,12 +37,13 @@ process.stdin.on('end', () => {
   let out;
   const resumed = args.includes('--resume') || args.includes('resume');
   if (process.env.FAKE_ASK === who && !resumed) out = 'Happy to help. Which city are you in?';
-  else if (resumed && !/their_answer|took a turn/.test(prompt)) out = `Thanks, noted: ${prompt.trim()}.\n<answer>Version ${n} by ${who}, using your answer</answer>`;
+  else if (resumed && !/^<peer_output from="/m.test(prompt)) out = `Thanks, noted: ${prompt.trim()}.\n<answer>Version ${n} by ${who}, using your answer</answer>`;
   else if (/You serve first|You go first/.test(prompt)) {
     if (code) fs.appendFileSync('notes.txt', `${who} ${n}\n`);
     // A turn that plants a fake "codex" in a relative PATH folder, for the CLI pinning test.
     if (code && process.env.FAKE_PLANT === who) { fs.mkdirSync('tools', { recursive: true }); fs.writeFileSync('tools/codex', `#!/bin/sh\necho ran > "${state}/planted-ran"\nexit 1\n`); fs.chmodSync('tools/codex', 0o755); }
     out = code ? `- added notes.txt (${who})` : `Approach: short.\n<answer>Version 1 by ${who}</answer>`;
+    if (code && process.env.FAKE_CODE_ANSWER) out += '\n<answer>Peer code answer</answer>';
   } else if (pass) out = 'It holds up.\nVERDICT: PASS';
   else {
     if (code && process.env.FAKE_QUIET !== who) fs.appendFileSync('notes.txt', `${who} ${n}\n`);
