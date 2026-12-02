@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const { AGENTS } = require('../lib/agents');
 const openrouter = require('../lib/openrouter');
-const { which, runCli, agentEnv, CODE_PLATFORMS, pinCli, inside, inWritable, findRepoTop, managedClaudeSources } = require('../lib/run');
+const { which, runCli, agentEnv, CODE_PLATFORMS, pinCli, pinnedFiles, inside, inWritable, writableConfigDirs, findRepoTop, managedClaudeSources } = require('../lib/run');
 const { play, report, save } = require('../lib/match');
 const ui = require('../lib/ui');
 const { c } = ui;
@@ -130,7 +130,10 @@ async function main() {
   try { o = parseArgs(process.argv.slice(2)); } catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
   if (o.help) { ui.say(HELP); return 0; }
   if (o.version) { console.log(pkg.version); return 0; }
-  if (o.rest[0] === 'doctor') return doctor();
+  if (o.rest[0] === 'doctor') {
+    if (o.code) { ui.say(c.red('  doctor checks your setup; run it without --code.')); return 2; }
+    return doctor();
+  }
   // Code matches rely on each agent's OS sandbox; refuse where that hasn't been verified, before
   // checking players or running anything in the repo.
   if (o.code && !CODE_PLATFORMS.includes(process.platform)) { ui.say(c.red("  Code matches aren't supported on this platform yet.")); return 1; }
@@ -155,14 +158,21 @@ async function main() {
       if (!(await openrouter.knownModel(a.model))) { ui.say(c.red(`  OpenRouter has no model called ${a.model}.`) + c.dim(' See https://openrouter.ai/models')); return 1; }
     } else if (!pinCli(a.bin)) { ui.say(c.red(`  ${a.name} isn't installed.`) + c.dim(` Install: ${a.install}, then sign in with: ${a.login}`)); return 1; }
   }
+  let top = null;
   if (o.code) {
-    // An agent CLI that lives inside the repo is one the agents can rewrite: refuse it.
-    let top = null; try { top = findRepoTop(process.cwd()); } catch { /* checked later */ }
+    // The repo first: nothing starts (not even a sign-in check) for a code match outside one.
+    try { top = findRepoTop(process.cwd()); } catch { top = null; }
+    if (!top) { ui.say(c.red('  Code matches need a git repository so every turn can be undone.\n  Run `git init && git add -A && git commit -m start` first.')); return 1; }
+    // Every file a launch runs (the CLI and, for Node-script CLIs, node itself) must live where no
+    // turn can rewrite it: not in the repo, not in a temp folder.
     for (const a of [L, R].filter(x => !x.api)) {
-      const exe = pinCli(a.bin);
-      if (top && inside(exe, top)) { ui.say(c.red(`  The ${a.bin} on your PATH (${exe}) is inside this repository. spar won't run it.`)); return 1; }
-      if (top && inWritable(exe, top)) { ui.say(c.red(`  The ${a.bin} on your PATH (${exe}) is in a temp folder the agents can write to. spar won't run it.`)); return 1; }
+      for (const f of pinnedFiles(a.bin)) {
+        if (inside(f, top)) { ui.say(c.red(`  The ${a.bin} on your PATH (${f}) is inside this repository. spar won't run it.`)); return 1; }
+        if (inWritable(f, top)) { ui.say(c.red(`  The ${a.bin} on your PATH (${f}) is in a temp folder the agents can write to. spar won't run it.`)); return 1; }
+      }
     }
+    const badDirs = writableConfigDirs(top);
+    if (badDirs.length) { ui.say(c.red(`  ${badDirs.join(', ')} points into this repo or a temp folder, where the agents could change your settings. Point it elsewhere for code matches.`)); return 1; }
     const managed = [L, R].some(x => x.id === 'claude') ? managedClaudeSources() : [];
     if (managed.length && !o.allowManagedClaude) {
       ui.say(c.red("  Your organisation manages Claude Code on this computer, so spar can't confirm Claude's sandbox settings will be in force."));
@@ -172,11 +182,10 @@ async function main() {
     }
   }
   // Signed out is the most common first-run problem: catch it before the match, not halfway through.
-  // In code mode the checks run from the temp folder, so nothing starts inside the checkout.
+  // In code mode the checks run from "/", so nothing starts in the checkout or a temp folder.
   if (!o.keepKeys) {
     const cli = [L, R].filter((a, i, all) => !a.api && all.findIndex(b => b.id === a.id) === i);
-    let top = null; if (o.code) { try { top = findRepoTop(process.cwd()); } catch { /* checked later */ } }
-    const signed = await Promise.all(cli.map(a => a.signedIn(undefined, o.code ? os.tmpdir() : undefined, top)));
+    const signed = await Promise.all(cli.map(a => a.signedIn(undefined, o.code ? '/' : undefined, top)));
     const out = cli.filter((a, i) => signed[i] === false);
     if (out.length) { for (const a of out) ui.say(c.red(`  ${a.name} isn't signed in.`) + c.dim(` Run: ${a.login}  (uses your ${a.id === 'claude' ? 'Claude' : 'ChatGPT'} plan)`)); return 1; }
   }
@@ -195,8 +204,8 @@ async function main() {
   };
   let res;
   try { res = await play(opts); } catch (e) { ui.say(c.red(`  ${e.message.split('\n').join('\n  ')}`)); return 1; }
-  if (!res.turns) return 1;
-
+  // A branch was made: always show how to keep or undo it, even if no turn finished.
+  if (!res.turns && !res.gitInfo) return 1;
   report(opts, res);
   if (o.save) {
     try { ui.say(c.dim(`  Saved: ${path.relative(process.cwd(), save(opts, res))}`)); }
@@ -207,7 +216,9 @@ async function main() {
     process.stdout.write(res.answer.trim() + '\n');
   }
   if (ui.TTY) ui.say(c.dim('\n  Want projects, your chat history and a proper app? https://spar-ai-app.github.io/spar/'));
-  return 0;
+  // A match spar stopped for safety (disallowed config, a branch switch, .git/hooks changed), or one
+  // where no turn finished, exits with an error.
+  return res.refused || !res.turns ? 1 : 0;
 }
 
 main().then(code => { process.exitCode = code; }, e => { console.error(e); process.exitCode = 1; });
