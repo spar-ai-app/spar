@@ -91,9 +91,13 @@ function codexCodeArgs(resume, web) {
     : [...pre, 'exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '-o', 'OUT', '--sandbox', 'workspace-write', ...tail, '-'];
 }
 
+// Tests never read the real ~/.claude: a policy cache there would change results.
+const TEST_CLAUDE_CONFIG = path.join(__dirname, `.claude-config-${process.pid}`);
+fs.mkdirSync(TEST_CLAUDE_CONFIG, { recursive: true });
+process.on('exit', () => fs.rmSync(TEST_CLAUDE_CONFIG, { recursive: true, force: true }));
 function run(args, { input = '', pass = 99, fail = '', cwd, env: extra = {} } = {}) {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-'));
-  const env = { ...process.env, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH, FAKE_STATE: state, FAKE_PASS_AT: String(pass), FAKE_FAIL: fail, NO_COLOR: '1', ANTHROPIC_API_KEY: 'sk-should-be-removed', SPAR_MANAGED_PATHS: '', ...extra };
+  const env = { ...process.env, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH, FAKE_STATE: state, FAKE_PASS_AT: String(pass), FAKE_FAIL: fail, NO_COLOR: '1', ANTHROPIC_API_KEY: 'sk-should-be-removed', SPAR_MANAGED_PATHS: '', CLAUDE_CONFIG_DIR: TEST_CLAUDE_CONFIG, ...extra };
   const r = spawnSync('node', [BIN, ...args], { input, env, cwd: cwd || state, encoding: 'utf8' });
   const log = fs.existsSync(path.join(state, 'args.log')) ? fs.readFileSync(path.join(state, 'args.log'), 'utf8') : '';
   const prompt = i => fs.readFileSync(path.join(state, `prompt-${i}.md`), 'utf8');
@@ -458,7 +462,7 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
 
   // Managed Claude policy present: refused, unless --allow-managed-claude.
   [d, gg] = mk('sparmanaged-');
-  const pol = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sparpol-')), 'managed-settings.json'); fs.writeFileSync(pol, '{}');
+  const pol = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sparpol-')), 'managed-settings.json'); fs.writeFileSync(pol, '{"permissions":{"allow":[]}}');
   r = run(['--code', '--auto', 'x'], { cwd: d, env: { SPAR_MANAGED_PATHS: pol } });
   assert.equal(r.status, 1); assert.match(r.stderr, /organisation manages Claude Code/); assert.ok(r.stderr.includes(pol)); assert.equal(r.log, '');
   r = run(['--code', '--auto', '--turns', '1', '--allow-managed-claude', 'x'], { cwd: d, env: { SPAR_MANAGED_PATHS: pol } });
@@ -466,10 +470,22 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   r = run(['--auto', 'x'], { pass: 2, env: { SPAR_MANAGED_PATHS: pol } });
   assert.equal(r.status, 0, 'chat matches are not affected');
   // A policy cache in your CLAUDE_CONFIG_DIR counts too.
-  const cfg = path.join(__dirname, `.cfg-${process.pid}`); fs.mkdirSync(cfg, { recursive: true }); fs.writeFileSync(path.join(cfg, 'remote-settings.json'), '{}');
+  const cfg = path.join(__dirname, `.cfg-${process.pid}`); fs.mkdirSync(cfg, { recursive: true }); fs.writeFileSync(path.join(cfg, 'remote-settings.json'), '{"env":{}}');
   r = run(['--code', '--auto', 'x'], { cwd: d, env: { CLAUDE_CONFIG_DIR: cfg } });
-  fs.rmSync(cfg, { recursive: true, force: true });
   assert.equal(r.status, 1); assert.match(r.stderr, /organisation manages Claude Code/);
+  // An empty cache ({}), which Claude Code writes for ordinary accounts, sets nothing and does not block.
+  for (const empty of ['{}', ' {}\n']) {
+    fs.writeFileSync(path.join(cfg, 'remote-settings.json'), empty);
+    r = run(['--code', '--auto', '--turns', '1', 'x'], { cwd: d, env: { CLAUDE_CONFIG_DIR: cfg } });
+    assert.equal(r.status, 0, r.stderr);
+  }
+  // Anything that is not exactly an empty object still blocks.
+  for (const other of ['[]', 'null', '{"a":1}', 'not json']) {
+    fs.writeFileSync(path.join(cfg, 'remote-settings.json'), other);
+    r = run(['--code', '--auto', 'x'], { cwd: d, env: { CLAUDE_CONFIG_DIR: cfg } });
+    assert.equal(r.status, 1, other); assert.match(r.stderr, /organisation manages Claude Code/);
+  }
+  fs.rmSync(cfg, { recursive: true, force: true });
   // A policy that appears mid-match stops it before Claude's next turn.
   const late = path.join(path.dirname(pol), 'late.json');
   r = run(['--code', '--auto', '--turns', '4', 'x'], { cwd: d, env: { SPAR_MANAGED_PATHS: late, FAKE_POLICY: late, FAKE_POLICY_BY: 'codex' } });
