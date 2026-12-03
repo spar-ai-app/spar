@@ -5,36 +5,34 @@ Read this first if you are continuing the continuity work (Claude Code, Codex or
 ## Architecture (as built)
 
 - One local hub, the start of Phase 2 of the plan. Code in `lib/hub/`, loaded only by hub commands, Node 22.5 or later (`node:sqlite`). The rest of spar stays Node 18.
-- One SQLite file per trust boundary: `~/.spar/hub/spar.db` by default, `SPAR_HUB_DIR` to override. Folder 0700, file 0600. No network, no paid inference, no credentials stored.
-- Schema (`lib/hub/store.js`, migrations table; version 2 adds capture state): provider_accounts, projects, conversations, conversation_segments (one canonical conversation can hold segments from several accounts and providers), messages (exact content plus `raw_json` verbatim), attachments (present, missing or inaccessible), memory_entries (scope, kind, status verified/pending/rejected, supersedes), checkpoints, import_runs, access_grants, FTS5 tables for messages and memory.
+- One WAL-mode SQLite database per trust boundary: `~/.spar/hub/spar.db` by default, `SPAR_HUB_DIR` to override. Folder 0700, file 0600. One connection per command or MCP process, with no daemon. No network, no paid inference, no credentials stored.
+- Schema (`lib/hub/store.js`, migrations table; version 2 adds capture state, version 3 adds parent and current leaf IDs): provider_accounts, projects, conversations, conversation_segments (one canonical conversation can hold segments from several accounts and providers), messages (exact content plus `raw_json` verbatim), attachments (present, missing or inaccessible), memory_entries (scope, kind, status verified/pending/rejected, supersedes), checkpoints, import_runs, access_grants, FTS5 tables for messages and memory.
 - Import: the public canonical JSON Lines format in `docs/HUB.md` (`lib/hub/import.js`). Idempotent, transactional per conversation, reports missing attachments. Provider export readers convert into this format; the Claude export reader lives in the private desktop app, per the open-core boundary.
-- Access: an account reads a project only with a grant; `global` covers global memory and project-less history. Every read and write takes the acting account.
-- Continuity (`lib/hub/continuity.js`): checkpoints, `resumeContext` (bounded package; archived text labelled as reference material), `appendSegment` (link a new native conversation to an existing canonical one).
+- Access: an account reads a project only with a grant; `global` covers global memory and project-less history. Stdio MCP fixes the acting principal from the local owner’s startup configuration. Explicit unauthorized project selectors return a generic denial. Local owner commands manage access, retention, memory review and canonical export and restore.
+- Continuity (`lib/hub/continuity.js`): checkpoints, `resumeContext` (bounded package with all messages or the active branch path, with archived text labelled as reference material), `appendSegment` (link a new native conversation to an existing canonical one).
 - Search (`lib/hub/search.js`): FTS5 with phrase, project, provider, account and date filters; results carry source references and exact excerpts.
 - MCP (`lib/hub/mcp.js`): `spar mcp --as <account>` over stdio. Tools: spar_list_projects, spar_get_project, spar_list_conversations, spar_get_conversation, spar_get_messages, spar_search_history, spar_search_memory, spar_get_memory, spar_propose_memory (pending only), spar_create_checkpoint, spar_get_checkpoint, spar_resume_context, spar_append_segment, spar_get_working_state.
 - Capture (`lib/hub/capture.js`): `spar history capture claude-code`, read-only and incremental over `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/*/*.jsonl`.
 
 ## Tests and evidence
 
-- `npm test` runs everything; hub tests are in `test/hub.js` and skip below Node 22. Covered with synthetic data: search with provenance (A), reimport (D), isolation (E), no network (F), failure recovery (G), provenance (H), incomplete capture (I), cross-account resume and segment linking (C) through MCP, capture edge cases.
+- `npm test` runs everything; hub tests are in `test/hub.js` and skip below Node 22. Covered with synthetic data: search with provenance (A), reimport (D), isolation (E), no network (F), failure recovery (G), provenance (H), incomplete capture (I), cross-account resume and segment linking (C) through MCP, capture edge cases. Hardening tests cover v1 and v2 migrations, concurrent writes, FTS repair, branch views, owner commands, export and restore, and denied MCP reads and writes across project and global scope.
 - Real client check: Claude Code connected through `spar mcp --as` as a second account found another account's archived message with its source reference and resumed from its checkpoint.
 
 ## Known gaps
 
 - Remote MCP for cloud chat apps (Claude.ai, ChatGPT) is not built yet. Use the plan's Phase 3 and the existing OAuth bridge prototype; keep a local-only mode.
-- No project files yet (spar_list_project_files, spar_read_project_file), no memory review or conflict UI, no desktop screens.
+- No project files yet (spar_list_project_files, spar_read_project_file), memory review or conflict UI, or desktop screens.
 - Codex session capture (`~/.codex/sessions`) and ChatGPT export reading are not built.
+- Provider branch data can omit a parent or current leaf. Active views flag an unavailable path. Canonical exports restore user records and grants. Capture cursors, mappings and import logs stay local.
 - A date-only `--until` means midnight UTC.
 - Real Claude exports may contain formats the reader has not seen; it fails cleanly and reports.
 
-## Next tasks (P1 order from the spec)
+## Next tasks
 
-1. Project files and shared project documents (metadata and hashes in the hub, files stay user-owned).
-2. Unified conversation timeline and memory review (pending to verified, corrections, deletion).
-3. Account-level project access in the UI.
-4. Authenticated remote MCP for cloud chat apps (scoped, revocable, TLS, rate-limited, audit log).
-5. Desktop import, search and resume screens (private app).
-6. Backup and restore; Codex and ChatGPT adapters.
+1. P0 is authenticated remote MCP for Claude.ai and ChatGPT. Keep stdio local mode. Use authenticated credentials for principals, with scoped and revocable access, TLS, rate limits and an audit log.
+2. Add shared project files, a unified timeline and a memory review UI.
+3. Add desktop import, search, resume and grant management, then Codex and ChatGPT adapters.
 
 ## Commands
 

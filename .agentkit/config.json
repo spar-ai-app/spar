@@ -7,5 +7,8 @@
     "reviewer": "codex",
     "minChangedLines": 60,
     "cooldownMinutes": 90
+  },
+  "secrets": {
+    "blockPaths": ["data/", ".env", ".env.*", "*.pem", "*.key", "*.p12", "id_rsa*", "*.sqlite", "*.db", "spar-matches/", "*.db-wal", "*.db-shm", "conversations.json", "memories.json", "projects.json", "exports/**.jsonl", "imports/**.jsonl", "data-*.zip", "claude-export*.zip"]
   }
 }

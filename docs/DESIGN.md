@@ -1,3 +1,11 @@
+## 2026-12-03: Continuity hub hardening
+
+- Add WAL and migration 3 for branch metadata, preserving existing rows. Serialize migrations and test two concurrent writers.
+- Preserve provider parent links in capture and import. Add explicit active and all views with branch metadata and bounded pagination and resume.
+- Keep maintenance in the local CLI. Use transactions for deletion, memory correction and FTS rebuild. Export a consistent canonical snapshot and restore into a clean hub.
+- Check every project selector and global grant through real stdio MCP calls. Keep owner commands out of its tool list.
+- Test both schema upgrades, FTS changes and repair, branching, CLI maintenance and round trips. Document runtime, ownership and next tasks.
+
 # Design
 
 ## 2026-12-02: Local MCP continuity

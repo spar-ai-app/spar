@@ -12,12 +12,13 @@ const { createCheckpoint, latestCheckpoint, resumeContext, appendSegment } = req
 
 module.exports = function testHub(ok) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-hub-'));
+  const sqliteArgs = process.execArgv.filter(arg => arg === '--experimental-sqlite');
   const config = path.join(dir, 'claude-fixture');
   const env = { ...process.env, SPAR_HUB_DIR: dir, CLAUDE_CONFIG_DIR: config, NO_COLOR: '1' };
   const db = openHub(dir);
   try {
     const spawnCli = (args, input, label) => spawnSync(process.execPath, [
-      ...process.execArgv.filter(arg => arg === '--experimental-sqlite'), '--require', path.join(dir, 'offline.cjs'), path.join(__dirname, '../bin/spar.js'), ...args
+      ...sqliteArgs, '--require', path.join(dir, 'offline.cjs'), path.join(__dirname, '../bin/spar.js'), ...args
     ], { env: { ...env, SPAR_ACCOUNT: label }, input, encoding: 'utf8', timeout: 10000, maxBuffer: 4 * 1024 * 1024 });
     const command = (...args) => spawnCli(args);
     fs.writeFileSync(path.join(dir, 'offline.cjs'), `
@@ -49,8 +50,15 @@ module.exports = function testHub(ok) {
       assert.equal(result.status, 0, result.stderr + result.stdout);
       return JSON.parse(result.stdout);
     };
-    assert.equal(cli('hub', 'init').schema_version, 2);
-    assert.equal(cli('hub', 'status').schema_version, 2);
+    assert.equal(cli('hub', 'init').schema_version, 3);
+    const status = cli('hub', 'status');
+    assert.equal(status.schema_version, 3);
+    assert.equal(status.node_version, process.version);
+    assert.equal(status.sqlite_available, true);
+    assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');
+    assert.equal(db.prepare('PRAGMA synchronous').get().synchronous, 1);
+    assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
+    assert.equal(db.prepare('PRAGMA busy_timeout').get().timeout, 5000);
     if (process.platform !== 'win32') {
       assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
       assert.equal(fs.statSync(path.join(dir, 'spar.db')).mode & 0o777, 0o600);
@@ -255,30 +263,45 @@ module.exports = function testHub(ok) {
     assert.deepEqual(working.next_actions, ['Next']);
     ok('MCP initializes, lists tools, preserves exact search provenance and supports a cross-account handoff');
 
+    cli('grant', 'revoke', 'Reader', 'global');
     const hidden = db.prepare("SELECT id FROM conversations WHERE title = 'Chat Y'").get().id;
     const secret = searchMemory(db, author, 'secret', { project: 'Y' })[0].memory_id;
-    const [projects, visible, hiddenHistory, hiddenMemory, ...refused] = mcp('Reader', [
+    const hiddenProject = projectByName(db, 'Y').id;
+    const hiddenSegment = db.prepare('SELECT id FROM conversation_segments WHERE conversation_id = ?').get(hidden).id;
+    const [projects, visible, visibleHistory, visibleMemory, ...refused] = mcp('Reader', [
       ['list_projects', {}],
       ['list_conversations', {}],
+      ['search_history', { query: phrase }],
+      ['search_memory', { query: 'orchard' }],
       ['search_history', { query: phrase, project: 'Y' }],
-      ['search_memory', { query: 'secret', project: 'Y' }],
+      ['search_memory', { query: 'secret', project: hiddenProject }],
       ['get_project', { project: 'Y' }],
+      ['get_project', { project: hiddenProject }],
+      ['list_conversations', { project: 'Y' }],
       ['get_conversation', { conversation: hidden }],
       ['get_messages', { conversation: hidden }],
+      ['get_messages', { segment: hiddenSegment }],
+      ['get_messages', { segment: 'missing' }],
+      ['get_messages', { conversation: target.conversation, segment: hiddenSegment }],
       ['get_memory', { memory_id: secret }],
       ['propose_memory', { project: 'Y', content: 'Denied' }],
       ['create_checkpoint', { project: 'Y', objective: 'Denied' }],
       ['get_checkpoint', { project: 'Y' }],
+      ['get_checkpoint', { conversation: hidden }],
       ['resume_context', { project: 'Y' }],
+      ['resume_context', { project: 'X', conversation: hidden }],
       ['append_segment', { conversation: hidden, provider: 'codex', native_id: 'denied' }],
       ['get_working_state', { project: 'Y' }],
       ['get_project', { project: 'Y', as: 'Author' }]
     ]);
     assert.deepEqual(projects.map(p => p.name), ['X']);
     assert.deepEqual(visible.items.map(c => c.id), [target.conversation]);
-    assert.deepEqual(hiddenHistory.items, []);
-    assert.deepEqual(hiddenMemory.items, []);
-    for (const denial of refused.slice(0, -1)) assert.match(denial.error, /Access denied/);
+    assert.deepEqual(visibleHistory.items.map(item => item.message_id), [hit.message_id]);
+    assert.ok(visibleMemory.items.length > 0);
+    assert.ok(visibleMemory.items.every(item => item.project === 'X'));
+    for (const denial of refused.slice(0, -1)) {
+      assert.match(denial.error, /^Access denied or unknown (project|conversation|segment|memory)\.$/);
+    }
     assert.match(refused.at(-1).error, /Unknown tool argument/);
     ok('MCP enforces the fixed account and denies project reads and writes without a grant');
 
@@ -305,10 +328,21 @@ module.exports = function testHub(ok) {
     assert.equal(nextSearch.items.length, 1);
     assert.equal(segmentPage.segments.length, 1);
     ok('MCP applies page offsets, default and maximum limits, and bounded archive text');
-    // Preserve existing v1 data through the same migration used by the CLI.
-    db.exec('DROP TABLE capture_state; DROP TABLE capture_mappings; DELETE FROM migrations WHERE version = 2');
-    assert.equal(cli('hub', 'status').schema_version, 2);
-    assert.equal(accountByLabel(db, 'Reader').id, reader);
+    // Recreate both historical schemas with data, then migrate the same database through the CLI.
+    for (const previous of [2, 1]) {
+      db.exec(`
+        ALTER TABLE messages DROP COLUMN parent_native_id;
+        ALTER TABLE conversation_segments DROP COLUMN current_leaf_native_id;
+        DELETE FROM migrations WHERE version > ${previous};
+      `);
+      if (previous === 1) db.exec('DROP TABLE capture_state; DROP TABLE capture_mappings');
+      assert.equal(cli('hub', 'status').schema_version, 3);
+      assert.equal(accountByLabel(db, 'Reader').id, reader);
+      assert.equal(db.prepare('SELECT content, parent_native_id FROM messages WHERE id = ?').get(hit.message_id).content, content);
+      assert.equal(db.prepare('SELECT current_leaf_native_id FROM conversation_segments WHERE id = ?')
+        .get(hit.segment_id).current_leaf_native_id, null);
+    }
+    ok('hub upgrades v1 and v2 databases in place with existing data');
 
     const group = path.join(config, 'projects', 'encoded-folder');
     const workspace = path.join(dir, 'workspace');
@@ -364,11 +398,21 @@ module.exports = function testHub(ok) {
     const stored = db.prepare('SELECT * FROM messages WHERE id = ?').get(captured.message_id);
     assert.equal(stored.raw_json, second.slice(0, -2));
     assert.equal(stored.position, 1);
+    assert.equal(stored.parent_native_id, 'u1');
     assert.equal(stored.role, 'assistant');
     assert.equal(stored.content, 'captured orchard\nsecond block');
     assert.equal(db.prepare('SELECT imported_from FROM conversation_segments WHERE id = ?').get(stored.segment_id).imported_from,
       fs.realpathSync(session));
     assert.equal(searchMessages(db, reader, 'captured orchard').length, 0);
+    db.exec(`
+      ALTER TABLE messages DROP COLUMN parent_native_id;
+      ALTER TABLE conversation_segments DROP COLUMN current_leaf_native_id;
+      DELETE FROM migrations WHERE version = 3;
+    `);
+    assert.equal(cli('hub', 'status').schema_version, 3);
+    assert.equal(db.prepare('SELECT parent_native_id FROM messages WHERE id = ?').get(stored.id).parent_native_id, 'u1');
+    assert.equal(db.prepare('SELECT current_leaf_native_id FROM conversation_segments WHERE id = ?')
+      .get(stored.segment_id).current_leaf_native_id, null);
     const noChange = capture();
     assert.equal(noChange.counts.message, 0);
     assert.equal(noChange.counts.file, 1);
@@ -378,7 +422,7 @@ module.exports = function testHub(ok) {
     const third = line(event('u2', { parentUuid: 'a1', message: {
       role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool1', content: 'result' }]
     } }));
-    const fourth = Buffer.from(line(event('u3', { parentUuid: 'a1', message: { role: 'user', content: 'café' } })));
+    const fourth = Buffer.from(line(event('u3', { parentUuid: 'a1', isSidechain: true, message: { role: 'user', content: 'café' } })));
     const split = fourth.indexOf(0xc3) + 1;
     fs.appendFileSync(session, Buffer.concat([Buffer.from(third), fourth.subarray(0, split)]));
     assert.equal(capture().counts.message, 1);
@@ -389,7 +433,10 @@ module.exports = function testHub(ok) {
     assert.equal(capture().counts.message, 0);
     fs.appendFileSync(session, fourth.subarray(split));
     assert.equal(capture().counts.message, 1);
-    assert.equal(searchMessages(db, captureAccount, 'café')[0].native_message_id, 'u3');
+    const capturedSidechain = searchMessages(db, captureAccount, 'café')[0];
+    assert.equal(capturedSidechain.native_message_id, 'u3');
+    assert.equal(JSON.parse(db.prepare('SELECT raw_json FROM messages WHERE id = ?').get(capturedSidechain.message_id).raw_json).isSidechain, true);
+    assert.equal(db.prepare('SELECT current_leaf_native_id FROM conversation_segments WHERE id = ?').get(stored.segment_id).current_leaf_native_id, null);
 
     fs.writeFileSync(session, first + line(event('after-truncate')));
     assert.equal(capture().counts.message, 1);
@@ -412,6 +459,185 @@ module.exports = function testHub(ok) {
     assert.equal(projectOf.get(captureAccount, 'another-session').project_id, projectByName(db, 'Y').id);
     assert.equal(projectOf.get(captureAccount, 'global-session').project_id, null);
     ok('Claude Code capture resumes by byte offset, dedupes truncation and replacement, and reuses saved mappings');
+
+    // After /compact, Claude Code starts a new parent chain; the active view must still return the whole log.
+    fs.writeFileSync(path.join(group, 'compacted.jsonl'), [
+      event('c1', { sessionId: 'compacted', message: { role: 'user', content: 'before compaction' } }),
+      event('c2', { sessionId: 'compacted', parentUuid: 'c1', type: 'assistant', message: { role: 'assistant', content: 'early answer' } }),
+      event('c3', { sessionId: 'compacted', parentUuid: null, isCompactSummary: true, message: { role: 'user', content: 'This session is being continued from a previous conversation.' } }),
+      event('c4', { sessionId: 'compacted', parentUuid: 'c3', type: 'assistant', message: { role: 'assistant', content: 'after compaction' } })
+    ].map(line).join(''));
+    assert.equal(capture().counts.message, 4);
+    const compacted = db.prepare("SELECT id, current_leaf_native_id FROM conversation_segments WHERE native_id = 'compacted'").get();
+    assert.equal(compacted.current_leaf_native_id, null);
+    const [compactedActive] = mcp('Capture', [['get_messages', { segment: compacted.id, view: 'active' }]]);
+    assert.deepEqual(compactedActive.items.map(item => item.native_message_id), ['c1', 'c2', 'c3', 'c4']);
+    assert.equal(compactedActive.active_path_unavailable, true);
+    ok('Claude Code sessions read as a log: the active view keeps messages from before a /compact');
+
+    const globalConversation = db.prepare("SELECT conversation_id FROM conversation_segments WHERE native_id = 'global-session'").get().conversation_id;
+    const globalMemory = db.prepare("SELECT id FROM memory_entries WHERE scope = 'global'").get().id;
+    const globalCalls = [
+      ['get_conversation', { conversation: globalConversation }],
+      ['get_messages', { conversation: globalConversation }],
+      ['get_memory', { memory_id: globalMemory }],
+      ['search_history', { query: 'fixture' }],
+      ['search_memory', { query: 'orchard' }]
+    ];
+    const blockedGlobal = mcp('Reader', globalCalls);
+    assert.ok(blockedGlobal.slice(0, 3).every(item => item.error?.startsWith('Access denied')));
+    assert.deepEqual(blockedGlobal[3].items, []);
+    assert.ok(blockedGlobal[4].items.every(item => item.scope !== 'global'));
+    cli('grant', 'Reader', 'global');
+    const allowedGlobal = mcp('Reader', globalCalls);
+    assert.deepEqual(allowedGlobal.slice(0, 3).map(item => item.error), [undefined, undefined, undefined]);
+    assert.equal(allowedGlobal[3].items[0].conversation_id, globalConversation);
+    assert.ok(allowedGlobal[4].items.some(item => item.memory_id === globalMemory));
+    assert.deepEqual(cli('grant', 'revoke', 'Reader', 'global'), { revoked: true });
+    assert.deepEqual(cli('grant', 'revoke', 'Reader', 'X'), { revoked: true });
+    assert.ok(mcp('Reader', [['get_project', { project: 'X' }]])[0].error);
+    cli('grant', 'Reader', 'X');
+    ok('MCP requires the global grant for project-less history and global memory, and honors revocation');
+
+    const branchRecords = [
+      conversation('Fork', 'x'), { ...segment('Fork'), current_leaf_native_id: 'edit' },
+      { ...message('Fork', 'branch root\u0000after NUL'), id: 'root', native_id: 'root' },
+      { ...message('Fork', 'original prompt'), id: 'original', native_id: 'original', parent_native_id: 'root', position: 1 },
+      { ...message('Fork', 'edited prompt'), id: 'edit', native_id: 'edit', parent_native_id: 'root', position: 2 },
+      record('attachment', 'empty', { message_id: 'edit', name: 'empty.txt', content_base64: '' }),
+      memory('fork', { scope: 'conversation', conversation_id: 'cFork', source_message_id: 'edit', content: 'fork evidence' })
+    ];
+    const canonicalPrefix = [prefix[0], prefix[1]];
+    write([...canonicalPrefix, ...branchRecords]);
+    assert.equal(cli('history', 'import', file, '--as', 'Reader').status, 'completed');
+    const fork = db.prepare("SELECT id FROM conversations WHERE title = 'Chat Fork'").get().id;
+    const forkSegment = db.prepare('SELECT id FROM conversation_segments WHERE conversation_id = ?').get(fork).id;
+    const [all, active, activePage, activeResume, allResume] = mcp('Reader', [
+      ['get_messages', { conversation: fork }],
+      ['get_messages', { segment: forkSegment, view: 'active' }],
+      ['get_messages', { segment: forkSegment, view: 'active', limit: 1, offset: 1 }],
+      ['resume_context', { project: 'X', conversation: fork, view: 'active' }],
+      ['resume_context', { project: 'X', conversation: fork, view: 'all' }]
+    ]);
+    const nativeIds = items => items.map(item => item.native_message_id);
+    assert.equal(all.message_view, 'all');
+    assert.equal(active.message_view, 'active');
+    assert.ok([all, active, activePage, activeResume, allResume].every(item => item.has_branches));
+    assert.deepEqual(nativeIds(all.items), ['root', 'original', 'edit']);
+    assert.deepEqual(nativeIds(active.items), ['root', 'edit']);
+    assert.equal(active.items[0].content, 'branch root\u0000after NUL');
+    assert.deepEqual(nativeIds(activePage.items), ['edit']);
+    assert.deepEqual(nativeIds(activeResume.reference_material.messages), ['root', 'edit']);
+    assert.deepEqual(nativeIds(allResume.reference_material.messages), ['root', 'original', 'edit']);
+    assert.equal(active.items.at(-1).parent_native_id, 'root');
+    db.prepare('UPDATE conversation_segments SET current_leaf_native_id = NULL WHERE id = ?').run(forkSegment);
+    const [unknownPath] = mcp('Reader', [['get_messages', { segment: forkSegment, view: 'active' }]]);
+    assert.equal(unknownPath.active_path_unavailable, true);
+    assert.equal(unknownPath.has_branches, true);
+    assert.deepEqual(nativeIds(unknownPath.items), ['root', 'original', 'edit']);
+    db.prepare("UPDATE conversation_segments SET current_leaf_native_id = 'not-in-export' WHERE id = ?").run(forkSegment);
+    const [badLeaf, badLeafResume] = mcp('Reader', [
+      ['get_messages', { segment: forkSegment, view: 'active' }],
+      ['resume_context', { project: 'X', conversation: fork, view: 'active' }]
+    ]);
+    assert.equal(badLeaf.active_path_unavailable, true);
+    assert.deepEqual(nativeIds(badLeaf.items), ['root', 'original', 'edit']);
+    assert.deepEqual(nativeIds(badLeafResume.reference_material.messages), ['root', 'original', 'edit']);
+    // Reimport can refresh a provider's current leaf without duplicating messages.
+    assert.equal(cli('history', 'import', file, '--as', 'Reader').counts.message, 0);
+    assert.equal(db.prepare('SELECT current_leaf_native_id FROM conversation_segments WHERE id = ?').get(forkSegment).current_leaf_native_id, 'edit');
+    ok('branched history exposes all messages and the active path in MCP and resume');
+
+    const pending = db.prepare("SELECT id FROM memory_entries WHERE content = 'excluded pending'").get().id;
+    assert.deepEqual(cli('memory', 'verify', pending), { id: pending, status: 'verified' });
+    assert.equal(command('memory', 'reject', pending).status, 2);
+    assert.deepEqual(cli('memory', 'reject', proposal.id), { id: proposal.id, status: 'rejected' });
+    const correction = cli('memory', 'correct', pending, 'corrected fact');
+    assert.equal(correction.supersedes_id, pending);
+    assert.equal(correction.status, 'verified');
+    assert.equal(db.prepare('SELECT status FROM memory_entries WHERE id = ?').get(pending).status, 'rejected');
+    assert.deepEqual(cli('memory', 'delete', proposal.id), { deleted: true });
+    assert.equal(db.prepare('SELECT id FROM memory_entries WHERE id = ?').get(proposal.id), undefined);
+    ok('owner memory commands verify, reject, correct and delete entries');
+
+    const restoreDir = path.join(dir, 'restored-hub');
+    const exportedFile = path.join(dir, 'snapshot.jsonl');
+    assert.deepEqual(cli('hub', 'export', exportedFile), { exported: true });
+    assert.equal(command('hub', 'export', exportedFile).status, 2);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(exportedFile).mode & 0o777, 0o600);
+    const restore = spawnSync(process.execPath, [...sqliteArgs, path.join(__dirname, '../bin/spar.js'),
+      'history', 'import', exportedFile], { env: { ...env, SPAR_HUB_DIR: restoreDir }, encoding: 'utf8', timeout: 10000 });
+    assert.equal(restore.status, 0, restore.stdout + restore.stderr);
+    const restored = openHub(restoreDir);
+    try {
+      for (const table of ['provider_accounts', 'projects', 'conversations', 'conversation_segments', 'messages',
+        'attachments', 'memory_entries', 'checkpoints', 'access_grants']) {
+        const extra = ['messages', 'memory_entries'].includes(table) ? ', hex(content) AS content_bytes' : '';
+        const sql = `SELECT *${extra} FROM ${table} ORDER BY ${table === 'access_grants' ? 'provider_account_id, project_id' : 'id'}`;
+        assert.deepEqual(restored.prepare(sql).all(), db.prepare(sql).all(), table);
+      }
+    } finally {
+      restored.close();
+    }
+    ok('hub canonical export and owner import round-trip the full data and references');
+
+    const ftsCount = (table, query) => db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${table} MATCH ?`).get(query).n;
+    const edited = active.items.at(-1).message_id;
+    const sourced = db.prepare('SELECT id FROM memory_entries WHERE source_message_id = ?').get(edited).id;
+    db.prepare("UPDATE messages SET content = 'messageindexcanary' WHERE id = ?").run(edited);
+    db.prepare("UPDATE memory_entries SET content = 'memoryindexcanary' WHERE id = ?").run(sourced);
+    assert.equal(ftsCount('messages_fts', '"edited prompt"'), 0);
+    assert.equal(ftsCount('memory_entries_fts', '"fork evidence"'), 0);
+    assert.equal(ftsCount('messages_fts', 'messageindexcanary'), 1);
+    assert.equal(ftsCount('memory_entries_fts', 'memoryindexcanary'), 1);
+    for (const table of ['messages_fts', 'memory_entries_fts']) db.exec(`INSERT INTO ${table}(${table}) VALUES ('delete-all')`);
+    assert.equal(ftsCount('messages_fts', 'messageindexcanary'), 0);
+    assert.equal(ftsCount('memory_entries_fts', 'memoryindexcanary'), 0);
+    assert.deepEqual(cli('hub', 'rebuild-index'), { rebuilt: true });
+    assert.equal(ftsCount('messages_fts', 'messageindexcanary'), 1);
+    assert.equal(ftsCount('memory_entries_fts', 'memoryindexcanary'), 1);
+
+    assert.deepEqual(cli('history', 'delete', '--conversation', fork), { deleted: true });
+    for (const [table, id] of [['conversations', fork], ['conversation_segments', forkSegment], ['messages', edited]]) {
+      assert.equal(db.prepare(`SELECT 1 FROM ${table} WHERE id = ?`).get(id), undefined);
+    }
+    assert.equal(db.prepare('SELECT 1 FROM attachments WHERE message_id = ?').get(edited), undefined);
+    const { scope, conversation_id, source_message_id } = db.prepare('SELECT * FROM memory_entries WHERE id = ?').get(sourced);
+    assert.deepEqual({ scope, conversation_id, source_message_id }, { scope: 'conversation', conversation_id: null, source_message_id: null });
+    assert.equal(ftsCount('messages_fts', 'messageindexcanary'), 0);
+    cli('memory', 'delete', sourced);
+    assert.equal(ftsCount('memory_entries_fts', 'memoryindexcanary'), 0);
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+    ok('FTS tracks message and memory updates and deletes, and the rebuild repairs both indexes');
+
+    const writerInputs = ['ConcurrentOne', 'ConcurrentTwo'].map(name => {
+      const input = path.join(dir, name + '.jsonl');
+      write([...canonicalPrefix, conversation(name, 'x'), segment(name), message(name, name)]);
+      fs.copyFileSync(file, input);
+      return input;
+    });
+    const concurrent = spawnSync(process.execPath, [...sqliteArgs, '-e', `
+      const { spawn } = require('node:child_process');
+      const [cli, first, second] = process.argv.slice(1);
+      for (const args of [
+        ['history', 'import', first, '--as', 'Reader'],
+        ['history', 'import', second, '--as', 'Reader'],
+        ['checkpoint', 'save', '--as', 'Reader', '--project', 'X', '--objective', 'Concurrent checkpoint']
+      ]) {
+        const child = spawn(process.execPath, [...process.execArgv.filter(x => x === '--experimental-sqlite'), cli, ...args],
+          { stdio: ['ignore', 'inherit', 'inherit'] });
+        child.on('exit', code => { if (code !== 0) process.exitCode = 1; });
+        child.on('error', error => { console.error(error); process.exitCode = 1; });
+      }
+    `, path.join(__dirname, '../bin/spar.js'), ...writerInputs], { env, encoding: 'utf8', timeout: 15000 });
+    assert.equal(concurrent.status, 0, concurrent.error?.message || concurrent.stderr + concurrent.stdout);
+    assert.equal(concurrent.stderr, '');
+    assert.doesNotMatch(concurrent.stdout, /SQLITE_BUSY|database is locked/i);
+    const results = concurrent.stdout.trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(results.filter(result => result.status === 'completed' && result.counts.message === 1).length, 2);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM messages WHERE content IN ('ConcurrentOne', 'ConcurrentTwo')").get().n, 2);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM checkpoints WHERE objective = 'Concurrent checkpoint'").get().n, 1);
+    ok('concurrent Node processes import two conversations and save a checkpoint to the same hub');
 
   } finally {
     db.close();

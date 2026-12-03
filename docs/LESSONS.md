@@ -19,3 +19,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Strip file extensions only from file names when classifying private-material names.
 - Block network entry points in CLI tests without replacing the exported socket classes Node needs to load TLS.
 - Check unchanged capture files explicitly. Node SQLite can bind a zero-length buffer as NULL, so store an empty BLOB explicitly.
+- Node SQLite can truncate TEXT at a NUL when reading it. Read archived content as BLOB and decode it for lossless export.
+- Forward only the SQLite runtime flag to hub test subprocesses. Forwarding the full Node argument list can replay the test runner’s inline script.
