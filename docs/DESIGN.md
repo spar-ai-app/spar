@@ -1,4 +1,41 @@
+## 2026-12-03: Continuity hub pre-merge checks
+
+- Stream canonical imports with a byte limit per line, hashing raw chunks and keeping one transaction per conversation.
+- Snapshot existing v1 and v2 databases under the migration write lock before applying any schema changes. Test against historical schemas and force a rollback after a schema change.
+- Keep hub files private, enable secure deletion, and add CLI-only compaction with before and after sizes.
+- Check tiny chunks, historical row contents, file modes, the CLI, and peak memory on a 300 MiB synthetic import.
+
+## 2026-12-03: Continuity hub hardening
+
+- Add WAL and migration 3 for branch metadata, preserving existing rows. Serialize migrations and test two concurrent writers.
+- Preserve provider parent links in capture and import. Add explicit active and all views with branch metadata and bounded pagination and resume.
+- Keep maintenance in the local CLI. Use transactions for deletion, memory correction and FTS rebuild. Export a consistent canonical snapshot and restore into a clean hub.
+- Check every project selector and global grant through real stdio MCP calls. Keep owner commands out of its tool list.
+- Test both schema upgrades, FTS changes and repair, branching, CLI maintenance and round trips. Document runtime, ownership and next tasks.
+
 # Design
+
+## 2026-12-02: Local MCP continuity
+
+- Expose the existing hub through newline-delimited JSON-RPC on stdio, with an account resolved at startup.
+- Reuse grant-scoped search, checkpoint, resume and segment operations. Scope new reads and pending memory proposals to the same grants.
+- Use bounded text and offset pages for archive reads. Return tool errors for invalid input and denied access.
+- Keep the SQLite schema and the Node 18 CLI paths intact. Verify the real stdio process with synthetic fixtures for protocol, grants, cross-account handoff, pending memory and pagination.
+## 2026-12-02 · Claude Code session capture
+
+- Scan only regular session files one level below projects. Apply excludes before opening files.
+- Migrate the hub to version 2 with account-scoped file checkpoints and folder mappings tied to project IDs. Existing rows stay intact.
+- Commit each file checkpoint and its messages together. Reuse the native identity constraints and record per-file problems.
+- Exercise replay, growth, partial lines, replacement, truncation, source boundaries and grant isolation with synthetic fixtures.
+
+## 2026-12-02 · Local continuity store
+
+- Use a private SQLite database with foreign keys, schema migrations, and FTS5 indexes. Load it only for hub commands.
+- Import ordered JSON Lines in conversation transactions. Stable source keys and native IDs support retries. Record counts and line-level problems.
+- Check project and global grants in search, checkpoint, and resume queries. Treat account labels as local selectors and the OS account as the database boundary.
+- Build resume JSON within a character budget and label archived content as reference material.
+- Test exact excerpts, replay, partial failures, grant isolation, provenance, missing attachments, resume budgets, and offline CLI behavior. A separate SPAR_HUB_DIR keeps each database independent.
+
 
 ## 2026-12-01 Task 1.2 peer output
 

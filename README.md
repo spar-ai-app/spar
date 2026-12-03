@@ -120,6 +120,8 @@ Run `npx spar-ai doctor`. Most problems are a tool that isn't installed or isn't
 
 ## Want more?
 
+The [local continuity hub](docs/HUB.md) requires Node 22.5 or later. Use the current Node LTS. The core CLI still supports Node 18 for now, although Node 18 has reached end of life. The desktop app uses Electron’s bundled Node, so Electron must ship Node 22.5 or later for the hub.
+
 **spar for desktop** adds projects, your imported Claude and ChatGPT history (each side gets its own), attachments and images, Gemini and OpenRouter, pay-as-you-go spar credits for hundreds of other models, saved matches, and a safe code mode with one-click undo. → [Join the desktop beta](https://spar-ai-app.github.io/spar/)
 
 ## License
