@@ -70,7 +70,7 @@ Capture keeps complete events with a session ID and UUID, indexes their text, an
 
 ## Canonical JSON Lines format
 
-Write one UTF-8 JSON object per line. Each record has a `type` and a stable string `id` unique within that type across exports for the same hub. Use source-qualified IDs to avoid collisions. Reference other records by these IDs. The hub assigns its own UUIDs and keeps the source mappings for later imports.
+Write one UTF-8 JSON object per line. Any record may carry `created_at` and `updated_at` (ISO 8601); when present they are kept as the original times, otherwise the import time is used. Each record has a `type` and a stable string `id` unique within that type across exports for the same hub. Use source-qualified IDs to avoid collisions. Reference other records by these IDs. The hub assigns its own UUIDs and keeps the source mappings for later imports.
 
 Declare accounts and projects before using them. Put each conversation in a contiguous block starting with its `conversation` record, with its segments, messages, attachments and conversation memory in reference order. A blank line or a new account, project or conversation record ends a block. Put standalone memory outside the conversation blocks. Imports stop at the first invalid record. The current conversation rolls back and earlier commits remain. Fix the source and rerun. Existing identities keep their stored data, and replaying a file creates only a new import report.
 
