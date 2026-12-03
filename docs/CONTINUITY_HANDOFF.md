@@ -43,11 +43,11 @@ spar hub init
 spar account add claude "Claude A"
 spar account add claude "Claude B"
 spar history import claude.jsonl --as "Claude A"      # from a provider export converter
-spar grant "Claude B" Superstudio
-spar history search '"exact phrase"' --as "Claude B" --project Superstudio
-spar checkpoint save --as "Claude A" --project Superstudio --objective "..." --next-actions "..."
-spar resume --as "Claude B" --project Superstudio
-spar history capture claude-code --as "Claude A" --map ~/code/superstudio=Superstudio
+spar grant "Claude B" Orchard
+spar history search '"exact phrase"' --as "Claude B" --project Orchard
+spar checkpoint save --as "Claude A" --project Orchard --objective "..." --next-actions "..."
+spar resume --as "Claude B" --project Orchard
+spar history capture claude-code --as "Claude A" --map ~/code/orchard=Orchard
 claude mcp add spar -- spar mcp --as "Claude B"        # connect Claude Code
 ```
 
