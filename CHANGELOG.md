@@ -2,7 +2,7 @@
 
 ## 0.1.4 (unreleased)
 
-- Give each remote approval request its own code and matching details in the consent page and terminal. Local hub commands refuse synthetic storage, and remote stop waits for in-flight operations.
+- Approve or deny remote authorization requests in the local CLI. Use named project permissions and view immutable checkpoint versions. Local hub commands refuse synthetic storage, and remote stop waits for in-flight operations.
 
 - Add an opt-in remote MCP connector for a separate fictional hub, with OAuth and per-client project permissions. Private mode remains disabled.
 

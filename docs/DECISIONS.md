@@ -28,6 +28,8 @@ Short records of choices. Each says what was chosen, why, and who decided.
 
 13. **Synthetic marker provenance and folder swaps (Maintainer, remote review).** A writable marker cannot prove provenance and folders can be swapped between check and open. Both require someone who can already write to the owner's home directory and read the real hub directly.
 
-14. **Owner terminal (Maintainer, remote review).** spar prints each owner code to the owner's own terminal by design.
+14. **Owner terminal (Maintainer, remote review).** The terminal shows the request ID and sanitized client name. The owner approves or denies the exact request in the local CLI. The bridge consumes approval once and binds it to the original client, callback and PKCE challenge. An OAuth authorization code in the client's own callback URL is standard. The callback page belongs to the client.
 
 15. **Local CLI errors (Maintainer, remote review).** Local CLI errors may include local paths.
+
+16. **Remote project permissions (Maintainer, pre-merge review).** Project grants give `continuity:read`. Checkpoint grants add `continuity:checkpoint:write` and preserve existing write grant rows. Remote checkpoints are immutable versions and record the acting account. Memory proposals and segment appends are disabled remotely.

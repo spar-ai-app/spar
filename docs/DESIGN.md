@@ -1,3 +1,11 @@
+## 2026-12-03 Remote pre-merge hardening
+
+- Share pending approval status with the local CLI through private, activation-bound storage under the operation lock. Keep OAuth bindings and the form guard in bridge memory. Consume approval before issuing a code.
+- Reject invalid origins and hosts at entry. Compare OAuth digests in constant time.
+- Use existing project grants for read access and rename the synthetic write grant table in a transaction to preserve checkpoint permissions.
+- Keep checkpoint inserts immutable and expose paginated versions through the remote checkpoint read tool.
+- Check approval binding, expiry, denial, replay, cross-route headers, invalid credentials, migrated permissions and checkpoint history. Run the full suite and record any transport limits.
+
 ## 2026-12-03 Remote review fixes
 
 Bind each approval to its pending OAuth request and consume it before writing. Show the request ID, client-supplied name and full redirect in the terminal and consent page. Keep the five-minute expiry.

@@ -2,6 +2,8 @@
 
 ## Done
 
+- Moved remote approval to the local CLI, tightened Origin and Host checks, and compare OAuth digests in constant time. Project grants now carry named read and checkpoint permissions, and clients can read immutable checkpoint history. Claude review follows.
+
 - Fixed remote review findings for per-request owner approval, consumption before writes, hub separation, stop locking and display sanitization. Added invalid JSON-RPC ID coverage. Claude review follows.
 
 - Added the opt-in synthetic remote MCP connector, OAuth and owner CLI. See docs/REMOTE.md. Private mode refuses startup. Claude review follows this authoring turn.
@@ -39,7 +41,7 @@
 
 ## Known issues
 
-- Remote: CLI isolation and bridge checks pass, including the regression suite with a simulated transport. The authoring sandbox denies TCP binds with EPERM, so npm test exits after 63 passing checks at remote listener startup. Real HTTP and Claude and ChatGPT connector checks remain pending.
+- Remote: the owner CLI and bridge regression checks pass with a simulated transport. The authoring sandbox denies TCP binds with EPERM, so npm test stops at remote listener startup. Real HTTP and Claude and ChatGPT connector checks remain pending.
 
 - Task 1.3: 27 checks pass locally; `SPAR_REAL_CLI=1` also passed against the real Claude Code and Codex on macOS.
 - Code matches run on macOS only; Linux and Windows are refused until their sandbox checks pass.
