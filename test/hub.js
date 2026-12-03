@@ -51,9 +51,9 @@ module.exports = function testHub(ok) {
       assert.equal(result.status, 0, result.stderr + result.stdout);
       return JSON.parse(result.stdout);
     };
-    assert.equal(cli('hub', 'init').schema_version, 3);
+    assert.equal(cli('hub', 'init').schema_version, 4);
     const status = cli('hub', 'status');
-    assert.equal(status.schema_version, 3);
+    assert.equal(status.schema_version, 4);
     assert.equal(status.node_version, process.version);
     assert.equal(status.sqlite_available, true);
     assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');
@@ -354,8 +354,8 @@ module.exports = function testHub(ok) {
       const tools = replies[2].result.tools;
       assert.deepEqual(tools.map(tool => tool.name).sort(), [
         'append_segment', 'create_checkpoint', 'get_checkpoint', 'get_conversation', 'get_memory', 'get_messages',
-        'get_project', 'get_working_state', 'list_conversations', 'list_projects', 'propose_memory',
-        'resume_context', 'search_history', 'search_memory'
+        'get_project', 'get_working_state', 'list_conversations', 'list_project_files', 'list_projects', 'propose_memory', 'read_project_file',
+        'resume_context', 'search_history', 'search_memory', 'search_project_files'
       ].map(name => 'spar_' + name));
       assert.ok(tools.every(tool => tool.description && tool.inputSchema.type === 'object'));
       return replies.slice(3).map(({ result: { isError, content: [item] } }) => {
@@ -539,9 +539,13 @@ module.exports = function testHub(ok) {
     db.exec(`
       ALTER TABLE messages DROP COLUMN parent_native_id;
       ALTER TABLE conversation_segments DROP COLUMN current_leaf_native_id;
-      DELETE FROM migrations WHERE version = 3;
+      DROP TRIGGER project_files_delete;
+      DROP TABLE project_files_fts;
+      DROP TABLE project_files;
+      DROP TABLE project_folders;
+      DELETE FROM migrations WHERE version >= 3;
     `);
-    assert.equal(cli('hub', 'status').schema_version, 3);
+    assert.equal(cli('hub', 'status').schema_version, 4);
     assert.equal(db.prepare('SELECT parent_native_id FROM messages WHERE id = ?').get(stored.id).parent_native_id, 'u1');
     assert.equal(db.prepare('SELECT current_leaf_native_id FROM conversation_segments WHERE id = ?')
       .get(stored.segment_id).current_leaf_native_id, null);
@@ -771,6 +775,7 @@ module.exports = function testHub(ok) {
     assert.equal(db.prepare("SELECT count(*) AS n FROM checkpoints WHERE objective = 'Concurrent checkpoint'").get().n, 1);
     ok('concurrent Node processes import two conversations and save a checkpoint to the same hub');
 
+    require('./hub-files')({ db, cli, command, mcp, ok });
   } finally {
     db.close();
     fs.rmSync(dir, { recursive: true, force: true });

@@ -96,6 +96,14 @@ async function testRemote(ok = console.log, { http = true } = {}) {
         FROM provider_accounts WHERE provider = 'synthetic'
     `);
     for (const id of ['large-one', 'large-two', 'large-three']) large.run(id, id, '"'.repeat(8100));
+    const { addFolder, scanFiles } = require('../lib/hub/files');
+    for (const [project, word] of [['fake-orchard', 'orchardsample'], ['fake-harbor', 'harborsample']]) {
+      const folder = path.join(home, project);
+      fs.mkdirSync(folder);
+      fs.writeFileSync(path.join(folder, 'notes.txt'), 'Fictional ' + word + '\n' + '"'.repeat(10000));
+      addFolder(legacyDb, project, folder);
+      scanFiles(legacyDb, project);
+    }
     legacyDb.close();
     const migrated = spawnSync(process.execPath, [...flags, '-e', `
       const assert = require('node:assert/strict');
@@ -402,6 +410,35 @@ async function testRemote(ok = console.log, { http = true } = {}) {
     assert.ok(listed.includes('spar_get_project'));
     assert.ok(!listed.includes('spar_create_checkpoint'));
     assert.ok(!listed.includes('spar_grant'));
+    for (const name of ['list_project_files', 'search_project_files', 'read_project_file']) {
+      assert.ok(listed.includes('spar_' + name));
+    }
+    assert.ok(!listed.some(name => name.includes('folder')));
+    const sharedFile = { project: 'fake-orchard', relative_path: 'notes.txt' };
+    const files = parse(await tool(aToken, 'list_project_files', { project: sharedFile.project })).items;
+    assert.equal(files[0].relative_path, 'notes.txt');
+    const matches = parse(await tool(aToken, 'search_project_files', { query: 'orchardsample' })).items;
+    assert.equal(matches[0].sha256, files[0].sha256);
+    assert.equal(matches[0].excerpt, 'Fictional orchardsample');
+    assert.deepEqual(parse(await tool(aToken, 'search_project_files', { query: 'harborsample' })).items, []);
+    const filePage = parse(await tool(aToken, 'read_project_file', sharedFile));
+    assert.equal(filePage.sha256, files[0].sha256);
+    assert.equal(filePage.status, 'ok');
+    const rest = parse(await tool(aToken, 'read_project_file', { ...sharedFile, offset: filePage.next_offset }));
+    assert.equal(rest.next_offset, null);
+    assert.equal(filePage.text + rest.text, 'Fictional orchardsample\n' + '"'.repeat(10000));
+    const fileDenials = [
+      ['list_project_files', { project: 'fake-harbor' }],
+      ['search_project_files', { project: 'fake-harbor', query: 'harborsample' }],
+      ['read_project_file', { ...sharedFile, project: 'fake-harbor' }],
+      ['read_project_file', { ...sharedFile, relative_path: '../fake-harbor/notes.txt' }]
+    ];
+    for (const [name, args] of fileDenials) {
+      const result = await tool(aToken, name, args);
+      assert.equal(result.isError, true);
+      assert.equal(result.content[0].text, 'Tool request invalid, unavailable or access denied.');
+    }
+    ok('remote project files use read grants, paginate and deny traversal with the generic error');
     const deniedTools = [
       ['get_project', { project: 'fake-harbor' }],
       ['list_conversations', { project: 'fake-harbor' }],

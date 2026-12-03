@@ -16,7 +16,7 @@ module.exports = function testMigrations(dir, ok) {
   const schema = version => fs.readFileSync(path.join(__dirname, 'fixtures', `hub-v${version}.sql`), 'utf8');
   const baseTables = ['provider_accounts', 'projects', 'conversations', 'conversation_segments', 'messages',
     'attachments', 'memory_entries', 'checkpoints', 'access_grants', 'import_keys', 'import_runs'];
-  for (const [version, fail] of [[1, false], [2, false], [2, true]]) {
+  for (const [version, fail] of [[1, false], [2, false], [2, true], [3, false]]) {
     const folder = fs.mkdtempSync(path.join(dir, 'upgrade-'));
     const file = path.join(folder, 'spar.db');
     fs.closeSync(fs.openSync(file, 'wx', 0o600));
@@ -47,7 +47,7 @@ module.exports = function testMigrations(dir, ok) {
         INSERT INTO import_runs VALUES ('run', 'canonical', 'source', 'checksum', '2026-12-01', '2026-12-02', 'completed', '{}', '[]');
       `);
       const tables = [...baseTables];
-      if (version === 2) {
+      if (version >= 2) {
         old.exec(schema(2));
         old.exec(`
           INSERT INTO migrations VALUES (2, '2026-12-02');
@@ -55,6 +55,10 @@ module.exports = function testMigrations(dir, ok) {
           INSERT INTO capture_mappings VALUES ('a', '/sample', 'p');
         `);
         tables.push('capture_state', 'capture_mappings');
+      }
+      if (version >= 3) {
+        old.exec(schema(3));
+        old.exec("INSERT INTO migrations VALUES (3, '2026-12-03')");
       }
       // The first v3 ALTER succeeds before the duplicate column forces a rollback.
       if (fail) old.exec("ALTER TABLE conversation_segments ADD COLUMN current_leaf_native_id TEXT; UPDATE conversation_segments SET current_leaf_native_id = 'one' WHERE id = 's'");
@@ -81,8 +85,11 @@ module.exports = function testMigrations(dir, ok) {
       } else {
         const upgraded = openHub(folder);
         try {
-          assert.deepEqual(upgraded.prepare('SELECT version FROM migrations ORDER BY version').all().map(row => row.version), [1, 2, 3]);
+          assert.deepEqual(upgraded.prepare('SELECT version FROM migrations ORDER BY version').all().map(row => row.version), [1, 2, 3, 4]);
           assert.deepEqual(snapshot(upgraded, columns), expected);
+          for (const table of ['project_folders', 'project_files', 'project_files_fts']) {
+            assert.equal(upgraded.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0);
+          }
           assert.deepEqual(upgraded.prepare('SELECT parent_native_id FROM messages ORDER BY id').all().map(row => row.parent_native_id),
             [null, 'one', null, null]);
           assert.deepEqual(upgraded.prepare('SELECT DISTINCT current_leaf_native_id FROM conversation_segments').all().map(row => row.current_leaf_native_id), [null]);
@@ -108,9 +115,9 @@ module.exports = function testMigrations(dir, ok) {
       old.close();
     }
   }
-  ok('historical v1 and v2 hub fixtures preserve all rows and back up before migration, including on rollback');
+  ok('historical v1, v2 and v3 hub fixtures preserve all rows and back up before migration, including on rollback');
 
-  // Two processes opening the same legacy hub at once: one migrates and backs up, the other waits and sees version 3.
+  // Two processes opening the same legacy hub at once: one migrates and backs up, the other waits and sees version 4.
   if (process.platform !== 'win32') {
     const folder = fs.mkdtempSync(path.join(dir, 'concurrent-upgrade-'));
     const file = path.join(folder, 'spar.db');
@@ -150,7 +157,7 @@ module.exports = function testMigrations(dir, ok) {
     }
     const upgraded = new DatabaseSync(file, { readOnly: true });
     try {
-      assert.equal(upgraded.prepare('SELECT max(version) AS version FROM migrations').get().version, 3);
+      assert.equal(upgraded.prepare('SELECT max(version) AS version FROM migrations').get().version, 4);
       assert.equal(upgraded.prepare('SELECT count(*) AS n FROM provider_accounts').get().n, 1);
     } finally {
       upgraded.close();

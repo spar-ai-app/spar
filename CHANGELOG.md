@@ -2,6 +2,8 @@
 
 ## 0.1.4 (unreleased)
 
+- Share project folders through the continuity hub. The owner registers and scans folders locally, and granted MCP clients can list, search and read indexed files.
+
 - Code matches no longer refuse to start when Claude Code's settings cache is just an empty `{}` file, which newer Claude Code writes for ordinary accounts. Any real managed policy still stops the match.
 
 - Approve or deny remote authorization requests in the local CLI. Use named project permissions and view immutable checkpoint versions. Local hub commands refuse synthetic storage, and remote stop waits for in-flight operations.
