@@ -28,6 +28,27 @@ Checkpoints may use `--conversation <canonical-id>`. Repeat `--completed`, `--de
 
 Existing projects require an explicit grant to read or import into them. Importing a new project grants it to the importing account. The `global` grant covers global memory and history stored without a project. Agent memory also requires the matching owner account. To continue a conversation under a different account, grant that account the project and use the local `appendSegment` API to link its new native conversation.
 
+## Project files
+
+Register folders you own and scan them from the local CLI. Use an existing project name.
+
+```sh
+spar project folder add Garden ~/garden-notes
+spar project folder list Garden
+spar project files scan Garden
+spar project folder remove Garden ~/garden-notes
+```
+
+Spar records the resolved folder path. Keep shared folders outside system folders, `~/.spar` and the hub. A folder with a `.git` entry anywhere under it is refused, as are paths within `.git`. You can share a subfolder of a working tree that meets these rules. The scan skips hidden entries, `node_modules`, links and files larger than 5 MiB. It records relative path, size, modification time, SHA-256 and whether the file is UTF-8 text or binary. The hub keeps metadata and a search index of filenames and text files up to 1 MiB. The index holds search terms only, not a copy of the text. Search excerpts and file reads use the originals. Share only folders whose filenames and indexed text you want granted clients to see.
+
+Run the scan again to refresh changed files and mark removed files missing. Missing files drop out of list and search results. Removing a folder unregisters it and removes its metadata and search entries. Your source files stay in place. Folder registrations and file indexes are local hub data and are outside canonical export and restore.
+
+- `spar_list_project_files` takes `project`, an optional `path_prefix`, `limit` and `offset`.
+- `spar_search_project_files` searches filenames and indexed text for a literal phrase in `query`. Use `project` to narrow the search, with `limit` and `offset` for pages. Results include a line excerpt from the original file when it still matches the scan, or the relative path otherwise.
+- `spar_read_project_file` takes `project` and `relative_path`. If the path is shared from multiple folders, pass the `folder_id` from list or search. Use `start_line` and `end_line` for an inclusive, one-based line range. Each page returns up to 64 KiB of text locally. Pass `next_offset` as `offset` with the same arguments to get the next page. The offset counts UTF-8 bytes within the selected range.
+
+All three tools require project grants and include the project ID, folder ID, relative path, SHA-256 and scan time for indexed files. Reads check the live path and content hash. If the file is missing or unsafe to open, the read reports `missing`. If the contents changed, run the scan again. Binary files can appear in list and search, and reads return their status without content.
+
 ## Owner maintenance and portability
 
 ```sh
@@ -46,7 +67,7 @@ SPAR_HUB_DIR=/path/to/empty-hub spar history import exports/hub.jsonl
 
 These commands act as the local owner. Use `--as` for account-scoped imports and omit it when restoring a full export. Export takes a consistent snapshot of accounts, projects, history, attachments, memory, checkpoints and grants. It creates a new file with mode 0600 on POSIX. Create its parent folder first and keep the export private. Capture cursors, local folder mappings, import reports and source-ID mappings are local database metadata. They are outside the canonical export.
 
-History deletion removes the conversation, its segments, messages and attachments from the hub and clears references from memory to deleted messages. Memory and checkpoints survive with their conversation links cleared. The original provider files stay in place. Reimporting the original archive can restore deleted history. Verify and reject apply to pending memory. Correct creates a new verified entry linked to the old one, which becomes rejected. Delete removes the memory and clears links that superseded it. Rebuild refreshes both full-text indexes from the stored records.
+History deletion removes the conversation, its segments, messages and attachments from the hub and clears references from memory to deleted messages. Memory and checkpoints survive with their conversation links cleared. The original provider files stay in place. Reimporting the original archive can restore deleted history. Verify and reject apply to pending memory. Correct creates a new verified entry linked to the old one, which becomes rejected. Delete removes the memory and clears links that superseded it. Rebuild refreshes the history and memory indexes from the stored records. Rescan a project to refresh its file index.
 
 MCP clients can propose pending memory, save checkpoints and link segments. Owner maintenance is available through the local CLI.
 

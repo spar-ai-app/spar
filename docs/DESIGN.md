@@ -1,3 +1,11 @@
+## 2026-12-03 Shared project files
+
+- Let the local owner register, list, remove and scan project folders. Store canonical roots and recheck the source before reading.
+- Migrate to schema 4 with folder and file metadata plus a managed FTS5 index. Use the existing private migration backup and update file metadata and search together.
+- Share list, search and verified reads through existing project grants. Keep folder management on the CLI and keep remote activation synthetic only.
+- Return stable pages and provenance. Missing files lose their search entries, changed content requires a rescan, and duplicate paths can be selected by folder ID.
+- Check folder rules, scan filters, updates, removal, search, paginated reads and grant isolation in the CLI and MCP tests. Upgrade a populated v3 fixture and check the backup.
+
 ## 2026-12-03 Remote pre-merge hardening
 
 - Share pending approval status with the local CLI through private, activation-bound storage under the operation lock. Keep OAuth bindings and the form guard in bridge memory. Consume approval before issuing a code.

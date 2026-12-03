@@ -13,3 +13,5 @@ projects.json
 **/imports/**/*.jsonl
 data-*.zip
 claude-export*.zip
+test/.home-*/
+test/.claude-config-*/
