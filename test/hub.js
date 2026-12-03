@@ -1,0 +1,172 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { openHub, accountByLabel, grant, projectByName } = require('../lib/hub/store');
+const { importCanonical } = require('../lib/hub/import');
+const { searchMessages, searchMemory } = require('../lib/hub/search');
+const { createCheckpoint, latestCheckpoint, resumeContext, appendSegment } = require('../lib/hub/continuity');
+
+module.exports = function testHub(ok) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-hub-'));
+  const env = { ...process.env, SPAR_HUB_DIR: dir, NO_COLOR: '1' };
+  const db = openHub(dir);
+  try {
+    const command = (...args) => spawnSync(process.execPath, [
+      ...process.execArgv.filter(arg => arg === '--experimental-sqlite'), '--require', path.join(dir, 'offline.cjs'), path.join(__dirname, '../bin/spar.js'), ...args
+    ], { env, encoding: 'utf8' });
+    fs.writeFileSync(path.join(dir, 'offline.cjs'), `
+      global.fetch = () => { throw new Error('Network used'); };
+      require('node:net').Socket.prototype.connect = global.fetch;
+      require('node:dgram').createSocket = global.fetch;
+      require('node:dns').lookup = global.fetch;
+      for (const name of ['http', 'https']) {
+        const mod = require('node:' + name);
+        mod.request = mod.get = global.fetch;
+      }
+      require('node:http2').connect = global.fetch;
+      const cp = require('node:child_process');
+      cp.spawn = cp.spawnSync = cp.exec = cp.execSync = cp.execFile = cp.execFileSync = cp.fork = global.fetch;
+    `);
+    const cli = (...args) => {
+      const result = command(...args);
+      assert.equal(result.status, 0, result.stderr + result.stdout);
+      return JSON.parse(result.stdout);
+    };
+    assert.equal(cli('hub', 'init').schema_version, 1);
+    assert.equal(cli('hub', 'status').schema_version, 1);
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+      assert.equal(fs.statSync(path.join(dir, 'spar.db')).mode & 0o777, 0o600);
+    }
+    const reader = cli('account', 'add', 'codex', 'Reader').id;
+    const outsider = cli('account', 'add', 'chatgpt', 'Outsider').id;
+    cli('project', 'add', 'X');
+    cli('grant', 'Reader', 'X');
+    const date = '2026-11-01T12:00:00.000Z';
+    const content = '  A quiet lunar   orchard.\nOriginal spacing stays.  ';
+    const raw = '{ "tool_calls": [ { "name": "synthetic" } ] }';
+    const record = (type, id, rest) => ({ type, id, ...rest });
+    const conversation = (suffix, project_id) => record('conversation', 'c' + suffix, { project_id, title: 'Chat ' + suffix });
+    const segment = suffix => record('segment', 's' + suffix, {
+      conversation_id: 'c' + suffix, provider_account_id: 'author', native_id: 'chat-' + suffix
+    });
+    const message = (suffix, text = content) => record('message', 'm' + suffix, {
+      segment_id: 's' + suffix, native_id: 'native-' + suffix, position: 0,
+      role: 'user', model: 'synthetic-model', content: text, raw_json: raw, created_at: date
+    });
+    const memory = (id, rest) => record('memory', id, {
+      scope: 'project', project_id: 'x', kind: 'fact', status: 'verified', content: 'orchard fact ' + id, ...rest
+    });
+    const prefix = [
+      record('account', 'author', { provider: 'claude', label: 'Author' }),
+      record('project', 'x', { name: 'X' }),
+      record('project', 'y', { name: 'Y', instructions: 'Y instructions' }),
+      memory('known', { source_message_id: null }),
+      memory('pending', { status: 'pending', content: 'excluded pending' }),
+      memory('rejected', { status: 'rejected', content: 'excluded rejected' }),
+      memory('global', { scope: 'global', project_id: null, content: 'global orchard fact' }),
+      conversation('X', 'x'), segment('X'), message('X'),
+      record('attachment', 'lost', { message_id: 'mX', name: 'absent.txt', status: 'present' }),
+      record('attachment', 'kept', { message_id: 'mX', name: 'saved.txt', content_base64: 'YWJj' }),
+      conversation('Y', 'y'), segment('Y')
+    ];
+    const suffix = [message('Y', 'Private lunar orchard'), memory('secret', { project_id: 'y', source_message_id: 'mY' })];
+    const file = path.join(dir, 'canonical.jsonl');
+    const write = (records, bad = '') => {
+      const lines = records.map(item => JSON.stringify(item)).join('\n') + '\n' + bad;
+      fs.writeFileSync(file, lines);
+      return lines;
+    };
+    const original = write(prefix, '{ broken\n');
+    const failed = importCanonical(db, file);
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.counts.message, 1, JSON.stringify(failed));
+    assert.equal(failed.problems.at(-1).line, prefix.length + 1);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM conversations WHERE title = 'Chat Y'").get().n, 0);
+    assert.equal(fs.readFileSync(file, 'utf8'), original);
+
+    const repaired = write([...prefix, ...suffix]);
+    const loaded = importCanonical(db, file);
+    assert.equal(loaded.status, 'completed', JSON.stringify(loaded));
+    assert.equal(loaded.counts.message, 1);
+    assert.equal(loaded.counts.attachment, 0);
+    const repeated = importCanonical(db, file);
+    assert.ok(Object.values(repeated.counts).every(value => value === 0));
+    const run = db.prepare('SELECT * FROM import_runs WHERE id = ?').get(repeated.id);
+    assert.equal(JSON.parse(run.problems)[0].code, 'attachment_missing');
+    assert.match(run.source_sha256, /^[0-9a-f]{64}$/);
+    assert.equal(fs.readFileSync(file, 'utf8'), repaired);
+    ok('hub import rolls back a malformed conversation, records its problems, and retries without duplicates');
+
+    const phrase = '"lunar orchard"';
+    const hits = cli('history', 'search', phrase, '--as', 'Reader', '--project', 'X', '--provider', 'claude',
+      '--since', date, '--until', date);
+    assert.equal(hits.length, 1);
+    const [hit] = hits;
+    assert.ok(content.includes(hit.excerpt));
+    assert.match(hit.excerpt, /lunar   orchard/);
+    assert.equal(hit.provider, 'claude');
+    assert.equal(hit.account_label, 'Author');
+    assert.equal(hit.native_conversation_id, 'chat-X');
+    assert.equal(hit.native_message_id, 'native-X');
+    assert.equal(hit.message_timestamp, date);
+    assert.equal(db.prepare('SELECT raw_json FROM messages WHERE id = ?').get(hit.message_id).raw_json, raw);
+    assert.deepEqual(hit.attachments.map(a => a.status), ['missing', 'present']);
+    assert.equal(searchMessages(db, reader, phrase, { account: 'Someone else' }).length, 0);
+    assert.equal(searchMessages(db, reader, phrase, { since: '2026-12-01' }).length, 0);
+    assert.equal(searchMessages(db, outsider, phrase).length, 0);
+    assert.equal(searchMemory(db, reader, 'orchard').length, 1);
+    assert.equal(searchMemory(db, reader, 'orchard', { project: 'Y' }).length, 0);
+    const author = accountByLabel(db, 'Author').id;
+    grant(db, author, projectByName(db, 'Y').id);
+    assert.equal(searchMemory(db, author, 'orchard', { provider: 'claude', account: 'Author' })[0].native_message_id, 'native-Y');
+    assert.equal(searchMessages(db, author, phrase)[0].message_timestamp, date);
+    createCheckpoint(db, author, { project: 'Y', objective: 'Private objective' });
+    assert.throws(() => latestCheckpoint(db, reader, { project: 'Y' }), /Access denied/);
+    assert.throws(() => resumeContext(db, reader, { project: 'Y' }), /Access denied/);
+    ok('hub search returns exact excerpts, provenance and attachment status within account grants');
+
+    const save = cli('checkpoint', 'save', '--as', 'Reader', '--project', 'X', '--conversation', hit.conversation_id,
+      '--objective', 'Continue the work', '--open-issues', 'An issue', '--next-actions', 'The next step',
+      '--source-refs', hit.message_id);
+    assert.equal(latestCheckpoint(db, reader, { project: 'X', conversation: hit.conversation_id }).id, save.id);
+    const id = appendSegment(db, reader, hit.conversation_id, { provider: 'codex', nativeId: 'codex-X', title: 'Continued' });
+    assert.equal(appendSegment(db, reader, hit.conversation_id, { provider: 'codex', nativeId: 'codex-X' }), id);
+    assert.equal(db.prepare('SELECT conversation_id FROM conversation_segments WHERE id = ?').get(id).conversation_id, hit.conversation_id);
+    assert.throws(() => appendSegment(db, outsider, hit.conversation_id, { provider: 'chatgpt', nativeId: 'no' }), /Access denied/);
+
+    const context = cli('resume', '--as', 'Reader', '--project', 'X', '--budget-chars', '2500');
+    assert.equal(context.checkpoint.id, save.id);
+    assert.deepEqual(context.open_issues, ['An issue']);
+    assert.deepEqual(context.next_actions, ['The next step']);
+    assert.deepEqual(context.source_refs, [hit.message_id]);
+    assert.equal(context.reference_material.messages[0].content, content);
+    assert.deepEqual(context.reference_material.memories.map(m => m.content), ['orchard fact known']);
+    cli('grant', 'Reader', 'global');
+    const withGlobal = resumeContext(db, reader, { project: 'X', budgetChars: 2500 });
+    assert.ok(withGlobal.reference_material.memories.some(m => m.scope === 'global'));
+    const budget = 580;
+    const small = resumeContext(db, reader, { project: 'X', budgetChars: budget });
+    assert.ok(JSON.stringify(small).length <= budget);
+    assert.equal(small.reference_material.messages.length, 0);
+    ok('hub checkpoint and bounded resume preserve references, exclude unverified memory and link a second account');
+
+    const allowed = write([
+      record('account', 'author', { provider: 'claude', label: 'Author' }),
+      record('project', 'x', { name: 'X' }), conversation('X', 'x'), segment('X'), message('X')
+    ]);
+    assert.equal(cli('history', 'import', file, '--as', 'Reader').status, 'completed');
+    assert.equal(fs.readFileSync(file, 'utf8'), allowed);
+    const denied = command('history', 'import', file, '--as', 'Outsider');
+    assert.equal(denied.status, 1);
+    assert.match(denied.stdout, /Access denied/);
+    ok('hub commands work with network and child-process entry points disabled');
+  } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+};

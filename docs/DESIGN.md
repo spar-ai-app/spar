@@ -1,5 +1,14 @@
 # Design
 
+## 2026-12-02 · Local continuity store
+
+- Use a private SQLite database with foreign keys, schema migrations, and FTS5 indexes. Load it only for hub commands.
+- Import ordered JSON Lines in conversation transactions. Stable source keys and native IDs support retries. Record counts and line-level problems.
+- Check project and global grants in search, checkpoint, and resume queries. Treat account labels as local selectors and the OS account as the database boundary.
+- Build resume JSON within a character budget and label archived content as reference material.
+- Test exact excerpts, replay, partial failures, grant isolation, provenance, missing attachments, resume budgets, and offline CLI behavior. A separate SPAR_HUB_DIR keeps each database independent.
+
+
 ## 2026-12-01 Task 1.2 peer output
 
 - Use a shared formatter in `lib/prompts.js` for fresh and resumed turns. Label peer output as work to evaluate and escape the leading angle bracket of peer tags in its contents.

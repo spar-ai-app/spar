@@ -17,3 +17,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Validate digit strings after numeric conversion. A long agreement version can become Infinity and pass a minimum version check.
 - Test both private-material coverage and realistic ordinary prose. Single-word fingerprints can match unrelated contributions.
 - Strip file extensions only from file names when classifying private-material names.
+- Block network entry points in CLI tests without replacing the exported socket classes Node needs to load TLS.

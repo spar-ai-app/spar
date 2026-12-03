@@ -1,0 +1,56 @@
+# Local continuity hub
+
+The hub keeps conversation history, project instructions, memory and checkpoints in SQLite on this computer. It uses Node 22.5 or later. Early Node 22 releases need `--experimental-sqlite` before the script path, or in `NODE_OPTIONS`. The rest of spar still runs on Node 18.
+
+The default database is `~/.spar/hub/spar.db`. Set `SPAR_HUB_DIR` to use a separate database for a different trust boundary. On systems with POSIX permissions, spar creates the folder with mode 0700 and the file with mode 0600. Keep the database and its enclosing directory private. The hub makes no network requests.
+
+The local OS user controls the database, account registration and grants. Account labels identify the acting account within that local boundary. They carry no credentials and do not authenticate anyone to an AI provider. Keep passwords, API keys and other credentials out of import content, including raw exports and attachments, before importing.
+
+## Commands
+
+```sh
+spar hub init
+spar hub status
+spar account add codex Work
+spar project add Garden
+spar grant Work Garden
+spar grant Work global
+spar history import garden.jsonl --as Work
+spar history search '"lunar orchard"' --as Work --project Garden
+spar checkpoint save --as Work --project Garden --objective "Finish the draft" --next-actions "Review notes"
+spar resume --as Work --project Garden
+```
+
+History search accepts FTS5 syntax. Write double quotes inside the query for a phrase. Use `--provider`, `--account` (source account label), `--since` and `--until` (inclusive UTC dates or timestamps), and `--limit` (default 10, maximum 100). A date without a time means midnight UTC. A result contains an exact excerpt, canonical IDs, source account and provider, native conversation and message IDs, the message timestamp, and attachment status.
+
+Checkpoints may use `--conversation <canonical-id>`. Repeat `--completed`, `--decisions`, `--facts`, `--open-issues`, `--next-actions`, `--files` and `--source-refs` to add items. Resume accepts the same conversation selector and defaults to the project's most recently updated conversation. It uses the latest checkpoint for that conversation or the project, plus verified project memory and permitted global memory. Archived messages and memories appear as reference material. `--budget-chars` limits the compact JSON package in JavaScript string characters (default 12,000). If space runs out, resume shortens instructions or the objective and includes only items that fit. It returns an error if the metadata alone exceeds the budget.
+
+Existing projects require an explicit grant to read or import into them. Importing a new project grants it to the importing account. The `global` grant covers global memory and history stored without a project. Agent memory also requires the matching owner account. To continue a conversation under a different account, grant that account the project and use the local `appendSegment` API to link its new native conversation.
+
+## Canonical JSON Lines format
+
+Write one UTF-8 JSON object per line. Each record has a `type` and a stable string `id` unique within that type across exports for the same hub. Use source-qualified IDs to avoid collisions. Reference other records by these IDs. The hub assigns its own UUIDs and keeps the source mappings for later imports.
+
+Declare accounts and projects before using them. Put each conversation in a contiguous block starting with its `conversation` record, with its segments, messages, attachments and conversation memory in reference order. A blank line or a new account, project or conversation record ends a block. Put standalone memory outside the conversation blocks. Imports stop at the first invalid record. The current conversation rolls back and earlier commits remain. Fix the source and rerun. Existing identities keep their stored data, and replaying a file creates only a new import report.
+
+- **account** requires `provider` and `label`. An existing label must match the provider.
+- **project** requires `name`. Supply optional `instructions` for new projects. Reserve `global` for grants.
+- **conversation** accepts `project_id` (or null) and `title`.
+- **segment** requires `conversation_id`, `provider_account_id` and `native_id`. It accepts `native_title` and `imported_from`, which defaults to the source file path.
+- **message** requires `segment_id`, nonnegative integer `position`, `role` and string `content`. It accepts `native_id`, `model` and `raw_json`. Encode the original JSON, including tool calls, as a string in `raw_json` to preserve its formatting verbatim. Messages use the native ID when supplied and the position within the segment otherwise.
+- **attachment** requires `message_id` and `name`. It accepts `kind`, `note`, `status` and `content_base64` (standard padded base64). Content is required for `present`. The report lists attachments stored as `missing` or `inaccessible`.
+- **memory** requires `scope` (global, project, conversation or agent), `kind` (fact, preference, decision, observation or working), `status` (verified, pending or rejected) and `content`. Include `project_id` for project memory, `conversation_id` and its matching `project_id` for conversation memory, and `provider_account_id` for agent memory. Agent memory may also carry project or conversation scope references. It accepts `source`, `source_message_id` from the same project and `supersedes_id` from the same scope.
+
+Optional `created_at` fields default to the import start. Projects, conversations and memory accept optional `updated_at`, which defaults to their creation time. Timestamps are stored as UTC ISO strings.
+
+```jsonl
+{"type":"account","id":"garden:account","provider":"claude","label":"Claude Personal"}
+{"type":"project","id":"garden:project","name":"Garden","instructions":"Keep a planting log."}
+{"type":"conversation","id":"garden:chat","project_id":"garden:project","title":"June notes"}
+{"type":"segment","id":"garden:segment","conversation_id":"garden:chat","provider_account_id":"garden:account","native_id":"chat-1"}
+{"type":"message","id":"garden:message","segment_id":"garden:segment","native_id":"msg-1","position":0,"role":"user","content":"Check the lunar orchard.","model":"example-model","created_at":"2026-06-01T08:00:00Z","raw_json":"{ \"tool_calls\": [] }"}
+{"type":"attachment","id":"garden:photo","message_id":"garden:message","name":"photo.jpg","status":"missing"}
+{"type":"memory","id":"garden:fact","scope":"project","project_id":"garden:project","kind":"fact","status":"verified","content":"The garden log includes June notes.","source_message_id":"garden:message"}
+```
+
+`lib/hub/search.js` also exports `searchMemory` for grant-checked memory searches using the same filters. Source-account filters match memory with message provenance or agent ownership. The checkpoint and resume APIs are in `lib/hub/continuity.js`.

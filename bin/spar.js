@@ -20,6 +20,7 @@ const HELP = `
     cat notes.md | spar "tighten this"      pipe in material
     spar --right openrouter:google/gemini-2.5-pro "..."   any model, your OpenRouter key
     spar doctor                             check both players are ready
+    spar hub init                           create the local continuity store
 
   ${c.bold('Options')}
     -f, --file <path>          give them a file to work with (repeatable)
@@ -126,8 +127,13 @@ function readStdin() {
 }
 
 async function main() {
+  const argv = process.argv.slice(2);
+  if (['hub', 'account', 'project', 'grant', 'history', 'checkpoint', 'resume'].includes(argv[0])) {
+    try { return require('../lib/hub/cli').runHub(argv); }
+    catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
+  }
   let o;
-  try { o = parseArgs(process.argv.slice(2)); } catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
+  try { o = parseArgs(argv); } catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
   if (o.help) { ui.say(HELP); return 0; }
   if (o.version) { console.log(pkg.version); return 0; }
   if (o.code && o.keepKeys) {

@@ -7,6 +7,15 @@ const BIN = path.join(__dirname, '..', 'bin', 'spar.js');
 for (const k of Object.keys(process.env)) if (k.toUpperCase().startsWith('GIT_')) delete process.env[k];
 let n = 0; const ok = m => console.log(`  ✓ ${++n}. ${m}`);
 
+let hasSqlite = true;
+try { require('node:sqlite'); }
+catch (err) {
+  if (err.code !== 'ERR_UNKNOWN_BUILTIN_MODULE') throw err;
+  hasSqlite = false;
+}
+if (hasSqlite) require('./hub')(ok);
+else console.log('  Hub tests skipped: node:sqlite is unavailable.');
+
 {
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-agreement-'));
   const checker = path.join(__dirname, '..', 'scripts', 'check-contributor-agreement.js');
