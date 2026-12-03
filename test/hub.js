@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { openHub, accountByLabel, grant, projectByName } = require('../lib/hub/store');
 const { importCanonical } = require('../lib/hub/import');
@@ -58,6 +59,28 @@ module.exports = function testHub(ok) {
     assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');
     assert.equal(db.prepare('PRAGMA synchronous').get().synchronous, 1);
     assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
+    assert.equal(db.prepare('PRAGMA secure_delete').get().secure_delete, 1);
+    if (['darwin', 'linux'].includes(process.platform)) {
+      const sidecars = ['spar.db-wal', 'spar.db-shm'].map(name => path.join(dir, name));
+      for (const file of sidecars) {
+        assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+        fs.chmodSync(file, 0o644);
+      }
+      cli('hub', 'status');
+      for (const file of sidecars) assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    }
+    db.exec(`
+      CREATE TABLE compact_fixture (content BLOB);
+      INSERT INTO compact_fixture VALUES (zeroblob(1048576));
+      DROP TABLE compact_fixture;
+      PRAGMA wal_checkpoint(FULL);
+    `);
+    const compactedSizes = cli('hub', 'compact');
+    assert.ok(compactedSizes.before.database_bytes > 0);
+    assert.ok(compactedSizes.before.wal_bytes > 0);
+    assert.equal(compactedSizes.after.wal_bytes, 0);
+    assert.ok(compactedSizes.after.database_bytes < compactedSizes.before.database_bytes);
+    ok('hub uses secure deletion, repairs sidecar permissions and compacts the database and WAL');
     assert.equal(db.prepare('PRAGMA busy_timeout').get().timeout, 5000);
     if (process.platform !== 'win32') {
       assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
@@ -122,6 +145,129 @@ module.exports = function testHub(ok) {
     assert.match(run.source_sha256, /^[0-9a-f]{64}$/);
     assert.equal(fs.readFileSync(file, 'utf8'), repaired);
     ok('hub import rolls back a malformed conversation, records its problems, and retries without duplicates');
+
+    // Pin the old parser's results with CRLF, an empty line, and a final unterminated message.
+    const unicode = 'A🏡 café 雪';
+    const chunkedFile = path.join(dir, 'chunked.jsonl');
+    const records = [prefix[0], prefix[1], null, conversation('X', 'x'), segment('X'), message('X', unicode)];
+    const compactJson = records.map(item => item === null ? '' : JSON.stringify(item)).join('\r\n');
+    const pad = (6 - Buffer.byteLength(compactJson.slice(0, compactJson.indexOf('🏡'))) % 7 + 7) % 7;
+    const chunkedBytes = ' '.repeat(pad) + compactJson;
+    fs.writeFileSync(chunkedFile, chunkedBytes);
+    for (const options of [undefined, { chunkSize: 7 }]) {
+      const isolated = openHub(path.join(dir, options ? 'tiny-chunks' : 'default-chunks'));
+      try {
+        const result = importCanonical(isolated, chunkedFile, null, true, options);
+        assert.equal(result.status, 'completed');
+        assert.deepEqual(result.counts, { account: 1, project: 1, conversation: 1, segment: 1,
+          message: 1, attachment: 0, memory: 0, checkpoint: 0, grant: 0 });
+        assert.deepEqual(result.problems, []);
+        assert.equal(isolated.prepare('SELECT content FROM messages WHERE id = ?').get('mX').content, unicode);
+        assert.equal(isolated.prepare('SELECT source_sha256 FROM import_runs WHERE id = ?').get(result.id).source_sha256,
+          createHash('sha256').update(chunkedBytes).digest('hex'));
+        const malformed = chunkedBytes + '\r\n{ broken\r\nunread source tail';
+        fs.writeFileSync(chunkedFile, malformed);
+        const failed = importCanonical(isolated, chunkedFile, null, true, options);
+        assert.deepEqual(failed.problems, [{ line: 7, code: 'invalid_record', message: 'Invalid JSON.' }]);
+        assert.equal(isolated.prepare('SELECT source_sha256 FROM import_runs WHERE id = ?').get(failed.id).source_sha256,
+          createHash('sha256').update(malformed).digest('hex'));
+        fs.writeFileSync(chunkedFile, chunkedBytes);
+      } finally {
+        isolated.close();
+      }
+    }
+    ok('canonical import preserves CRLF, final lines, split UTF-8, error line numbers and exact source hashes');
+
+    const oversizedFile = path.join(dir, 'oversized.jsonl');
+    const preceding = JSON.stringify(conversation('Oversized', 'x')) + '\n';
+    fs.writeFileSync(oversizedFile, preceding);
+    fs.truncateSync(oversizedFile, Buffer.byteLength(preceding) + 256 * 1024 * 1024 + 1);
+    const rejectedLine = importCanonical(db, oversizedFile);
+    assert.deepEqual(rejectedLine.problems, [{
+      line: 2, code: 'invalid_record', message: 'Line 2 exceeds the 256 MiB limit.'
+    }]);
+    assert.equal(rejectedLine.counts.conversation, 0);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM conversations WHERE title = 'Chat Oversized'").get().n, 0);
+    ok('canonical import rejects an oversized line and rolls back the open conversation');
+
+    // Problem details are capped so a huge import cannot grow memory without bound; the rest are counted.
+    const manyProblems = path.join(dir, 'many-problems.jsonl');
+    const lostAttachments = Array.from({ length: 5 }, (_, i) =>
+      record('attachment', 'many-lost-' + i, { message_id: 'mMany', name: 'absent-' + i + '.txt', status: 'present' }));
+    fs.writeFileSync(manyProblems, [prefix[0], prefix[1], conversation('Many', 'x'), segment('Many'), message('Many'), ...lostAttachments]
+      .map(item => JSON.stringify(item)).join('\n') + '\n');
+    const capped = openHub(path.join(dir, 'capped-problems'));
+    try {
+      const result = importCanonical(capped, manyProblems, null, true, { maxProblems: 3 });
+      assert.equal(result.status, 'completed', JSON.stringify(result.problems));
+      assert.deepEqual(result.problems.map(problem => problem.code),
+        ['attachment_missing', 'attachment_missing', 'attachment_missing', 'more_problems']);
+      assert.equal(result.problems.at(-1).count, 2);
+      // A fatal error keeps its own detail; the detail it displaces is counted.
+      fs.appendFileSync(manyProblems, JSON.stringify(conversation('Next', 'x')) + '\n{ broken\n');
+      const freshHub = openHub(path.join(dir, 'capped-failure'));
+      let cappedFailure;
+      try {
+        cappedFailure = importCanonical(freshHub, manyProblems, null, true, { maxProblems: 3 });
+      } finally {
+        freshHub.close();
+      }
+      assert.equal(cappedFailure.status, 'failed');
+      assert.deepEqual(cappedFailure.problems.map(problem => problem.code),
+        ['attachment_missing', 'attachment_missing', 'invalid_record', 'more_problems']);
+      assert.equal(cappedFailure.problems.at(-1).count, 3);
+    } finally {
+      capped.close();
+    }
+
+    // A read failure while draining the rest of a broken file still finalizes the run as failed.
+    const drainFailure = path.join(dir, 'drain-failure.jsonl');
+    fs.writeFileSync(drainFailure, '{ broken\n' + 'x'.repeat(4096));
+    const draining = openHub(path.join(dir, 'drain-failure-hub'));
+    const originalRead = fs.readSync;
+    let drainReads = 0;
+    fs.readSync = (...args) => {
+      if (++drainReads === 3) throw Object.assign(new Error('simulated drain failure'), { syscall: 'read', code: 'EIO' });
+      return originalRead(...args);
+    };
+    try {
+      const result = importCanonical(draining, drainFailure, null, true, { chunkSize: 16 });
+      assert.equal(result.status, 'failed');
+      assert.equal(draining.isTransaction, false);
+      const run = draining.prepare('SELECT status, source_sha256 FROM import_runs WHERE id = ?').get(result.id);
+      assert.deepEqual({ ...run }, { status: 'failed', source_sha256: 'incomplete' });
+    } finally {
+      fs.readSync = originalRead;
+      draining.close();
+    }
+
+    // A read failure mid-file is recorded as a failed run with the right line and an honest checksum.
+    const readFailure = path.join(dir, 'read-failure.jsonl');
+    fs.writeFileSync(readFailure, [prefix[0], prefix[1], conversation('Read', 'x'), segment('Read'), message('Read'), conversation('Later', 'x')]
+      .map(item => JSON.stringify(item)).join('\n') + '\n');
+    const failing = openHub(path.join(dir, 'read-failure-hub'));
+    const realRead = fs.readSync;
+    let reads = 0;
+    fs.readSync = (...args) => {
+      if (++reads === 40) throw Object.assign(new Error('simulated read failure'), { syscall: 'read', code: 'EIO' });
+      return realRead(...args);
+    };
+    try {
+      const result = importCanonical(failing, readFailure, null, true, { chunkSize: 16 });
+      assert.equal(result.status, 'failed');
+      const run = failing.prepare('SELECT status, source_sha256, finished_at FROM import_runs WHERE id = ?').get(result.id);
+      assert.equal(run.status, 'failed');
+      assert.ok(run.finished_at);
+      assert.equal(run.source_sha256, 'incomplete');
+      const failure = result.problems.at(-1);
+      assert.equal(failure.message, 'simulated read failure');
+      const before = fs.readFileSync(readFailure).subarray(0, 39 * 16).toString('utf8');
+      assert.equal(failure.line, before.split('\n').length);
+    } finally {
+      fs.readSync = realRead;
+      failing.close();
+    }
+    ok('canonical import caps problem details and records read failures with the right line and an incomplete checksum');
 
     const phrase = '"lunar orchard"';
     const hits = cli('history', 'search', phrase, '--as', 'Reader', '--project', 'X', '--provider', 'claude',
@@ -328,21 +474,7 @@ module.exports = function testHub(ok) {
     assert.equal(nextSearch.items.length, 1);
     assert.equal(segmentPage.segments.length, 1);
     ok('MCP applies page offsets, default and maximum limits, and bounded archive text');
-    // Recreate both historical schemas with data, then migrate the same database through the CLI.
-    for (const previous of [2, 1]) {
-      db.exec(`
-        ALTER TABLE messages DROP COLUMN parent_native_id;
-        ALTER TABLE conversation_segments DROP COLUMN current_leaf_native_id;
-        DELETE FROM migrations WHERE version > ${previous};
-      `);
-      if (previous === 1) db.exec('DROP TABLE capture_state; DROP TABLE capture_mappings');
-      assert.equal(cli('hub', 'status').schema_version, 3);
-      assert.equal(accountByLabel(db, 'Reader').id, reader);
-      assert.equal(db.prepare('SELECT content, parent_native_id FROM messages WHERE id = ?').get(hit.message_id).content, content);
-      assert.equal(db.prepare('SELECT current_leaf_native_id FROM conversation_segments WHERE id = ?')
-        .get(hit.segment_id).current_leaf_native_id, null);
-    }
-    ok('hub upgrades v1 and v2 databases in place with existing data');
+    require('./hub-migrations')(dir, ok);
 
     const group = path.join(config, 'projects', 'encoded-folder');
     const workspace = path.join(dir, 'workspace');

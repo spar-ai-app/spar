@@ -39,6 +39,7 @@ spar memory reject <id>
 spar memory correct <id> "Updated fact"
 spar memory delete <id>
 spar hub rebuild-index
+spar hub compact
 spar hub export exports/hub.jsonl
 SPAR_HUB_DIR=/path/to/empty-hub spar history import exports/hub.jsonl
 ```
@@ -48,6 +49,12 @@ These commands act as the local owner. Use `--as` for account-scoped imports and
 History deletion removes the conversation, its segments, messages and attachments from the hub and clears references from memory to deleted messages. Memory and checkpoints survive with their conversation links cleared. The original provider files stay in place. Reimporting the original archive can restore deleted history. Verify and reject apply to pending memory. Correct creates a new verified entry linked to the old one, which becomes rejected. Delete removes the memory and clears links that superseded it. Rebuild refreshes both full-text indexes from the stored records.
 
 MCP clients can propose pending memory, save checkpoints and link segments. Owner maintenance is available through the local CLI.
+
+Before upgrading an existing hub, spar saves a consistent copy next to the database. The name includes the old schema version and a UTC timestamp, for example `spar.db.pre-v2-2026-12-03T12-30-00.000Z.bak`. The backup and the WAL and SHM files use mode 0600 on POSIX systems.
+
+### What deleting means
+
+Deleting removes rows from the hub. SQLite uses `secure_delete` to overwrite deleted row data in database pages. Copies can remain in the WAL until a checkpoint, in pre-migration backups, in old exports, in the original provider export and in system backups such as Time Machine. `spar hub compact` checkpoints the WAL and vacuums the database. Full-text search indexes can keep traces of old text. To refresh the indexes from the remaining records, run `spar hub rebuild-index` before compacting. You manage deletion of your old exports and backups.
 
 ## Conversation branches
 
@@ -95,7 +102,7 @@ Capture keeps complete events with a session ID and UUID, indexes their text, an
 
 ## Canonical JSON Lines format
 
-Write one UTF-8 JSON object per line. Any record may carry `created_at` and `updated_at` (ISO 8601); when present they are kept as the original times, otherwise the import time is used. Each record has a `type` and a stable string `id` unique within that type across exports for the same hub. Use source-qualified IDs to avoid collisions. Reference other records by these IDs. An account-scoped import assigns hub UUIDs and keeps the source mappings for later imports. Owner import preserves canonical IDs so checkpoint references survive a restore into an empty hub.
+Write one UTF-8 JSON object per line. Each line may be at most 256 MiB. Any record may carry `created_at` and `updated_at` (ISO 8601); when present they are kept as the original times, otherwise the import time is used. Each record has a `type` and a stable string `id` unique within that type across exports for the same hub. Use source-qualified IDs to avoid collisions. Reference other records by these IDs. An account-scoped import assigns hub UUIDs and keeps the source mappings for later imports. Owner import preserves canonical IDs so checkpoint references survive a restore into an empty hub.
 
 Declare accounts and projects before using them. Put each conversation in a contiguous block starting with its `conversation` record, with its segments, messages, attachments and conversation memory in reference order. A blank line or a new account, project or conversation record ends a block. Put standalone memory outside the conversation blocks. Imports stop at the first invalid record. The current conversation rolls back and earlier commits remain. Fix the source and rerun. Existing identities keep their stored data. Reimport can refresh explicitly supplied branch links and the current leaf. Owner restores can put conversation memory after the conversation blocks.
 

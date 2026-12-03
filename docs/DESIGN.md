@@ -1,3 +1,10 @@
+## 2026-12-03: Continuity hub pre-merge checks
+
+- Stream canonical imports with a byte limit per line, hashing raw chunks and keeping one transaction per conversation.
+- Snapshot existing v1 and v2 databases under the migration write lock before applying any schema changes. Test against historical schemas and force a rollback after a schema change.
+- Keep hub files private, enable secure deletion, and add CLI-only compaction with before and after sizes.
+- Check tiny chunks, historical row contents, file modes, the CLI, and peak memory on a 300 MiB synthetic import.
+
 ## 2026-12-03: Continuity hub hardening
 
 - Add WAL and migration 3 for branch metadata, preserving existing rows. Serialize migrations and test two concurrent writers.
