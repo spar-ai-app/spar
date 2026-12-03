@@ -22,3 +22,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Node SQLite can truncate TEXT at a NUL when reading it. Read archived content as BLOB and decode it for lossless export.
 - Forward only the SQLite runtime flag to hub test subprocesses. Forwarding the full Node argument list can replay the test runner’s inline script.
 - Use path-based permission changes for live SQLite sidecars. Closing another descriptor for the SHM can release SQLite's POSIX locks.
+
+- Report loopback bind refusals separately from bridge-handler checks. An in-process check cannot verify the HTTP transport.
+
+- Check the hub marker in the shared opener before local commands reach SQLite. The remote opener already checks its own storage role.

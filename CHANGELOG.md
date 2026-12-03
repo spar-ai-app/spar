@@ -2,6 +2,10 @@
 
 ## 0.1.4 (unreleased)
 
+- Approve or deny remote authorization requests in the local CLI. Use named project permissions and view immutable checkpoint versions. Local hub commands refuse synthetic storage, and remote stop waits for in-flight operations.
+
+- Add an opt-in remote MCP connector for a separate fictional hub, with OAuth and per-client project permissions. Private mode remains disabled.
+
 - Stream canonical hub imports and report lines over 256 MiB by number.
 - Back up the hub before schema upgrades and keep database sidecars, backups and exports private.
 - Enable secure deletion and add `spar hub compact` to checkpoint the WAL and vacuum the database.
