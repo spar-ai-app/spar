@@ -26,3 +26,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Report loopback bind refusals separately from bridge-handler checks. An in-process check cannot verify the HTTP transport.
 
 - Check the hub marker in the shared opener before local commands reach SQLite. The remote opener already checks its own storage role.
+
+- Compare file timestamps using the same stat mode. Node can round ordinary and BigInt stat timestamps differently.
+- A plain FTS5 table stores a full copy of every indexed value. Use `content=''` when the source text must stay out of the database.
+- Use the index tokenizer to pick search excerpts. Regex matching can confuse a substring with a token and miss accented text.

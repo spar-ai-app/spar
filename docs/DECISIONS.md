@@ -33,3 +33,5 @@ Short records of choices. Each says what was chosen, why, and who decided.
 15. **Local CLI errors (Maintainer, remote review).** Local CLI errors may include local paths.
 
 16. **Remote project permissions (Maintainer, pre-merge review).** Project grants give `continuity:read`. Checkpoint grants add `continuity:checkpoint:write` and preserve existing write grant rows. Remote checkpoints are immutable versions and record the acting account. Memory proposals and segment appends are disabled remotely.
+
+17. **Project file confinement (Maintainer, Codex review).** Node has no openat or RESOLVE_BENEATH, so path checks and the open are not one atomic step. Every read and search excerpt is disclosed only if its bytes match the sha256 recorded at scan, so a swap at read time cannot reveal outside content. The remaining limit is a symlink or folder swap during a scan, which needs a process that can already write inside the owner's registered folder. A registered folder is stored as its resolved real path, following the owner's explicit choice.
