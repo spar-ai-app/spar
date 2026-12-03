@@ -1,0 +1,132 @@
+# Local continuity hub
+
+The hub keeps conversation history, project instructions, memory and checkpoints in SQLite on this computer. It uses Node 22.5 or later. Early Node 22 releases need `--experimental-sqlite` before the script path, or in `NODE_OPTIONS`. Use the current Node LTS. The core CLI still supports Node 18 for now, although Node 18 has reached end of life. The desktop app uses Electron’s bundled Node, so Electron must ship Node 22.5 or later. Run `spar hub status` to see the running Node version and whether `node:sqlite` is available.
+
+The default database is `~/.spar/hub/spar.db`. Set `SPAR_HUB_DIR` to use a separate database for a different trust boundary. On systems with POSIX permissions, spar creates the folder with mode 0700 and the file with mode 0600. Keep the database and its enclosing directory private. Each hub command opens and closes its own connection. A stdio MCP process keeps one connection for its lifetime. There is no daemon. SQLite uses WAL, synchronous NORMAL, foreign keys and a five-second busy timeout. Keep the database and its WAL and SHM files together while the hub is open. The hub makes no network requests.
+
+A provider account is a label for an AI account and its provider. The acting principal is the identity whose grants a request uses. For local stdio, the person who runs `spar mcp --as <label>` chooses that identity and is trusted because it is the owner’s machine. A future remote server must derive the acting principal from authenticated credentials. Model-supplied account IDs do not establish identity. Grants let a principal access one project or the global scope, which covers project-less history and global memory. Account labels carry no provider credentials. Keep passwords, API keys and other credentials out of import content, including raw exports and attachments, before importing.
+
+## Commands
+
+```sh
+spar hub init
+spar hub status
+spar account add codex Work
+spar project add Garden
+spar grant Work Garden
+spar grant Work global
+spar history import garden.jsonl --as Work
+spar history search '"lunar orchard"' --as Work --project Garden
+spar checkpoint save --as Work --project Garden --objective "Finish the draft" --next-actions "Review notes"
+spar resume --as Work --project Garden
+spar mcp --as Work
+```
+
+History search accepts FTS5 syntax. Write double quotes inside the query for a phrase. Use `--provider`, `--account` (source account label), `--since` and `--until` (inclusive UTC dates or timestamps), and `--limit` (default 10, maximum 100). A date without a time means midnight UTC. A result contains an exact excerpt, canonical IDs, source account and provider, native conversation and message IDs, the message timestamp, and attachment status.
+
+Checkpoints may use `--conversation <canonical-id>`. Repeat `--completed`, `--decisions`, `--facts`, `--open-issues`, `--next-actions`, `--files` and `--source-refs` to add items. Resume accepts the same conversation selector and defaults to the project's most recently updated conversation. It uses the latest checkpoint for that conversation or the project, plus verified project memory and permitted global memory. Archived messages and memories appear as reference material. `--budget-chars` limits the compact JSON package in JavaScript string characters (default 12,000). If space runs out, resume shortens instructions or the objective and includes only items that fit. It returns an error if the metadata alone exceeds the budget.
+
+Existing projects require an explicit grant to read or import into them. Importing a new project grants it to the importing account. The `global` grant covers global memory and history stored without a project. Agent memory also requires the matching owner account. To continue a conversation under a different account, grant that account the project and use the local `appendSegment` API to link its new native conversation.
+
+## Owner maintenance and portability
+
+```sh
+spar grant revoke Work Garden
+spar grant revoke Work global
+spar history delete --conversation <id>
+spar memory verify <id>
+spar memory reject <id>
+spar memory correct <id> "Updated fact"
+spar memory delete <id>
+spar hub rebuild-index
+spar hub compact
+spar hub export exports/hub.jsonl
+SPAR_HUB_DIR=/path/to/empty-hub spar history import exports/hub.jsonl
+```
+
+These commands act as the local owner. Use `--as` for account-scoped imports and omit it when restoring a full export. Export takes a consistent snapshot of accounts, projects, history, attachments, memory, checkpoints and grants. It creates a new file with mode 0600 on POSIX. Create its parent folder first and keep the export private. Capture cursors, local folder mappings, import reports and source-ID mappings are local database metadata. They are outside the canonical export.
+
+History deletion removes the conversation, its segments, messages and attachments from the hub and clears references from memory to deleted messages. Memory and checkpoints survive with their conversation links cleared. The original provider files stay in place. Reimporting the original archive can restore deleted history. Verify and reject apply to pending memory. Correct creates a new verified entry linked to the old one, which becomes rejected. Delete removes the memory and clears links that superseded it. Rebuild refreshes both full-text indexes from the stored records.
+
+MCP clients can propose pending memory, save checkpoints and link segments. Owner maintenance is available through the local CLI.
+
+Before upgrading an existing hub, spar saves a consistent copy next to the database. The name includes the old schema version and a UTC timestamp, for example `spar.db.pre-v2-2026-12-03T12-30-00.000Z.bak`. The backup and the WAL and SHM files use mode 0600 on POSIX systems.
+
+### What deleting means
+
+Deleting removes rows from the hub. SQLite uses `secure_delete` to overwrite deleted row data in database pages. Copies can remain in the WAL until a checkpoint, in pre-migration backups, in old exports, in the original provider export and in system backups such as Time Machine. `spar hub compact` checkpoints the WAL and vacuums the database. Full-text search indexes can keep traces of old text. To refresh the indexes from the remaining records, run `spar hub rebuild-index` before compacting. You manage deletion of your old exports and backups.
+
+## Conversation branches
+
+`spar_get_messages` takes a conversation ID, a segment ID in `segment`, or both. Use `view: "all"` for every message in segment and position order, or `view: "active"` to follow the parent chain from the current leaf. `spar_resume_context` accepts the same `view` option, and the CLI uses `spar resume --view active`. The default is `all`. Results report `message_view` and `has_branches`. An active view uses position order for legacy segments with no branch metadata. If branch links exist but there is no usable route from the leaf, the result sets `active_path_unavailable` and omits that segment's messages.
+
+## Connect an AI account over MCP
+
+The server uses stdio on this computer. It fixes the acting account at startup from `--as`, or from `SPAR_ACCOUNT` if you omit the flag. Register the account and grant it each project it should access before connecting.
+
+For Claude Code, run:
+
+```sh
+claude mcp add spar -- spar mcp --as "<label>"
+```
+
+For Codex, add this entry to its `config.toml`:
+
+```toml
+[mcp_servers.spar]
+command = "spar"
+args = ["mcp", "--as", "<label>"]
+```
+
+The client needs `spar` on its PATH and a Node version that supports SQLite. Use the same `SPAR_HUB_DIR` as your hub commands if you use a custom database location.
+
+List and search tools accept `offset` and `limit`, as do message and segment reads. Start at offset 0 and advance by the number of items returned. The default limit is 20 and the maximum is 100. Text fields are capped at 8,192 characters outside resume. Resume budgets the entire JSON package with `budget_chars` (default 12,000, maximum 100,000). Search excerpts preserve source text and carry provenance. Archive results are labelled as reference material. Memory proposals start pending and stay out of resume. To continue under another granted account, use `spar_append_segment` to link its native conversation ID to the existing canonical conversation.
+
+Copy this instruction into each connected AI account:
+
+> Use SPAR as the shared context layer for my work. When starting or resuming a project, retrieve its instructions, relevant memory and latest checkpoint. At meaningful milestones, save a checkpoint. Preserve source references. Do not invent missing history.
+## Capture Claude Code sessions
+
+```sh
+spar account add claude-code "Claude Local"
+spar grant "Claude Local" global
+spar grant "Claude Local" Garden
+spar history capture claude-code --as "Claude Local" --map "$PWD=Garden" --exclude 'scratch-*.jsonl'
+```
+
+Create the Garden project before granting access. Use an existing `claude-code` account and grant it access to each mapped project. Unmapped sessions need the global grant. Repeat `--map <folder>=<project>` to save more mappings for the account. The longest containing folder wins when capture first sees a session. The hub stores the selected project's ID and keeps that assignment on later runs.
+
+Use `--config-dir <dir>` to select a Claude Code config folder. The default is `CLAUDE_CONFIG_DIR` or `~/.claude`. Capture opens regular session files under `projects/*/*.jsonl` read-only and skips links, hidden files and names that look like credentials or settings. Repeat `--exclude <glob>` to skip matching basenames or paths relative to `projects/`.
+
+Capture keeps complete events with a session ID and UUID, indexes their text, and preserves the full events with tool data and branch links. Capture stores `parentUuid` as `parent_native_id` and uses the last event outside a sidechain as the current leaf. The original `isSidechain` stays in `raw_json`. Migration 3 also recovers available branch information from previously captured events. It waits for a newline before importing the last event, remembers its byte progress, and replays a file when its identity changes or it shrinks. An in-place rewrite that grows the same file between captures can look like an append. Each run reports any skipped or malformed files or events. The source remains in place. Use excludes for sessions you do not want copied to the hub.
+
+## Canonical JSON Lines format
+
+Write one UTF-8 JSON object per line. Each line may be at most 256 MiB. Any record may carry `created_at` and `updated_at` (ISO 8601); when present they are kept as the original times, otherwise the import time is used. Each record has a `type` and a stable string `id` unique within that type across exports for the same hub. Use source-qualified IDs to avoid collisions. Reference other records by these IDs. An account-scoped import assigns hub UUIDs and keeps the source mappings for later imports. Owner import preserves canonical IDs so checkpoint references survive a restore into an empty hub.
+
+Declare accounts and projects before using them. Put each conversation in a contiguous block starting with its `conversation` record, with its segments, messages, attachments and conversation memory in reference order. A blank line or a new account, project or conversation record ends a block. Put standalone memory outside the conversation blocks. Imports stop at the first invalid record. The current conversation rolls back and earlier commits remain. Fix the source and rerun. Existing identities keep their stored data. Reimport can refresh explicitly supplied branch links and the current leaf. Owner restores can put conversation memory after the conversation blocks.
+
+- **account** requires `provider` and `label`. An existing label must match the provider.
+- **project** requires `name`. Supply optional `instructions` for new projects. Reserve `global` for grants.
+- **conversation** accepts `project_id` (or null) and `title`.
+- **segment** requires `conversation_id`, `provider_account_id` and `native_id`. It accepts `native_title`, `imported_from` (defaults to the source file path), and nullable `current_leaf_native_id`. Map a Claude export’s `current_leaf_message_uuid` to this field.
+- **message** requires `segment_id`, nonnegative integer `position`, `role` and string `content`. It accepts `native_id`, nullable `parent_native_id`, `model` and `raw_json`. Map a Claude export’s `parent_message_uuid` to `parent_native_id`. Parent and leaf IDs refer to native message IDs in the same segment. Encode the original JSON, including tool calls, as a string in `raw_json` to preserve its formatting verbatim. Messages use the native ID when supplied and the position within the segment otherwise.
+- **attachment** requires `message_id` and `name`. It accepts `kind`, `note`, `status` and `content_base64` (standard padded base64). Content is required for `present`. The report lists attachments stored as `missing` or `inaccessible`.
+- **memory** requires `scope` (global, project, conversation or agent), `kind` (fact, preference, decision, observation or working), `status` (verified, pending or rejected) and `content`. Include `project_id` for project memory, `conversation_id` and its matching `project_id` for conversation memory, and `provider_account_id` for agent memory. Agent memory may also carry project or conversation scope references. It accepts `source`, `source_message_id` from the same project and `supersedes_id` from the same scope.
+
+- **checkpoint** requires `project_id`, `created_by_account_id` and `objective`. It accepts `conversation_id` and the string-list fields used by checkpoint save, using underscores in their names. Owner restore only.
+- **grant** requires `provider_account_id` and accepts `project_id` (null for global). Owner restore only.
+
+Optional `created_at` fields default to the import start. Projects, conversations and memory accept optional `updated_at`, which defaults to their creation time. Timestamps are stored as UTC ISO strings.
+
+```jsonl
+{"type":"account","id":"garden:account","provider":"claude","label":"Claude Personal"}
+{"type":"project","id":"garden:project","name":"Garden","instructions":"Keep a planting log."}
+{"type":"conversation","id":"garden:chat","project_id":"garden:project","title":"June notes"}
+{"type":"segment","id":"garden:segment","conversation_id":"garden:chat","provider_account_id":"garden:account","native_id":"chat-1"}
+{"type":"message","id":"garden:message","segment_id":"garden:segment","native_id":"msg-1","position":0,"role":"user","content":"Check the lunar orchard.","model":"example-model","created_at":"2026-06-01T08:00:00Z","raw_json":"{ \"tool_calls\": [] }"}
+{"type":"attachment","id":"garden:photo","message_id":"garden:message","name":"photo.jpg","status":"missing"}
+{"type":"memory","id":"garden:fact","scope":"project","project_id":"garden:project","kind":"fact","status":"verified","content":"The garden log includes June notes.","source_message_id":"garden:message"}
+```
+
+`lib/hub/search.js` also exports `searchMemory` for grant-checked memory searches using the same filters. Source-account filters match memory with message provenance or agent ownership. The checkpoint and resume APIs are in `lib/hub/continuity.js`.

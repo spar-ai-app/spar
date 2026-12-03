@@ -79,9 +79,9 @@ export async function readStdinJson() {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { return {}; }
 }
 
-// Simple glob: supports * and a trailing / for folders.
+// Simple glob: supports *, ** across directories, and a trailing / for folders.
 function globToRegex(g) {
-  const esc = g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*');
+  const esc = g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*|\*/g, wildcard => wildcard === '**' ? '.*' : '[^/]*');
   if (g.endsWith('/')) return new RegExp(`^(?:.*/)?${esc}`);
   return new RegExp(`(^|/)${esc}$`);
 }

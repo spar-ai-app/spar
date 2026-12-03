@@ -3,3 +3,13 @@ spar-matches/
 *.log
 .DS_Store
 .agentkit/state/
+
+*.db-wal
+*.db-shm
+conversations.json
+memories.json
+projects.json
+**/exports/**/*.jsonl
+**/imports/**/*.jsonl
+data-*.zip
+claude-export*.zip
