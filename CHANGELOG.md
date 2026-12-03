@@ -2,6 +2,14 @@
 
 ## 0.1.4 (unreleased)
 
+- Stream canonical hub imports and report lines over 256 MiB by number.
+- Back up the hub before schema upgrades and keep database sidecars, backups and exports private.
+- Enable secure deletion and add `spar hub compact` to checkpoint the WAL and vacuum the database.
+- Enable WAL for the local hub and add a command to rebuild both search indexes.
+- Preserve conversation branches, show all messages or the active path in MCP and resume, and upgrade existing hub databases in place.
+- Add local commands for revoking grants, deleting history, reviewing memory and exporting or restoring the hub.
+- Report SQLite runtime support in hub status and block common transcript and database files from commits.
+
 - Add a local MCP server for grant-scoped project context, history, memory and checkpoints.
 - Add read-only, incremental capture of local Claude Code sessions with project mappings and file excludes.
 

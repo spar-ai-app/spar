@@ -2,6 +2,10 @@
 
 ## Done
 
+- Completed the continuity hub pre-merge checks. Canonical import streams and hashes input, historical migrations have private backups and rollback tests, and the owner CLI can compact the hub. Claude review follows.
+
+- Hardened the local continuity hub with schema v3, WAL, branch views, owner maintenance, canonical export and restore, and MCP grant tests. Claude reviews this authoring turn next. Remote MCP is the next P0 for continuity.
+
 - Added the local stdio MCP server with grant-scoped continuity tools and synthetic end-to-end tests. Connection instructions are in `docs/HUB.md`. Claude review follows this authoring turn.
 - Local Claude Code session capture with schema v2, saved project mappings and resumable file reads. Synthetic CLI fixtures cover replay and isolation. Claude review follows this authoring turn.
 
