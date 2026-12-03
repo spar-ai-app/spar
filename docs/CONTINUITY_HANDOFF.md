@@ -23,7 +23,7 @@ Read this first if you are continuing the continuity work (Claude Code, Codex or
 
 ## Known gaps
 
-- Remote MCP serves a separate synthetic hub only. See [SPAR remote](REMOTE.md) for activation, OAuth registration, test data and tunnel setup. Private mode requires acceptance tests and owner approval. Claude and ChatGPT app compatibility is still unverified.
+- Remote MCP defaults to local. Guided setup verifies a named Cloudflare Tunnel against the fictional hub before the owner selects a single real project. Private activation uses separate client registrations, existing named permissions and grants scoped to that project. See [SPAR remote](REMOTE.md) for setup, watch, doctor and reset.
 - Memory review, conflict UI and desktop screens are pending.
 - ChatGPT export reading remains on the roadmap.
 - Provider branch data can omit a parent or current leaf. Active views flag an unavailable path. Canonical exports restore user records and grants. Capture cursors, mappings and import logs stay local.
@@ -32,7 +32,7 @@ Read this first if you are continuing the continuity work (Claude Code, Codex or
 
 ## Next tasks
 
-1. Review and run the synthetic remote HTTP tests and verify connector setup in Claude and ChatGPT. Keep private activation closed pending acceptance and the owner’s approval.
+1. Review private activation and run the full HTTP suite where loopback sockets are available. Verify named tunnel setup and authorization in Claude and ChatGPT with a Cloudflare account and hostname you control.
 2. Add a unified timeline and a memory review UI.
 3. Add desktop import, search, resume and grant management, then Codex and ChatGPT adapters.
 

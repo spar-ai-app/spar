@@ -32,3 +32,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Use the index tokenizer to pick search excerpts. Regex matching can confuse a substring with a token and miss accented text.
 - Hub CLI validation errors return exit status 2. Assert the specific stderr message so a fixture proves why the command failed.
 - When filtering injected context from captured messages, check archived raw JSON as well as searchable text.
+
+- Pin cloudflared DNS overwrite to false and strip its environment overrides. A default setting should never decide whether setup replaces a record.

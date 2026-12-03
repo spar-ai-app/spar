@@ -49,7 +49,7 @@ async function testRemote(ok = console.log, { http = true } = {}) {
     realDb.exec("CREATE TABLE real_marker (value TEXT); INSERT INTO real_marker VALUES ('unchanged');");
     realDb.close();
     const original = fs.readFileSync(realFile);
-    assertRefused(remote('start', '--private'), /private mode is not enabled.*owner authorizes one project/i);
+    assertRefused(remote('start', '--private'), /Private setup is incomplete or changed/);
     assertRefused(remote('start'), /mode is LOCAL/);
     assert.equal(status().mode, 'LOCAL');
     assert.match(cli('init'), /Start synthetic mode explicitly/);
@@ -74,7 +74,7 @@ async function testRemote(ok = console.log, { http = true } = {}) {
     assertRefused(remote('start', '--synthetic', '--port', '0'), /empty synthetic hub directory/);
     delete env.SPAR_REMOTE_SYNTHETIC_DIR;
     assert.deepEqual(fs.readFileSync(realFile), original);
-    ok('remote defaults to LOCAL, refuses PRIVATE and keeps overlapping or unmarked hubs untouched');
+    ok('remote defaults to LOCAL, refuses incomplete PRIVATE setup and keeps overlapping or unmarked hubs untouched');
     const synthetic = path.join(home, '.spar', 'remote-synthetic');
     const setup = spawnSync(process.execPath, [...flags, '-e', `
       const store = require('./lib/remote/state').storage();

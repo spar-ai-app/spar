@@ -4,6 +4,12 @@
 - Walk dated rollout directories. Store Codex session and turn context with the per-file cursor so appends can resume after metadata has passed.
 - Preserve message and tool events verbatim. Index conversational text and tool names, and skip instruction and environment records.
 - Check synthetic fixtures for partial writes, replay, format variations, grant failures and confinement to the session tree.
+## 2026-12-03 Guided private remote
+
+- Add owner commands for named tunnel setup, health checks, activity monitoring and confirmed reset. Persist setup steps so they can resume after interruption.
+- Verify the loopback bridge and public route with fictional data and activation-bound OAuth discovery. Start private mode explicitly and supervise the named tunnel child.
+- Keep private registrations separate from synthetic registrations. Limit the real bridge connection to grants for the selected project and require both owner and client checkpoint permission.
+- Test with fake cloudflared and HTTP, including DNS conflicts, reruns, route and config changes, grant isolation, watch output and reset. Leave external DNS intact on reset.
 
 ## 2026-12-03 Shared project files
 
