@@ -6,6 +6,12 @@
 - Reuse grant-scoped search, checkpoint, resume and segment operations. Scope new reads and pending memory proposals to the same grants.
 - Use bounded text and offset pages for archive reads. Return tool errors for invalid input and denied access.
 - Keep the SQLite schema and the Node 18 CLI paths intact. Verify the real stdio process with synthetic fixtures for protocol, grants, cross-account handoff, pending memory and pagination.
+## 2026-12-02 · Claude Code session capture
+
+- Scan only regular session files one level below projects. Apply excludes before opening files.
+- Migrate the hub to version 2 with account-scoped file checkpoints and folder mappings tied to project IDs. Existing rows stay intact.
+- Commit each file checkpoint and its messages together. Reuse the native identity constraints and record per-file problems.
+- Exercise replay, growth, partial lines, replacement, truncation, source boundaries and grant isolation with synthetic fixtures.
 
 ## 2026-12-02 · Local continuity store
 

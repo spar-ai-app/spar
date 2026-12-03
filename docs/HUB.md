@@ -53,6 +53,20 @@ List and search tools accept `offset` and `limit`, as do message and segment rea
 Copy this instruction into each connected AI account:
 
 > Use SPAR as the shared context layer for my work. When starting or resuming a project, retrieve its instructions, relevant memory and latest checkpoint. At meaningful milestones, save a checkpoint. Preserve source references. Do not invent missing history.
+## Capture Claude Code sessions
+
+```sh
+spar account add claude-code "Claude Local"
+spar grant "Claude Local" global
+spar grant "Claude Local" Garden
+spar history capture claude-code --as "Claude Local" --map "$PWD=Garden" --exclude 'scratch-*.jsonl'
+```
+
+Create the Garden project before granting access. Use an existing `claude-code` account and grant it access to each mapped project. Unmapped sessions need the global grant. Repeat `--map <folder>=<project>` to save more mappings for the account. The longest containing folder wins when capture first sees a session. The hub stores the selected project's ID and keeps that assignment on later runs.
+
+Use `--config-dir <dir>` to select a Claude Code config folder. The default is `CLAUDE_CONFIG_DIR` or `~/.claude`. Capture opens regular session files under `projects/*/*.jsonl` read-only and skips links, hidden files and names that look like credentials or settings. Repeat `--exclude <glob>` to skip matching basenames or paths relative to `projects/`.
+
+Capture keeps complete events with a session ID and UUID, indexes their text, and preserves the full events with tool data and branch links. It waits for a newline before importing the last event, remembers its byte progress, and replays a file when its identity changes or it shrinks. An in-place rewrite that grows the same file between captures can look like an append. Each run reports any skipped or malformed files or events. The source remains in place. Use excludes for sessions you do not want copied to the hub.
 
 ## Canonical JSON Lines format
 
