@@ -28,7 +28,7 @@ process.stdin.on('end', () => {
   fs.writeFileSync(path.join(state, `prompt-${n}.md`), prompt);
   // A resumed session that's gone (and, for the policy test, a policy that appears meanwhile).
   if (process.env.FAKE_LOSE === who && (args.includes('--resume') || args.includes('resume'))) {
-    if (process.env.FAKE_POLICY) fs.writeFileSync(process.env.FAKE_POLICY, '{}');
+    if (process.env.FAKE_POLICY) fs.writeFileSync(process.env.FAKE_POLICY, '{"permissions":{"deny":[]}}');
     console.error('No conversation found with session ID'); process.exit(1);
   }
   if (process.env.FAKE_FAIL_AFTER_WRITE === who && n > 1) { fs.appendFileSync('notes.txt', `${who} half-done\n`); console.error('Error: something broke'); process.exit(1); }
@@ -49,7 +49,7 @@ process.stdin.on('end', () => {
   } else if (pass) out = 'It holds up.\nVERDICT: PASS';
   else {
     if (code && process.env.FAKE_QUIET !== who) fs.appendFileSync('notes.txt', `${who} ${n}\n`);
-    if (code && process.env.FAKE_POLICY_BY === who) fs.writeFileSync(process.env.FAKE_POLICY, '{}');
+    if (code && process.env.FAKE_POLICY_BY === who) fs.writeFileSync(process.env.FAKE_POLICY, '{"permissions":{"deny":[]}}');
     if (code && process.env.FAKE_NEST === who && !fs.existsSync('nest')) {
       fs.mkdirSync('nest'); fs.writeFileSync('nest/n.txt', 'n\n');
       const g = a => require('child_process').spawnSync('git', a, { cwd: 'nest' });

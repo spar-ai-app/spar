@@ -14,7 +14,7 @@ Short records of choices. Each says what was chosen, why, and who decided.
 
 6. **Submodules are never recorded.** `git add` would otherwise inspect submodule worktrees and run their filters, so spar leaves them out and resets any staged pointer. (Codex accepted the trade-off in review round 2.)
 
-7. **Managed Claude policy: refuse when a visible managed source is present, with `--allow-managed-claude`.** A full policy parser would copy Claude Code's merge rules and still miss sources; documenting only would leave common Team and Enterprise setups silently unsafe. Recommended by the independent Fable audit, chosen by Claude Code at the maintainer's request, accepted by Codex in review round 3.
+7. **Managed Claude policy: refuse when a visible managed source is present, with `--allow-managed-claude`.** A full policy parser would copy Claude Code's merge rules and still miss sources; documenting only would leave common Team and Enterprise setups silently unsafe. Recommended by the independent Fable audit, chosen by Claude Code at the maintainer's request, accepted by Codex in review round 3. Amended 3 Dec 2026: a source that is a regular file whose whole content is an empty JSON object (`{}`, which Claude Code now writes as `remote-settings.json` for ordinary accounts) counts as no policy. It gives the same guarantee as an absent file at check time; the existing limit (a policy can still arrive between the check and Claude's launch) is unchanged. Any other content, folders, symlinks and plists still block. Reviewed by Codex.
 
 8. **One vendor authors, the other reviews; at most two disagreement rounds, then both positions to the maintainer.** (Maintainer.)
 
