@@ -20,6 +20,7 @@ const HELP = `
     cat notes.md | spar "tighten this"      pipe in material
     spar --right openrouter:google/gemini-2.5-pro "..."   any model, your OpenRouter key
     spar doctor                             check both players are ready
+    spar remote init                        configure the synthetic remote connector
     spar hub init                           create the local continuity store
 
   ${c.bold('Options')}
@@ -128,6 +129,10 @@ function readStdin() {
 
 async function main() {
   const argv = process.argv.slice(2);
+  if (argv[0] === 'remote') {
+    try { return await require('../lib/remote/cli').runRemote(argv.slice(1)); }
+    catch (e) { console.error(e.message); return 2; }
+  }
   if (argv[0] === 'mcp') {
     try { await require('../lib/hub/mcp').runMcp(argv.slice(1)); return 0; }
     catch (e) { console.error(e.message); return 2; }

@@ -23,3 +23,11 @@ Short records of choices. Each says what was chosen, why, and who decided.
 10. **Code mode for this release, judged against spar's goals (2 Dec 2026).** Agents keep editing the live checkout (so tests run with the setup you already have), with one plain line before the first turn and a README note that ignored files aren't backed up. spar's git keeps system and global git config off, and runs Git LFS through a pinned git-lfs (clean side only, no downloads); any other filter refuses the match. The report lists every attribute rule a turn added, because your own git uses them when you merge. This changes the earlier 0.7 design, which kept global config. Next: `spar keep` / `spar undo`, then an opt-in `--copy` pilot that becomes the default only on evidence. (Codex, Fable and Claude Code debated it; the maintainer delegated the final call.)
 
 11. **Continuity hub pre-merge scope (Maintainer, 3 Dec 2026).** Keep SQLite local and lazy-loaded with Node 22.5+, retain Node 18 support for the core CLI, and keep owner maintenance in the CLI. Remote MCP is next, with a principal derived from authenticated credentials.
+
+12. **Remote MCP first slice (Maintainer, 3 Dec 2026).** Default to LOCAL. Explicitly activated SYNTHETIC serves only a separate fictional hub. PRIVATE refuses activation pending acceptance tests and owner approval for one project.
+
+13. **Synthetic marker provenance and folder swaps (Maintainer, remote review).** A writable marker cannot prove provenance and folders can be swapped between check and open. Both require someone who can already write to the owner's home directory and read the real hub directly.
+
+14. **Owner terminal (Maintainer, remote review).** spar prints each owner code to the owner's own terminal by design.
+
+15. **Local CLI errors (Maintainer, remote review).** Local CLI errors may include local paths.

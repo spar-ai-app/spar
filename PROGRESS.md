@@ -2,6 +2,10 @@
 
 ## Done
 
+- Fixed remote review findings for per-request owner approval, consumption before writes, hub separation, stop locking and display sanitization. Added invalid JSON-RPC ID coverage. Claude review follows.
+
+- Added the opt-in synthetic remote MCP connector, OAuth and owner CLI. See docs/REMOTE.md. Private mode refuses startup. Claude review follows this authoring turn.
+
 - Completed the continuity hub pre-merge checks. Canonical import streams and hashes input, historical migrations have private backups and rollback tests, and the owner CLI can compact the hub. Claude review follows.
 
 - Hardened the local continuity hub with schema v3, WAL, branch views, owner maintenance, canonical export and restore, and MCP grant tests. Claude reviews this authoring turn next. Remote MCP is the next P0 for continuity.
@@ -34,6 +38,8 @@
 4. A real git-lfs check on a Mac that has git-lfs installed (the tests use a stand-in).
 
 ## Known issues
+
+- Remote: CLI isolation and bridge checks pass, including the regression suite with a simulated transport. The authoring sandbox denies TCP binds with EPERM, so npm test exits after 63 passing checks at remote listener startup. Real HTTP and Claude and ChatGPT connector checks remain pending.
 
 - Task 1.3: 27 checks pass locally; `SPAR_REAL_CLI=1` also passed against the real Claude Code and Codex on macOS.
 - Code matches run on macOS only; Linux and Windows are refused until their sandbox checks pass.
