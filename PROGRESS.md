@@ -2,6 +2,8 @@
 
 ## Done
 
+- Added the local stdio MCP server with grant-scoped continuity tools and synthetic end-to-end tests. Connection instructions are in `docs/HUB.md`. Claude review follows this authoring turn.
+
 - **Task 2.3:** Local SQLite hub with canonical JSON Lines import, grant-scoped search, checkpoints and bounded resume. Format and commands are in `docs/HUB.md`. Claude review follows this authoring turn.
 
 - **Task 1.6:** Code matches refuse `--use-api-keys` and strip known provider credentials before launching either CLI.

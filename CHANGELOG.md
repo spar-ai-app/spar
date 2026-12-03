@@ -2,6 +2,8 @@
 
 ## 0.1.4 (unreleased)
 
+- Add a local MCP server for grant-scoped project context, history, memory and checkpoints.
+
 - Add a local SQLite hub for project and conversation history, memory, checkpoints and resume. Hub commands require Node 22.5 or later.
 
 ## 0.1.3 (2026-12-02)

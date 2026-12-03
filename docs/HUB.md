@@ -19,6 +19,7 @@ spar history import garden.jsonl --as Work
 spar history search '"lunar orchard"' --as Work --project Garden
 spar checkpoint save --as Work --project Garden --objective "Finish the draft" --next-actions "Review notes"
 spar resume --as Work --project Garden
+spar mcp --as Work
 ```
 
 History search accepts FTS5 syntax. Write double quotes inside the query for a phrase. Use `--provider`, `--account` (source account label), `--since` and `--until` (inclusive UTC dates or timestamps), and `--limit` (default 10, maximum 100). A date without a time means midnight UTC. A result contains an exact excerpt, canonical IDs, source account and provider, native conversation and message IDs, the message timestamp, and attachment status.
@@ -26,6 +27,32 @@ History search accepts FTS5 syntax. Write double quotes inside the query for a p
 Checkpoints may use `--conversation <canonical-id>`. Repeat `--completed`, `--decisions`, `--facts`, `--open-issues`, `--next-actions`, `--files` and `--source-refs` to add items. Resume accepts the same conversation selector and defaults to the project's most recently updated conversation. It uses the latest checkpoint for that conversation or the project, plus verified project memory and permitted global memory. Archived messages and memories appear as reference material. `--budget-chars` limits the compact JSON package in JavaScript string characters (default 12,000). If space runs out, resume shortens instructions or the objective and includes only items that fit. It returns an error if the metadata alone exceeds the budget.
 
 Existing projects require an explicit grant to read or import into them. Importing a new project grants it to the importing account. The `global` grant covers global memory and history stored without a project. Agent memory also requires the matching owner account. To continue a conversation under a different account, grant that account the project and use the local `appendSegment` API to link its new native conversation.
+
+## Connect an AI account over MCP
+
+The server uses stdio on this computer. It fixes the acting account at startup from `--as`, or from `SPAR_ACCOUNT` if you omit the flag. Register the account and grant it each project it should access before connecting.
+
+For Claude Code, run:
+
+```sh
+claude mcp add spar -- spar mcp --as "<label>"
+```
+
+For Codex, add this entry to its `config.toml`:
+
+```toml
+[mcp_servers.spar]
+command = "spar"
+args = ["mcp", "--as", "<label>"]
+```
+
+The client needs `spar` on its PATH and a Node version that supports SQLite. Use the same `SPAR_HUB_DIR` as your hub commands if you use a custom database location.
+
+List and search tools accept `offset` and `limit`, as do message and segment reads. Start at offset 0 and advance by the number of items returned. The default limit is 20 and the maximum is 100. Text fields are capped at 8,192 characters outside resume. Resume budgets the entire JSON package with `budget_chars` (default 12,000, maximum 100,000). Search excerpts preserve source text and carry provenance. Archive results are labelled as reference material. Memory proposals start pending and stay out of resume. To continue under another granted account, use `spar_append_segment` to link its native conversation ID to the existing canonical conversation.
+
+Copy this instruction into each connected AI account:
+
+> Use SPAR as the shared context layer for my work. When starting or resuming a project, retrieve its instructions, relevant memory and latest checkpoint. At meaningful milestones, save a checkpoint. Preserve source references. Do not invent missing history.
 
 ## Canonical JSON Lines format
 

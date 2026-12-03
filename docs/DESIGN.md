@@ -1,5 +1,12 @@
 # Design
 
+## 2026-12-02: Local MCP continuity
+
+- Expose the existing hub through newline-delimited JSON-RPC on stdio, with an account resolved at startup.
+- Reuse grant-scoped search, checkpoint, resume and segment operations. Scope new reads and pending memory proposals to the same grants.
+- Use bounded text and offset pages for archive reads. Return tool errors for invalid input and denied access.
+- Keep the SQLite schema and the Node 18 CLI paths intact. Verify the real stdio process with synthetic fixtures for protocol, grants, cross-account handoff, pending memory and pagination.
+
 ## 2026-12-02 · Local continuity store
 
 - Use a private SQLite database with foreign keys, schema migrations, and FTS5 indexes. Load it only for hub commands.

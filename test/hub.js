@@ -15,12 +15,14 @@ module.exports = function testHub(ok) {
   const env = { ...process.env, SPAR_HUB_DIR: dir, NO_COLOR: '1' };
   const db = openHub(dir);
   try {
-    const command = (...args) => spawnSync(process.execPath, [
+    const spawnCli = (args, input, label) => spawnSync(process.execPath, [
       ...process.execArgv.filter(arg => arg === '--experimental-sqlite'), '--require', path.join(dir, 'offline.cjs'), path.join(__dirname, '../bin/spar.js'), ...args
-    ], { env, encoding: 'utf8' });
+    ], { env: { ...env, SPAR_ACCOUNT: label }, input, encoding: 'utf8', timeout: 10000, maxBuffer: 4 * 1024 * 1024 });
+    const command = (...args) => spawnCli(args);
     fs.writeFileSync(path.join(dir, 'offline.cjs'), `
       global.fetch = () => { throw new Error('Network used'); };
-      require('node:net').Socket.prototype.connect = global.fetch;
+      const net = require('node:net');
+      net.Socket.prototype.connect = net.Server.prototype.listen = global.fetch;
       require('node:dgram').createSocket = global.fetch;
       require('node:dns').lookup = global.fetch;
       for (const name of ['http', 'https']) {
@@ -165,6 +167,134 @@ module.exports = function testHub(ok) {
     assert.equal(denied.status, 1);
     assert.match(denied.stdout, /Access denied/);
     ok('hub commands work with network and child-process entry points disabled');
+
+    grant(db, author, projectByName(db, 'X').id);
+    function mcp(label, calls, useEnv = false) {
+      const request = (id, method, params) => ({ jsonrpc: '2.0', id, method, params });
+      const input = [
+        request(0, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } }),
+        request(undefined, 'notifications/initialized'),
+        request(1, 'ping'),
+        request(2, 'tools/list'),
+        ...calls.map(([name, args], i) => request(i + 3, 'tools/call', { name: 'spar_' + name, arguments: args }))
+      ].map(value => JSON.stringify(value)).join('\n') + '\n';
+      const result = spawnCli(useEnv ? ['mcp'] : ['mcp', '--as', label], input, useEnv ? label : 'Outsider');
+      assert.equal(result.status, 0, result.error?.message || result.stderr);
+      assert.equal(result.stderr, '');
+      const replies = result.stdout.trim().split('\n').map(line => JSON.parse(line));
+      assert.deepEqual(replies.map(reply => reply.id), Array.from({ length: calls.length + 3 }, (_, i) => i));
+      assert.ok(replies.every(reply => reply.jsonrpc === '2.0'));
+      assert.equal(replies[0].result.protocolVersion, '2025-06-18');
+      assert.deepEqual(replies[1].result, {});
+      const tools = replies[2].result.tools;
+      assert.deepEqual(tools.map(tool => tool.name).sort(), [
+        'append_segment', 'create_checkpoint', 'get_checkpoint', 'get_conversation', 'get_memory', 'get_messages',
+        'get_project', 'get_working_state', 'list_conversations', 'list_projects', 'propose_memory',
+        'resume_context', 'search_history', 'search_memory'
+      ].map(name => 'spar_' + name));
+      assert.ok(tools.every(tool => tool.description && tool.inputSchema.type === 'object'));
+      return replies.slice(3).map(({ result: { isError, content: [item] } }) => {
+        assert.equal(item.type, 'text');
+        if (isError) {
+          assert.doesNotMatch(item.text, /\n\s+at /);
+          return { error: item.text };
+        }
+        return JSON.parse(item.text);
+      });
+    }
+
+    const target = { project: 'X', conversation: hit.conversation_id };
+    const [history, project, conversations, checkpoint, proposal] = mcp('Author', [
+      ['search_history', { query: phrase, project: 'X', provider: 'claude', account: 'Author', since: date, until: date }],
+      ['get_project', { project: 'X' }],
+      ['list_conversations', { project: 'X' }],
+      ['create_checkpoint', { ...target, objective: 'MCP handoff', open_issues: ['Issue'], next_actions: ['Next'], source_refs: [hit.message_id] }],
+      ['propose_memory', { ...target, content: 'Pending seed observation' }]
+    ]);
+    assert.equal(project.name, 'X');
+    assert.equal(conversations.items[0].id, target.conversation);
+    assert.match(history.label, /Archived reference material/);
+    assert.equal(history.items.length, 1);
+    for (const key of ['message_id', 'excerpt', 'account_label', 'provider', 'native_message_id', 'native_conversation_id', 'message_timestamp']) {
+      assert.equal(history.items[0][key], hit[key]);
+    }
+    assert.deepEqual(proposal.status, 'pending');
+    const [resumed, linked, combined, pendingMemory, memorySearch, savedCheckpoint, working] = mcp('Reader', [
+      ['resume_context', { ...target, budget_chars: 2500 }],
+      ['append_segment', { conversation: target.conversation, provider: 'codex', native_id: 'mcp-reader', title: 'MCP continuation' }],
+      ['get_conversation', { conversation: target.conversation }],
+      ['get_memory', { memory_id: proposal.id }],
+      ['search_memory', { query: 'seed', project: 'X' }],
+      ['get_checkpoint', { conversation: target.conversation }],
+      ['get_working_state', { project: 'X' }]
+    ], true);
+    assert.equal(resumed.checkpoint.id, checkpoint.id);
+    assert.deepEqual(resumed.source_refs, [hit.message_id]);
+    assert.ok(JSON.stringify(resumed).length <= 2500);
+    assert.ok(!resumed.reference_material.memories.some(memory => memory.id === proposal.id));
+    assert.deepEqual(combined.segments.filter(s => ['chat-X', 'mcp-reader'].includes(s.native_id)).map(s =>
+      [s.account_label, s.provider]), [['Author', 'claude'], ['Reader', 'codex']]);
+    assert.equal(combined.segments.find(s => s.native_id === 'mcp-reader').id, linked.id);
+    assert.equal(pendingMemory.status, 'pending');
+    assert.equal(pendingMemory.source, 'Author');
+    assert.equal(memorySearch.items[0].memory_id, proposal.id);
+    assert.equal(savedCheckpoint.id, checkpoint.id);
+    assert.equal(working.checkpoint.id, checkpoint.id);
+    assert.deepEqual(working.open_issues, ['Issue']);
+    assert.deepEqual(working.next_actions, ['Next']);
+    ok('MCP initializes, lists tools, preserves exact search provenance and supports a cross-account handoff');
+
+    const hidden = db.prepare("SELECT id FROM conversations WHERE title = 'Chat Y'").get().id;
+    const secret = searchMemory(db, author, 'secret', { project: 'Y' })[0].memory_id;
+    const [projects, visible, hiddenHistory, hiddenMemory, ...refused] = mcp('Reader', [
+      ['list_projects', {}],
+      ['list_conversations', {}],
+      ['search_history', { query: phrase, project: 'Y' }],
+      ['search_memory', { query: 'secret', project: 'Y' }],
+      ['get_project', { project: 'Y' }],
+      ['get_conversation', { conversation: hidden }],
+      ['get_messages', { conversation: hidden }],
+      ['get_memory', { memory_id: secret }],
+      ['propose_memory', { project: 'Y', content: 'Denied' }],
+      ['create_checkpoint', { project: 'Y', objective: 'Denied' }],
+      ['get_checkpoint', { project: 'Y' }],
+      ['resume_context', { project: 'Y' }],
+      ['append_segment', { conversation: hidden, provider: 'codex', native_id: 'denied' }],
+      ['get_working_state', { project: 'Y' }],
+      ['get_project', { project: 'Y', as: 'Author' }]
+    ]);
+    assert.deepEqual(projects.map(p => p.name), ['X']);
+    assert.deepEqual(visible.items.map(c => c.id), [target.conversation]);
+    assert.deepEqual(hiddenHistory.items, []);
+    assert.deepEqual(hiddenMemory.items, []);
+    for (const denial of refused.slice(0, -1)) assert.match(denial.error, /Access denied/);
+    assert.match(refused.at(-1).error, /Unknown tool argument/);
+    ok('MCP enforces the fixed account and denies project reads and writes without a grant');
+
+    const insert = db.prepare(`
+      INSERT INTO messages (id, segment_id, position, role, content, created_at)
+      VALUES (?, ?, ?, 'user', ?, ?)
+    `);
+    for (let i = 1; i <= 101; i++) insert.run('page-' + i, hit.segment_id, i, 'pagination ' + 'x'.repeat(9000), date);
+    const [first, last, single, oversized, nextSearch, segmentPage] = mcp('Reader', [
+      ['get_messages', { conversation: target.conversation }],
+      ['get_messages', { conversation: target.conversation, limit: 100, offset: 2 }],
+      ['get_messages', { conversation: target.conversation, limit: 1, offset: 1 }],
+      ['get_messages', { conversation: target.conversation, limit: 101 }],
+      ['search_history', { query: 'pagination', limit: 1, offset: 1 }],
+      ['get_conversation', { conversation: target.conversation, limit: 1, offset: 1 }]
+    ]);
+    assert.equal(first.items.length, 20);
+    assert.equal(first.items[0].content, content);
+    assert.equal(last.items.length, 100);
+    assert.equal(last.items.at(-1).message_id, 'page-101');
+    assert.equal(single.items[0].message_id, 'page-1');
+    assert.equal(single.items[0].content.length, 8192);
+    assert.match(oversized.error, /limit/);
+    assert.equal(nextSearch.items.length, 1);
+    assert.equal(segmentPage.segments.length, 1);
+    ok('MCP applies page offsets, default and maximum limits, and bounded archive text');
+
   } finally {
     db.close();
     fs.rmSync(dir, { recursive: true, force: true });

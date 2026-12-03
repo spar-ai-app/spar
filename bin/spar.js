@@ -128,6 +128,10 @@ function readStdin() {
 
 async function main() {
   const argv = process.argv.slice(2);
+  if (argv[0] === 'mcp') {
+    try { await require('../lib/hub/mcp').runMcp(argv.slice(1)); return 0; }
+    catch (e) { console.error(e.message); return 2; }
+  }
   if (['hub', 'account', 'project', 'grant', 'history', 'checkpoint', 'resume'].includes(argv[0])) {
     try { return require('../lib/hub/cli').runHub(argv); }
     catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
