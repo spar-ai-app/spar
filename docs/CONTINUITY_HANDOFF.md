@@ -22,7 +22,7 @@ Read this first if you are continuing the continuity work (Claude Code, Codex or
 
 ## Known gaps
 
-- Remote MCP for cloud chat apps (Claude.ai, ChatGPT) is not built yet. Use the plan's Phase 3 and the existing OAuth bridge prototype; keep a local-only mode.
+- Remote MCP serves a separate synthetic hub only. See [SPAR remote](REMOTE.md) for activation, OAuth registration, test data and tunnel setup. Private mode requires acceptance tests and owner approval. Claude and ChatGPT app compatibility is still unverified.
 - No project files yet (spar_list_project_files, spar_read_project_file), memory review or conflict UI, or desktop screens.
 - Codex session capture (`~/.codex/sessions`) and ChatGPT export reading are not built.
 - Provider branch data can omit a parent or current leaf. Active views flag an unavailable path. Canonical exports restore user records and grants. Capture cursors, mappings and import logs stay local.
@@ -31,7 +31,7 @@ Read this first if you are continuing the continuity work (Claude Code, Codex or
 
 ## Next tasks
 
-1. P0 is authenticated remote MCP for Claude.ai and ChatGPT. Keep stdio local mode. Use authenticated credentials for principals, with scoped and revocable access, TLS, rate limits and an audit log.
+1. Review and run the synthetic remote HTTP tests and verify connector setup in Claude and ChatGPT. Keep private activation closed pending acceptance and the owner’s approval.
 2. Add shared project files, a unified timeline and a memory review UI.
 3. Add desktop import, search, resume and grant management, then Codex and ChatGPT adapters.
 

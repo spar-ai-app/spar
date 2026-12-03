@@ -1,3 +1,27 @@
+## 2026-12-03 Remote pre-merge hardening
+
+- Share pending approval status with the local CLI through private, activation-bound storage under the operation lock. Keep OAuth bindings and the form guard in bridge memory. Consume approval before issuing a code.
+- Reject invalid origins and hosts at entry. Compare OAuth digests in constant time.
+- Use existing project grants for read access and rename the synthetic write grant table in a transaction to preserve checkpoint permissions.
+- Keep checkpoint inserts immutable and expose paginated versions through the remote checkpoint read tool.
+- Check approval binding, expiry, denial, replay, cross-route headers, invalid credentials, migrated permissions and checkpoint history. Run the full suite and record any transport limits.
+
+## 2026-12-03 Remote review fixes
+
+Bind each approval to its pending OAuth request and consume it before writing. Show the request ID, client-supplied name and full redirect in the terminal and consent page. Keep the five-minute expiry.
+
+Guard marked directories in the hub opener and let the synthetic opener opt in. Take the operation lock before stop changes activation state. Keep existing database and configuration formats. Verify invalid JSON-RPC IDs already return null.
+
+Regression checks cover same-host approvals, expiry and replay, save failure, hub aliases, a paused write during stop, unsafe display strings and invalid RPC IDs.
+
+## 2026-12-03: Synthetic remote MCP
+
+- Add a lazy remote CLI and a foreground loopback bridge. Keep activation separate from configuration and gate every request on live synthetic state.
+- Reuse hub tools, with synthetic-only acting accounts and project grants. Keep write permission in the synthetic database. Existing hubs need no migration.
+- Adapt the Phase 0 OAuth discovery, registration, consent, PKCE and rotation. Use an explicitly configured HTTPS origin for tunnel testing and keep hashed tokens in memory.
+- Refuse overlapping storage paths and unmarked databases. Keep private mode closed pending acceptance and owner approval.
+- The HTTP suite covers OAuth bindings, default deny, isolated writes, client revocation, stop and content-free auditing. Its loopback bind is blocked in the authoring sandbox.
+
 ## 2026-12-03: Continuity hub pre-merge checks
 
 - Stream canonical imports with a byte limit per line, hashing raw chunks and keeping one transaction per conversation.

@@ -971,10 +971,11 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
 {
   const { spawn } = require('child_process');
   const orState = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-or-'));
-  const srv = spawn('node', [path.join(__dirname, 'fakes', 'openrouter-server.js'), orState]);
-  const waitPort = () => new Promise(res => srv.stdout.once('data', d => res(String(d).trim())));
+  let srv;
   (async () => {
-    const p = await waitPort();
+    await require('./remote')(ok);
+    srv = spawn('node', [path.join(__dirname, 'fakes', 'openrouter-server.js'), orState]);
+    const p = await new Promise(res => srv.stdout.once('data', d => res(String(d).trim())));
     const env = { OPENROUTER_API_KEY: 'sk-or-test', OPENROUTER_BASE_URL: `http://127.0.0.1:${p}/api/v1` };
     let r = run(['--auto', '--right', 'openrouter:google/gemini-test', 'Plan a team offsite'], { pass: 2, env });
     assert.equal(r.status, 0, r.stderr);
@@ -1000,5 +1001,5 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
     ok('clear messages for a missing key, an unknown model, and code matches');
     srv.kill();
     console.log(`\n${n} checks passed`);
-  })().catch(e => { srv.kill(); console.error(e); process.exit(1); });
+  })().catch(e => { srv?.kill(); console.error(e); process.exit(1); });
 }
