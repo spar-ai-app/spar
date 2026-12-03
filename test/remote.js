@@ -221,6 +221,8 @@ async function testRemote(ok = console.log, { http = true } = {}) {
     const pending = async (id, overrides) => {
       const page = await authorize(id, overrides);
       assert.equal(page.status, 200);
+      // Browsers send Origin: null on form posts from no-referrer pages, which the origin check refuses.
+      assert.equal(page.headers.get('referrer-policy'), 'same-origin');
       const html = await page.text();
       const request_id = html.match(/name="request_id" value="([^"]+)"/)[1];
       const line = () => server.output().split('\n').find(line => line.startsWith('Approval request ' + request_id + ' |'));
