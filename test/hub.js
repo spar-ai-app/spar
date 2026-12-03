@@ -12,13 +12,24 @@ const { createCheckpoint, latestCheckpoint, resumeContext, appendSegment } = req
 
 module.exports = function testHub(ok) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-hub-'));
-  const env = { ...process.env, SPAR_HUB_DIR: dir, NO_COLOR: '1' };
+  const config = path.join(dir, 'claude-fixture');
+  const env = { ...process.env, SPAR_HUB_DIR: dir, CLAUDE_CONFIG_DIR: config, NO_COLOR: '1' };
   const db = openHub(dir);
   try {
     const command = (...args) => spawnSync(process.execPath, [
       ...process.execArgv.filter(arg => arg === '--experimental-sqlite'), '--require', path.join(dir, 'offline.cjs'), path.join(__dirname, '../bin/spar.js'), ...args
     ], { env, encoding: 'utf8' });
     fs.writeFileSync(path.join(dir, 'offline.cjs'), `
+      const fs = require('node:fs');
+      for (const method of ['openSync', 'readFileSync']) {
+        const original = fs[method];
+        fs[method] = function (file, ...args) {
+          if (typeof file === 'string' && /(?:credential|outside|skip-me)\\.jsonl$/.test(file)) {
+            process.exit(97);
+          }
+          return original.call(this, file, ...args);
+        };
+      }
       global.fetch = () => { throw new Error('Network used'); };
       require('node:net').Socket.prototype.connect = global.fetch;
       require('node:dgram').createSocket = global.fetch;
@@ -36,8 +47,8 @@ module.exports = function testHub(ok) {
       assert.equal(result.status, 0, result.stderr + result.stdout);
       return JSON.parse(result.stdout);
     };
-    assert.equal(cli('hub', 'init').schema_version, 1);
-    assert.equal(cli('hub', 'status').schema_version, 1);
+    assert.equal(cli('hub', 'init').schema_version, 2);
+    assert.equal(cli('hub', 'status').schema_version, 2);
     if (process.platform !== 'win32') {
       assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
       assert.equal(fs.statSync(path.join(dir, 'spar.db')).mode & 0o777, 0o600);
@@ -165,6 +176,115 @@ module.exports = function testHub(ok) {
     assert.equal(denied.status, 1);
     assert.match(denied.stdout, /Access denied/);
     ok('hub commands work with network and child-process entry points disabled');
+
+    // Preserve existing v1 data through the same migration used by the CLI.
+    db.exec('DROP TABLE capture_state; DROP TABLE capture_mappings; DELETE FROM migrations WHERE version = 2');
+    assert.equal(cli('hub', 'status').schema_version, 2);
+    assert.equal(accountByLabel(db, 'Reader').id, reader);
+
+    const group = path.join(config, 'projects', 'encoded-folder');
+    const workspace = path.join(dir, 'workspace');
+    const cwd = path.join(workspace, 'private', 'subfolder');
+    const session = path.join(group, 'chat.jsonl');
+    fs.mkdirSync(group, { recursive: true });
+    const event = (uuid, rest = {}) => ({
+      sessionId: 'local-session', uuid, cwd, timestamp: date, type: 'user',
+      message: { role: 'user', content: 'capture fixture' }, ...rest
+    });
+    const line = value => JSON.stringify(value) + '\n';
+    const first = line(event('u1'));
+    const second = '  ' + line(event('a1', {
+      parentUuid: 'u1', type: 'assistant', message: {
+        role: 'assistant', model: 'synthetic-model', content: [
+          { type: 'text', text: 'captured orchard' }, { type: 'thinking', thinking: 'private reasoning' },
+          { type: 'tool_use', id: 'tool1', input: { value: 1 } }, { type: 'text', text: 'second block' }
+        ]
+      }
+    })).trimEnd() + '  \r\n';
+    fs.writeFileSync(session, first + second);
+    const canary = line(event('canary', { sessionId: 'must-not-open' }));
+    fs.writeFileSync(path.join(config, 'outside.jsonl'), canary);
+    fs.writeFileSync(path.join(group, 'credential.jsonl'), canary);
+    fs.writeFileSync(path.join(group, 'skip-me.jsonl'), canary);
+    if (process.platform !== 'win32') {
+      fs.symlinkSync(path.join(config, 'outside.jsonl'), path.join(group, 'alias.jsonl'));
+      fs.symlinkSync(config, path.join(config, 'projects', 'alias'));
+    }
+
+    const captureAccount = cli('account', 'add', 'claude-code', 'Capture').id;
+    cli('grant', 'Capture', 'X');
+    cli('grant', 'Capture', 'Y');
+    cli('grant', 'Capture', 'global');
+    const capture = (...args) => cli('history', 'capture', 'claude-code', '--as', 'Capture',
+      '--exclude', 'encoded-folder/skip-*.jsonl', ...args);
+    const loadedCapture = capture('--config-dir', config, '--map', workspace + '=X',
+      '--map', path.join(workspace, 'private') + '=Y');
+    assert.equal(loadedCapture.counts.conversation, 1);
+    assert.equal(loadedCapture.counts.segment, 1);
+    assert.equal(loadedCapture.counts.message, 2);
+    assert.equal(loadedCapture.counts.skipped, process.platform === 'win32' ? 1 : 2);
+    const storedRun = db.prepare('SELECT * FROM import_runs WHERE id = ?').get(loadedCapture.id);
+    assert.equal(storedRun.format, 'claude-code');
+    assert.deepEqual(JSON.parse(storedRun.problems), loadedCapture.problems);
+    assert.equal(fs.readFileSync(session, 'utf8'), first + second);
+    const captured = searchMessages(db, captureAccount, 'captured orchard', { project: 'Y' })[0];
+    assert.equal(captured.provider, 'claude-code');
+    assert.equal(captured.account_label, 'Capture');
+    assert.equal(captured.native_conversation_id, 'local-session');
+    assert.equal(captured.native_message_id, 'a1');
+    assert.equal(captured.message_timestamp, date);
+    const stored = db.prepare('SELECT * FROM messages WHERE id = ?').get(captured.message_id);
+    assert.equal(stored.raw_json, second.slice(0, -2));
+    assert.equal(stored.position, 1);
+    assert.equal(stored.role, 'assistant');
+    assert.equal(stored.content, 'captured orchard\nsecond block');
+    assert.equal(db.prepare('SELECT imported_from FROM conversation_segments WHERE id = ?').get(stored.segment_id).imported_from,
+      fs.realpathSync(session));
+    assert.equal(searchMessages(db, reader, 'captured orchard').length, 0);
+    const noChange = capture();
+    assert.equal(noChange.counts.message, 0);
+    assert.equal(noChange.counts.file, 1);
+    assert.deepEqual(noChange.problems, loadedCapture.problems);
+    ok('Claude Code capture preserves provenance, uses the longest project mapping and skips excluded and unsafe sources');
+
+    const third = line(event('u2', { parentUuid: 'a1', message: {
+      role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool1', content: 'result' }]
+    } }));
+    const fourth = Buffer.from(line(event('u3', { parentUuid: 'a1', message: { role: 'user', content: 'café' } })));
+    const split = fourth.indexOf(0xc3) + 1;
+    fs.appendFileSync(session, Buffer.concat([Buffer.from(third), fourth.subarray(0, split)]));
+    assert.equal(capture().counts.message, 1);
+    const state = db.prepare('SELECT * FROM capture_state WHERE account_id = ? AND path = ?')
+      .get(captureAccount, fs.realpathSync(session));
+    assert.equal(state.offset, Buffer.byteLength(first + second + third));
+    assert.equal(state.size, state.offset + split);
+    assert.equal(capture().counts.message, 0);
+    fs.appendFileSync(session, fourth.subarray(split));
+    assert.equal(capture().counts.message, 1);
+    assert.equal(searchMessages(db, captureAccount, 'café')[0].native_message_id, 'u3');
+
+    fs.writeFileSync(session, first + line(event('after-truncate')));
+    assert.equal(capture().counts.message, 1);
+    const replacement = path.join(group, 'replacement.tmp');
+    fs.writeFileSync(replacement, first + line(event('after-replace')));
+    fs.renameSync(replacement, session);
+    assert.equal(capture().counts.message, 1);
+    assert.equal(capture().counts.message, 0);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM messages WHERE segment_id = ?').get(stored.segment_id).n, 6);
+
+    fs.writeFileSync(path.join(group, 'next.jsonl'), line(event('next', { sessionId: 'another-session' })));
+    fs.writeFileSync(path.join(group, 'global.jsonl'), line(event('global', {
+      sessionId: 'global-session', cwd: workspace + '-unmapped'
+    })));
+    assert.equal(capture().counts.message, 2);
+    const projectOf = db.prepare(`
+      SELECT c.project_id FROM conversations c JOIN conversation_segments s ON s.conversation_id = c.id
+      WHERE s.provider_account_id = ? AND s.native_id = ?
+    `);
+    assert.equal(projectOf.get(captureAccount, 'another-session').project_id, projectByName(db, 'Y').id);
+    assert.equal(projectOf.get(captureAccount, 'global-session').project_id, null);
+    ok('Claude Code capture resumes by byte offset, dedupes truncation and replacement, and reuses saved mappings');
+
   } finally {
     db.close();
     fs.rmSync(dir, { recursive: true, force: true });

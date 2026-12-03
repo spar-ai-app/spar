@@ -27,6 +27,21 @@ Checkpoints may use `--conversation <canonical-id>`. Repeat `--completed`, `--de
 
 Existing projects require an explicit grant to read or import into them. Importing a new project grants it to the importing account. The `global` grant covers global memory and history stored without a project. Agent memory also requires the matching owner account. To continue a conversation under a different account, grant that account the project and use the local `appendSegment` API to link its new native conversation.
 
+## Capture Claude Code sessions
+
+```sh
+spar account add claude-code "Claude Local"
+spar grant "Claude Local" global
+spar grant "Claude Local" Garden
+spar history capture claude-code --as "Claude Local" --map "$PWD=Garden" --exclude 'scratch-*.jsonl'
+```
+
+Create the Garden project before granting access. Use an existing `claude-code` account and grant it access to each mapped project. Unmapped sessions need the global grant. Repeat `--map <folder>=<project>` to save more mappings for the account. The longest containing folder wins when capture first sees a session. The hub stores the selected project's ID and keeps that assignment on later runs.
+
+Use `--config-dir <dir>` to select a Claude Code config folder. The default is `CLAUDE_CONFIG_DIR` or `~/.claude`. Capture opens regular session files under `projects/*/*.jsonl` read-only and skips links, hidden files and names that look like credentials or settings. Repeat `--exclude <glob>` to skip matching basenames or paths relative to `projects/`.
+
+Capture keeps complete events with a session ID and UUID, indexes their text, and preserves the full events with tool data and branch links. It waits for a newline before importing the last event, remembers its byte progress, and replays a file when its identity changes or it shrinks. An in-place rewrite that grows the same file between captures can look like an append. Each run reports any skipped or malformed files or events. The source remains in place. Use excludes for sessions you do not want copied to the hub.
+
 ## Canonical JSON Lines format
 
 Write one UTF-8 JSON object per line. Each record has a `type` and a stable string `id` unique within that type across exports for the same hub. Use source-qualified IDs to avoid collisions. Reference other records by these IDs. The hub assigns its own UUIDs and keeps the source mappings for later imports.

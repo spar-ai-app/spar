@@ -1,5 +1,12 @@
 # Design
 
+## 2026-12-02 · Claude Code session capture
+
+- Scan only regular session files one level below projects. Apply excludes before opening files.
+- Migrate the hub to version 2 with account-scoped file checkpoints and folder mappings tied to project IDs. Existing rows stay intact.
+- Commit each file checkpoint and its messages together. Reuse the native identity constraints and record per-file problems.
+- Exercise replay, growth, partial lines, replacement, truncation, source boundaries and grant isolation with synthetic fixtures.
+
 ## 2026-12-02 · Local continuity store
 
 - Use a private SQLite database with foreign keys, schema migrations, and FTS5 indexes. Load it only for hub commands.

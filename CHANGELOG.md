@@ -2,6 +2,8 @@
 
 ## 0.1.4 (unreleased)
 
+- Add read-only, incremental capture of local Claude Code sessions with project mappings and file excludes.
+
 - Add a local SQLite hub for project and conversation history, memory, checkpoints and resume. Hub commands require Node 22.5 or later.
 
 ## 0.1.3 (2026-12-02)
