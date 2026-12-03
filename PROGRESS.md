@@ -2,6 +2,8 @@
 
 ## Done
 
+- Added local Codex capture with shared grant checks and byte cursors. Synthetic fixtures cover replay, privacy filtering and tool placeholders. Claude’s review added context and fork handling. Follow-up verification covered mixed messages and omission of their raw JSON.
+
 - Added shared project folders, scans, and grant-scoped file list, search and verified reads. Hub schema 4 upgrades populated v3 databases with a private backup. The persistent file index is contentless, and excerpts use the same tokenizer on verified originals.
 
 - Moved remote approval to the local CLI, tightened Origin and Host checks, and compare OAuth digests in constant time. Project grants now carry named read and checkpoint permissions, and clients can read immutable checkpoint history. Claude review follows.

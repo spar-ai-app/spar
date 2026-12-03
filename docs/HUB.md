@@ -106,20 +106,27 @@ List and search tools accept `offset` and `limit`, as do message and segment rea
 Copy this instruction into each connected AI account:
 
 > Use SPAR as the shared context layer for my work. When starting or resuming a project, retrieve its instructions, relevant memory and latest checkpoint. At meaningful milestones, save a checkpoint. Preserve source references. Do not invent missing history.
-## Capture Claude Code sessions
+## Capture local CLI sessions
 
 ```sh
 spar account add claude-code "Claude Local"
 spar grant "Claude Local" global
 spar grant "Claude Local" Garden
 spar history capture claude-code --as "Claude Local" --map "$PWD=Garden" --exclude 'scratch-*.jsonl'
+spar account add codex "Codex Local"
+spar grant "Codex Local" Garden
+spar history capture codex --as "Codex Local" --map "$PWD=Garden"
 ```
 
-Create the Garden project before granting access. Use an existing `claude-code` account and grant it access to each mapped project. Unmapped sessions need the global grant. Repeat `--map <folder>=<project>` to save more mappings for the account. The longest containing folder wins when capture first sees a session. The hub stores the selected project's ID and keeps that assignment on later runs.
+Create the Garden project before granting access. Use a registered account with the matching provider and grant it access to each mapped project. Unmapped sessions need the global grant. Repeat `--map <folder>=<project>` to save more mappings for the account. The longest containing folder wins when capture first sees a session. The hub stores the selected project's ID and keeps that assignment on later runs.
 
 Use `--config-dir <dir>` to select a Claude Code config folder. The default is `CLAUDE_CONFIG_DIR` or `~/.claude`. Capture opens regular session files under `projects/*/*.jsonl` read-only and skips links, hidden files and names that look like credentials or settings. Repeat `--exclude <glob>` to skip matching basenames or paths relative to `projects/`.
 
-Capture keeps complete events with a session ID and UUID, indexes their text, and preserves the full events with tool data and branch links. Capture stores `parentUuid` as `parent_native_id` and uses the last event outside a sidechain as the current leaf. The original `isSidechain` stays in `raw_json`. Migration 3 also recovers available branch information from previously captured events. It waits for a newline before importing the last event, remembers its byte progress, and replays a file when its identity changes or it shrinks. An in-place rewrite that grows the same file between captures can look like an append. Each run reports any skipped or malformed files or events. The source remains in place. Use excludes for sessions you do not want copied to the hub.
+Claude Code capture keeps complete events with a session ID and UUID and preserves their tool data and parent links in the archive.
+
+For Codex, `--config-dir <dir>` selects the Codex home. The default is `CODEX_HOME` or `~/.codex`. Capture reads regular rollout JSONL files under `sessions/YYYY/MM/DD/` and skips links. The session ID and working folder come from the first session metadata record. Message IDs combine the session ID and ordinal, with a line-number fallback for older rollouts. Capture uses the current turn model when available, skips system and developer instructions and injected context blocks, and preserves imported events verbatim in `raw_json`. For messages that mix user text with injected context, capture saves the user text and leaves `raw_json` empty. Tool calls and outputs contribute short placeholders to searchable text. Codex supports excludes relative to `sessions/` or by basename.
+
+Both commands wait for a newline before importing the last event, remember their byte progress, and replay and deduplicate a file when its identity changes or it shrinks. An in-place rewrite that grows the same file between captures can look like an append. Each run reports any skipped or malformed files or events. The source remains in place. Use excludes for sessions you do not want copied to the hub.
 
 ## Canonical JSON Lines format
 
