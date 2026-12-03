@@ -2,6 +2,8 @@
 
 ## 0.1.4 (unreleased)
 
+- Code matches no longer refuse to start when Claude Code's settings cache is just an empty `{}` file, which newer Claude Code writes for ordinary accounts. Any real managed policy still stops the match.
+
 - Approve or deny remote authorization requests in the local CLI. Use named project permissions and view immutable checkpoint versions. Local hub commands refuse synthetic storage, and remote stop waits for in-flight operations.
 
 - Add an opt-in remote MCP connector for a separate fictional hub, with OAuth and per-client project permissions. Private mode remains disabled.
