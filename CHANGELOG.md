@@ -7,7 +7,6 @@
 - Windows strips inherited agent credentials regardless of case. Claude profile login commands also clear inherited Anthropic API keys and auth tokens during login. Codex usage reporting skips non-object session records.
 - Named players drop inherited provider credentials in all matches. Code matches pin profile paths and restrict Claude file-tool access to credential paths. New Codex profiles request keyring storage and warn about same-user access to file-backed credentials.
 
-
 - Capture local Codex CLI sessions in the continuity hub with project mappings and incremental imports.
 
 - Share project folders through the continuity hub. The owner registers and scans folders locally, and granted MCP clients can list, search and read indexed files.

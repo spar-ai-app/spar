@@ -415,6 +415,13 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
         assert.equal(r.status, 0, r.stderr);
         assert.deepStrictEqual(configs(r).map(row => row[2]).sort(),
           [business, business, work, work].map(dir => fs.realpathSync(dir)).sort());
+        const claudeCall = r.log.trim().split('\n').map(parseCall).find(call => call[0] === 'claude');
+        const { deny } = JSON.parse(claudeCall[claudeCall.indexOf('--settings') + 1]).permissions;
+        const realProfiles = fs.realpathSync(profiles).replace(/^\/+/, '');
+        for (const tool of ['Read', 'Glob', 'Grep']) {
+          assert.ok(deny.includes(`${tool}(~/.spar/profiles/**)`), deny.join(' '));
+          assert.ok(deny.includes(`${tool}(//${realProfiles}/**)`), deny.join(' '));
+        }
         fs.unlinkSync(stableAlias);
 
         const policy = path.join(business, 'remote-settings.json');
