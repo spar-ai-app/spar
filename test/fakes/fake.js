@@ -13,7 +13,7 @@ const checkingStatus = (statusArgs[0] === 'auth' || statusArgs[0] === 'login') &
 fs.appendFileSync(path.join(state, 'configs.log'), JSON.stringify([who, checkingStatus ? 'status' : 'play', config]) + '\n');
 const out_ = process.env.FAKE_SIGNED_OUT === who || (config && process.env.FAKE_SIGNED_OUT_CONFIG === config);
 if (checkingStatus) fs.appendFileSync(path.join(state, 'status.log'), `${who} ${process.cwd()}\n`);
-if (who === 'claude' && args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: !out_ })); process.exit(out_ ? 1 : 0); }
+if (who === 'claude' && args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: !out_, authMethod: process.env.FAKE_CLAUDE_AUTH_METHOD || 'claude.ai' })); process.exit(out_ ? 1 : 0); }
 if (who === 'codex' && checkingStatus) { console.log(out_ ? 'Not logged in' : 'Logged in using ChatGPT'); process.exit(out_ ? 1 : 0); }
 if (args.includes('--version')) { console.log(`fake-${who} 1.0`); process.exit(0); }
 const settings = args[args.indexOf('--settings') + 1];
@@ -34,6 +34,11 @@ process.stdin.on('data', d => { prompt += d; });
 process.stdin.on('end', () => {
   const cf = path.join(state, 'count'); const n = (fs.existsSync(cf) ? +fs.readFileSync(cf, 'utf8') : 0) + 1; fs.writeFileSync(cf, String(n));
   fs.writeFileSync(path.join(state, `prompt-${n}.md`), prompt);
+  if (process.env.FAKE_CONNECTOR_HOLD_FILE && fs.existsSync(process.env.FAKE_CONNECTOR_HOLD_FILE)) {
+    fs.writeFileSync(process.env.FAKE_CONNECTOR_HOLD_FILE, String(process.pid));
+    setInterval(() => {}, 1000);
+    return;
+  }
   // A resumed session that's gone (and, for the policy test, a policy that appears meanwhile).
   if (process.env.FAKE_LOSE === who && (args.includes('--resume') || args.includes('resume'))) {
     if (process.env.FAKE_POLICY) fs.writeFileSync(process.env.FAKE_POLICY, '{"permissions":{"deny":[]}}');

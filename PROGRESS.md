@@ -2,6 +2,10 @@
 
 ## Done
 
+- Added in-chat MCP debates and consultations over local stdio and runs-only quick tunnels. Local OAuth approval and per-connection project grants control access. The ledger records outgoing prompts and untrusted quoted replies. The owner can pause, require per-plan approval and audit each run. Capped OpenRouter players require explicit owner opt-in, a pinned provider and an upstream-capped key.
+- Added separately granted chat saves, macOS launchd capture, local artifact provenance and copies, hub size reporting and paginated list totals. Funnel teardown signals the foreground process group and checks that its routes are gone.
+
+
 - Added Tailscale Funnel for private remote connectors and explicit all-project scope with a separate global history grant. Fake CLI checks cover prerequisites, conflicting routes, OAuth, grants, doctor, watch and foreground cleanup. No Tailscale CLI is installed here for a live check. Independent Claude review was incomplete because the CLI was signed out.
 
 - Added Gemini chat matches through Antigravity CLI, with streamed prompts, sign-in checks, denial recovery and match history. Code matches refuse Gemini before launching a player. Fake CLI checks cover both sides and ledger metadata. Live Antigravity 1.5.23 status and chat were blocked by the local loopback sandbox. Independent Claude review was incomplete because Claude was signed out.
@@ -71,6 +75,9 @@
 4. A real git-lfs check on a Mac that has git-lfs installed (the tests use a stand-in).
 
 ## Known issues
+
+- In-chat verification covers fake providers, fake quick tunnels and launchd, and a fake Funnel that ignores SIGTERM. The Funnel regression failed before the fix. The full suite reaches the existing real loopback bind, where this sandbox returns EPERM. Live app compatibility, provider tool restrictions, billing, launchd and Tailscale teardown remain unverified. The independent Claude review was incomplete because the CLI was signed out.
+
 
 - Match history verification reached 93 passing checks before the existing remote loopback bind was denied with EPERM. Windows ACLs were tested with stand-ins. Independent Claude review was incomplete because the CLI was signed out.
 

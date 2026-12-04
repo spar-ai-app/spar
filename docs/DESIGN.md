@@ -1,3 +1,11 @@
+## 2026-12-04 In-chat spar
+
+- Reuse the chat player adapters and match ledger. Restrict connector launches to chat, optional web, and the task and peer replies. Store immutable plans and enforce connection and project permissions at launch and retrieval.
+- Keep operational permissions and approvals in local hub tables. A single leased run slot and a UTC daily cap apply across transports. Interrupted runs remain in the ledger and are never replayed.
+- Use the existing OAuth approval flow for a separate runs-only quick-tunnel mode. Give stdio its acting account through local configuration.
+- Store app conversations by connection and stable message identity. Local capture and file provenance use the owner hub. Preserve existing grants and private transport isolation.
+- Verify with fake players and transport fixtures covering grant checks, pause, limits, recovery, redaction, pagination and Funnel cleanup. Owner rollback is to pause runs and stop the connector.
+
 ## 2026-12-03 Tailscale Funnel
 
 - Add a foreground Funnel transport using the node's existing ts.net name and read-only CLI checks for login, HTTPS, policy and Serve/Funnel conflicts.

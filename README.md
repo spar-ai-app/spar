@@ -141,6 +141,14 @@ It's a single `npx` command, it runs on the subscriptions you already have (no A
 **Something's not working.**
 Run `npx spar-ai doctor`. Most problems are a tool that isn't installed or isn't signed in, and doctor says which. Otherwise, [open an issue](https://github.com/spar-ai-app/spar/issues).
 
+## Ask spar from a chat
+
+Connect spar over local stdio in Claude Desktop, Claude Code or Codex, or run `spar remote start --runs` for an OAuth-protected Cloudflare quick tunnel. Use a web app with custom remote MCP support. The quick-tunnel URL changes on restart. See the [connection and grant instructions](docs/REMOTE.md).
+
+Ask the chat to consult one player or have two players debate. The app receives a run ID and polls for the answer. The owner grants `continuity:run` per connection and project. That grant enables direct starts. Use `spar runs approval on` to require local approval, `spar runs pause` to stop active work and prevent new runs, or `spar runs audit` to inspect what spar sent and to whom.
+
+Grant `continuity:history:write` separately if you want the connected model to save chat messages to the hub. The server asks the model to save after using spar. Saving depends on the model calling the tool with stable message IDs. Spar has no access to app chats that never use it. On macOS, `spar history autocapture on` schedules local Claude Code and Codex capture every five minutes. Use `off` to remove the launch agent or `status` to check it.
+
 ## Match history
 
 Spar saves each completed attempt as it happens. If the process dies, the next hub open marks the match interrupted and keeps the completed turns. When SQLite is unavailable, spar queues snapshots locally for later import.

@@ -8,15 +8,15 @@ const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 
-async function privateSession(write) {
-  const { log, tailscaleLog } = require('./fakes/remote-runtime');
+async function privateSession(write, runsOnly) {
+  const { log, tailscaleLog, quickHost } = require('./fakes/remote-runtime');
   const { runRemote } = require('../lib/remote/cli');
   const { watch } = require('../lib/remote/monitor');
   const { probe } = require('../lib/remote/tunnel');
   const { storage } = require('../lib/remote/state');
   const { openHub, grant } = require('../lib/hub/store');
   const store = storage();
-  const { hostname, provider, allProjects } = store.setup();
+  const { hostname, provider, allProjects } = runsOnly ? { hostname: quickHost } : store.setup();
   const issuer = 'https://' + hostname;
   const request = (route, options) => fetch(issuer + route, options);
   const post = (route, data, form = false, token) => request(route, {
@@ -27,7 +27,7 @@ async function privateSession(write) {
     },
     body: form ? new URLSearchParams(data) : JSON.stringify(data)
   });
-  const start = runRemote(['start', '--private']);
+  const start = runRemote(['start', runsOnly ? '--runs' : '--private']);
   start.catch(() => {});
   const monitor = new AbortController();
   const output = [];
@@ -42,8 +42,8 @@ async function privateSession(write) {
       await delay(10);
     }
     assert.equal(registration?.status, 201);
-    assert.equal(store.state().mode, 'PRIVATE');
-    assert.equal(await runRemote(['doctor']), 0);
+    assert.equal(store.state().mode, runsOnly ? 'RUNS' : 'PRIVATE');
+    if (!runsOnly) assert.equal(await runRemote(['doctor']), 0);
     const signal = new AbortController().signal;
     assert.equal(await probe(issuer, issuer, 'different-activation', signal), false);
     assert.equal(await probe(issuer, issuer, store.state().run, signal, {
@@ -77,7 +77,34 @@ async function privateSession(write) {
       assert.equal(response.status, 200);
       return (await response.json()).result;
     };
-    const list = async () => JSON.parse((await tool('list_projects', {})).content[0].text);
+    if (runsOnly) {
+      const metadata = await (await request('/.well-known/oauth-authorization-server')).json();
+      assert.deepEqual(metadata.scopes_supported, ['continuity:run']);
+      const tools = async () => {
+        const response = await post('/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/list' }, false, token);
+        return (await response.json()).result.tools.map(tool => tool.name);
+      };
+      assert.deepEqual(new Set(await tools()), require('../lib/hub/runs').runTools);
+      const direct = { project: 'chosen', task: 'Question', players: ['claude'], turns: 1 };
+      assert.equal((await tool('plan_run', direct)).isError, true);
+      const { runOwner } = require('../lib/hub/run-owner');
+      runOwner(['grant', client, 'chosen', 'continuity:run']);
+      assert.match((await tool('plan_run', direct)).content[0].text, /plan_id/);
+      assert.equal((await tool('get_project', { project: 'chosen' })).isError, true);
+      assert.equal((await tool('list_conversations', {})).isError, true);
+      assert.equal((await tool('get_conversation', { conversation: 'other-chat' })).isError, true);
+      runOwner(['grant', client, 'chosen', 'continuity:history:write']);
+      assert.ok((await tools()).includes('spar_save_conversation'));
+      const saved = await tool('save_conversation', { project: 'chosen', chat_id: 'session', messages: [
+        { id: '001', role: 'user', content: 'Write-only app save' }
+      ] });
+      assert.deepEqual(JSON.parse(saved.content[0].text), { saved: 1 });
+      await runRemote(['revoke', client]);
+      const revoked = await post('/mcp', { jsonrpc: '2.0', id: 3, method: 'tools/list' }, false, token);
+      assert.equal(revoked.status, 401);
+      return;
+    }
+    const list = async () => JSON.parse((await tool('list_projects', {})).content[0].text).items;
     assert.deepEqual(await list(), []);
     if (allProjects) {
       assert.equal((await tool('get_conversation', { conversation: 'global-chat' })).isError, true);
@@ -120,7 +147,8 @@ async function privateSession(write) {
     await runRemote(['stop']);
     await start;
     assert.equal(store.state().mode, 'LOCAL');
-    assert.equal(fs.readFileSync(provider === 'tailscale' ? tailscaleLog : log, 'utf8').trim().split('\n').at(-1), 'stopped');
+    assert.match(fs.readFileSync(provider === 'tailscale' ? tailscaleLog : log, 'utf8'),
+      provider === 'tailscale' ? /stopped\nserve status --json\n$/ : /stopped\n$/);
     assert.equal(await runRemote(['doctor']), 2);
     const closingWatch = watch(store, { print: () => {} });
     process.emit('SIGINT');
@@ -274,7 +302,10 @@ function testPrivate(ok = console.log) {
     writeStatus(status);
     const unrelatedRoutes = { TCP: { 8443: { TCPForward: '127.0.0.1:8080' } } };
     fs.writeFileSync(serve, JSON.stringify(unrelatedRoutes));
+    fs.writeFileSync(path.join(home, 'stubborn-funnel'), '');
     const funnelSetup = pass(run('1\n\n', 'setup', '--tailscale'));
+    assert.match(fs.readFileSync(path.join(home, 'tailscale-log'), 'utf8'), /stopped\nserve status --json/);
+    fs.unlinkSync(path.join(home, 'stubborn-funnel'));
     assert.match(funnelSetup, /Synthetic HTTPS verification passed/);
     assert.match(funnelSetup, /One project selected/);
     assert.ok(!fs.existsSync(config));
@@ -305,13 +336,16 @@ function testPrivate(ok = console.log) {
     assert.equal(funnelCalls.match(/^funnel --bg=false/gm).length, 4);
     assert.equal(funnelCalls.match(/^stopped$/gm).length, 4);
     assert.doesNotMatch(funnelCalls, /(?:reset| off| login)/);
+    const quick = pass(command('', __filename, '--runs-session'));
+    assert.match(quick, /https:\/\/test-connector.trycloudflare.com\/mcp/);
+    ok('Quick tunnel runs use local OAuth approval, explicit grants and no hub read tools');
     ok('Funnel preflight, conflict checks, foreground cleanup, private OAuth, project and global grants');
 
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 }
 
 if (require.main === module) {
-  if (process.argv[2] === '--session') privateSession(process.argv.includes('--write')).catch(error => { console.error(error); process.exitCode = 1; });
+  if (['--session', '--runs-session'].includes(process.argv[2])) privateSession(process.argv.includes('--write'), process.argv.includes('--runs-session')).catch(error => { console.error(error); process.exitCode = 1; });
   else testPrivate();
 }
 module.exports = testPrivate;

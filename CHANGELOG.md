@@ -2,6 +2,10 @@
 
 ## 0.1.4 (unreleased)
 
+- Start asynchronous chat debates and consultations from MCP over local stdio or a runs-only Cloudflare quick tunnel. Owner grants control access to each project, with optional per-plan approval, a pause command, the local run ledger and untrusted result labels.
+- Save app chats with a separate write grant, schedule local capture with macOS launchd, index eligible local match files and show hub size. Lists and searches report totals and whether another page exists.
+- Stop and verify foreground Tailscale Funnel cleanup after setup and during remote shutdown.
+
 - Use `spar remote setup --tailscale` to run the private connector through Tailscale Funnel on your device's stable hostname. Add `--all-projects` to either private setup command to allow per-client grants for any project and a separate grant for global history.
 
 - Play Gemini on either side of a chat match through the Antigravity CLI and your Google AI sign-in. Check setup with `spar doctor` or `spar players list`. spar streams prompts, records available Gemini metadata and retries a denied action once in the same conversation. Code matches refuse Gemini until its isolation can be verified.

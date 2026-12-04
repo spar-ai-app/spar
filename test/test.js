@@ -991,7 +991,12 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
       }
       const detail = run(['history', 'match', match.id], { env: { SPAR_HUB_DIR: hub } });
       assert.equal(detail.status, 0, detail.stderr);
-      assert.equal(JSON.parse(detail.stdout).branch_outcome.value, 'discarded');
+      const details = JSON.parse(detail.stdout);
+      assert.equal(details.branch_outcome.value, 'discarded');
+      const artifact = details.artifacts.find(file => file.name === 'notes.txt');
+      assert.equal(artifact.created, true);
+      assert.equal(artifact.path, path.join(fs.realpathSync(d), 'notes.txt'));
+      assert.equal(db.prepare('SELECT count(*) AS total FROM artifact_blobs').get().total, 1);
     } finally {
       db.close();
       fs.rmSync(target, { recursive: true, force: true });
@@ -1533,7 +1538,10 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
   const orState = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-or-'));
   let srv;
   (async () => {
-    if (hasSqlite) require('./remote-private')(ok);
+    if (hasSqlite) {
+      await require('./runs')(ok);
+      require('./remote-private')(ok);
+    }
     await require('./remote')(ok);
     srv = spawn('node', [path.join(__dirname, 'fakes', 'openrouter-server.js'), orState]);
     const p = await new Promise(res => srv.stdout.once('data', d => res(String(d).trim())));
