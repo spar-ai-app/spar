@@ -1,5 +1,6 @@
 'use strict';
 
+const { spawnSync } = require('node:child_process');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -25,14 +26,152 @@ module.exports = function testMatchHistory(run, ok) {
   const turns = (db, id) => rows(db, `SELECT m.raw_json FROM messages m JOIN conversation_segments s ON s.id = m.segment_id
     WHERE s.conversation_id = ? AND m.raw_json IS NOT NULL ORDER BY m.position`, id).map(row => JSON.parse(row.raw_json));
 
+  function isolated(body, extra = {}) {
+    const result = spawnSync(process.execPath, ['-e', `
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const hub = process.env.SPAR_HUB_DIR;
+      const pending = path.join(process.env.HOME, '.spar', 'history-pending');
+      ${body}
+    `], { cwd: path.join(__dirname, '..'), env: { ...process.env, ...env, ...extra }, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  }
+
   try {
     const skipped = play(['--no-history', '--turns', '1', 'skip']);
     assert.equal(skipped.status, 0, skipped.stderr);
     assert.ok(!fs.existsSync(path.dirname(hub)));
     ok('--no-history leaves both the hub and pending history absent');
 
+    const reviewHub = path.join(home, 'review-hub');
+    const credentials = [
+      ...['ghp_', 'gho_', 'ghs_', 'ghr_', 'github_pat_', 'sk-proj-', 'sk-ant-api03-'].map(prefix => prefix + 'Ab3'.repeat(14)),
+      'xoxb-1234567890-9876543210-demoToken',
+      'AKIA' + 'AB12'.repeat(4), 'ASIA' + 'CD34'.repeat(4),
+      'AIza' + 'Ab3'.repeat(11) + 'XY',
+      'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkZW1vIn0.' + 'Ab3'.repeat(12),
+      'Bearer ' + 'Ab3/'.repeat(5) + '==. Keep this sentence.',
+      '-----BEGIN OPENSSH PRIVATE KEY-----\n' + 'Ab3='.repeat(12) + '\n-----END OPENSSH PRIVATE KEY-----',
+      'postgres://demo:synth-pass@localhost/db',
+      'AWS_SECRET_ACCESS_KEY=' + 'Ab3/'.repeat(10),
+      'TOKEN=' + '3'.repeat(32),
+      'DEMO_PASSWORD: "Synth3tic!Pass"',
+      'export SERVICE_API_KEY=' + 'Ab3'.repeat(8),
+      'DEMO_TOKEN: ' + 'Ab3'.repeat(8) + ' # keep this comment',
+      'LOCAL_PRIVATE_KEY=' + 'a'.repeat(32),
+    ];
+    const plain = 'MY_TOKEN: ordinary prose\nMAX_TOKEN=32000\nAPI_KEY=process.env.API_KEY\n' +
+      'PRIVATE_KEY = getPrivateKey()\nPASSWORD = config.productionPassword2024\nCACHE_SECRET = undefined\nTOKEN = "readable settings"\n' +
+      'Use https://docs.example.com/foo and leave https://user@example.com alone.\n' +
+      'https://docs.example.com:443?user=demo@example.com';
+    const content = [...credentials, plain].join('\n');
+    isolated(`
+      const { startMatch, recordMatch } = require('./lib/hub/matches');
+      const { openHub } = require('./lib/hub/store');
+      const record = startMatch({ files: [], left: 'claude', right: 'codex', models: {}, efforts: {} }, 'synthetic review', false);
+      const content = ${JSON.stringify(content)};
+      record.turns.push({ side: 'left', attempts: [{ prompt: 'Attachment:\\n' + content, reply: content,
+        started_at: record.started_at, ended_at: record.started_at }] });
+      const clean = value => {
+        for (const credential of ${JSON.stringify(credentials)}) {
+          assert.ok(!value.includes(credential), 'credential survived');
+        }
+        assert.ok(value.includes(${JSON.stringify(plain)}));
+        assert.ok(value.includes('postgres://[redacted]@localhost/db'));
+        assert.ok(value.includes('# keep this comment'));
+        assert.ok(value.includes('[redacted]. Keep this sentence.'));
+        assert.doesNotMatch(value, /Ab3|synth-pass|Synth3tic|\\[redacted\\]==/);
+      };
+      fs.mkdirSync(hub, { mode: 0o700 });
+      fs.writeFileSync(path.join(hub, 'synthetic.json'), '{}');
+      record.ended_at = record.started_at;
+      const queued = recordMatch(record).pending;
+      const attempt = JSON.parse(fs.readFileSync(queued, 'utf8')).turns[0].attempts[0];
+      clean(attempt.prompt);
+      clean(attempt.reply);
+      fs.rmSync(hub, { recursive: true });
+      const db = openHub(hub);
+      try {
+        assert.equal(db.prepare('SELECT count(*) AS n FROM messages').get().n, 2);
+        for (const row of db.prepare('SELECT content FROM messages').all()) clean(row.content);
+        for (const row of db.prepare('SELECT content FROM messages_fts').all()) clean(row.content);
+        assert.equal(db.prepare("SELECT count(*) AS n FROM messages_fts WHERE messages_fts MATCH 'Synth3tic'").get().n, 0);
+      } finally { db.close(); }
+    `, { SPAR_HUB_DIR: reviewHub });
+    ok('ledger redacts credential formats in pending snapshots, SQLite messages and FTS while preserving ordinary text');
+
+    isolated(`
+      const { recordMatch } = require('./lib/hub/matches');
+      assert.deepEqual(recordMatch({ get git() { throw new Error('unavailable'); } }), {});
+      assert.deepEqual(recordMatch({ circular: 1n }), {});
+    `);
+    ok('history preparation failures never escape the recorder');
+
+    isolated(`
+      const { startMatch, recordMatch } = require('./lib/hub/matches');
+      const repo = path.join(process.env.HOME, 'repo');
+      fs.mkdirSync(repo);
+      for (const dir of [path.join(repo, 'history'), path.join(process.env.HOME, 'temp-history')]) {
+        process.env.SPAR_HUB_DIR = dir;
+        assert.equal(recordMatch(Object.assign(startMatch({ files: [], code: true, left: 'claude', right: 'codex', models: {}, efforts: {} }, 'test', false), { git: { repo } })).file, undefined);
+        assert.equal(fs.existsSync(dir), false);
+      }
+    `);
+    ok('code history refuses hub destinations in the checkout and temp folders');
+
+    const windowsHome = fs.mkdtempSync(path.join(home, 'windows-'));
+    isolated(`
+      require('./lib/run').IS_WIN = true;
+      require('node:os').homedir = () => process.env.HOME;
+      require('node:os').userInfo = () => ({ username: 'Tester' });
+      const account = 'DEMO' + String.fromCharCode(92) + 'Tester';
+      const secured = new Set();
+      const unsafe = new Set();
+      require('node:child_process').spawnSync = (file, [dir, ...args]) => {
+        if (file.endsWith('whoami.exe')) return { status: 0, stdout: account + '\\r\\n', stderr: '' };
+        if (args.length) {
+          assert.deepEqual(args.slice(0, 2), ['/inheritance:r', '/grant:r']);
+          secured.add(dir);
+        }
+        const ace = unsafe.has(dir) || !secured.has(dir) ? 'Everyone:(F)' : account + ':(OI)(CI)(F)';
+        return { status: 0, stdout: dir + ' ' + ace + '\\r\\n\\r\\nSuccessfully processed 1 files; Failed processing 0 files\\r\\n', stderr: '' };
+      };
+      const { startMatch, recordMatch } = require('./lib/hub/matches');
+      const record = startMatch({ files: [], left: 'claude', right: 'codex', models: {}, efforts: {} }, 'ACL check', false);
+      assert.equal(recordMatch(record).file, path.join(hub, 'spar.db'));
+      assert.ok(secured.has(hub));
+      unsafe.add(hub);
+      const queued = recordMatch(record);
+      assert.equal(queued.file, undefined);
+      assert.equal(queued.aclRefused, true);
+      assert.ok(queued.pending && secured.has(pending));
+      const before = fs.readFileSync(queued.pending, 'utf8');
+      unsafe.add(pending);
+      const refused = recordMatch(record);
+      assert.equal(refused.pending, undefined);
+      assert.equal(refused.aclRefused, true);
+      assert.equal(fs.readFileSync(queued.pending, 'utf8'), before);
+      fs.unlinkSync(queued.pending);
+    `, { HOME: windowsHome, SPAR_HUB_DIR: path.join(windowsHome, 'hub'), SystemRoot: 'C:/Windows' });
+    ok('Windows history applies private ACLs to new folders and refuses writes when either ACL fails verification');
+
+    const warningStub = path.join(home, 'refuse-acl.cjs');
+    fs.writeFileSync(warningStub, `
+      const error = () => { throw Object.assign(new Error('ACL refused'), { code: 'SPAR_PRIVATE_ACL' }); };
+      require(${JSON.stringify(require.resolve('../lib/hub/store'))}).openHub = error;
+      const fs = require('node:fs');
+      const mkdir = fs.mkdirSync;
+      fs.mkdirSync = (dir, ...args) => String(dir).endsWith('history-pending') ? error() : mkdir(dir, ...args);
+    `);
+    const warned = play(['--turns', '2', 'ACL warning'], { env: { NODE_OPTIONS: `--require "${warningStub}"` } });
+    assert.equal(warned.status, 0, warned.stderr);
+    assert.equal(warned.stderr.match(/Couldn't verify a private Windows ACL/g)?.length, 1);
+    assert.doesNotMatch(warned.stderr, /Couldn't record or queue match history/);
+    assert.match(warned.stdout, /Version 2 by codex/);
+
     const material = path.join(home, 'notes.txt');
-    fs.writeFileSync(material, 'synthetic material');
+    fs.writeFileSync(material, `synthetic material: ${credentials[0]}`);
     const chat = play(['--save', '--file', material, '--turns', '2', 'ordinary chat'], { pass: 2, input: 'synthetic pipe' });
     assert.equal(chat.status, 0, chat.stderr);
     assert.match(chat.stderr, /Created the local continuity hub/);
@@ -59,8 +198,9 @@ module.exports = function testMatchHistory(run, ok) {
       assert.equal(first.outcome.ended_reason, 'agreement');
       assert.deepEqual(first.players.map(player => player.cli_version), ['fake-claude 1.0', 'fake-codex 1.0']);
       const [claude, codex] = turns(db, first.id);
-      assert.equal(claude.attempts[0].prompt, chat.prompt(1));
-      assert.equal(codex.attempts[0].prompt, chat.prompt(2));
+      assert.ok(chat.prompt(1).includes(credentials[0]));
+      assert.equal(claude.attempts[0].prompt, chat.prompt(1).replaceAll(credentials[0], '[redacted]'));
+      assert.equal(codex.attempts[0].prompt, chat.prompt(2).replaceAll(credentials[0], '[redacted]'));
       assert.match(claude.attempts[0].reply, /Version 1 by claude/);
       assert.equal(claude.attempts[0].provider.session_id, 'sess-claude-1');
       assert.ok(claude.attempts[0].provider.usage);
@@ -130,7 +270,7 @@ module.exports = function testMatchHistory(run, ok) {
     assert.ok(listed.players.every(player => player.id && player.reported_model));
     const detail = json(command(['history', 'match', listed.id]));
     assert.equal(detail.turns.length, 2);
-    assert.equal(detail.turns[0].attempts[0].prompt, chat.prompt(1));
+    assert.equal(detail.turns[0].attempts[0].prompt, chat.prompt(1).replaceAll(credentials[0], '[redacted]'));
     assert.equal(detail.turns[0].attempts[0].provenance.model, 'provider_reported');
     ok('owner match listing shows dates, players, observed models and outcomes, and detail shows turns');
 
@@ -264,6 +404,7 @@ module.exports = function testMatchHistory(run, ok) {
     assert.equal(afterKill.task, 'abrupt interruption');
     assert.equal(afterKill.outcome.ended_reason, 'interrupted');
     assert.equal(afterKill.turns.length, 1);
+    assert.equal(afterKill.outcome.completed_turns, 1);
     assert.match(afterKill.turns[0].attempts[0].reply, /Version 1 by claude/);
     ok('a forced kill retains the completed attempt and the next hub open marks the match interrupted');
 

@@ -162,14 +162,27 @@ async function main() {
 
   const ledger = o.noHistory ? null : require('../lib/hub/matches');
   const history = ledger?.startMatch(o, task, piped);
+  let warnedHistoryACL = false;
+  let warnedHistoryReplay = false;
+  const persistHistory = history && (() => {
+    const saved = ledger.recordMatch(history);
+    if (saved.aclRefused && !warnedHistoryACL) {
+      warnedHistoryACL = true;
+      ui.say(c.red("  Couldn't verify a private Windows ACL for a match history folder."));
+    }
+    if (saved.replayFailed && !warnedHistoryReplay) {
+      warnedHistoryReplay = true;
+      ui.say(c.dim("  Some pending match history couldn't be imported."));
+    }
+    return saved;
+  });
   if (history) {
     try {
       const repo = findRepoTop(process.cwd());
       if (repo) history.git = { repo };
     } catch { /* The match preflight handles checkout errors. */ }
-    const started = ledger.recordMatch(history);
+    const started = persistHistory();
     if (started.created) ui.say(c.dim(`  Created the local continuity hub at ${started.file}`));
-    if (started.replayFailed) ui.say(c.dim("  Some pending match history couldn't be imported."));
   }
   let exitCode = 1;
   let interrupted = false;
@@ -198,11 +211,10 @@ async function main() {
           ledger.attemptProvenance(attempt, history.players.find(player => player.side === turn.side));
         }
       }
-      const saved = ledger.recordMatch(history);
+      const saved = persistHistory();
       if (saved.created) ui.say(c.dim(`  Created the local continuity hub at ${saved.file}`));
       if (saved.pending) ui.say(c.dim(`  Match history queued for import at ${saved.pending}`));
-      else if (!saved.file) ui.say(c.red("  Couldn't record or queue match history."));
-      else if (saved.replayFailed) ui.say(c.dim("  Some pending match history couldn't be imported."));
+      else if (!saved.file && !warnedHistoryACL) ui.say(c.red("  Couldn't record or queue match history."));
       if (o.save && saved.file) ui.say(c.dim(`  Match history ${history.id} in ${saved.file}`));
     } catch { ui.say(c.red("  Couldn't record match history.")); }
   };
@@ -222,7 +234,7 @@ async function main() {
     process.on('SIGHUP', sighup);
   }
   try {
-    exitCode = await runMatch(o, task, piped, history);
+    exitCode = await runMatch(o, task, piped, history, persistHistory);
     return exitCode;
   } catch (error) {
     if (history) Object.assign(history.outcome ||= {}, { ended_reason: 'error', error: error.message });
@@ -236,7 +248,7 @@ async function main() {
   }
 }
 
-async function runMatch(o, task, piped, history) {
+async function runMatch(o, task, piped, history, persistHistory) {
   const refuse = (reason, code = 1) => {
     if (history) history.outcome = { ended_reason: 'preflight_refusal', refusal_reason: reason };
     return code;
@@ -350,7 +362,7 @@ async function runMatch(o, task, piped, history) {
     task, materials, left: o.left, right: o.right, leftAgent: L, rightAgent: R, code: o.code, web: o.web, webExplicit: o.webExplicit, turns: o.turns,
     interactive: !o.auto && !piped && ui.TTY && !!process.stdin.isTTY,
     models: o.models, efforts: o.efforts, keepKeys: o.keepKeys, allowDirty: o.allowDirty, allowManagedClaude: o.allowManagedClaude,
-    user: 'the user', cwd: process.cwd(), spar: SPAR, history, persistHistory: history && require('../lib/hub/matches').recordMatch,
+    user: 'the user', cwd: process.cwd(), spar: SPAR, history, persistHistory,
   };
   if (history) history.turn_limit = opts.turns || (opts.interactive ? null : 6);
   let res;

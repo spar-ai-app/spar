@@ -890,7 +890,7 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   // --save never writes into the checkout, even if a turn plants the old transcript path.
   if (hasSqlite) {
     [d, gg] = mk('sparsave-');
-    const target = fs.mkdtempSync(path.join(os.tmpdir(), 'sparsavetarget-'));
+    const target = fs.mkdtempSync(path.join(__dirname, '.sparsavetarget-'));
     const hub = path.join(target, 'hub');
     const start = gg(['rev-parse', 'HEAD']).stdout.trim();
     r = run(['--code', '--auto', '--turns', '2', '--save', 'x'], { cwd: d, history: true,

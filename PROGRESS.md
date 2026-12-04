@@ -2,6 +2,8 @@
 
 ## Done
 
+- Addressed five match ledger review findings. Tests cover credential redaction in attachments, replies, SQLite, FTS and pending snapshots, Windows ACL creation and refusal, single warnings, turn counts after abrupt exit, recorder failure isolation and unsafe code-mode destinations.
+
 - Match history Parts A and B use schema 5. The owner can list and inspect matches, record code branch outcomes, and confirm deletion. Search and MCP apply project grants, including the dedicated unfiled project. Completed attempts persist incrementally and abrupt exits recover as interrupted. Synthetic checks cover Git commits, provider provenance, active and killed writers, pending replay, owner commands and the grant boundary. Claude review follows this authoring turn.
 
 - Windows named profiles accept inherited ACLs limited to the current user, SYSTEM and Administrators. New folders grant the same three principals with inheritance disabled. The inherited ACL regression failed before the fix and passed afterward. The real Windows CI run and Claude review remain pending.
@@ -64,7 +66,7 @@
 
 ## Known issues
 
-- Match history verification reached 89 passing checks before the existing remote loopback bind was denied with EPERM. Focused tests use synthetic providers. The authoring sandbox also denied the Git index lock.
+- Match history verification reached 93 passing checks before the existing remote loopback bind was denied with EPERM. Windows ACLs were tested with stand-ins. Independent Claude review was incomplete because the CLI was signed out.
 
 - Remote: fake tunnel and HTTP checks pass. The sandbox denies loopback binds with EPERM, so npm test stops at the existing synthetic listener test. The installed cloudflared validates the ingress config. Live Cloudflare, Claude and ChatGPT checks remain pending.
 

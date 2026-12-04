@@ -1,3 +1,10 @@
+## 2026-12-03 Match history review fixes
+
+- Redact common credential formats in a copied snapshot before SQLite, FTS or JSONL persistence. Apply the same filter when replaying pending snapshots from earlier versions. Keep schema 5.
+- Reuse the Windows profile ACL verifier for hub and pending folders before use. Refuse transcript writes to unverified folders and warn once per match on ACL refusal.
+- Count a successful turn before saving its attempt. Keep recording failures inside the recorder and refuse code-mode hub paths in the checkout or temp folders.
+- Test format coverage and ordinary text, Windows ACL creation and refusal, interrupted turn counts, recorder failure isolation and unsafe hub paths.
+
 ## 2026-12-03: Match history reading and durability
 
 Use schema 5 and the existing conversation grants, messages and FTS triggers. Scope matches to a unique repo folder registration, with a dedicated grant-scoped project for unfiled matches. Apply the same filing rule to schema 5 history when the hub opens.
