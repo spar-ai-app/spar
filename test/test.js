@@ -434,7 +434,7 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
     for (const args of [['players', 'list'], ['players', 'add', 'claude', 'personal']]) {
       r = run(args, { env: { HOME: 'relative', USERPROFILE: 'relative' } });
       assert.equal(r.status, 2, r.stderr);
-      assert.match(r.stderr, /home directory must be an absolute path/i);
+      assert.match(r.stderr, process.platform === 'win32' ? /USERPROFILE must be an absolute path/ : /home directory must be an absolute path/i);
       r = run(args, { env: { HOME: profileHome + '\nspoof', USERPROFILE: profileHome + '\nspoof' } });
       assert.equal(r.status, 2, r.stderr);
       assert.match(r.stderr, /home directory.*control characters/i);
