@@ -2,6 +2,8 @@
 
 ## Done
 
+- Added default local match recording with schema 5, per-attempt provenance, Git commits, credential redaction and private pending replay. Synthetic tests cover chat, code, OpenRouter, refusals, retries, opt-out, lock recovery, migration and canonical restore. The sandbox blocks the existing remote loopback listener and writes to the Git index. Real provider runs were outside this synthetic test pass. Part B covers reading commands, search and MCP. Claude review follows.
+
 - Windows named profiles accept inherited ACLs limited to the current user, SYSTEM and Administrators. New folders grant the same three principals with inheritance disabled. The inherited ACL regression failed before the fix and passed afterward. The real Windows CI run and Claude review remain pending.
 
 - Finished the last named-profile fix round: added `CODEX_PROFILE_VARS` in `lib/run.js` and stripped it on named Codex launches, sign-in checks and printed login hints (case-insensitively on Windows, leaving default `codex` players unchanged); closed `codexUsage` file descriptors in a `finally` block if anything throws before `createReadStream` takes ownership; and documented the local OS user / extended ACL scope limit in `docs/DECISIONS.md`. Both regressions reproduced before their fixes. `npm test` passed 76 checks before the sandbox blocked the remote loopback connect (`EPERM`). Live Windows and provider sign-ins remain unverified.

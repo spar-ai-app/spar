@@ -1,3 +1,10 @@
+## 2026-12-03 Match history recording
+
+- Record match metadata in schema 5, with one conversation, one segment per side, and prompt and reply messages carrying turn provenance. Use the existing staged migration backup and owner deletion.
+- Capture each launch attempt, including failures and fresh retries, at the match loop. Collect provider usage from stream events and the matching Codex rollout, when present. Retain the exact prompt and reply with credential redaction.
+- Write each match in one transaction. Preserve failed writes in private per-match JSONL files, scoped to the destination hub and replayed by match ID. Node 18 can spool records for later import on a SQLite-capable runtime.
+- Verify synthetic chat, code commits, OpenRouter, failed and retried turns, opt-out, locked-hub recovery, schema 4 upgrade and credential exclusion. Part B covers reading commands, search and MCP.
+
 ## 2026-12-03 Windows profile ACL compatibility
 
 - Verify current-user, SYSTEM and Administrators access in `lib/players.js`, including inherited entries on existing folders. Refuse unknown principals and malformed output.

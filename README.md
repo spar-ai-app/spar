@@ -49,10 +49,13 @@ spar -f contract.pdf.txt "anything risky in here?" # or hand them files
 spar --swap "..."                                  # ChatGPT serves first
 spar --left-model opus --right-effort high "..."   # pick models and effort
 spar "..." > answer.md                             # only the final answer goes to stdout
-spar --save "..."                                  # keep the whole rally as markdown
+spar --save "..."                                  # print the local match history location
+spar --no-history "..."                            # skip local recording for this match
 ```
 
 <p align="center"><img src="assets/demo.svg" alt="Claude serves an answer, ChatGPT finds two problems, Claude can't find a hole: match report" width="860"></p>
+
+Spar records matches in the local continuity hub. When the hub is unavailable, it queues history for import on a later match.
 
 They behave the way their own apps do:
 

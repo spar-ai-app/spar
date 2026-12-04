@@ -118,10 +118,11 @@ function codexCodeArgs(resume, web, named) {
 const TEST_CLAUDE_CONFIG = path.join(__dirname, `.claude-config-${process.pid}`);
 fs.mkdirSync(TEST_CLAUDE_CONFIG, { recursive: true });
 process.on('exit', () => fs.rmSync(TEST_CLAUDE_CONFIG, { recursive: true, force: true }));
-function run(args, { input = '', pass = 99, fail = '', cwd, env: extra = {} } = {}) {
+function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env: extra = {} } = {}) {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-'));
   const env = { ...process.env, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH, FAKE_STATE: state, FAKE_PASS_AT: String(pass), FAKE_FAIL: fail, NO_COLOR: '1', ANTHROPIC_API_KEY: 'sk-should-be-removed', SPAR_MANAGED_PATHS: '', CLAUDE_CONFIG_DIR: TEST_CLAUDE_CONFIG, ...extra };
-  const r = spawnSync('node', [BIN, ...args], { input, env, cwd: cwd || state, encoding: 'utf8' });
+  const ownerCommand = ['doctor', 'players', 'remote', 'mcp', 'hub', 'account', 'project', 'grant', 'history', 'memory', 'checkpoint', 'resume'].includes(args[0]);
+  const r = spawnSync('node', [BIN, ...(!history && !ownerCommand ? ['--no-history'] : []), ...args], { input, env, cwd: cwd || state, encoding: 'utf8' });
   const log = fs.existsSync(path.join(state, 'args.log')) ? fs.readFileSync(path.join(state, 'args.log'), 'utf8') : '';
   const prompt = i => fs.readFileSync(path.join(state, `prompt-${i}.md`), 'utf8');
   return { ...r, log, prompt, state };
@@ -886,11 +887,34 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   fs.writeFileSync(path.join(tcli, 'codex'), `#!/bin/sh\nexec node "${path.join(__dirname, 'fakes', 'fake.js')}" codex "$@"\n`); fs.chmodSync(path.join(tcli, 'codex'), 0o755);
   r = run(['--code', '--auto', 'x'], { cwd: d, env: { PATH: [tcli, FAKES, process.env.PATH].join(path.delimiter) } });
   assert.equal(r.status, 1); assert.match(r.stderr, /The codex on your PATH .* is in a temp folder/); assert.equal(r.log, '');
-  // --save doesn't follow a spar-matches symlink a turn planted.
-  [d, gg] = mk('sparsave-');
-  const target = fs.mkdtempSync(path.join(os.tmpdir(), 'sparsavetarget-'));
-  r = run(['--code', '--auto', '--turns', '2', '--save', 'x'], { cwd: d, env: { FAKE_SAVELINK: target, FAKE_SAVELINK_BY: 'codex' } });
-  assert.match(r.stderr, /Couldn't save the match report/); assert.deepStrictEqual(fs.readdirSync(target), [], 'the report went through the symlink');
+  // --save never writes into the checkout, even if a turn plants the old transcript path.
+  if (hasSqlite) {
+    [d, gg] = mk('sparsave-');
+    const target = fs.mkdtempSync(path.join(os.tmpdir(), 'sparsavetarget-'));
+    const hub = path.join(target, 'hub');
+    const start = gg(['rev-parse', 'HEAD']).stdout.trim();
+    r = run(['--code', '--auto', '--turns', '2', '--save', 'x'], { cwd: d, history: true,
+      env: { SPAR_HUB_DIR: hub, FAKE_SAVELINK: target, FAKE_SAVELINK_BY: 'codex' } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /Match history [a-f0-9-]+ in /);
+    assert.deepStrictEqual(fs.readdirSync(target), ['hub']);
+    const db = require('../lib/hub/store').openHub(hub);
+    try {
+      const match = JSON.parse(db.prepare('SELECT raw_json FROM matches').get().raw_json);
+      assert.equal(match.mode, 'code');
+      assert.equal(match.git.repo, fs.realpathSync(d));
+      assert.equal(match.git.starting_commit, start);
+      assert.match(match.git.spar_branch, /^spar\//);
+      const turns = db.prepare('SELECT raw_json FROM messages WHERE raw_json IS NOT NULL ORDER BY position').all()
+        .map(row => JSON.parse(row.raw_json));
+      const commits = gg(['log', '--reverse', '--format=%H', `${start}..HEAD`]).stdout.trim().split('\n');
+      assert.deepEqual(turns.map(turn => turn.commit), commits);
+    } finally {
+      db.close();
+      fs.rmSync(target, { recursive: true, force: true });
+    }
+    ok('code history records exact commit IDs and never follows the old transcript path');
+  }
   [d, gg] = mk('sparplant2-');
   r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { PATH: ['tools', FAKES, process.env.PATH].join(path.delimiter), FAKE_PLANT: 'claude' } });
   // The agents get a PATH with no relative folders and nothing inside the repo.
@@ -1191,10 +1215,7 @@ assert.equal(r.status, 2); assert.match(r.stderr, /Unknown option --bogus\. See 
 assert.equal(r.log, '', 'no player runs after a bad option');
 ok('a bad option or turn count stops with a short message and exit code 2');
 
-r = run(['--auto', '--save', 'Best pizza?'], { pass: 2 });
-const saved = fs.readdirSync(path.join(r.state, 'spar-matches'));
-assert.ok(saved[0].endsWith('best-pizza.md'));
-ok('--save writes a match report');
+if (hasSqlite) require('./match-history')(run, ok);
 
 r = run(['doctor']);
 assert.equal(r.status, 0); assert.match(r.stderr, /fake-claude 1.0/);
@@ -1232,7 +1253,7 @@ let hasScript = false; try { execSync('command -v script', { stdio: 'ignore', sh
 if (hasScript) {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-pty-'));
   const envs = `PATH=${path.join(__dirname, 'fakes', 'bin')}:$PATH FAKE_STATE=${state} FAKE_ASK=claude FAKE_PASS_AT=99 NO_COLOR=1`;
-  execSync(`(sleep 2; printf 'Calgary\\r'; sleep 2; printf 'd\\r'; sleep 1) | script -qec "env ${envs} node ${BIN} 'Plan my weekend'" /dev/null > ${state}/screen.txt 2>&1`, { shell: '/bin/bash', cwd: state, timeout: 30000 });
+  execSync(`(sleep 2; printf 'Calgary\\r'; sleep 2; printf 'd\\r'; sleep 1) | script -qec "env ${envs} node ${BIN} --no-history 'Plan my weekend'" /dev/null > ${state}/screen.txt 2>&1`, { shell: '/bin/bash', cwd: state, timeout: 30000 });
   const screen = fs.readFileSync(path.join(state, 'screen.txt'), 'utf8');
   const log = fs.readFileSync(path.join(state, 'args.log'), 'utf8').trim().split('\n');
   assert.match(screen, /asked you something/);
@@ -1273,7 +1294,7 @@ if (hasScript) {
 if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-real-'));
   try {
-    const r = spawnSync(process.execPath, [BIN, '--auto', '--turns', '2', '--no-web', 'Reply with one word: pong'], { cwd, encoding: 'utf8', timeout: 600000 });
+    const r = spawnSync(process.execPath, [BIN, '--no-history', '--auto', '--turns', '2', '--no-web', 'Reply with one word: pong'], { cwd, encoding: 'utf8', timeout: 600000 });
     if (r.error) throw r.error;
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stderr, /\b2 turns · /, 'both turns completed\n' + r.stderr);

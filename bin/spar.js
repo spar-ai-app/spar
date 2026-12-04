@@ -7,7 +7,7 @@ const { AGENTS } = require('../lib/agents');
 const { validPlayer, isNamedPlayer, player, runPlayers } = require('../lib/players');
 const openrouter = require('../lib/openrouter');
 const { which, runCli, agentEnv, CODE_PLATFORMS, pinCli, pinnedFiles, inside, inWritable, writableConfigDirs, findRepoTop, managedClaudeSources } = require('../lib/run');
-const { play, report, save } = require('../lib/match');
+const { play, report } = require('../lib/match');
 const ui = require('../lib/ui');
 const { c } = ui;
 const pkg = require('../package.json');
@@ -44,7 +44,8 @@ const HELP = `
         --right-model <m>
         --left-effort <e>      low · medium · high · xhigh · max
         --right-effort <e>
-    -s, --save                 keep a match report in ./spar-matches
+    -s, --save                 print the local match history location
+        --no-history           skip recording this match
         --allow-dirty          code match with uncommitted changes
         --use-api-keys         let chat matches use API keys from your shell
         --allow-managed-claude code match even though your organisation manages Claude Code
@@ -83,6 +84,7 @@ function parseArgs(argv) {
       case '--left-effort': o.efforts.left = val(); break;
       case '--right-effort': o.efforts.right = val(); break;
       case '-s': case '--save': o.save = true; break;
+      case '--no-history': o.noHistory = true; break;
       case '--allow-dirty': o.allowDirty = true; break;
       case '--use-api-keys': o.keepKeys = true; break;
       case '--allow-managed-claude': o.allowManagedClaude = true; break;
@@ -147,71 +149,145 @@ async function main() {
   try { o = parseArgs(argv); } catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
   if (o.help) { ui.say(HELP); return 0; }
   if (o.version) { console.log(pkg.version); return 0; }
-  if (o.code && o.keepKeys) {
-    ui.say(c.red("  API keys aren't allowed in code matches. Run code matches on your plans."));
-    return 2;
-  }
   if (o.rest[0] === 'doctor') {
     if (o.code) { ui.say(c.red('  doctor checks your setup; run it without --code.')); return 2; }
     return doctor();
   }
-  // Code matches rely on each agent's OS sandbox; refuse where that hasn't been verified, before
-  // checking players or running anything in the repo.
-  if (o.code && !CODE_PLATFORMS.includes(process.platform)) { ui.say(c.red("  Code matches aren't supported on this platform yet.")); return 1; }
   o.left ??= 'claude';
   o.right ??= /^claude(?:@|$)/.test(o.left) ? 'codex' : 'claude';
+  const piped = !process.stdin.isTTY;
+  let task = o.rest.join(' ').trim();
+  if (!task && !piped && ui.TTY) task = ((await ui.ask(`  ${c.bold('What should they spar about?')} › `)) || '').trim();
+  if (!task) { if (piped) await readStdin(); ui.say(HELP); return 2; }
+
+  const ledger = o.noHistory ? null : require('../lib/hub/matches');
+  const history = ledger?.startMatch(o, task, piped);
+  let exitCode = 1;
+  let interrupted = false;
+  const finish = () => {
+    if (!history || history.ended_at) return;
+    try {
+      history.ended_at = new Date().toISOString();
+      history.duration_ms = Date.parse(history.ended_at) - Date.parse(history.started_at);
+      history.exit_code = exitCode;
+      history.outcome ||= {};
+      history.outcome.score ||= { left: 0, right: 0 };
+      history.outcome.ended_reason ||= interrupted ? 'interrupted' : 'preflight_refusal';
+      history.outcome.refused ??= history.outcome.ended_reason === 'preflight_refusal';
+      history.outcome.stopped ??= interrupted || history.outcome.refused;
+      history.outcome.completed_turns ??= 0;
+      history.outcome.stood ??= null;
+      history.turn_limit ??= (o.auto || piped || !ui.TTY) ? 6 : null;
+      if (interrupted) {
+        const turn = history.turns.at(-1);
+        const attempt = turn?.attempts.at(-1);
+        if (attempt && !attempt.ended_at) {
+          attempt.ended_at = turn.ended_at = history.ended_at;
+          attempt.duration_ms = Date.parse(history.ended_at) - Date.parse(attempt.started_at);
+          turn.duration_ms = Date.parse(history.ended_at) - Date.parse(turn.started_at);
+          attempt.error = 'Interrupted';
+        }
+      }
+      const saved = ledger.recordMatch(history);
+      if (saved.created) ui.say(c.dim(`  Created the local continuity hub at ${saved.file}`));
+      if (saved.pending) ui.say(c.dim(`  Match history queued for import at ${saved.pending}`));
+      else if (!saved.file) ui.say(c.red("  Couldn't record or queue match history."));
+      else if (saved.replayFailed) ui.say(c.dim("  Some pending match history couldn't be imported."));
+      if (o.save && saved.file) ui.say(c.dim(`  Match history ${history.id} in ${saved.file}`));
+    } catch { ui.say(c.red("  Couldn't record match history.")); }
+  };
+  const interrupt = code => {
+    interrupted = true;
+    exitCode = code;
+    if (history?.outcome) Object.assign(history.outcome, { ended_reason: 'interrupted', stopped: true });
+    finish();
+    process.exit(code);
+  };
+  const sigint = () => interrupt(130);
+  const sigterm = () => interrupt(143);
+  if (history) {
+    process.on('SIGINT', sigint);
+    process.on('SIGTERM', sigterm);
+  }
+  try {
+    exitCode = await runMatch(o, task, piped, history);
+    return exitCode;
+  } catch (error) {
+    if (history) Object.assign(history.outcome ||= {}, { ended_reason: 'error', error: error.message });
+    throw error;
+  } finally {
+    process.off('SIGINT', sigint);
+    process.off('SIGTERM', sigterm);
+    finish();
+    if (o.save && o.noHistory) ui.say(c.dim('  Match history skipped for this match.'));
+  }
+}
+
+async function runMatch(o, task, piped, history) {
+  const refuse = (reason, code = 1) => {
+    if (history) history.outcome = { ended_reason: 'preflight_refusal', refusal_reason: reason };
+    return code;
+  };
+  if (o.code && o.keepKeys) {
+    ui.say(c.red("  API keys aren't allowed in code matches. Run code matches on your plans."));
+    return refuse('code_api_keys', 2);
+  }
+  // Code matches rely on each agent's OS sandbox; refuse where that hasn't been verified, before
+  // checking players or running anything in the repo.
+  if (o.code && !CODE_PLATFORMS.includes(process.platform)) { ui.say(c.red("  Code matches aren't supported on this platform yet.")); return refuse('unsupported_platform'); }
   if (o.keepKeys && [o.left, o.right].some(isNamedPlayer)) {
     ui.say(c.red('  --use-api-keys cannot be used with named player profiles. Run named players on your plans.'));
-    return 2;
+    return refuse('named_profile_api_keys', 2);
   }
   let L, R;
   try { L = player(o.left); R = player(o.right); }
-  catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
+  catch (e) { ui.say(c.red(`  ${e.message}`)); return refuse(e.message, 2); }
 
   const materials = [];
   for (const f of o.files) {
     try { materials.push({ name: path.basename(f), text: fs.readFileSync(f, 'utf8').slice(0, 200000) }); }
-    catch { ui.say(c.red(`  Can't read ${f}`)); return 2; }
+    catch { ui.say(c.red(`  Can't read ${f}`)); return refuse(`Can't read attachment ${path.basename(f)}`, 2); }
   }
-  const piped = !process.stdin.isTTY;
   if (piped) { const s = await readStdin(); if (s.trim()) materials.push({ name: 'piped input', text: s.slice(0, 200000) }); }
-
-  let task = o.rest.join(' ').trim();
-  if (!task && !piped && ui.TTY) task = ((await ui.ask(`  ${c.bold('What should they spar about?')} › `)) || '').trim();
-  if (!task) { ui.say(HELP); return 2; }
 
   const installed = new Map();
   for (const a of [L, R]) {
     if (a.api) {
-      if (!process.env.OPENROUTER_API_KEY) { ui.say(c.red('  No OpenRouter key.') + c.dim(' Get one at https://openrouter.ai/settings/keys and set OPENROUTER_API_KEY.')); return 1; }
-      if (o.code) { ui.say(c.red(`  ${a.name} can't edit files.`) + c.dim(' Code matches need Claude Code or Codex on both sides.')); return 1; }
-      if (!(await openrouter.knownModel(a.model))) { ui.say(c.red(`  OpenRouter has no model called ${a.model}.`) + c.dim(' See https://openrouter.ai/models')); return 1; }
+      if (!process.env.OPENROUTER_API_KEY) { ui.say(c.red('  No OpenRouter key.') + c.dim(' Get one at https://openrouter.ai/settings/keys and set OPENROUTER_API_KEY.')); return refuse('openrouter_key_missing'); }
+      if (o.code) { ui.say(c.red(`  ${a.name} can't edit files.`) + c.dim(' Code matches need Claude Code or Codex on both sides.')); return refuse('unsupported_code_player'); }
+      if (!(await openrouter.knownModel(a.model))) { ui.say(c.red(`  OpenRouter has no model called ${a.model}.`) + c.dim(' See https://openrouter.ai/models')); return refuse('openrouter_model_unknown'); }
     } else {
       if (!installed.has(a.bin)) installed.set(a.bin, pinCli(a.bin));
-      if (!installed.get(a.bin)) { ui.say(c.red(`  ${a.name} isn't installed.`) + c.dim(` Install: ${a.install}, then sign in with: ${a.login}`)); return 1; }
+      if (history) {
+        const side = history.players[a === L ? 0 : 1];
+        side.cli_path = installed.get(a.bin);
+        if (a.configDir) side.config_dir = a.configDir;
+      }
+      if (!installed.get(a.bin)) { ui.say(c.red(`  ${a.name} isn't installed.`) + c.dim(` Install: ${a.install}, then sign in with: ${a.login}`)); return refuse(`missing_cli:${a.id}`); }
     }
   }
   let top = null;
   if (o.code) {
     // The repo first: nothing starts (not even a sign-in check) for a code match outside one.
     try { top = findRepoTop(process.cwd()); } catch { top = null; }
-    if (!top) { ui.say(c.red('  Code matches need a git repository so every turn can be undone.\n  Run `git init && git add -A && git commit -m start` first.')); return 1; }
+    if (history && top) history.git = { repo: top };
+    if (!top) { ui.say(c.red('  Code matches need a git repository so every turn can be undone.\n  Run `git init && git add -A && git commit -m start` first.')); return refuse('missing_repo'); }
     // Every file a launch runs (the CLI and, for Node-script CLIs, node itself) must live where no
     // turn can rewrite it: not in the repo, not in a temp folder.
     for (const a of [L, R].filter(x => !x.api)) {
       for (const f of pinnedFiles(a.bin)) {
-        if (inside(f, top)) { ui.say(c.red(`  The ${a.bin} on your PATH (${f}) is inside this repository. spar won't run it.`)); return 1; }
-        if (inWritable(f, top)) { ui.say(c.red(`  The ${a.bin} on your PATH (${f}) is in a temp folder the agents can write to. spar won't run it.`)); return 1; }
+        if (inside(f, top)) { ui.say(c.red(`  The ${a.bin} on your PATH (${f}) is inside this repository. spar won't run it.`)); return refuse('cli_in_writable_location'); }
+        if (inWritable(f, top)) { ui.say(c.red(`  The ${a.bin} on your PATH (${f}) is in a temp folder the agents can write to. spar won't run it.`)); return refuse('cli_in_writable_location'); }
       }
     }
     const badDirs = writableConfigDirs(top);
-    if (badDirs.length) { ui.say(c.red(`  ${badDirs.join(', ')} points into this repo or a temp folder, where the agents could change your settings. Point it elsewhere for code matches.`)); return 1; }
+    if (badDirs.length) { ui.say(c.red(`  ${badDirs.join(', ')} points into this repo or a temp folder, where the agents could change your settings. Point it elsewhere for code matches.`)); return refuse('config_in_writable_location'); }
     for (const a of [L, R]) {
       if (!a.configDir) continue;
       const real = fs.realpathSync(a.configDir);
       if ([a.configDir, real].some(dir => inWritable(path.join(dir, 'x'), top))) {
         ui.say(c.red(`  ${a.id} config is in this repo or a temp folder. Move your home outside those folders for code matches.`));
-        return 1;
+        return refuse('profile_in_writable_location');
       }
       a.configDir = real;
     }
@@ -220,16 +296,33 @@ async function main() {
       ui.say(c.red("  Your organisation manages Claude Code on this computer, so spar can't confirm Claude's sandbox settings will be in force."));
       ui.say(c.dim(`  Found: ${managed.join(', ')}
   If you know the policy keeps the sandbox on with no network, pass --allow-managed-claude.`));
-      return 1;
+      return refuse('managed_claude_policy');
     }
+  }
+  if (history) {
+    await Promise.all([L, R].map(async (agent, i) => {
+      if (agent.api) return;
+      const side = history.players[i];
+      if (o.keepKeys && (agent.bin === 'claude'
+        ? process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN
+        : process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY)) side.sign_in = 'api_key';
+      if (agent.configDir) side.config_dir = agent.configDir;
+      const config = agent.configDir ? { [agent.bin === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME']: agent.configDir } : undefined;
+      const result = await runCli(agent.bin, ['--version'], {
+        cwd: o.code ? '/' : undefined, env: agentEnv(false, top, config), timeoutMs: 3000,
+      }).catch(() => null);
+      if (result?.code === 0) side.cli_version = result.stdout.trim() || null;
+    }));
   }
   // Signed out is the most common first-run problem: catch it before the match, not halfway through.
   // In code mode the checks run from "/", so nothing starts in the checkout or a temp folder.
   if (!o.keepKeys) {
     const cli = [L, R].filter((a, i, all) => a.signedIn && all.findIndex(b => b.id === a.id) === i);
-    const signed = await Promise.all(cli.map(a => a.signedIn(undefined, o.code ? '/' : undefined, top)));
+    const signed = await Promise.all(cli.map(a => a.signedIn(o.keepKeys, o.code ? '/' : undefined, top, method => {
+      for (const side of history?.players || []) if (side.id === a.id) side.sign_in = method;
+    })));
     const out = cli.filter((a, i) => signed[i] === false);
-    if (out.length) { for (const a of out) ui.say(c.red(`  ${a.name} isn't signed in.`) + c.dim(` Run: ${a.login}  (uses your ${a.bin === 'claude' ? 'Claude' : 'ChatGPT'} plan)`)); return 1; }
+    if (out.length) { for (const a of out) ui.say(c.red(`  ${a.name} isn't signed in.`) + c.dim(` Run: ${a.login}  (uses your ${a.bin === 'claude' ? 'Claude' : 'ChatGPT'} plan)`)); return refuse(`signed_out:${out.map(agent => agent.id).join(',')}`); }
   }
   if (L.name === R.name) R.name += ' 2';
   // Before spending anyone's money: what an OpenRouter turn will roughly cost.
@@ -242,17 +335,21 @@ async function main() {
     task, materials, left: o.left, right: o.right, leftAgent: L, rightAgent: R, code: o.code, web: o.web, webExplicit: o.webExplicit, turns: o.turns,
     interactive: !o.auto && !piped && ui.TTY && !!process.stdin.isTTY,
     models: o.models, efforts: o.efforts, keepKeys: o.keepKeys, allowDirty: o.allowDirty, allowManagedClaude: o.allowManagedClaude,
-    user: 'the user', cwd: process.cwd(),
+    user: 'the user', cwd: process.cwd(), history,
   };
+  if (history) history.turn_limit = opts.turns || (opts.interactive ? null : 6);
   let res;
-  try { res = await play(opts); } catch (e) { ui.say(c.red(`  ${e.message.split('\n').join('\n  ')}`)); return 1; }
+  try { res = await play(opts); }
+  catch (e) {
+    if (history) Object.assign(history.outcome, {
+      ended_reason: o.code && !history.git?.spar_branch ? 'preflight_refusal' : 'error', error: e.message,
+    });
+    ui.say(c.red(`  ${e.message.split('\n').join('\n  ')}`));
+    return 1;
+  }
   // A branch was made: always show how to keep or undo it, even if no turn finished.
   if (!res.turns && !res.gitInfo) return 1;
   report(opts, res);
-  if (o.save) {
-    try { ui.say(c.dim(`  Saved: ${path.relative(process.cwd(), save(opts, res))}`)); }
-    catch (e) { ui.say(c.red(`  Couldn't save the match report: ${e.message}`)); }
-  }
   if (!o.code && res.answer) {
     if (process.stdout.isTTY) ui.say(`  ${c.bold('FINAL ANSWER')}\n`);
     process.stdout.write(res.answer.trim() + '\n');

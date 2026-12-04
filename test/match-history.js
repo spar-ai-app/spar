@@ -1,0 +1,156 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { openHub, sqlite } = require('../lib/hub/store');
+const { exportCanonical, deleteConversation } = require('../lib/hub/owner');
+const { importCanonical } = require('../lib/hub/import');
+
+module.exports = function testMatchHistory(run, ok) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-match-history-'));
+  const hub = path.join(home, '.spar', 'hub');
+  const pending = path.join(home, '.spar', 'history-pending');
+  const secret = 'synthetic-secret-for-history-test';
+  const env = { HOME: home, USERPROFILE: home, SPAR_HUB_DIR: hub, OPENAI_API_KEY: secret, FAKE_HISTORY_METADATA: '1', CODEX_HOME: path.join(home, 'codex'), FAKE_HISTORY_ROLLOUT: '1' };
+  const play = (args, options = {}) => run(['--auto', ...args], { ...options, history: true, env: { ...env, ...options.env } });
+  const rows = (db, statement, ...params) => db.prepare(statement).all(...params);
+  const matches = db => rows(db, 'SELECT raw_json FROM matches ORDER BY rowid').map(row => JSON.parse(row.raw_json));
+  const turns = (db, id) => rows(db, `SELECT m.raw_json FROM messages m JOIN conversation_segments s ON s.id = m.segment_id
+    WHERE s.conversation_id = ? AND m.raw_json IS NOT NULL ORDER BY m.position`, id).map(row => JSON.parse(row.raw_json));
+
+  try {
+    const skipped = play(['--no-history', '--turns', '1', 'skip']);
+    assert.equal(skipped.status, 0, skipped.stderr);
+    assert.ok(!fs.existsSync(path.dirname(hub)));
+    ok('--no-history leaves both the hub and pending history absent');
+
+    const material = path.join(home, 'notes.txt');
+    fs.writeFileSync(material, 'synthetic material');
+    const chat = play(['--save', '--file', material, '--turns', '2', 'ordinary chat'], { pass: 2, input: 'synthetic pipe' });
+    assert.equal(chat.status, 0, chat.stderr);
+    assert.match(chat.stderr, /Created the local continuity hub/);
+    assert.match(chat.stderr, /Match history [a-f0-9-]+ in /);
+    assert.ok(!fs.existsSync(path.join(chat.state, 'spar-matches')));
+    const retry = play(['--turns', '3', 'retry'], { env: { FAKE_LOSE: 'claude' } });
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.doesNotMatch(retry.stderr, /Created the local continuity hub/);
+    const failed = play(['--turns', '2', '--use-api-keys', 'failed'], { fail: 'codex' });
+    assert.match(failed.stderr, /hit your plan.s usage limit/);
+    const refusal = play(['--turns', '1', 'refused'], { env: { FAKE_SIGNED_OUT: 'claude' } });
+    assert.equal(refusal.status, 1, refusal.stderr);
+    assert.match(refusal.stderr, /isn't signed in/);
+    assert.ok(!fs.readFileSync(path.join(hub, 'spar.db')).includes(secret));
+    const db = openHub(hub);
+    try {
+      const [first, retried, problem, refused] = matches(db);
+      assert.equal(first.task, 'ordinary chat');
+      assert.equal(first.turn_limit, 2);
+      assert.equal(first.piped_input, true);
+      assert.deepEqual(first.files, ['notes.txt']);
+      assert.match(first.host.hostname_hash, /^[a-f0-9]{64}$/);
+      assert.equal(first.outcome.stood, 'left');
+      assert.equal(first.outcome.ended_reason, 'agreement');
+      assert.deepEqual(first.players.map(player => player.cli_version), ['fake-claude 1.0', 'fake-codex 1.0']);
+      const [claude, codex] = turns(db, first.id);
+      assert.equal(claude.attempts[0].prompt, chat.prompt(1));
+      assert.equal(codex.attempts[0].prompt, chat.prompt(2));
+      assert.match(claude.attempts[0].reply, /Version 1 by claude/);
+      assert.equal(claude.attempts[0].provider.session_id, 'sess-claude-1');
+      assert.ok(claude.attempts[0].provider.usage);
+      assert.ok(claude.attempts[0].provider.model);
+      assert.equal(typeof claude.attempts[0].provider.total_cost_usd, 'number');
+      assert.equal(codex.attempts[0].provider.thread_id, 'thread-codex-2');
+      assert.equal(codex.attempts[0].provider.token_count[0].rate_limits.primary.used_percent, 42);
+      assert.equal(codex.attempts[0].provider.model, 'synthetic-codex-model');
+      const rolloutUsage = codex.attempts[0].provider.rollout_token_count;
+      assert.equal(rolloutUsage.length, 1);
+      assert.equal(rolloutUsage[0].rate_limits.secondary.used_percent, 24);
+      assert.equal(codex.point, 'left');
+      assert.equal(codex.verdict, 'PASS');
+      assert.ok(claude.steps.length);
+      const [lost, fresh] = turns(db, retried.id)[2].attempts;
+      assert.equal(lost.resumed_session, 'sess-claude-1');
+      assert.equal(lost.lost_session, true);
+      assert.equal(lost.prompt, retry.prompt(3));
+      assert.equal(fresh.resumed_session, null);
+      assert.equal(fresh.prompt, retry.prompt(4));
+      assert.equal(refused.outcome.refused, true);
+      assert.equal(refused.outcome.refusal_reason, 'signed_out:claude');
+      assert.deepEqual(turns(db, refused.id), []);
+      assert.equal(problem.outcome.ended_reason, 'error');
+      assert.match(turns(db, problem.id)[1].attempts[0].error, /\[redacted\]/);
+      const archive = path.join(home, 'canonical.jsonl');
+      exportCanonical(db, archive);
+      assert.ok(!fs.readFileSync(archive).includes(secret));
+      const restored = openHub(path.join(home, 'restored'));
+      try {
+        assert.deepEqual(importCanonical(restored, archive, null, true).problems, []);
+        assert.deepEqual(matches(restored), matches(db));
+        deleteConversation(restored, first.id);
+        assert.equal(matches(restored).length, 3);
+      } finally { restored.close(); }
+      ok('chat history preserves prompts, replies, usage, retries and errors, with credential exclusion and owner round-trip');
+
+      db.exec('BEGIN IMMEDIATE');
+      let locked;
+      try { locked = play(['--turns', '1', 'locked hub']); }
+      finally { db.exec('ROLLBACK'); }
+      assert.equal(locked.status, 0, locked.stderr);
+      assert.match(locked.stderr, /Match history queued for import/);
+      const files = fs.readdirSync(pending);
+      assert.equal(files.length, 1);
+      const backlog = JSON.parse(fs.readFileSync(path.join(pending, files[0]), 'utf8'));
+      assert.equal(backlog.task, 'locked hub');
+      const recovery = play(['--turns', '1', 'recover']);
+      assert.equal(recovery.status, 0, recovery.stderr);
+      assert.deepEqual(fs.readdirSync(pending), []);
+      assert.equal(matches(db).filter(match => match.id === backlog.id).length, 1);
+      ok('a locked hub queues one private fallback file and the next match imports it');
+    } finally { db.close(); }
+
+    const stub = path.join(home, 'openrouter.cjs');
+    fs.writeFileSync(stub, `global.fetch = async (url, opts) => {
+      if (url.endsWith('/models')) return Response.json({ data: [{ id: 'demo/model' }] });
+      if (!url.endsWith('/chat/completions') || !JSON.parse(opts.body).messages.at(-1).content) throw Error('Unexpected request');
+      const event = { id: 'gen-fake', model: 'demo/reported', choices: [{ delta: { content: 'It holds up.\\nVERDICT: PASS' } }],
+        usage: { prompt_tokens: 7, completion_tokens: 9, cost: 0.001 } };
+      return new Response('data: ' + JSON.stringify(event) + '\\n\\ndata: [DONE]\\n\\n');
+    };`);
+    const router = play(['--right', 'openrouter:demo/model', '--turns', '2', 'router'],
+      { env: { NODE_OPTIONS: `--require "${stub}"`, OPENROUTER_API_KEY: secret } });
+    assert.equal(router.status, 0, router.stderr);
+    const routed = openHub(hub);
+    try {
+      const match = matches(routed).at(-1);
+      assert.equal(match.players[1].id, 'openrouter:demo/model');
+      assert.equal(match.players[1].sign_in, 'api_key');
+      const attempt = turns(routed, match.id)[1].attempts[0];
+      assert.equal(attempt.provider.model, 'demo/reported');
+      assert.equal(attempt.provider.completion_id, 'gen-fake');
+      assert.equal(attempt.provider.usage.cost, 0.001);
+    } finally { routed.close(); }
+    ok('OpenRouter history preserves the requested model, reported model, completion ID and cost');
+
+    const legacy = path.join(home, 'legacy');
+    const old = openHub(legacy);
+    old.exec(`DROP TABLE matches; DELETE FROM migrations WHERE version = 5;
+      INSERT INTO conversations (id, title, created_at, updated_at) VALUES ('legacy', 'old', '2026-01-01', '2026-01-01');`);
+    old.close();
+    const upgraded = play(['--turns', '1', 'migrate'], { env: { SPAR_HUB_DIR: legacy } });
+    assert.equal(upgraded.status, 0, upgraded.stderr);
+    const backupName = fs.readdirSync(legacy).find(name => name.includes('.pre-v4-') && name.endsWith('.bak'));
+    assert.ok(backupName);
+    const DatabaseSync = sqlite();
+    const backup = new DatabaseSync(path.join(legacy, backupName), { readOnly: true });
+    try { assert.equal(backup.prepare('SELECT max(version) AS version FROM migrations').get().version, 4); }
+    finally { backup.close(); }
+    const current = openHub(legacy);
+    try {
+      assert.equal(current.prepare('SELECT title FROM conversations WHERE id = ?').get('legacy').title, 'old');
+      assert.equal(matches(current)[0].task, 'migrate');
+    } finally { current.close(); }
+    ok('recording upgrades a populated schema 4 hub and leaves a staging-backed recovery copy');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+};
