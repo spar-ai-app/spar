@@ -11,6 +11,9 @@
 - Named Claude profiles ignore inherited provider routing during sign-in and play. Claude chat and code turns deny file-tool access to the profile directory and default credential files.
 - Named Codex profiles refuse symlinked or non-regular auth files, clear inherited Codex credential and endpoint overrides during sign-in and play (leaving default `codex` players unchanged), and close session file descriptors if usage inspection fails before streaming. Player lists ignore stray registry folders. Windows checks drive-letter paths and requires a private ACL on the profile registry's parent.
 
+- Code matches no longer pass `CLAUDE_CODE_OAUTH_TOKEN` to either CLI, including the default `claude` player, so commands run during a turn cannot read it. Sign Claude Code in with `claude auth login` before a code match; chat matches are unchanged.
+- Named Codex profiles also clear inherited token-revocation and workload-identity settings.
+
 - Capture local Codex CLI sessions in the continuity hub with project mappings and incremental imports.
 
 - Share project folders through the continuity hub. The owner registers and scans folders locally, and granted MCP clients can list, search and read indexed files.

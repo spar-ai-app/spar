@@ -92,7 +92,8 @@ const CLAUDE_PROFILE_VARS = [
 ];
 const CODEX_PROFILE_VARS = [
   'OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN',
-  'OPENAI_BASE_URL', 'CODEX_REFRESH_TOKEN_URL_OVERRIDE', 'CODEX_OSS_BASE_URL',
+  'OPENAI_BASE_URL', 'CODEX_REFRESH_TOKEN_URL_OVERRIDE', 'CODEX_REVOKE_TOKEN_URL_OVERRIDE', 'CODEX_OSS_BASE_URL',
+  'OPENAI_FEDERATION_RULE_ID', 'OPENAI_IDENTITY_TOKEN_FILE',
 ];
 const CODE_TESTS = ['Bash(npm test:*)', 'Bash(pnpm test:*)', 'Bash(yarn test:*)', 'Bash(pytest:*)', 'Bash(python -m pytest:*)', 'Bash(cargo test:*)', 'Bash(go test:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)'];
 const CLAUDE_CREDENTIAL_DENIES = ['Read', 'Glob', 'Grep', 'Write', 'Edit'].flatMap(tool =>
@@ -489,7 +490,7 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
     assert.equal(r.status, 0, r.stderr);
     assert.equal(recordedKeys(r, 'codex').length, 2);
     assert.ok(recordedKeys(r, 'codex').every(keys =>
-      ['OPENAI_BASE_URL', 'CODEX_REFRESH_TOKEN_URL_OVERRIDE', 'CODEX_OSS_BASE_URL', 'CODEX_ACCESS_TOKEN'].every(key => keys.includes(key))));
+      ['OPENAI_BASE_URL', 'CODEX_REFRESH_TOKEN_URL_OVERRIDE', 'CODEX_REVOKE_TOKEN_URL_OVERRIDE', 'CODEX_OSS_BASE_URL', 'CODEX_ACCESS_TOKEN', 'OPENAI_FEDERATION_RULE_ID', 'OPENAI_IDENTITY_TOKEN_FILE'].every(key => keys.includes(key))));
     const auth = path.join(work, 'auth.json');
     fs.writeFileSync(auth, '{}');
     try {
