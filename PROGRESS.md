@@ -2,6 +2,10 @@
 
 ## Done
 
+- Dealt with the independent review of the nine audit fixes (see "Review of the fixes" in `docs/reviews/api-audit.md`). Seven findings fixed with checks that failed first: remote locks now carry a token and the place their PID is valid, are cleared only for a dead process on this computer, are never taken because of their age, a holder releases only its own lock, and unreadable lock records or unremovable lock folders count as in use; a graceful tunnel stop keeps its 1.5 second grace period and nothing is signalled once the tunnel is gone; three more shapes of a cut-off OpenRouter reply; a source name ending in a separator. Finding 6 (Windows `taskkill` startup errors and exit wait) is fixed with stand-ins. Finding 7 (`nohup`) is not real: Node resets ignored signals at startup. The suite now runs with a throwaway home folder. 127 checks pass. Nothing ran on Windows.
+
+- Quality and security review of `lib/` and `bin/`, written up in `docs/reviews/api-audit.md`. Fixed nine bugs, each with a check in `test/audit.js` that failed before its fix: tunnel clients left running behind a launcher script (the Funnel after setup), tunnels outliving spar, private mode ignoring a closed terminal, remote locks without an owner, `--no-history` matches leaving agent CLIs running, a stale bridge PID belonging to another account breaking remote commands, prompts at the end of input, OpenRouter errors in the middle of a reply, and local folder paths sent to the connector. 117 checks pass. The tunnel process checks use a stand-in launcher on POSIX. Nothing ran on Windows or against the real Tailscale, cloudflared or provider CLIs.
+
 - Added Tailscale Funnel for private remote connectors and explicit all-project scope with a separate global history grant. Fake CLI checks cover prerequisites, conflicting routes, OAuth, grants, doctor, watch and foreground cleanup. No Tailscale CLI is installed here for a live check. Independent Claude review was incomplete because the CLI was signed out.
 
 - Added Gemini chat matches through Antigravity CLI, with streamed prompts, sign-in checks, denial recovery and match history. Code matches refuse Gemini before launching a player. Fake CLI checks cover both sides and ledger metadata. Live Antigravity 1.5.23 status and chat were blocked by the local loopback sandbox. Independent Claude review was incomplete because Claude was signed out.
@@ -71,6 +75,10 @@
 4. A real git-lfs check on a Mac that has git-lfs installed (the tests use a stand-in).
 
 ## Known issues
+
+- A remote lock left by an earlier version is no longer cleared on its own. The refusal names the folder to delete by hand.
+
+- The Windows path of the tunnel fix (`taskkill /T /F`) is untested.
 
 - Match history verification reached 93 passing checks before the existing remote loopback bind was denied with EPERM. Windows ACLs were tested with stand-ins. Independent Claude review was incomplete because the CLI was signed out.
 
