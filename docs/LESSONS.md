@@ -46,3 +46,12 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Treat OS uptime as optional for process liveness checks. macOS can deny the underlying call in a sandbox.
 - When testing incremental persistence, check the saved turn count together with the reply after an abrupt exit.
 - A private Windows directory does not guarantee that an existing file inside it has a private DACL.
+- Stop the process group of a tunnel or CLI, not only the child. A launcher script ends alone and leaves the real client running. A child in its own group no longer gets the terminal's signals, so handle SIGHUP and SIGQUIT as well as SIGINT and SIGTERM.
+- Record an owner in a lock folder. A lock that only exists cannot be told from one whose holder died.
+- Do not judge liveness or age across processes by the wall clock. The remote suite moves the clock, and a boot time worked out from it made a running bridge look gone. Compare filesystem timestamps from the same folder instead.
+- Check how a failed turn ends before asserting an exit code. A turn that fails once an answer stands stops early with exit 0.
+- The age of a lock is not proof that its holder ended. Clear a lock only on a record that names a dead process on this computer, read its token again right before removing it, and release only your own.
+- A PID means nothing on another computer or in another container. Record where it is valid before checking whether it is alive.
+- After a child is reaped its process group ID can go to other processes. Stop signalling the group once it is gone, and give what a launcher started the same grace period as the launcher.
+- Node resets inherited ignored signals when it starts, so `nohup` does not protect a Node process from SIGHUP. Probe the platform before accepting a review claim about it.
+- The suite must give everything it starts a throwaway home folder. `players list` and the hub's queue replay list folders under the real one.
