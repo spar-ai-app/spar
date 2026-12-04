@@ -35,3 +35,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Keep first-time setup hints distinct from expired sign-in recovery commands for default players.
 - When separating account homes, check inherited OAuth credentials as well as API keys in both status and turn launches.
 - Check manual login hints for the same credential isolation as automatic launches. PowerShell treats curly single quotes as delimiters and environment assignments outlive a script block unless restored.
+- Match Windows credential names case-insensitively after copying the environment, and validate JSONL record types before reading their fields.

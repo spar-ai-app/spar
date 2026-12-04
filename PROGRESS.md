@@ -2,6 +2,8 @@
 
 ## Done
 
+- Fixed three profile re-review findings. Windows launch environments strip credentials regardless of case, Claude login hints clear both inherited Anthropic credentials, and Codex usage survives non-object session records. All three regressions reproduced before their fixes. Focused tests and a POSIX login-hint run with a stand-in passed. Live PowerShell and provider sign-ins remain unverified. Claude review follows.
+
 - Fixed named-player review findings for PowerShell quoting and environment restoration, Claude login token isolation, shell API-key refusal, and POSIX directory ownership and permissions. Regression checks cover all five findings. PowerShell command generation was checked with a synthetic home. Live PowerShell and real provider sign-ins remain unverified.
 
 - Finished Claude Code and Codex profiles, including separate sign-in folders, scoped login hints, per-profile Claude policy checks and local Codex usage in `players list`. Fake-CLI coverage includes account isolation and exact code-mode arguments. The profile tests pass. The full suite stops at the remote loopback listener because this sandbox denies TCP binds. Claude’s review fixed provider animations, restored default chat credential handling and found a shell OAuth token that could override profile sign-in. Both named Claude launches and code matches now strip that token. Real profile sign-ins and Windows shell commands still need verification.

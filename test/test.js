@@ -185,6 +185,20 @@ assert.ok(recordedKeys(r, 'claude')[0].includes('ANTHROPIC_API_KEY'));
 ok('chat matches with --use-api-keys pass the Anthropic key through');
 
 const { CODE_PLATFORMS, configKeyAllowed } = require('../lib/run');
+{
+  const windows = spawnSync(process.execPath, ['-e', `
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    process.env = { anthropic_api_key: 'fake-key', claude_code_oauth_token: 'fake-token' };
+    const assert = require('assert');
+    const { agentEnv } = require('./lib/run');
+    const profile = { CLAUDE_CONFIG_DIR: 'profile' };
+    assert.deepStrictEqual(agentEnv(false, null, profile), profile);
+    assert.deepStrictEqual(agentEnv(true, null, profile), { anthropic_api_key: 'fake-key', ...profile });
+    assert.deepStrictEqual(Object.keys(agentEnv(true, process.cwd())), ['PATH']);
+  `], { cwd: path.dirname(path.dirname(BIN)), encoding: 'utf8' });
+  assert.equal(windows.status, 0, windows.stderr);
+  ok('Windows agent environments strip selected credentials regardless of case');
+}
 const { TEST_COMMANDS, claudeCodeSettings } = require('../lib/agents');
 const CODE_OK = CODE_PLATFORMS.includes(process.platform);
 {
@@ -197,13 +211,13 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
   const configs = result => fs.readFileSync(path.join(result.state, 'configs.log'), 'utf8').trim().split('\n').map(JSON.parse);
   const login = (variable, dir, command) => {
     const quoted = "'" + dir.replace(/'/g, "'\\''") + "'";
-    const prefix = command === 'claude' ? 'env -u CLAUDE_CODE_OAUTH_TOKEN ' : '';
+    const prefix = command === 'claude' ? 'env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN ' : '';
     if (process.platform !== 'win32') return `${prefix}${variable}=${quoted} ${command}`;
     const escaped = dir.replace(/['‘’‚‛]/g, '$&$&');
     const claude = command === 'claude';
-    const saveToken = claude ? '$oldToken = $env:CLAUDE_CODE_OAUTH_TOKEN; ' : '';
-    const clearToken = claude ? '$env:CLAUDE_CODE_OAUTH_TOKEN = $null; ' : '';
-    const restoreToken = claude ? '; $env:CLAUDE_CODE_OAUTH_TOKEN = $oldToken' : '';
+    const saveToken = claude ? '$oldToken = $env:CLAUDE_CODE_OAUTH_TOKEN; $oldApiKey = $env:ANTHROPIC_API_KEY; $oldAuthToken = $env:ANTHROPIC_AUTH_TOKEN; ' : '';
+    const clearToken = claude ? '$env:CLAUDE_CODE_OAUTH_TOKEN = $null; $env:ANTHROPIC_API_KEY = $null; $env:ANTHROPIC_AUTH_TOKEN = $null; ' : '';
+    const restoreToken = claude ? '; $env:CLAUDE_CODE_OAUTH_TOKEN = $oldToken; $env:ANTHROPIC_API_KEY = $oldApiKey; $env:ANTHROPIC_AUTH_TOKEN = $oldAuthToken' : '';
     return `& { $oldConfig = $env:${variable}; ${saveToken}try { $env:${variable} = '${escaped}'; ${clearToken}${command} } finally { $env:${variable} = $oldConfig${restoreToken} } }`;
   };
 
@@ -246,7 +260,17 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
     assert.ok(codexHint.includes("O''‘‘’’‚‚‛‛Connor"), codexHint);
     assert.match(codexHint, /\$oldConfig = \$env:CODEX_HOME; try .*codex login } finally { \$env:CODEX_HOME = \$oldConfig }/);
     assert.match(claudeHint, /\$oldConfig = \$env:CLAUDE_CONFIG_DIR; .*finally { \$env:CLAUDE_CONFIG_DIR = \$oldConfig;/);
-    assert.match(claudeHint, /\$oldToken = \$env:CLAUDE_CODE_OAUTH_TOKEN; .*\$env:CLAUDE_CODE_OAUTH_TOKEN = \$null; claude .*\$env:CLAUDE_CODE_OAUTH_TOKEN = \$oldToken/);
+    for (const [name, saved] of [
+      ['CLAUDE_CODE_OAUTH_TOKEN', '$oldToken'],
+      ['ANTHROPIC_API_KEY', '$oldApiKey'],
+      ['ANTHROPIC_AUTH_TOKEN', '$oldAuthToken'],
+    ]) {
+      const [save, rest] = claudeHint.split('try { ');
+      const [body, restore] = rest.split(' } finally { ');
+      assert.ok(save.includes(`${saved} = $env:${name};`), claudeHint);
+      assert.ok(body.includes(`$env:${name} = $null;`), claudeHint);
+      assert.ok(restore.includes(`$env:${name} = ${saved}`), claudeHint);
+    }
     ok('PowerShell hints double ASCII and curly quotes and restore the login environment');
 
     if (process.platform !== 'win32') {
@@ -325,7 +349,7 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
     fs.writeFileSync(old, tokenCount(99, '2026-12-03T10:00:00Z'));
     fs.utimesSync(old, new Date('2026-12-03'), new Date('2026-12-03'));
     fs.writeFileSync(path.join(sessions, 'rollout-new.jsonl'),
-      tokenCount(30, '2026-12-03T11:00:00Z') + tokenCount(42, '2026-12-03T12:00:00Z') + '{partial');
+      tokenCount(30, '2026-12-03T11:00:00Z') + tokenCount(42, '2026-12-03T12:00:00Z') + 'null\nfalse\n42\n[]\n{partial');
     r = run(['players', 'list'], { env: { ...env, FAKE_SIGNED_OUT_CONFIG: business } });
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stderr, /^claude@business \| claude \| subscription sign-in \| signed out \| usage not available$/m);

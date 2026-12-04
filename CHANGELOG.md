@@ -4,6 +4,7 @@
 
 - Set up separate Claude Code and Codex accounts with `spar players add`. Select a named profile on either side and use `spar players list` to see sign-in status and observed Codex usage.
 - Named profiles refuse `--use-api-keys` and require owner-controlled directories on POSIX. Login hints clear Claude's inherited OAuth token for the login and restore the caller's environment on PowerShell. PowerShell hints also handle apostrophes and curly single quotes in paths.
+- Windows strips inherited agent credentials regardless of case. Claude profile login commands also clear inherited Anthropic API keys and auth tokens during login. Codex usage reporting skips non-object session records.
 
 - Capture local Codex CLI sessions in the continuity hub with project mappings and incremental imports.
 
