@@ -2,7 +2,7 @@
 
 ## 0.1.4 (unreleased)
 
-- Private remote mode now stops the whole tunnel, including a Tailscale or cloudflared client started through a launcher script or shim. This applies when setup finishes, when you stop the bridge, when the terminal closes, on Ctrl-\ and when spar exits unexpectedly. Before, a Funnel could stay up after setup.
+- On macOS and Linux, private remote mode now stops the whole tunnel, including a Tailscale or cloudflared client started through a launcher script or shim. This applies when setup finishes, when you stop the bridge, when the terminal closes, on Ctrl-\ and when spar exits unexpectedly. Before, a Funnel could stay up after setup.
 - A remote lock left by a process that died no longer blocks `spar remote` commands, and a stale bridge record whose PID now belongs to another account no longer breaks them. The remote connector sees the file name of an imported source, not the folder it sits in.
 - Matches run with `--no-history` stop the agent CLIs on Ctrl-C, SIGTERM and a closed terminal, and every match stops them on Ctrl-\. A prompt that reaches the end of input counts as "done" instead of ending spar silently. An OpenRouter reply cut off by a provider error is reported as an error.
 - spar clears a remote lock only when its record names a process on this computer that has ended. A lock it cannot be sure about stays, and the message names the folder and says to delete it by hand if no `spar remote` command is running. This includes a lock left by an earlier version. A lock taken on another computer or in a container is never cleared from here.

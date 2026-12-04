@@ -23,7 +23,7 @@ package-manager shim, the launcher ended and the real client kept running. For T
 the Funnel left running after setup: the public HTTPS route stayed up with no bridge behind it,
 and anything that later listened on the local port would have been reachable from the internet.
 
-Fix: the tunnel runs in its own process group. spar signals the whole group (SIGTERM, then
+Fix: on POSIX, the tunnel runs in its own process group. spar signals the whole group (SIGTERM, then
 SIGKILL after 1.5 seconds). When a launcher ends during a stop, the client it started keeps the
 rest of those 1.5 seconds. When the tunnel ends on its own, the group is swept at once. After the
 group is gone nothing is signalled again. On Windows it uses the existing `taskkill /T /F` helper.
@@ -158,12 +158,12 @@ Each real one got a check in `test/audit.js` that failed before its fix, for the
    ignores it when the period is over" (before: "the client was killed as soon as its launcher
    ended, without its grace period") and "closing a tunnel that already ended on its own sends no
    signal to its old process group" (before: the closer sent SIGTERM to the old group ID).
-6. **Medium, fixed with stand-ins: Windows teardown.** A `taskkill` that
+6. **Medium, fixed with stand-ins: Windows `taskkill` startup errors and exit wait.** A `taskkill` that
    could not start ended spar with an unhandled error. Now the child is killed directly instead.
    The exit hooks started `taskkill` and exited at once, which on Windows can end `taskkill` too.
    They now wait for it, for at most 3 seconds. Check: "on Windows a taskkill that cannot start
    does not end spar, and an exit waits for taskkill (stand-ins)" (before: the script died on the
-   unhandled error). Neither ran on Windows.
+   unhandled error). Neither fix ran on Windows.
 7. **Low, not real: the SIGHUP handler was said to break `nohup spar remote start --private`.**
    Node resets an inherited ignored signal to its default when it starts, so `nohup` never kept a
    Node process alive. A probe in the suite confirmed it on Node 25: a plain Node script started
@@ -204,5 +204,3 @@ gives everything a throwaway home.
   from the review of the fixes.
 - The Windows changes from the review of the fixes (file errors around the lock, `taskkill`) were
   checked with injected errors and a stand-in platform only.
-- The first round ran `npm test` with the real home folder. The runs for the review of the fixes
-  used a throwaway home. Nobody read `~/.spar` by hand.

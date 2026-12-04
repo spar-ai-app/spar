@@ -2,9 +2,9 @@
 
 ## Done
 
-- Dealt with the independent review of the nine audit fixes (see "Review of the fixes" in `docs/reviews/api-audit.md`). Seven findings fixed with checks that failed first: remote locks now carry a token and the place their PID is valid, are cleared only for a dead process on this computer, are never taken because of their age, and a holder releases only its own lock; a graceful tunnel stop keeps its 1.5 second grace period and nothing is signalled once the tunnel is gone; three more shapes of a cut-off OpenRouter reply; a source name ending in a separator. Finding 6 (Windows `taskkill`) is fixed with stand-ins. Finding 7 (`nohup`) is not real: Node resets ignored signals at startup. The suite now runs with a throwaway home folder. 127 checks pass. Nothing ran on Windows. Not committed.
+- Dealt with the independent review of the nine audit fixes (see "Review of the fixes" in `docs/reviews/api-audit.md`). Seven findings fixed with checks that failed first: remote locks now carry a token and the place their PID is valid, are cleared only for a dead process on this computer, are never taken because of their age, a holder releases only its own lock, and unreadable lock records or unremovable lock folders count as in use; a graceful tunnel stop keeps its 1.5 second grace period and nothing is signalled once the tunnel is gone; three more shapes of a cut-off OpenRouter reply; a source name ending in a separator. Finding 6 (Windows `taskkill` startup errors and exit wait) is fixed with stand-ins. Finding 7 (`nohup`) is not real: Node resets ignored signals at startup. The suite now runs with a throwaway home folder. 127 checks pass. Nothing ran on Windows.
 
-- Quality and security review of `lib/` and `bin/`, written up in `docs/reviews/api-audit.md`. Fixed nine bugs, each with a check in `test/audit.js` that failed before its fix: tunnel clients left running behind a launcher script (the Funnel after setup), tunnels outliving spar, private mode ignoring a closed terminal, remote locks without an owner, `--no-history` matches leaving agent CLIs running, a stale bridge PID breaking remote commands, prompts at the end of input, OpenRouter errors in the middle of a reply, and local folder paths sent to the connector. 117 checks pass. The tunnel process checks use a stand-in launcher on POSIX. Nothing ran on Windows or against the real Tailscale, cloudflared or provider CLIs. Not committed.
+- Quality and security review of `lib/` and `bin/`, written up in `docs/reviews/api-audit.md`. Fixed nine bugs, each with a check in `test/audit.js` that failed before its fix: tunnel clients left running behind a launcher script (the Funnel after setup), tunnels outliving spar, private mode ignoring a closed terminal, remote locks without an owner, `--no-history` matches leaving agent CLIs running, a stale bridge PID belonging to another account breaking remote commands, prompts at the end of input, OpenRouter errors in the middle of a reply, and local folder paths sent to the connector. 117 checks pass. The tunnel process checks use a stand-in launcher on POSIX. Nothing ran on Windows or against the real Tailscale, cloudflared or provider CLIs.
 
 - Added Tailscale Funnel for private remote connectors and explicit all-project scope with a separate global history grant. Fake CLI checks cover prerequisites, conflicting routes, OAuth, grants, doctor, watch and foreground cleanup. No Tailscale CLI is installed here for a live check. Independent Claude review was incomplete because the CLI was signed out.
 
@@ -76,7 +76,7 @@
 
 ## Known issues
 
-- A remote lock left by an earlier version, or by a process killed before it signed the lock, is no longer cleared on its own. The refusal names the folder to delete by hand.
+- A remote lock left by an earlier version is no longer cleared on its own. The refusal names the folder to delete by hand.
 
 - The Windows path of the tunnel fix (`taskkill /T /F`) is untested.
 
