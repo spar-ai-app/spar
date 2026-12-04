@@ -5,7 +5,7 @@
 - Record chat and code matches in the local continuity hub by default, including prompts, replies, player provenance, available usage and code commits. Use `--no-history` to skip one match. `--save` prints the hub record location and no longer writes a Markdown transcript to `./spar-matches`. When SQLite is unavailable, spar queues snapshots locally and imports them on the next hub open.
 - List and inspect matches from `spar history`, find match turns through hub search and MCP, update code branch outcomes, and confirm match deletion. Completed attempts survive abrupt interruption. Project grants control access, including for unfiled matches.
 
-- Match history uses best-effort redaction for common credentials in prompts, attachments and replies before writing SQLite, the search index or the pending queue. On Windows, spar verifies private folder ACLs before writing history and warns once per match if verification fails.
+- Match history uses best-effort redaction for common credentials in prompts, attachments and replies before writing SQLite, the search index or the pending queue. Redaction covers Authorization and cookie headers and credential-like values in JSON, YAML and JavaScript fields. On Windows, spar verifies ACLs on history folders and existing database, sidecar and pending files, and warns once per match if verification fails.
 - Match history counts successful turns before saving replies and keeps recording failures from interrupting matches. Code matches refuse hub destinations inside the checkout or a temp folder.
 
 - Set up separate Claude Code and Codex accounts with `spar players add`. Select a named profile on either side and use `spar players list` to see sign-in status and observed Codex usage.

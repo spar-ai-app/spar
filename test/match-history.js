@@ -61,11 +61,23 @@ module.exports = function testMatchHistory(run, ok) {
       'DEMO_TOKEN: ' + 'Ab3'.repeat(8) + ' # keep this comment',
       'LOCAL_PRIVATE_KEY=' + 'a'.repeat(32),
     ];
+    const structured = JSON.stringify({
+      Credentials: { SecretAccessKey: 'Ab3/'.repeat(10), SessionToken: 'Ab3/'.repeat(16) },
+      authorization: 'Custom Ab3-custom', cookie: 'sid=Ab3-cookie', input_tokens: 1200,
+      pathToken: '/tmp/production2024/token.json', tokenReader: 'config.productionPassword2024',
+    });
+    credentials.push(...['Basic', 'Token', 'ApiKey', 'Bearer', 'Custom'].map(scheme =>
+      'Authorization: ' + scheme + ' Ab3-header'));
+    credentials.push('Cookie: sid=Ab3-cookie; other=Ab3-second',
+      'Set-Cookie: sid=Ab3-cookie; Path=/; HttpOnly',
+      '  session_token: Ab3YamlCredential2026== # keep YAML comment',
+      "const data = { clientCredential:\n  'Ab3JsCredential2026', usage: 12 };");
     const plain = 'MY_TOKEN: ordinary prose\nMAX_TOKEN=32000\nAPI_KEY=process.env.API_KEY\n' +
       'PRIVATE_KEY = getPrivateKey()\nPASSWORD = config.productionPassword2024\nCACHE_SECRET = undefined\nTOKEN = "readable settings"\n' +
       'Use https://docs.example.com/foo and leave https://user@example.com alone.\n' +
-      'https://docs.example.com:443?user=demo@example.com';
-    const content = [...credentials, plain].join('\n');
+      'https://docs.example.com:443?user=demo@example.com\n' +
+      'const config = { password: productionPassword2024, tokenPath: "/tmp/production2024/token.json" };';
+    const content = [...credentials, plain, structured].join('\n');
     isolated(`
       const { startMatch, recordMatch } = require('./lib/hub/matches');
       const { openHub } = require('./lib/hub/store');
@@ -81,13 +93,21 @@ module.exports = function testMatchHistory(run, ok) {
         assert.ok(value.includes('postgres://[redacted]@localhost/db'));
         assert.ok(value.includes('# keep this comment'));
         assert.ok(value.includes('[redacted]. Keep this sentence.'));
+        assert.deepEqual(JSON.parse(value.split('\\n').at(-1)), {
+          Credentials: { SecretAccessKey: '[redacted]', SessionToken: '[redacted]' },
+          authorization: '[redacted]', cookie: '[redacted]', input_tokens: 1200,
+          pathToken: '/tmp/production2024/token.json', tokenReader: 'config.productionPassword2024',
+        });
         assert.doesNotMatch(value, /Ab3|synth-pass|Synth3tic|\\[redacted\\]==/);
       };
       fs.mkdirSync(hub, { mode: 0o700 });
       fs.writeFileSync(path.join(hub, 'synthetic.json'), '{}');
       record.ended_at = record.started_at;
+      record.structured = ${JSON.stringify(String.raw`{"client\u0054oken":"Ab3SyntheticCredential2026","input_tokens":1200}`)};
       const queued = recordMatch(record).pending;
-      const attempt = JSON.parse(fs.readFileSync(queued, 'utf8')).turns[0].attempts[0];
+      const snapshot = JSON.parse(fs.readFileSync(queued, 'utf8'));
+      assert.deepEqual(JSON.parse(snapshot.structured), { clientToken: '[redacted]', input_tokens: 1200 });
+      const attempt = snapshot.turns[0].attempts[0];
       clean(attempt.prompt);
       clean(attempt.reply);
       fs.rmSync(hub, { recursive: true });
@@ -134,19 +154,44 @@ module.exports = function testMatchHistory(run, ok) {
           assert.deepEqual(args.slice(0, 2), ['/inheritance:r', '/grant:r']);
           secured.add(dir);
         }
-        const ace = unsafe.has(dir) || !secured.has(dir) ? 'Everyone:(F)' : account + ':(OI)(CI)(F)';
+        const ace = unsafe.has(dir) || !([...secured].some(folder => dir === folder || path.dirname(dir) === folder)) ? 'Everyone:(F)' : account + ':(OI)(CI)(F)';
         return { status: 0, stdout: dir + ' ' + ace + '\\r\\n\\r\\nSuccessfully processed 1 files; Failed processing 0 files\\r\\n', stderr: '' };
       };
       const { startMatch, recordMatch } = require('./lib/hub/matches');
       const record = startMatch({ files: [], left: 'claude', right: 'codex', models: {}, efforts: {} }, 'ACL check', false);
       assert.equal(recordMatch(record).file, path.join(hub, 'spar.db'));
       assert.ok(secured.has(hub));
+      for (const suffix of ['', '-wal', '-shm']) {
+        const file = path.join(hub, 'spar.db' + suffix);
+        if (suffix) fs.writeFileSync(file, 'synthetic sidecar');
+        const original = fs.readFileSync(file);
+        unsafe.add(file);
+        try {
+          const refused = recordMatch(record);
+          assert.equal(refused.file, undefined, 'accepted unsafe database file ' + suffix);
+          assert.equal(refused.aclRefused, true);
+          assert.deepEqual(fs.readFileSync(file), original);
+        } finally {
+          unsafe.delete(file);
+          if (suffix) fs.rmSync(file, { force: true });
+        }
+      }
       unsafe.add(hub);
       const queued = recordMatch(record);
       assert.equal(queued.file, undefined);
       assert.equal(queued.aclRefused, true);
       assert.ok(queued.pending && secured.has(pending));
       const before = fs.readFileSync(queued.pending, 'utf8');
+      unsafe.add(queued.pending);
+      assert.equal(recordMatch(record).aclRefused, true);
+      assert.equal(fs.readFileSync(queued.pending, 'utf8'), before);
+      unsafe.delete(hub);
+      const recovered = recordMatch({ ...record, id: require('node:crypto').randomUUID() });
+      assert.equal(recovered.file, path.join(hub, 'spar.db'));
+      assert.equal(recovered.aclRefused, true);
+      assert.equal(fs.readFileSync(queued.pending, 'utf8'), before);
+      unsafe.delete(queued.pending);
+      unsafe.add(hub);
       unsafe.add(pending);
       const refused = recordMatch(record);
       assert.equal(refused.pending, undefined);
@@ -154,7 +199,7 @@ module.exports = function testMatchHistory(run, ok) {
       assert.equal(fs.readFileSync(queued.pending, 'utf8'), before);
       fs.unlinkSync(queued.pending);
     `, { HOME: windowsHome, SPAR_HUB_DIR: path.join(windowsHome, 'hub'), SystemRoot: 'C:/Windows' });
-    ok('Windows history applies private ACLs to new folders and refuses writes when either ACL fails verification');
+    ok('Windows history verifies existing database, sidecar and pending file ACLs before use');
 
     const warningStub = path.join(home, 'refuse-acl.cjs');
     fs.writeFileSync(warningStub, `

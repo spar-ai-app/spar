@@ -49,7 +49,7 @@ module.exports = function testHub(ok) {
       const cp = require('node:child_process');
       const spawnSync = cp.spawnSync;
       cp.spawn = cp.spawnSync = cp.exec = cp.execSync = cp.execFile = cp.execFileSync = cp.fork = global.fetch;
-      // Windows verifies the hub folder's ACL with these two built-in tools; everything else stays blocked.
+      // Windows verifies hub storage ACLs with these two built-in tools; everything else stays blocked.
       if (process.platform === 'win32') cp.spawnSync = (file, ...rest) =>
         /\\\\System32\\\\(?:whoami|icacls)[.]exe$/i.test(file) ? spawnSync(file, ...rest) : global.fetch();
     `);

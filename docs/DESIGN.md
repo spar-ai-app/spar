@@ -2,6 +2,7 @@
 
 - Redact common credential formats in a copied snapshot before SQLite, FTS or JSONL persistence. Apply the same filter when replaying pending snapshots from earlier versions. Keep schema 5.
 - Reuse the Windows profile ACL verifier for hub and pending folders before use. Refuse transcript writes to unverified folders and warn once per match on ACL refusal.
+- Follow-up: match credential-like values in headers and structured fields while preserving syntax and usage counters. Verify existing database files, sidecars and pending snapshots with the same DACL rules before use. Test both refusals and safe fallback without a schema change.
 - Count a successful turn before saving its attempt. Keep recording failures inside the recorder and refuse code-mode hub paths in the checkout or temp folders.
 - Test format coverage and ordinary text, Windows ACL creation and refusal, interrupted turn counts, recorder failure isolation and unsafe hub paths.
 

@@ -168,7 +168,7 @@ async function main() {
     const saved = ledger.recordMatch(history);
     if (saved.aclRefused && !warnedHistoryACL) {
       warnedHistoryACL = true;
-      ui.say(c.red("  Couldn't verify a private Windows ACL for a match history folder."));
+      ui.say(c.red("  Couldn't verify a private Windows ACL for match history storage."));
     }
     if (saved.replayFailed && !warnedHistoryReplay) {
       warnedHistoryReplay = true;

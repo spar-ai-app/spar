@@ -45,3 +45,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Inspect the raw SQLite database bytes only after closing connections in that process. Closing a separate descriptor for the database can release SQLite locks and invalidate a concurrent writer test.
 - Treat OS uptime as optional for process liveness checks. macOS can deny the underlying call in a sandbox.
 - When testing incremental persistence, check the saved turn count together with the reply after an abrupt exit.
+- A private Windows directory does not guarantee that an existing file inside it has a private DACL.

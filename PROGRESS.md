@@ -2,6 +2,8 @@
 
 ## Done
 
+- Expanded match history redaction to authorization and cookie headers and credential-like structured fields. Windows now verifies existing SQLite and pending files before use. Both new regression checks failed against the old behavior and passed after the fixes. The offline hub passed. Windows ACLs were checked with stand-ins, and independent Claude review was incomplete because the CLI was signed out.
+
 - Addressed five match ledger review findings. Tests cover credential redaction in attachments, replies, SQLite, FTS and pending snapshots, Windows ACL creation and refusal, single warnings, turn counts after abrupt exit, recorder failure isolation and unsafe code-mode destinations.
 
 - Match history Parts A and B use schema 5. The owner can list and inspect matches, record code branch outcomes, and confirm deletion. Search and MCP apply project grants, including the dedicated unfiled project. Completed attempts persist incrementally and abrupt exits recover as interrupted. Synthetic checks cover Git commits, provider provenance, active and killed writers, pending replay, owner commands and the grant boundary. Claude review follows this authoring turn.
