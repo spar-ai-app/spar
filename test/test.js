@@ -259,12 +259,14 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
       require('os').userInfo = () => ({ username: 'Test User' });
       const account = 'TEST' + String.fromCharCode(92) + 'Test User';
       const acls = new Map();
+      let failGrant = false;
       const summary = '\\r\\n\\r\\nSuccessfully processed 1 files; Failed processing 0 files\\r\\n';
       require('child_process').spawnSync = (file, args, options) => {
         assert.equal(options.shell, false);
         if (file.endsWith('whoami.exe')) return { status: 0, stdout: account + '\\r\\n', stderr: '' };
         assert.ok(file.endsWith('icacls.exe'));
         const [dir, ...flags] = args;
+        if (flags.length && failGrant) return { status: 5, stdout: '', stderr: 'Access is denied.' };
         if (flags.length) {
           assert.deepEqual(flags, ['/inheritance:r', '/grant:r', account + ':(OI)(CI)F']);
           assert.equal(acls.has(dir), false);
@@ -277,6 +279,12 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
         await runPlayers(['add', 'codex', 'quotes'], console.log);
         await runPlayers(['add', 'claude', 'quotes'], console.log);
         assert.equal(acls.size, 3);
+        failGrant = true;
+        await assert.rejects(runPlayers(['add', 'codex', 'retry'], console.log), /cannot verify a private Windows ACL/i);
+        assert.throws(() => player('codex@retry'), /profile folder is missing/);
+        failGrant = false;
+        await runPlayers(['add', 'codex', 'retry'], () => {});
+        assert.equal(acls.size, 4);
         const codex = player('codex@quotes');
         assert.match(codex.login, /^PowerShell command: & /);
         const dir = codex.configDir;
