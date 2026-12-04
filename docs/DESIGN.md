@@ -1,6 +1,8 @@
 ## 2026-12-03: Claude and Codex profiles
 
 - Use private per-account config folders as the profile registry. Existing player IDs and accounts need no migration.
+- Require owner-controlled profile paths on POSIX and reject shell API keys with named players before profile lookup.
+- Scope login hints to the selected config folder, clear Claude's inherited OAuth token, and check PowerShell quoting and environment restoration in the generated command.
 - Keep the existing launch arguments and check the selected Claude folder for managed policy before and during code matches.
 - List CLI-reported sign-in status and the latest observed Codex rate limits from the newest local rollout. Missing observations are unknown.
 - Use fake CLIs to check account separation, signed-out and usage-limit failures, exact code arguments and profile-specific policy checks. Use synthetic rollouts to check usage and timestamps.

@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { AGENTS } = require('../lib/agents');
-const { validPlayer, player, runPlayers } = require('../lib/players');
+const { validPlayer, isNamedPlayer, player, runPlayers } = require('../lib/players');
 const openrouter = require('../lib/openrouter');
 const { which, runCli, agentEnv, CODE_PLATFORMS, pinCli, pinnedFiles, inside, inWritable, writableConfigDirs, findRepoTop, managedClaudeSources } = require('../lib/run');
 const { play, report, save } = require('../lib/match');
@@ -159,6 +159,10 @@ async function main() {
   if (o.code && !CODE_PLATFORMS.includes(process.platform)) { ui.say(c.red("  Code matches aren't supported on this platform yet.")); return 1; }
   o.left ??= 'claude';
   o.right ??= /^claude(?:@|$)/.test(o.left) ? 'codex' : 'claude';
+  if (o.keepKeys && [o.left, o.right].some(isNamedPlayer)) {
+    ui.say(c.red('  --use-api-keys cannot be used with named player profiles. Run named players on your plans.'));
+    return 2;
+  }
   let L, R;
   try { L = player(o.left); R = player(o.right); }
   catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }

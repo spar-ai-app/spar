@@ -34,3 +34,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - When filtering injected context from captured messages, check archived raw JSON as well as searchable text.
 - Keep first-time setup hints distinct from expired sign-in recovery commands for default players.
 - When separating account homes, check inherited OAuth credentials as well as API keys in both status and turn launches.
+- Check manual login hints for the same credential isolation as automatic launches. PowerShell treats curly single quotes as delimiters and environment assignments outlive a script block unless restored.

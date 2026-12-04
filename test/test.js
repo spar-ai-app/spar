@@ -195,12 +195,27 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
   const business = path.join(profiles, 'claude-business');
   const work = path.join(profiles, 'codex-work');
   const configs = result => fs.readFileSync(path.join(result.state, 'configs.log'), 'utf8').trim().split('\n').map(JSON.parse);
-  const quote = dir => `'${dir.replace(/'/g, process.platform === 'win32' ? "''" : "'\\''")}'`;
-  const login = (variable, dir, command) => process.platform === 'win32'
-    ? `$env:${variable} = ${quote(dir)}; ${command}`
-    : `${variable}=${quote(dir)} ${command}`;
+  const login = (variable, dir, command) => {
+    const quoted = "'" + dir.replace(/'/g, "'\\''") + "'";
+    const prefix = command === 'claude' ? 'env -u CLAUDE_CODE_OAUTH_TOKEN ' : '';
+    if (process.platform !== 'win32') return `${prefix}${variable}=${quoted} ${command}`;
+    const escaped = dir.replace(/['‘’‚‛]/g, '$&$&');
+    const claude = command === 'claude';
+    const saveToken = claude ? '$oldToken = $env:CLAUDE_CODE_OAUTH_TOKEN; ' : '';
+    const clearToken = claude ? '$env:CLAUDE_CODE_OAUTH_TOKEN = $null; ' : '';
+    const restoreToken = claude ? '; $env:CLAUDE_CODE_OAUTH_TOKEN = $oldToken' : '';
+    return `& { $oldConfig = $env:${variable}; ${saveToken}try { $env:${variable} = '${escaped}'; ${clearToken}${command} } finally { $env:${variable} = $oldConfig${restoreToken} } }`;
+  };
 
   try {
+    for (const [side, id] of [['--left', 'claude@absent'], ['--right', 'codex@absent']]) {
+      r = run(['--auto', '--use-api-keys', side, id, 'x'], { env });
+      assert.equal(r.status, 2, r.stderr);
+      assert.match(r.stderr, /--use-api-keys cannot be used with named player profiles/);
+      assert.deepStrictEqual(fs.readdirSync(r.state), []);
+    }
+    ok('named profiles refuse shell API keys before profile lookup or CLI launch');
+
     for (const [provider, name, dir, hint] of [
       ['claude', 'personal', personal, login('CLAUDE_CONFIG_DIR', personal, 'claude') + ', then enter /login.'],
       ['claude', 'business', business, login('CLAUDE_CONFIG_DIR', business, 'claude') + ', then enter /login.'],
@@ -212,6 +227,59 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
       assert.deepStrictEqual(fs.readdirSync(dir), []);
       if (process.platform !== 'win32') assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
     }
+    const quotedHome = path.join(profileHome, "O'‘’‚‛Connor");
+    fs.mkdirSync(quotedHome);
+    // Exercise the Windows hint generator on every test platform without launching a CLI.
+    const windows = spawnSync(process.execPath, ['-e', `
+      require('./lib/run').IS_WIN = true;
+      const { runPlayers } = require('./lib/players');
+      (async () => {
+        await runPlayers(['add', 'codex', 'quotes'], console.log);
+        await runPlayers(['add', 'claude', 'quotes'], console.log);
+      })().catch(error => { console.error(error); process.exitCode = 1; });
+    `], {
+      cwd: path.dirname(path.dirname(BIN)), encoding: 'utf8',
+      env: { ...process.env, HOME: quotedHome, USERPROFILE: quotedHome },
+    });
+    assert.equal(windows.status, 0, windows.stderr);
+    const [codexHint, claudeHint] = windows.stdout.trim().split(/\r?\n/);
+    assert.ok(codexHint.includes("O''‘‘’’‚‚‛‛Connor"), codexHint);
+    assert.match(codexHint, /\$oldConfig = \$env:CODEX_HOME; try .*codex login } finally { \$env:CODEX_HOME = \$oldConfig }/);
+    assert.match(claudeHint, /\$oldConfig = \$env:CLAUDE_CONFIG_DIR; .*finally { \$env:CLAUDE_CONFIG_DIR = \$oldConfig;/);
+    assert.match(claudeHint, /\$oldToken = \$env:CLAUDE_CODE_OAUTH_TOKEN; .*\$env:CLAUDE_CODE_OAUTH_TOKEN = \$null; claude .*\$env:CLAUDE_CODE_OAUTH_TOKEN = \$oldToken/);
+    ok('PowerShell hints double ASCII and curly quotes and restore the login environment');
+
+    if (process.platform !== 'win32') {
+      const sparHome = path.dirname(profiles);
+      for (const dir of [sparHome, profiles, personal]) {
+        const foreignOwner = spawnSync(process.execPath, ['-e', `
+          const fs = require('fs');
+          const lstat = fs.lstatSync;
+          fs.lstatSync = (...args) => {
+            const stat = lstat(...args);
+            if (args[0] === process.argv[1]) stat.uid = process.getuid() + 1;
+            return stat;
+          };
+          try { require('./lib/players').player('claude@personal'); }
+          catch (error) { console.error(error.message); process.exitCode = 2; }
+        `, dir], {
+          cwd: path.dirname(path.dirname(BIN)), encoding: 'utf8', env: { ...process.env, ...env },
+        });
+        assert.equal(foreignOwner.status, 2, foreignOwner.stderr);
+        assert.ok(foreignOwner.stderr.includes(`${dir} must be owned by the current user`), foreignOwner.stderr);
+      }
+      for (const mode of [0o770, 0o707]) {
+        fs.chmodSync(sparHome, mode);
+        r = run(['players', 'add', 'claude', 'personal'], { env });
+        assert.equal(r.status, 2, r.stderr);
+        assert.ok(r.stderr.includes(`${sparHome} must not be writable by group or others`), r.stderr);
+      }
+      fs.chmodSync(sparHome, 0o755);
+      r = run(['players', 'add', 'claude', 'personal'], { env });
+      assert.equal(r.status, 0, r.stderr);
+      ok('profile lookup checks ownership at every level and rejects writable .spar folders');
+    }
+
     r = run(['players', 'add', 'claude', '../Personal'], { env });
     assert.equal(r.status, 2);
     r = run(['--left', 'claude@absent', 'x'], { env });
