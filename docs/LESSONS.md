@@ -33,3 +33,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Hub CLI validation errors return exit status 2. Assert the specific stderr message so a fixture proves why the command failed.
 - When filtering injected context from captured messages, check archived raw JSON as well as searchable text.
 - Keep first-time setup hints distinct from expired sign-in recovery commands for default players.
+- When separating account homes, check inherited OAuth credentials as well as API keys in both status and turn launches.

@@ -4,12 +4,11 @@
 const fs = require('fs'), path = require('path');
 const who = process.argv[2], args = process.argv.slice(3);
 const state = process.env.FAKE_STATE;
-const keyNames = Object.keys(process.env).filter(name => name.endsWith('_API_KEY') || name === 'ANTHROPIC_AUTH_TOKEN');
+const keyNames = Object.keys(process.env).filter(name => name.endsWith('_API_KEY') || name === 'ANTHROPIC_AUTH_TOKEN' || name === 'CLAUDE_CODE_OAUTH_TOKEN');
 fs.appendFileSync(path.join(state, `keys-${who}`), JSON.stringify(keyNames) + '\n');
 // Sign-in checks: answered before anything is logged, like the real CLIs do.
 const config = who === 'claude' ? process.env.CLAUDE_CONFIG_DIR : process.env.CODEX_HOME;
-fs.appendFileSync(path.join(state, `oauth-${who}`), `${'CLAUDE_CODE_OAUTH_TOKEN' in process.env}\n`);
-const checkingStatus =(args[0] === 'auth' || args[0] === 'login') && args[1] === 'status';
+const checkingStatus = (args[0] === 'auth' || args[0] === 'login') && args[1] === 'status';
 fs.appendFileSync(path.join(state, 'configs.log'), JSON.stringify([who, checkingStatus ? 'status' : 'play', config]) + '\n');
 const out_ = process.env.FAKE_SIGNED_OUT === who || (config && process.env.FAKE_SIGNED_OUT_CONFIG === config);
 if (checkingStatus) fs.appendFileSync(path.join(state, 'status.log'), `${who} ${process.cwd()}\n`);

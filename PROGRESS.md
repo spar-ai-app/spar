@@ -2,7 +2,7 @@
 
 ## Done
 
-- Finished Claude Code and Codex profiles, including separate sign-in folders, scoped login hints, per-profile Claude policy checks and local Codex usage in `players list`. Fake-CLI coverage includes account isolation and exact code-mode arguments. The profile tests pass. The full suite stops at the remote loopback listener because this sandbox denies TCP binds. Real profile sign-ins and Windows shell commands still need verification. Claude review follows.
+- Finished Claude Code and Codex profiles, including separate sign-in folders, scoped login hints, per-profile Claude policy checks and local Codex usage in `players list`. Fake-CLI coverage includes account isolation and exact code-mode arguments. The profile tests pass. The full suite stops at the remote loopback listener because this sandbox denies TCP binds. Claude’s review fixed provider animations, restored default chat credential handling and found a shell OAuth token that could override profile sign-in. Both named Claude launches and code matches now strip that token. Real profile sign-ins and Windows shell commands still need verification.
 
 - Added local Codex capture with shared grant checks and byte cursors. Synthetic fixtures cover replay, privacy filtering and tool placeholders. Claude’s review added context and fork handling. Follow-up verification covered mixed messages and omission of their raw JSON.
 

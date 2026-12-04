@@ -222,11 +222,11 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
 
     r = run(['--auto', '--left', 'claude@business', '--right', 'claude@personal', '--turns', '3', 'x'], { env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: 'fake-token' } });
     assert.equal(r.status, 0, r.stderr);
-    assert.match(fs.readFileSync(path.join(r.state, 'oauth-claude'), 'utf8'), /^(false\n)+$/, 'a shell token cannot override a profile');
     const calls = configs(r);
     assert.deepStrictEqual(calls.filter(row => row[1] === 'status').map(row => row[2]).sort(), [business, personal].sort());
     assert.deepStrictEqual(calls.filter(row => row[1] === 'play').map(row => row[2]), [business, personal, business]);
-    assert.ok(recordedKeys(r, 'claude').every(keys => !keys.includes('ANTHROPIC_API_KEY')));
+    assert.equal(recordedKeys(r, 'claude').length, calls.length);
+    assert.ok(recordedKeys(r, 'claude').every(keys => !keys.includes('ANTHROPIC_API_KEY') && !keys.includes('CLAUDE_CODE_OAUTH_TOKEN')));
     r = run(['--auto', '--left', 'claude@business', '--right', 'claude@personal', 'x'], { env, fail: 'claude' });
     assert.equal(r.status, 1, r.stderr);
     assert.match(r.stderr, /claude@business hit your plan's usage limit/);
@@ -306,7 +306,7 @@ const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'sparrepo-'));
 const g = a => spawnSync('git', a, { cwd: repo, encoding: 'utf8' });
 g(['init', '-q']); fs.writeFileSync(path.join(repo, 'app.js'), '1\n'); g(['add', '-A']); g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start']);
 const providerKeys = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_API_KEY',
-  'OPENROUTER_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'XAI_API_KEY'];
+  'CLAUDE_CODE_OAUTH_TOKEN', 'OPENROUTER_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'XAI_API_KEY'];
 const keyEnv = Object.fromEntries(providerKeys.map(name => [name, 'fake-key']));
 r = run(['--code', '--auto', 'add notes'], { cwd: repo, pass: 3, env: { FAKE_CODE_ANSWER: '1', ...keyEnv } });
 assert.equal(r.status, 0, r.stderr);
