@@ -163,3 +163,8 @@ The [local continuity hub](docs/HUB.md) requires Node 22.5 or later. Use the cur
 Apache 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). "spar" is a trademark; forks need their own name.
 
 Not affiliated with Anthropic or OpenAI.
+
+
+## Private remote connector
+
+Use `spar remote setup` for a named Cloudflare Tunnel or `spar remote setup --tailscale` for Tailscale Funnel on a signed-in device with MagicDNS, HTTPS certificates and Funnel enabled. Setup verifies public HTTPS with fictional data before you select a project. Add `--all-projects` to make all projects and global history eligible for explicit client grants. Then run `spar remote start --private`. Every client needs local OAuth approval and its own grants. See [remote connector setup](docs/REMOTE.md).

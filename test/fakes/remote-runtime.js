@@ -13,6 +13,11 @@ const { Readable } = require('node:stream');
 const home = os.homedir();
 const certDir = path.join(home, '.cloudflared');
 const log = path.join(home, 'cloudflared-log');
+const tailscaleLog = path.join(home, 'tailscale-log');
+const serveConfig = path.join(home, 'serve-config');
+const tailscaleStatus = path.join(home, 'tailscale-status');
+const tailscaleHost = 'spar.test-tailnet.ts.net';
+const tailscaleCalls = args => fs.appendFileSync(tailscaleLog, args.join(' ') + '\n');
 const record = path.join(home, 'tunnel-record');
 const route = path.join(home, 'dns-record');
 const id = '12345678-1234-abcd-1234-123456789012';
@@ -43,6 +48,18 @@ http.Server.prototype.listen = function (port, host) {
 };
 
 childProcess.execFile = (file, args, options, callback) => {
+  if (file === 'tailscale' || file === '/Applications/Tailscale.app/Contents/MacOS/Tailscale') {
+    tailscaleCalls(args);
+    const command = args.join(' ');
+    queueMicrotask(() => {
+      if (fs.existsSync(path.join(home, 'no-tailscale'))) return callback(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+      if (command === 'funnel --help') return callback(null, 'Run in the foreground with --bg=false and --https=443.', '');
+      if (command === 'status --json') return callback(null, fs.readFileSync(tailscaleStatus, 'utf8'), '');
+      if (command === 'serve status --json') return callback(null, fs.readFileSync(serveConfig, 'utf8'), '');
+      throw new Error('Unexpected Tailscale command: ' + command);
+    });
+    return;
+  }
   if (file !== 'cloudflared' || Object.keys(options.env).some(key => /^TUNNEL_/i.test(key))) {
     throw new Error('Unexpected cloudflared command');
   }
@@ -96,17 +113,24 @@ childProcess.execFile[require('node:util').promisify.custom] = (file, args, opti
 };
 
 childProcess.spawn = (file, args) => {
-  if (file !== 'cloudflared' || args[0] !== 'tunnel' || args[1] !== '--config' ||
-      args[3] !== 'run' || args.length !== 4) throw new Error('Unexpected child');
-  calls(args);
-  const config = JSON.parse(fs.readFileSync(args[2], 'utf8'));
-  if (config.tunnel !== id) throw new Error('Unexpected tunnel ID');
-  tunnelPort = Number(new URL(config.ingress[0].service).port);
+  const isFunnel = file === 'tailscale';
+  if (isFunnel) {
+    if (args.join(' ') !== 'funnel --bg=false --https=443 http://127.0.0.1:8787') throw new Error('Unexpected Funnel child');
+    tailscaleCalls(args);
+    tunnelPort = 8787;
+  } else {
+    if (file !== 'cloudflared' || args[0] !== 'tunnel' || args[1] !== '--config' ||
+        args[3] !== 'run' || args.length !== 4) throw new Error('Unexpected child');
+    calls(args);
+    const config = JSON.parse(fs.readFileSync(args[2], 'utf8'));
+    if (config.tunnel !== id) throw new Error('Unexpected tunnel ID');
+    tunnelPort = Number(new URL(config.ingress[0].service).port);
+  }
   child = new EventEmitter();
   child.kill = () => {
     if (tunnelPort === undefined) return false;
     tunnelPort = undefined;
-    calls(['stopped']);
+    (isFunnel ? tailscaleCalls : calls)(['stopped']);
     queueMicrotask(() => child.emit('close', 0));
     return true;
   };
@@ -118,6 +142,7 @@ global.fetch = async (url, options = {}) => {
   const target = new URL(url);
   let port;
   if (target.origin === 'https://spar.example.com' && fs.readFileSync(route, 'utf8') === target.hostname) port = tunnelPort;
+  else if (target.origin === 'https://' + tailscaleHost) port = tunnelPort;
   else if (target.protocol === 'http:' && target.hostname === '127.0.0.1') port = Number(target.port);
   else throw new Error('Unexpected fetch destination');
   const server = servers.get(port);
@@ -140,4 +165,4 @@ global.fetch = async (url, options = {}) => {
   });
 };
 
-module.exports = { log, record, route, id, credentials };
+module.exports = { log, record, route, id, credentials, tailscaleLog, tailscaleHost };
