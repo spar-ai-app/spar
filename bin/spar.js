@@ -57,6 +57,7 @@ const HELP = `
 
   Uses your own Claude and ChatGPT plans through the official Claude Code and
   Codex CLIs. OpenRouter players use your own key; you pay OpenRouter directly.
+  Nothing goes anywhere else.
 `;
 
 function parseArgs(argv) {

@@ -220,8 +220,9 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
     assert.equal(r.log, '');
     ok('Claude and Codex profile setup creates private folders and prints scoped sign-in commands');
 
-    r = run(['--auto', '--left', 'claude@business', '--right', 'claude@personal', '--turns', '3', 'x'], { env });
+    r = run(['--auto', '--left', 'claude@business', '--right', 'claude@personal', '--turns', '3', 'x'], { env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: 'fake-token' } });
     assert.equal(r.status, 0, r.stderr);
+    assert.match(fs.readFileSync(path.join(r.state, 'oauth-claude'), 'utf8'), /^(false\n)+$/, 'a shell token cannot override a profile');
     const calls = configs(r);
     assert.deepStrictEqual(calls.filter(row => row[1] === 'status').map(row => row[2]).sort(), [business, personal].sort());
     assert.deepStrictEqual(calls.filter(row => row[1] === 'play').map(row => row[2]), [business, personal, business]);

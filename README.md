@@ -91,9 +91,7 @@ spar --left claude@business --right codex@work "Review this plan"
 spar --left claude@business --right openrouter:google/gemini-2.5-pro "Review this plan"
 ```
 
-Each profile has a private folder under `~/.spar/profiles`. Spar uses the account you select and never switches accounts when one is signed out or hits a usage limit. The list shows sign-in status when the provider CLI reports it and observed Codex usage with its timestamp when available.
-
-When the Gemini CLI player is added, use `spar --left claude@business --right gemini "..."`.
+Each profile has a private folder under `~/.spar/profiles`. Spar uses the account you select and never switches accounts when one is signed out or hits a usage limit. A `CLAUDE_CODE_OAUTH_TOKEN` set in your shell is not passed to named Claude profiles. The list shows sign-in status when the provider CLI reports it and observed Codex usage with its timestamp when available.
 
 ### Code matches
 
