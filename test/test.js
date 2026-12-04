@@ -5,6 +5,14 @@ const { spawnSync } = require('child_process');
 const BIN = path.join(__dirname, '..', 'bin', 'spar.js');
 // Run from a git hook, GIT_DIR and GIT_INDEX_FILE would point every fixture's git at this repo.
 for (const k of Object.keys(process.env)) if (k.toUpperCase().startsWith('GIT_')) delete process.env[k];
+// The suite runs with a stand-in home, so no test (and no spar it starts) can reach your real ~/.spar,
+// ~/.claude or ~/.codex. It sits beside the tests because a home in a temp folder is refused by code matches.
+if (process.platform !== 'win32') {
+  const TEST_HOME = path.join(__dirname, `.home-suite-${process.pid}`);
+  fs.mkdirSync(TEST_HOME, { recursive: true, mode: 0o700 });
+  process.env.HOME = TEST_HOME;
+  process.on('exit', () => fs.rmSync(TEST_HOME, { recursive: true, force: true }));
+}
 let n = 0; const ok = m => console.log(`  ✓ ${++n}. ${m}`);
 
 let hasSqlite = true;
@@ -318,6 +326,8 @@ const { CODE_PLATFORMS, configKeyAllowed } = require('../lib/run');
 }
 const { TEST_COMMANDS, claudeCodeSettings } = require('../lib/agents');
 const CODE_OK = CODE_PLATFORMS.includes(process.platform);
+if (hasSqlite) require('./recall')({ run, ok, parseCall, claudeCodeArgs, codexCodeArgs, CODE_OK });
+if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
 {
   const profileHome = fs.mkdtempSync(path.join(__dirname, '.player-home-'));
   const env = { HOME: profileHome, USERPROFILE: profileHome, CODEX_HOME: path.join(profileHome, 'default-codex') };

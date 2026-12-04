@@ -52,6 +52,7 @@ spar --left-model opus --right-effort high "..."   # pick models and effort
 spar "..." > answer.md                             # only the final answer goes to stdout
 spar --save "..."                                  # print the local match history location
 spar --no-history "..."                            # skip local recording for this match
+spar --recall "..."                                # let both players read this folder's hub project
 ```
 
 <p align="center"><img src="assets/demo.svg" alt="Claude serves an answer, ChatGPT finds two problems, Claude can't find a hole: match report" width="860"></p>
@@ -151,6 +152,26 @@ Spar saves each completed attempt as it happens. If the process dies, the next h
 - `spar history match <id> --delete --confirm` removes the match, its turns and their search entries.
 
 Matches appear in hub search and the connector’s conversation tools. A repo folder mapped to one project with `spar history capture --map` or registered as a project folder uses that project’s grants. Other matches go in the **spar matches** project, which requires its own grant.
+
+## Recall
+
+A match normally starts cold. With `--recall`, both players start from one project in your [continuity hub](docs/HUB.md):
+
+```bash
+spar --recall "why does the parser drop leap days?"          # the hub project this folder is filed under
+spar --recall-project Garden "what did we decide on weeks?"  # or name the project
+```
+
+- **A short brief goes into each side's first prompt:** the project's latest checkpoint, its verified memory, and up to three excerpts from its history that share words with your task.
+- **Claude can also search the project during its turns.** spar starts its own read-only MCP server for that launch only, and nothing is added to your Claude Code configuration. For that launch Claude Code runs with none of your own Claude settings, no other MCP server and none of its file tools, so the server is its only way into the hub. That also means Claude cannot open files in your folder during a recall match. Pass the files it needs with `-f`. A search answer holds at most 20 items and about 64,000 characters, and one launch gets 100 lookups.
+- **ChatGPT gets the brief only.** In a chat match Codex loads your own Codex settings and has a shell that can read any file you can. spar cannot hold it to one project, so it starts no search server for Codex and says so when the match starts. What Codex can reach by itself in a chat match is the same with recall on or off. Gemini and OpenRouter players get the brief only too.
+- **No player is told where the hub is.** With recall on, spar removes `SPAR_HUB_DIR` from the environment of every player it starts.
+- **One project, read-only.** Recall never reads another project or history outside a project, and no turn can change the hub through it. A player reads the project only if its hub account already holds a grant for it. If a grant is missing, spar stops and prints the command, for example `spar grant "codex" "Garden"`.
+- **History is quoted, not obeyed.** Everything recalled is wrapped and labelled as untrusted reference data, with the same best-effort credential redaction as match history. The whole text is redacted before an excerpt is cut from it.
+- **Code matches get the brief only.** The search server would run outside the agents' sandboxes, so it stays off there and spar says so.
+- **It is recorded.** The match record keeps the exact brief, what it was built from, and each lookup a player made. A match that recalls is filed under the project it read.
+
+Recall is off unless you ask for it. It is tested with stand-in CLIs, and one live match against the real Claude Code and Codex with a synthetic hub: Claude searched the recalled project only, and the lookups were recorded. If your organisation manages Claude Code with its own policy, that policy still applies. Details are in [docs/HUB.md](docs/HUB.md#recall-during-a-match).
 
 ## Want more?
 

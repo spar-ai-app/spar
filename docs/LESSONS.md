@@ -46,3 +46,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Treat OS uptime as optional for process liveness checks. macOS can deny the underlying call in a sandbox.
 - When testing incremental persistence, check the saved turn count together with the reply after an abrupt exit.
 - A private Windows directory does not guarantee that an existing file inside it has a private DACL.
+- A server started for one launch does not confine a CLI. Check everything else that launch can reach: its file tools and shell, the user's own settings and MCP servers, and its environment.
+- Redact the whole text before cutting an excerpt from it. A cut can drop the header or prefix that makes a secret recognisable.
+- `node:sqlite` ignores `readOnly` before Node 22.12. Set `PRAGMA query_only = ON` as well and check that it took.
+- If a CLI's `--help` cannot be run in a session, treat its flags as unverified and take the fallback that needs none.

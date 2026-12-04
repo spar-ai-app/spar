@@ -2,6 +2,8 @@
 
 ## Done
 
+- Added player recall (`--recall`, `--recall-project`). Each side's first prompt gets a labelled, redacted brief from one hub project, and in chat matches Claude Code can search that project through the read-only `spar mcp --recall` server. Codex, Gemini and OpenRouter get the brief only. Every player needs a grant, the match is filed under the recalled project, and the ledger records the brief and each lookup. Code matches get the brief only and keep their pinned arguments. An independent review raised seven findings and each was real at least in part. Fixed: Codex no longer gets a server, Claude Code's recall launch drops your settings, other MCP servers and its file and shell tools, `SPAR_HUB_DIR` is kept out of player environments, the read-only connection is query-only on every Node version, excerpts are cut after redaction, and answers, queries and lookups are bounded. `npm test` passes 125 checks, 19 of them for recall, using fake CLIs that start the real recall server against a synthetic hub. No real Claude Code or Codex ran with the new arguments. Nothing is committed: both sessions were told not to run git commands that write. Decision 24 lists what is open for the maintainer.
+
 - Added Tailscale Funnel for private remote connectors and explicit all-project scope with a separate global history grant. Fake CLI checks cover prerequisites, conflicting routes, OAuth, grants, doctor, watch and foreground cleanup. No Tailscale CLI is installed here for a live check. Independent Claude review was incomplete because the CLI was signed out.
 
 - Added Gemini chat matches through Antigravity CLI, with streamed prompts, sign-in checks, denial recovery and match history. Code matches refuse Gemini before launching a player. Fake CLI checks cover both sides and ledger metadata. Live Antigravity 1.5.23 status and chat were blocked by the local loopback sandbox. Independent Claude review was incomplete because Claude was signed out.
@@ -71,6 +73,8 @@
 4. A real git-lfs check on a Mac that has git-lfs installed (the tests use a stand-in).
 
 ## Known issues
+
+- Recall is unchecked against the real CLIs. Open questions: whether Claude Code starts the `spar_recall` server and allows its tools under `--setting-sources ''`, `--mcp-config`, `--strict-mcp-config`, `--tools` and `--allowedTools` in a non-interactive run; whether it accepts an empty `--setting-sources` value (the help text lists the sources, not the empty case); whether a sign-in that depends on a Claude setting still works for that launch; and the stream shape of its MCP tool events, which only affects the live step line. `codex --help` could not be run in the hardening session, so no Codex flag was verified and Codex gets the brief only. In a chat match Codex still loads your own Codex configuration and can read files with its shell, with recall on or off. With recall search on, Claude Code has no file tools. A managed Claude policy still applies and is not inspected in chat matches. Left open from the review: no cap on one input line to the recall server, no time limit on one search, and credentials known only to the match's own process are not known to the server. On Windows the recall server needs `SystemRoot` to verify the hub's ACLs, and whether Claude Code passes it to MCP servers is unchecked.
 
 - Match history verification reached 93 passing checks before the existing remote loopback bind was denied with EPERM. Windows ACLs were tested with stand-ins. Independent Claude review was incomplete because the CLI was signed out.
 
