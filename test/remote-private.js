@@ -8,15 +8,15 @@ const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 
-async function privateSession(write) {
-  const { log, tailscaleLog } = require('./fakes/remote-runtime');
+async function privateSession(write, runsOnly) {
+  const { log, tailscaleLog, quickHost } = require('./fakes/remote-runtime');
   const { runRemote } = require('../lib/remote/cli');
   const { watch } = require('../lib/remote/monitor');
   const { probe } = require('../lib/remote/tunnel');
   const { storage } = require('../lib/remote/state');
   const { openHub, grant } = require('../lib/hub/store');
   const store = storage();
-  const { hostname, provider, allProjects } = store.setup();
+  const { hostname, provider, allProjects } = runsOnly ? { hostname: quickHost } : store.setup();
   const issuer = 'https://' + hostname;
   const request = (route, options) => fetch(issuer + route, options);
   const post = (route, data, form = false, token) => request(route, {
@@ -27,7 +27,7 @@ async function privateSession(write) {
     },
     body: form ? new URLSearchParams(data) : JSON.stringify(data)
   });
-  const start = runRemote(['start', '--private']);
+  const start = runRemote(['start', runsOnly ? '--runs' : '--private']);
   start.catch(() => {});
   const monitor = new AbortController();
   const output = [];
@@ -42,7 +42,8 @@ async function privateSession(write) {
       await delay(10);
     }
     assert.equal(registration?.status, 201);
-    assert.equal(store.state().mode, 'PRIVATE');
+    assert.equal(store.state().mode, runsOnly ? 'RUNS' : 'PRIVATE');
+    // In runs mode the doctor checks the loopback bridge and the quick tunnel's OAuth discovery.
     assert.equal(await runRemote(['doctor']), 0);
     const signal = new AbortController().signal;
     assert.equal(await probe(issuer, issuer, 'different-activation', signal), false);
@@ -77,7 +78,56 @@ async function privateSession(write) {
       assert.equal(response.status, 200);
       return (await response.json()).result;
     };
-    const list = async () => JSON.parse((await tool('list_projects', {})).content[0].text);
+    if (runsOnly) {
+      const metadata = await (await request('/.well-known/oauth-authorization-server')).json();
+      assert.deepEqual(metadata.scopes_supported, ['continuity:run']);
+      const tools = async () => {
+        const response = await post('/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/list' }, false, token);
+        return (await response.json()).result.tools.map(tool => tool.name);
+      };
+      assert.deepEqual(new Set(await tools()), require('../lib/hub/runs').runTools);
+      const player = process.platform === 'win32' ? 'openrouter:test/model' : 'claude';
+      if (player !== 'claude') {
+        const setup = openHub(store.realLocation());
+        try { setup.prepare('INSERT OR IGNORE INTO connector_api_players VALUES (?, ?, ?)').run(player, 'test-provider', 2); }
+        finally { setup.close(); }
+      }
+      const direct = { project: 'chosen', task: 'Question', players: [player], turns: 1 };
+      assert.equal((await tool('plan_run', direct)).isError, true);
+      const { runOwner } = require('../lib/hub/run-owner');
+      runOwner(['grant', client, 'chosen', 'continuity:run']);
+      assert.match((await tool('plan_run', direct)).content[0].text, /plan_id/);
+      // An internal failure reaches the app as the generic refusal, never as the local error text.
+      const broken = JSON.parse((await tool('plan_run', direct)).content[0].text).plan_id;
+      const ledger = openHub(store.realLocation());
+      try { ledger.prepare('UPDATE connector_runs SET plan = ? WHERE id = ?').run('{"players":', broken); }
+      finally { ledger.close(); }
+      const failure = await tool('start_run', { plan_id: broken });
+      assert.equal(failure.isError, true);
+      assert.equal(failure.content[0].text, 'Tool request invalid, unavailable or access denied.');
+      // Refusals written for the calling app still arrive in full.
+      assert.match((await tool('start_run', { plan_id: 'missing' })).content[0].text, /^Run access denied\.$/);
+      assert.match((await tool('plan_run', { ...direct, players: ['codex'] })).content[0].text, /Codex\) is unavailable for connector runs\. spar could not verify/);
+      assert.match((await tool('consult', { project: 'chosen', player: 'gemini', question: 'Question', web: true })).content[0].text, /Gemini is unavailable for connector runs/);
+      assert.equal((await tool('get_project', { project: 'chosen' })).isError, true);
+      assert.equal((await tool('list_conversations', {})).isError, true);
+      assert.equal((await tool('get_conversation', { conversation: 'other-chat' })).isError, true);
+      const greet = async () => (await (await post('/mcp', { jsonrpc: '2.0', id: 4, method: 'initialize',
+        params: { protocolVersion: '2025-11-25' } }, false, token)).json()).result.instructions;
+      assert.doesNotMatch(await greet(), /spar_save_conversation/);
+      runOwner(['grant', client, 'chosen', 'continuity:history:write']);
+      assert.match(await greet(), /spar_save_conversation/);
+      assert.ok((await tools()).includes('spar_save_conversation'));
+      const saved = await tool('save_conversation', { project: 'chosen', chat_id: 'session', messages: [
+        { id: '001', role: 'user', content: 'Write-only app save' }
+      ] });
+      assert.deepEqual(JSON.parse(saved.content[0].text), { saved: 1 });
+      await runRemote(['revoke', client]);
+      const revoked = await post('/mcp', { jsonrpc: '2.0', id: 3, method: 'tools/list' }, false, token);
+      assert.equal(revoked.status, 401);
+      return;
+    }
+    const list = async () => JSON.parse((await tool('list_projects', {})).content[0].text).items;
     assert.deepEqual(await list(), []);
     if (allProjects) {
       assert.equal((await tool('get_conversation', { conversation: 'global-chat' })).isError, true);
@@ -120,7 +170,8 @@ async function privateSession(write) {
     await runRemote(['stop']);
     await start;
     assert.equal(store.state().mode, 'LOCAL');
-    assert.equal(fs.readFileSync(provider === 'tailscale' ? tailscaleLog : log, 'utf8').trim().split('\n').at(-1), 'stopped');
+    assert.match(fs.readFileSync(provider === 'tailscale' ? tailscaleLog : log, 'utf8'),
+      provider === 'tailscale' ? /stopped\nserve status --json\n$/ : /stopped\n$/);
     assert.equal(await runRemote(['doctor']), 2);
     const closingWatch = watch(store, { print: () => {} });
     process.emit('SIGINT');
@@ -274,7 +325,10 @@ function testPrivate(ok = console.log) {
     writeStatus(status);
     const unrelatedRoutes = { TCP: { 8443: { TCPForward: '127.0.0.1:8080' } } };
     fs.writeFileSync(serve, JSON.stringify(unrelatedRoutes));
+    fs.writeFileSync(path.join(home, 'stubborn-funnel'), '');
     const funnelSetup = pass(run('1\n\n', 'setup', '--tailscale'));
+    assert.match(fs.readFileSync(path.join(home, 'tailscale-log'), 'utf8'), /stopped\nserve status --json/);
+    fs.unlinkSync(path.join(home, 'stubborn-funnel'));
     assert.match(funnelSetup, /Synthetic HTTPS verification passed/);
     assert.match(funnelSetup, /One project selected/);
     assert.ok(!fs.existsSync(config));
@@ -305,13 +359,147 @@ function testPrivate(ok = console.log) {
     assert.equal(funnelCalls.match(/^funnel --bg=false/gm).length, 4);
     assert.equal(funnelCalls.match(/^stopped$/gm).length, 4);
     assert.doesNotMatch(funnelCalls, /(?:reset| off| login)/);
+    const quick = pass(command('', __filename, '--runs-session'));
+    assert.match(quick, /https:\/\/test-connector.trycloudflare.com\/mcp/);
+    assert.match(quick, /Runs-only loopback bridge is ready\.\nQuick tunnel and OAuth discovery is ready\./);
+    ok('Quick tunnel runs use local OAuth approval, explicit grants and no hub read tools');
+    ok('Runs mode masks internal errors, keeps refusals written for the app, refuses Codex and Gemini, and passes the doctor');
+    // Reset removes the approved runs-only connections, with a private setup and without one.
+    const runsClients = path.join(root, 'runs-clients.json');
+    assert.ok(fs.existsSync(runsClients));
+    pass(run('reset\n', 'reset'));
+    assert.ok(!fs.existsSync(runsClients) && !fs.existsSync(setup));
+    assert.match(pass(run('', 'reset')), /No private setup to reset/);
+    pass(command('', __filename, '--runs-session'));
+    assert.ok(fs.existsSync(runsClients));
+    assert.match(pass(run('reset\n', 'reset')), /Runs-only connections removed/);
+    assert.ok(!fs.existsSync(runsClients));
+    ok('remote reset removes approved runs-only connections');
+    const script = (source, ...args) => spawnSync(process.execPath, [...flags, '-e', source, ...args],
+      { cwd: path.join(__dirname, '..'), env, input: 'reset\n', encoding: 'utf8', timeout: 20_000 });
+    // A private setup finished while reset waited for the owner's answer. The owner agreed to remove
+    // the runs-only connections, so the new setup stays.
+    const raced = script(`
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const { storage } = require('./lib/remote/state');
+      const { reset } = require('./lib/remote/tunnel');
+      const store = storage();
+      const root = path.join(require('node:os').homedir(), '.spar', 'remote');
+      const created = path.join(root, 'private-setup.json');
+      fs.writeFileSync(path.join(root, 'runs-clients.json'), '[]', { mode: 0o600 });
+      const read = store.setup;
+      let first = true;
+      store.setup = () => {
+        const found = read();
+        if (first) fs.writeFileSync(created, '{"port":8787}', { mode: 0o600 });
+        first = false;
+        return found;
+      };
+      reset(store, false, () => false).then(() => process.exit(fs.existsSync(created) ? 4 : 6), error => {
+        if (!/Private setup changed/.test(error.message)) { console.error(error); process.exit(5); }
+        if (!fs.existsSync(created)) process.exit(6);
+      });
+    `);
+    fs.rmSync(setup, { force: true });
+    fs.rmSync(runsClients, { force: true });
+    // A tunnel that cannot start says so. It is not reported as a tunnel that exited.
+    const unstarted = script(`
+      const cp = require('node:child_process');
+      const spawn = cp.spawn;
+      cp.spawn = (file, args, options) => spawn(require('node:path').join(process.argv[1], 'missing-tunnel-binary'), [], options);
+      const { launchTunnel } = require('./lib/remote/tunnel');
+      let exited = false;
+      launchTunnel({ tunnelFile: 'unused' }, { hostname: 'spar.example.com', port: 8787 }, () => { exited = true; }).then(() => process.exit(4), error => {
+        if (!error.message.startsWith('Could not start the tunnel')) { console.error(error); process.exit(5); }
+        setImmediate(() => process.exit(exited ? 6 : 0));
+      });
+    `, home);
+    // A quick tunnel asked to start after the stop starts no cloudflared at all.
+    const stopped = script(`
+      const cp = require('node:child_process');
+      const { EventEmitter } = require('node:events');
+      const { Readable } = require('node:stream');
+      let spawned = false;
+      cp.spawn = () => {
+        spawned = true;
+        const child = Object.assign(new EventEmitter(), { exitCode: null, stderr: Readable.from([]) });
+        child.kill = () => { queueMicrotask(() => child.emit('close')); return true; };
+        return child;
+      };
+      const { launchQuick } = require('./lib/remote/tunnel');
+      const stop = new AbortController();
+      stop.abort();
+      launchQuick('http://127.0.0.1:1', () => {}, stop.signal).then(() => process.exit(4), error => {
+        if (error.message !== 'Quick tunnel stopped.') { console.error(error); process.exit(5); }
+        process.exit(spawned ? 6 : 0);
+      });
+    `);
+    // Judged together, so one run shows each of the three that fails. 0 is a pass.
+    assert.deepEqual({ reset: raced.status, unstarted: unstarted.status, stopped: stopped.status }, { reset: 0, unstarted: 0, stopped: 0 },
+      raced.stderr + unstarted.stderr + stopped.stderr);
+    ok('reset of runs-only connections leaves a private setup created while it waited');
+    ok('a tunnel that cannot start is reported as such, and a stopped quick tunnel starts no cloudflared');
+    // A cloudflared that cannot be started reports 'error' and may never report 'close'.
+    const missing = script(`
+      const cp = require('node:child_process');
+      const { EventEmitter } = require('node:events');
+      const { Readable } = require('node:stream');
+      cp.spawn = () => {
+        const child = Object.assign(new EventEmitter(), { exitCode: null, stderr: Readable.from([]), kill: () => false });
+        queueMicrotask(() => child.emit('error', Object.assign(new Error('spawn cloudflared ENOENT'), { code: 'ENOENT' })));
+        return child;
+      };
+      const { launchQuick } = require('./lib/remote/tunnel');
+      const hung = setTimeout(() => { console.error('launchQuick did not return'); process.exit(3); }, 4000);
+      launchQuick('http://127.0.0.1:1', () => {}, new AbortController().signal).then(() => process.exit(4), error => {
+        clearTimeout(hung);
+        if (error.message !== 'Could not start cloudflared.') { console.error(error); process.exit(5); }
+      });
+    `);
+    assert.equal(missing.status, 0, missing.stderr);
+    ok('a quick tunnel that cannot start cloudflared fails at once instead of waiting for a close event');
+    if (process.platform !== 'win32') {
+      // A real process group: the leader exits on SIGTERM while a descendant ignores it.
+      const pidFile = path.join(home, 'descendant-pid');
+      const grouped = script(`
+        const cp = require('node:child_process');
+        const fs = require('node:fs');
+        const { setTimeout: delay } = require('node:timers/promises');
+        const realSpawn = cp.spawn;
+        const pidFile = process.argv[1];
+        cp.spawn = (file, args, options) => realSpawn('/bin/sh', ['-c', '(trap "" TERM; sleep 30) & echo $! > "$0"; wait', pidFile], options);
+        const funnel = require('./lib/remote/funnel');
+        funnel.inspect = async () => ({ file: 'tailscale' });
+        funnel.checkFree = async () => {};
+        const { launchTunnel } = require('./lib/remote/tunnel');
+        (async () => {
+          const close = await launchTunnel({}, { provider: 'tailscale', hostname: 'spar.test-tailnet.ts.net', port: 8787 }, () => {});
+          let pid;
+          for (let tries = 0; tries < 200 && !pid; tries++) {
+            try { pid = Number(fs.readFileSync(pidFile, 'utf8')); } catch { /* not written yet */ }
+            if (!pid) await delay(10);
+          }
+          if (!pid) throw new Error('The descendant did not start.');
+          process.kill(pid, 0);
+          await close();
+          for (let tries = 0; tries < 200; tries++) {
+            try { process.kill(pid, 0); } catch (error) { if (error.code === 'ESRCH') return; throw error; }
+            await delay(10);
+          }
+          throw new Error('The descendant outlived the tunnel.');
+        })().catch(error => { console.error(error); process.exit(1); });
+      `, pidFile);
+      assert.equal(grouped.status, 0, grouped.stderr);
+      ok('Funnel teardown signals the real process group, so a descendant that ignores SIGTERM ends too');
+    }
     ok('Funnel preflight, conflict checks, foreground cleanup, private OAuth, project and global grants');
 
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 }
 
 if (require.main === module) {
-  if (process.argv[2] === '--session') privateSession(process.argv.includes('--write')).catch(error => { console.error(error); process.exitCode = 1; });
+  if (['--session', '--runs-session'].includes(process.argv[2])) privateSession(process.argv.includes('--write'), process.argv.includes('--runs-session')).catch(error => { console.error(error); process.exitCode = 1; });
   else testPrivate();
 }
 module.exports = testPrivate;

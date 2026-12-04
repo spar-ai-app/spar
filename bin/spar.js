@@ -138,6 +138,10 @@ async function main() {
     try { return await require('../lib/remote/cli').runRemote(argv.slice(1)); }
     catch (e) { console.error(e.message); return 2; }
   }
+  if (argv[0] === 'runs') {
+    try { return require('../lib/hub/run-owner').runOwner(argv.slice(1)); }
+    catch (e) { console.error(e.message); return 2; }
+  }
   if (argv[0] === 'mcp') {
     try { await require('../lib/hub/mcp').runMcp(argv.slice(1)); return 0; }
     catch (e) { console.error(e.message); return 2; }
@@ -278,7 +282,14 @@ async function runMatch(o, task, piped, history, persistHistory) {
 
   const materials = [];
   for (const f of o.files) {
-    try { materials.push({ name: path.basename(f), text: fs.readFileSync(f, 'utf8').slice(0, 200000) }); }
+    try {
+      const bytes = fs.readFileSync(f);
+      materials.push({ name: path.basename(f), text: bytes.toString('utf8').slice(0, 200000) });
+      if (history) {
+        const artifact = require('../lib/hub/artifacts').fileArtifact(f, bytes);
+        if (artifact) (history.artifacts ||= []).push(artifact);
+      }
+    }
     catch { ui.say(c.red(`  Can't read ${f}`)); return refuse(`Can't read attachment ${path.basename(f)}`, 2); }
   }
   if (piped) { const s = await readStdin(); if (s.trim()) materials.push({ name: 'piped input', text: s.slice(0, 200000) }); }

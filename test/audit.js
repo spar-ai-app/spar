@@ -280,6 +280,31 @@ module.exports = function testAudit(ok, { sqlite }) {
   };
 
   try {
+    if (posix) check('stopping a quick tunnel also stops the client a launcher script started', () => {
+      const { home, env } = user('quick-launcher');
+      const pidFile = path.join(home, 'quick.pid');
+      const launcher = path.join(home, 'cloudflared');
+      fs.writeFileSync(launcher, [
+        '#!/bin/sh',
+        '(trap "" TERM; exec sleep 20) >/dev/null 2>&1 &',
+        'echo $! > "$HOME/quick.pid"',
+        'echo "https://spar-test.trycloudflare.com " >&2',
+        'wait',
+      ].join('\n') + '\n', { mode: 0o700 });
+      try {
+        const result = script(`
+          const { launchQuick } = require('./lib/remote/tunnel');
+          (async () => {
+            const quick = await launchQuick('http://127.0.0.1:1', () => {}, new AbortController().signal);
+            await quick.close();
+          })().catch(error => { console.error(error); process.exitCode = 1; });
+        `, { ...env, PATH: home + path.delimiter + process.env.PATH });
+        assert.equal(result.status, 0, result.stderr);
+        assert.ok(numberIn(pidFile) > 1, 'the launcher did not start the client');
+        assert.ok(gone(numberIn(pidFile)), 'the client kept running after spar closed the quick tunnel');
+      } finally { reap(numberIn(pidFile)); }
+    });
+
     check('a prompt that reaches the end of input answers like Ctrl-C instead of ending spar without a report', () => {
       const asked = script(`
         const { ask } = require('./lib/ui');
@@ -406,7 +431,8 @@ module.exports = function testAudit(ok, { sqlite }) {
         remote('1\n\n', 'setup', '--tailscale');
         const ended = hangUp('Private MCP listening at', 'start', '--private');
         assert.equal(ended.signal, null, 'the session was killed where it stood instead of shutting down');
-        assert.equal(fs.readFileSync(path.join(home, 'tailscale-log'), 'utf8').trim().split('\n').at(-1), 'stopped');
+        assert.deepEqual(fs.readFileSync(path.join(home, 'tailscale-log'), 'utf8').trim().split('\n').slice(-2),
+          ['stopped', 'serve status --json']);
       });
       check('closing the terminal during private setup frees the setup lock', () => {
         remote('reset\n', 'reset');
