@@ -24,7 +24,7 @@ Short records of choices. Each says what was chosen, why, and who decided.
 
 11. **Continuity hub pre-merge scope (Maintainer, 3 Dec 2026).** Keep SQLite local and lazy-loaded with Node 22.5+, retain Node 18 support for the core CLI, and keep owner maintenance in the CLI. Remote MCP is next, with a principal derived from authenticated credentials.
 
-12. **Remote MCP first slice (Maintainer, 3 Dec 2026).** Default to LOCAL. Explicitly activated SYNTHETIC serves only a separate fictional hub. PRIVATE refuses activation pending acceptance tests and owner approval for one project.
+12. **Remote MCP first slice (Maintainer, 3 Dec 2026).** Default to LOCAL. Explicitly activated SYNTHETIC serves only a separate fictional hub. The first slice refused PRIVATE activation. Guided setup now verifies a locally managed Cloudflare Tunnel with the synthetic hub and requires the owner to select one project before explicit PRIVATE activation. Client grants remain separate from owner selection. (Maintainer, private remote task.)
 
 13. **Synthetic marker provenance and folder swaps (Maintainer, remote review).** A writable marker cannot prove provenance and folders can be swapped between check and open. Both require someone who can already write to the owner's home directory and read the real hub directly.
 

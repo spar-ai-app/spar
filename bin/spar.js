@@ -20,7 +20,8 @@ const HELP = `
     cat notes.md | spar "tighten this"      pipe in material
     spar --right openrouter:google/gemini-2.5-pro "..."   any model, your OpenRouter key
     spar doctor                             check both players are ready
-    spar remote init                        configure the synthetic remote connector
+    spar remote setup                       guide private remote connector setup
+    spar remote watch                       watch remote connector activity
     spar hub init                           create the local continuity store
 
   ${c.bold('Options')}
