@@ -100,7 +100,7 @@ async function privateSession(write) {
     store.audit({ client_id: client, tool: 'spar_get_project', project: 'spar_access_' + 'a'.repeat(48), result: 'error', bytes: 0 });
     await delay(25);
     assert.ok(output.some(line => line.includes('project [redacted]')));
-    assert.ok(output.some(line => /Test connector \([0-9a-f]{8}\) \| spar_get_project \| project chosen \| ok \| \d+ bytes/.test(line)));
+    assert.ok(output.some(line => /client [0-9a-f]{8} \| spar_get_project \| project chosen \| ok \| \d+ bytes/.test(line)));
     assert.doesNotMatch(output.join('\n'), /chosen instructions|checkpoint marker|spar_access_|spar_code_|https:\/\/client/);
     await runRemote(['stop']);
     await start;
