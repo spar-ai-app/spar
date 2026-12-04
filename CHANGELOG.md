@@ -2,6 +2,8 @@
 
 ## 0.1.4 (unreleased)
 
+- Play Gemini on either side of a chat match through the Antigravity CLI and your Google AI sign-in. Check setup with `spar doctor` or `spar players list`. spar streams prompts, records available Gemini metadata and retries a denied action once in the same conversation. Code matches refuse Gemini until its isolation can be verified.
+
 - Record chat and code matches in the local continuity hub by default, including prompts, replies, player provenance, available usage and code commits. Use `--no-history` to skip one match. `--save` prints the hub record location and no longer writes a Markdown transcript to `./spar-matches`. When SQLite is unavailable, spar queues snapshots locally and imports them on the next hub open.
 - List and inspect matches from `spar history`, find match turns through hub search and MCP, update code branch outcomes, and confirm match deletion. Completed attempts survive abrupt interruption. Project grants control access, including for unfiled matches.
 

@@ -2,6 +2,8 @@
 
 ## Done
 
+- Added Gemini chat matches through Antigravity CLI, with streamed prompts, sign-in checks, denial recovery and match history. Code matches refuse Gemini before launching a player. Fake CLI checks cover both sides and ledger metadata. Live Antigravity 1.5.23 status and chat were blocked by the local loopback sandbox. Independent Claude review was incomplete because Claude was signed out.
+
 - Expanded match history redaction to authorization and cookie headers and credential-like structured fields. Windows now verifies existing SQLite and pending files before use. Both new regression checks failed against the old behavior and passed after the fixes. The offline hub passed. Windows ACLs were checked with stand-ins, and independent Claude review was incomplete because the CLI was signed out.
 
 - Addressed five match ledger review findings. Tests cover credential redaction in attachments, replies, SQLite, FTS and pending snapshots, Windows ACL creation and refusal, single warnings, turn counts after abrupt exit, recorder failure isolation and unsafe code-mode destinations.

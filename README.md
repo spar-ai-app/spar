@@ -30,6 +30,7 @@ You need [Node.js](https://nodejs.org) 18+ and at least one of these, signed in 
 
 - [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) (Claude Pro, Max, Team): `npm i -g @anthropic-ai/claude-code`
 - [Codex](https://github.com/openai/codex) (ChatGPT Plus, Pro, Team): `npm i -g @openai/codex`
+- [Antigravity CLI](https://antigravity.google/docs/cli/tutorial/) (Google AI subscription, optional chat player): install a version with streamed input, then run `agy` to sign in
 - Or no subscription at all: an [OpenRouter key](https://openrouter.ai/settings/keys) for any model, pay as you go
 
 ```
@@ -37,7 +38,7 @@ npm i -g spar-ai
 spar doctor
 ```
 
-No account with us. With your plans, your prompts go only to Anthropic and OpenAI, through their own official tools. With an OpenRouter key, they go to OpenRouter and you pay them directly.
+No account with us. With your plans, your prompts go to the selected providers through their official tools. With an OpenRouter key, they go to OpenRouter and you pay them directly.
 
 ## Play
 
@@ -81,6 +82,10 @@ Any model on [openrouter.ai/models](https://openrouter.ai/models) can play eithe
 
 ### Players
 
+Use `spar --right gemini "your question"` or `spar --left gemini "your question"` to play Gemini through Antigravity. Check the installation and sign-in with `spar doctor` or `spar players list`. Gemini uses your Google AI sign-in even if the other side uses `--use-api-keys`.
+
+Gemini plays chat matches in plan mode with an empty command allowlist. Give it local material with `--file`. If Antigravity denies an action, spar reports it and retries once in the same conversation. Code matches with Gemini are refused because spar has yet to verify Antigravity's isolation of Git metadata, credentials and network access.
+
 Use named profiles for separate Claude Code or Codex accounts. Run the sign-in command printed by each setup command once for that account.
 
 ```sh
@@ -119,7 +124,7 @@ Both sides get the same short rules: be right, not agreeable. No flattery. If th
 ## FAQ
 
 **Is this allowed on my Claude and ChatGPT plans?**
-spar doesn't touch your login. It runs the official Claude Code and Codex command-line tools on your computer in their documented non-interactive modes (`claude -p` and `codex exec`), exactly as you could from a script, and they count against your plan's usage like any other session. It never reads, copies or sends your tokens anywhere. Each provider's terms are theirs to set and can change, so check your plan's terms if you're unsure. If you'd rather use API keys, pass `--use-api-keys`, or use an OpenRouter key.
+spar doesn't touch your login. It runs the official Claude Code, Codex and Antigravity command-line tools on your computer in their documented non-interactive modes, exactly as you could from a script, and they count against your plan's usage like any other session. It never reads, copies or sends your tokens anywhere. Each provider's terms are theirs to set and can change, so check your plan's terms if you're unsure. If you'd rather use API keys, pass `--use-api-keys`, or use an OpenRouter key.
 
 **Why two models instead of one good one?**
 A model reviewing its own answer tends to agree with itself. A different model, from a different company, trained differently, misses different things, and in spar it has to say exactly what's wrong before it can change anything. It's not magic: sometimes the first answer is already right, and then the other side says so and the match ends in one turn.

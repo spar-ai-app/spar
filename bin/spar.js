@@ -3,10 +3,10 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { AGENTS } = require('../lib/agents');
+const { AGENTS, GEMINI_CODE_REFUSAL } = require('../lib/agents');
 const { validPlayer, isNamedPlayer, player, runPlayers } = require('../lib/players');
 const openrouter = require('../lib/openrouter');
-const { which, runCli, agentEnv, CODE_PLATFORMS, pinCli, pinnedFiles, inside, inWritable, writableConfigDirs, findRepoTop, managedClaudeSources } = require('../lib/run');
+const { runCli, agentEnv, geminiEnv, CODE_PLATFORMS, pinCli, pinnedFiles, inside, inWritable, writableConfigDirs, findRepoTop, managedClaudeSources } = require('../lib/run');
 const { play, report } = require('../lib/match');
 const ui = require('../lib/ui');
 const { c } = ui;
@@ -31,7 +31,7 @@ const HELP = `
     -f, --file <path>          give them a file to work with (repeatable)
     -l, --left <player>        who serves first (default: claude)
     -r, --right <player>       who returns (default: the other one of claude/codex)
-                               claude, codex, claude@<profile>, codex@<profile>,
+                               claude, codex, gemini, claude@<profile>, codex@<profile>,
                                or openrouter:<model>
                                (e.g. openrouter:google/gemini-2.5-pro, with OPENROUTER_API_KEY set)
         --swap                 ChatGPT serves, Claude returns
@@ -107,11 +107,11 @@ async function doctor() {
   ui.say();
   let ok = true;
   for (const a of Object.values(AGENTS)) {
-    if (!which(a.bin)) { ok = false; ui.say(`  ${c.red('✗')} ${a.name}: not installed. ${c.dim(`Install: ${a.install}, then sign in: ${a.login}`)}`); continue; }
-    const [v, signed] = await Promise.all([runCli(a.bin, ['--version'], { env: agentEnv(), timeoutMs: 30000 }).catch(() => null), a.signedIn()]);
+    if (!pinCli(a.bin)) { if (!a.optional) ok = false; ui.say(`  ${a.optional ? c.dim('·') : c.red('✗')} ${a.name}: not installed. ${c.dim(`Install: ${a.install}, then sign in: ${a.login}`)}`); continue; }
+    const [v, signed] = await Promise.all([runCli(a.bin, ['--version'], { env: a.id === 'gemini' ? geminiEnv() : agentEnv(), timeoutMs: 30000 }).catch(() => null), a.signedIn()]);
     const ver = (v && v.stdout.trim().split('\n')[0]) || 'installed';
-    if (signed === false) { ok = false; ui.say(`  ${c.red('✗')} ${a.name}: ${ver}, but not signed in. ${c.dim(`Run: ${a.login}`)}`); }
-    else ui.say(`  ${c.green('✓')} ${a.name}: ${ver}${signed ? c.dim(' · signed in') : c.dim(` (sign in: ${a.login})`)}`);
+    if (signed === false) { if (!a.optional) ok = false; ui.say(`  ${a.optional ? c.dim('·') : c.red('✗')} ${a.name}: ${ver}, but not signed in. ${c.dim(`Run: ${a.login}`)}`); }
+    else ui.say(`  ${c.green('✓')} ${a.name}: ${ver}${signed ? c.dim(' · signed in') : c.dim(` · sign-in unknown (sign in: ${a.login})`)}`);
   }
   ui.say(process.env.OPENROUTER_API_KEY ? `  ${c.green('✓')} OpenRouter: key found ${c.dim('(use --right openrouter:<model>)')}` : `  ${c.dim('·')} OpenRouter: optional. ${c.dim('Set OPENROUTER_API_KEY to play any model: https://openrouter.ai/settings/keys')}`);
   ui.say();
@@ -253,6 +253,10 @@ async function runMatch(o, task, piped, history, persistHistory) {
     if (history) history.outcome = { ended_reason: 'preflight_refusal', refusal_reason: reason };
     return code;
   };
+  if (o.code && [o.left, o.right].includes('gemini')) {
+    ui.say(c.red(`  ${GEMINI_CODE_REFUSAL}`));
+    return refuse('gemini_code_unsupported');
+  }
   if (o.code && o.keepKeys) {
     ui.say(c.red("  API keys aren't allowed in code matches. Run code matches on your plans."));
     return refuse('code_api_keys', 2);
@@ -330,26 +334,26 @@ async function runMatch(o, task, piped, history, persistHistory) {
     await Promise.all([L, R].map(async (agent, i) => {
       if (agent.api) return;
       const side = history.players[i];
-      if (o.keepKeys && (agent.bin === 'claude'
+      if (o.keepKeys && agent.id !== 'gemini' && (agent.bin === 'claude'
         ? process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN
         : process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY)) side.sign_in = 'api_key';
       if (agent.configDir) side.config_dir = agent.configDir;
       const config = agent.configDir ? { [agent.bin === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME']: agent.configDir } : undefined;
       const result = await runCli(agent.bin, ['--version'], {
-        cwd: o.code ? '/' : undefined, env: agentEnv(false, top, config), timeoutMs: 3000,
+        cwd: o.code ? '/' : undefined, env: agent.id === 'gemini' ? geminiEnv() : agentEnv(false, top, config), timeoutMs: 3000,
       }).catch(() => null);
       if (result?.code === 0) side.cli_version = result.stdout.trim() || null;
     }));
   }
   // Signed out is the most common first-run problem: catch it before the match, not halfway through.
   // In code mode the checks run from "/", so nothing starts in the checkout or a temp folder.
-  if (!o.keepKeys) {
-    const cli = [L, R].filter((a, i, all) => a.signedIn && all.findIndex(b => b.id === a.id) === i);
+  {
+    const cli = [L, R].filter((a, i, all) => a.signedIn && (!o.keepKeys || a.id === 'gemini') && all.findIndex(b => b.id === a.id) === i);
     const signed = await Promise.all(cli.map(a => a.signedIn(o.keepKeys, o.code ? '/' : undefined, top, method => {
       for (const side of history?.players || []) if (side.id === a.id) side.sign_in = method;
     })));
     const out = cli.filter((a, i) => signed[i] === false);
-    if (out.length) { for (const a of out) ui.say(c.red(`  ${a.name} isn't signed in.`) + c.dim(` Run: ${a.login}  (uses your ${a.bin === 'claude' ? 'Claude' : 'ChatGPT'} plan)`)); return refuse(`signed_out:${out.map(agent => agent.id).join(',')}`); }
+    if (out.length) { for (const a of out) ui.say(c.red(`  ${a.name} isn't signed in.`) + c.dim(` Run: ${a.login}  (uses your ${a.bin === 'claude' ? 'Claude' : a.id === 'gemini' ? 'Google AI' : 'ChatGPT'} plan)`)); return refuse(`signed_out:${out.map(agent => agent.id).join(',')}`); }
   }
   if (L.name === R.name) R.name += ' 2';
   // Before spending anyone's money: what an OpenRouter turn will roughly cost.

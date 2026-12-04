@@ -1,3 +1,11 @@
+## 2026-12-03 Gemini player
+
+- Register Antigravity CLI as a subscription player for chat. Use plan mode, an empty command allowlist and streamed stdin for prompts of any supported size.
+- Refuse code matches before launching either player until Antigravity's sandbox and settings can meet spar's isolation checks.
+- Record provider metadata and tool steps in the existing match ledger. Record permission denials as failed attempts and retry once with the same conversation and permissions.
+- Use the quota command for a non-interactive sign-in check. Preserve an unknown state when the check cannot determine sign-in.
+- Exercise both player positions, large stdin prompts, credentials, retries, history and code refusal with a fake CLI using the documented event envelopes.
+
 ## 2026-12-03 Match history review fixes
 
 - Redact common credential formats in a copied snapshot before SQLite, FTS or JSONL persistence. Apply the same filter when replaying pending snapshots from earlier versions. Keep schema 5.
