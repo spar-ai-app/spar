@@ -2,9 +2,20 @@
 
 ## Done
 
+- Resolved the in-chat and main merge. Both POSIX tunnel types use the reviewed process-group shutdown, and Funnel checks Serve status afterward. The new quick-tunnel launcher regression failed before the merge fix and passed afterward. The focused connector and private remote suites passed 18 and 11 checks respectively.
+
+- Refused Claude connector runs on Windows before sign-in or launch and kept the breach checks strict on macOS and Linux. Grant, save, approval and limit checks still run on Windows; checks that start Claude, including cancellation and restart recovery, are skipped there. The simulated Windows refusal failed before the fix and passed afterward. The independent review added named-profile listing and start checks, second-player refusal coverage, and Windows stdio assertions. The focused connector test passed all 18 checks on macOS. npm test passed 124 checks before the sandbox denied the remote loopback bind (EPERM). Windows stdio remains unverified on a Windows host.
+
 - Dealt with the independent review of the nine audit fixes (see "Review of the fixes" in `docs/reviews/api-audit.md`). Seven findings fixed with checks that failed first: remote locks now carry a token and the place their PID is valid, are cleared only for a dead process on this computer, are never taken because of their age, a holder releases only its own lock, and unreadable lock records or unremovable lock folders count as in use; a graceful tunnel stop keeps its 1.5 second grace period and nothing is signalled once the tunnel is gone; three more shapes of a cut-off OpenRouter reply; a source name ending in a separator. Finding 6 (Windows `taskkill` startup errors and exit wait) is fixed with stand-ins. Finding 7 (`nohup`) is not real: Node resets ignored signals at startup. The suite now runs with a throwaway home folder. 127 checks pass. Nothing ran on Windows.
 
 - Quality and security review of `lib/` and `bin/`, written up in `docs/reviews/api-audit.md`. Fixed nine bugs, each with a check in `test/audit.js` that failed before its fix: tunnel clients left running behind a launcher script (the Funnel after setup), tunnels outliving spar, private mode ignoring a closed terminal, remote locks without an owner, `--no-history` matches leaving agent CLIs running, a stale bridge PID belonging to another account breaking remote commands, prompts at the end of input, OpenRouter errors in the middle of a reply, and local folder paths sent to the connector. 117 checks pass. The tunnel process checks use a stand-in launcher on POSIX. Nothing ran on Windows or against the real Tailscale, cloudflared or provider CLIs.
+
+- Fixed the second in-chat review (DECISIONS 28). The connector check on Claude Code fails closed: no valid start-up report, unreadable output, a stray tool result and a breach on an unterminated last line all end the run with `tool_lockdown`, and the stop reaches the whole process group after its leader has exited. Also fixed: breach recorded through a cancel or a failed turn write, masked database errors on the quick tunnel, the app chat storage limit, reset removing a setup made meanwhile, the launch agent file of a loaded agent, tunnel start-up errors, web for capped API players, zero-row match pages and rolled-back saves. Every new check was seen failing against the old code before its fix, except the OpenRouter web plugin check and the refusal lookup, which were fixed alongside others. Not changed: `ended()` already matches Node's documented `pid` of `undefined` for a child that never started. No real Claude Code probe was run.
+
+- Fixed the in-chat review findings (DECISIONS 26 and 27). Connector runs start Claude Code only, with no tools, MCP servers, skills or settings and with web search as the only web tool. Codex and Gemini are refused there because their lockdown could not be proven. spar checks the tools Claude Code reports and discards a turn that breaks the list. The quick tunnel masks internal errors, the save tool needs its grant, file text stays out of remote reads, and the run slot, launch agent, quick tunnel start, paging and reset fixes each have a regression test. Only `claude --help` could be run in the authoring session: `codex --help`, `agy --help` and a real Claude probe turn were not permitted, so the Claude lockdown has no live confirmation yet. `npm test` passed 120 checks on macOS. The new checks were not run against the old code, because that needs a git command that writes.
+
+- Added in-chat MCP debates and consultations over local stdio and runs-only quick tunnels. Local OAuth approval and per-connection project grants control access. The ledger records outgoing prompts and untrusted quoted replies. The owner can pause, require per-plan approval and audit each run. Capped OpenRouter players require explicit owner opt-in, a pinned provider and an upstream-capped key.
+- Added separately granted chat saves, macOS launchd capture, local artifact provenance and copies, hub size reporting and paginated list totals. Funnel teardown signals the foreground process group and checks that its routes are gone.
 
 - Added Tailscale Funnel for private remote connectors and explicit all-project scope with a separate global history grant. Fake CLI checks cover prerequisites, conflicting routes, OAuth, grants, doctor, watch and foreground cleanup. No Tailscale CLI is installed here for a live check. Independent Claude review was incomplete because the CLI was signed out.
 
@@ -76,9 +87,17 @@
 
 ## Known issues
 
+- In the merge checkout, `npm test` reported 50 passing checks and stopped on two OpenRouter fixture checks because the sandbox denied the loopback bind with EPERM. A separate run of the remaining test sections brought the total to 144 distinct passing checks before the remote integration listener hit the same restriction. The sandbox also denied the Git index write. The independent shutdown review was incomplete because Claude Code was signed out.
+
 - A remote lock left by an earlier version is no longer cleared on its own. The refusal names the folder to delete by hand.
 
 - The Windows path of the tunnel fix (`taskkill /T /F`) is untested.
+
+- Connector lockdown: no real Claude Code turn has confirmed the pinned connector flags or the shape of its start-up tool report. Run one probe (canary file, MCP tool, loopback URL) and save the raw output before relying on it. If the real CLI lists a tool spar did not expect, or sends no start-up report with `tools` and `mcp_servers` as lists, Claude connector runs stop with `tool_lockdown`. The check detects and stops a breach. It cannot prove the stop lands before a tool acts.
+- `spar runs audit` can print a `total` one ahead of the turns it lists while a run is being written. Codex and Gemini stay refused until the same probe passes for them and the maintainer agrees.
+
+- In-chat verification covers fake providers, fake quick tunnels and launchd, and a fake Funnel that ignores SIGTERM. The Funnel regression failed before the fix. The full suite reaches the existing real loopback bind, where this sandbox returns EPERM. Live app compatibility, provider tool restrictions, billing, launchd and Tailscale teardown remain unverified. The independent Claude review was incomplete because the CLI was signed out.
+
 
 - Match history verification reached 93 passing checks before the existing remote loopback bind was denied with EPERM. Windows ACLs were tested with stand-ins. Independent Claude review was incomplete because the CLI was signed out.
 

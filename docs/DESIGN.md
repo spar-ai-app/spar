@@ -1,3 +1,34 @@
+## 2026-12-04 Claude connector refusal on Windows
+
+- Use the shared connector refusal for default and named Claude players on Windows. Planning, starting and listing use the same reason before a sign-in check or turn can start.
+- Keep the Claude adapter guarded for direct connector calls. Keep terminal matches on their existing path.
+- Simulate Windows in the regression test and check the refusal, player listing, process launches and ledger. Keep the strict breach cases on macOS and Linux and keep provider-independent checks on Windows.
+
+## 2026-12-04 In-chat review fixes, second review
+
+- Make the Claude connector check stateful and fail closed in `lib/agents.js`: require a start-up report with tool and MCP lists before any other output, treat unread lines and unmatched tool results as breaches, flush the last line, and take replies from checked events only.
+- Signal the POSIX process group in `killTree` whenever the child started, including after the leader exits. Claude connector runs are now refused on Windows.
+- Keep `tool_lockdown` in the ledger through a cancel and a failed turn write. Recheck web for capped API players at start.
+- Mask database errors under a mask, count titles and a row cost in the app chat limit, recheck private setup inside the reset lock, keep the plist of a loaded agent, and watch a tunnel only after it has started.
+- Tests drive the fake Claude CLI through each breach shape, a descendant that outlives the player, and a helper outside the group that holds the pipe open. Other checks use a SQLite trigger and subprocess stand-ins.
+
+## 2026-12-04 In-chat review fixes
+
+- Allow a provider in connector runs only when its lockdown is made of flags in its own `--help`. Claude Code qualifies. Refuse Codex and Gemini in `getPlayer` and again in each `play`, and list them as unavailable with the reason.
+- Pin the Claude connector arguments: no tools, MCP, skills or settings, and WebSearch as the only web tool. Check the tools and MCP servers Claude Code reports in the stream, stop the process group on any other, and discard the reply.
+- Tag errors written for the calling app. The quick tunnel replaces every other error with the generic refusal.
+- List the save tool and send its instruction only with the history grant. Cap saved app chat text per connection. Keep file text out of remote reads and local paths out of message IDs.
+- Release the run slot when the last ledger write fails. Skip sign-in checks while paused and stop them with the server. Remove the launch agent after a failed load. Treat a child that never started as ended. Reset removes runs-only connections.
+- Tests use the fake Claude CLI with a breach switch, a second Claude profile for debates, a SQLite trigger for the failed write, and subprocess stand-ins for cloudflared and a real Funnel process group.
+
+## 2026-12-04 In-chat spar
+
+- Reuse the chat player adapters and match ledger. Restrict connector launches to chat, optional web, and the task and peer replies. Store immutable plans and enforce connection and project permissions at launch and retrieval.
+- Keep operational permissions and approvals in local hub tables. A single leased run slot and a UTC daily cap apply across transports. Interrupted runs remain in the ledger and are never replayed.
+- Use the existing OAuth approval flow for a separate runs-only quick-tunnel mode. Give stdio its acting account through local configuration.
+- Store app conversations by connection and stable message identity. Local capture and file provenance use the owner hub. Preserve existing grants and private transport isolation.
+- Verify with fake players and transport fixtures covering grant checks, pause, limits, recovery, redaction, pagination and Funnel cleanup. Owner rollback is to pause runs and stop the connector.
+
 ## 2026-12-03 Tailscale Funnel
 
 - Add a foreground Funnel transport using the node's existing ts.net name and read-only CLI checks for login, HTTPS, policy and Serve/Funnel conflicts.

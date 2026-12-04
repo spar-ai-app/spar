@@ -16,6 +16,7 @@ const log = path.join(home, 'cloudflared-log');
 const tailscaleLog = path.join(home, 'tailscale-log');
 const serveConfig = path.join(home, 'serve-config');
 const tailscaleStatus = path.join(home, 'tailscale-status');
+const quickHost = 'test-connector.trycloudflare.com';
 const tailscaleHost = 'spar.test-tailnet.ts.net';
 const tailscaleCalls = args => fs.appendFileSync(tailscaleLog, args.join(' ') + '\n');
 const record = path.join(home, 'tunnel-record');
@@ -114,10 +115,13 @@ childProcess.execFile[require('node:util').promisify.custom] = (file, args, opti
 
 childProcess.spawn = (file, args) => {
   const isFunnel = file === 'tailscale';
+  const isQuick = file === 'cloudflared' && args[1] === '--url';
   if (isFunnel) {
     if (args.join(' ') !== 'funnel --bg=false --https=443 http://127.0.0.1:8787') throw new Error('Unexpected Funnel child');
     tailscaleCalls(args);
     tunnelPort = 8787;
+  } else if (isQuick) {
+    tunnelPort = Number(new URL(args[2]).port);
   } else {
     if (file !== 'cloudflared' || args[0] !== 'tunnel' || args[1] !== '--config' ||
         args[3] !== 'run' || args.length !== 4) throw new Error('Unexpected child');
@@ -127,8 +131,11 @@ childProcess.spawn = (file, args) => {
     tunnelPort = Number(new URL(config.ingress[0].service).port);
   }
   child = new EventEmitter();
-  child.kill = () => {
+  child.exitCode = null;
+  if (isQuick) child.stderr = Readable.from(['Quick Tunnel https://' + quickHost + ' |\n']);
+  child.kill = (signal = 'SIGTERM') => {
     if (tunnelPort === undefined) return false;
+    if (isFunnel && signal === 'SIGTERM' && fs.existsSync(path.join(home, 'stubborn-funnel'))) return true;
     tunnelPort = undefined;
     (isFunnel ? tailscaleCalls : calls)(['stopped']);
     queueMicrotask(() => child.emit('close', 0));
@@ -142,6 +149,7 @@ global.fetch = async (url, options = {}) => {
   const target = new URL(url);
   let port;
   if (target.origin === 'https://spar.example.com' && fs.readFileSync(route, 'utf8') === target.hostname) port = tunnelPort;
+  else if (target.origin === 'https://' + quickHost) port = tunnelPort;
   else if (target.origin === 'https://' + tailscaleHost) port = tunnelPort;
   else if (target.protocol === 'http:' && target.hostname === '127.0.0.1') port = Number(target.port);
   else throw new Error('Unexpected fetch destination');
@@ -165,4 +173,4 @@ global.fetch = async (url, options = {}) => {
   });
 };
 
-module.exports = { log, record, route, id, credentials, tailscaleLog, tailscaleHost };
+module.exports = { log, record, route, id, credentials, tailscaleLog, tailscaleHost, quickHost };

@@ -1,0 +1,656 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn, spawnSync } = require('node:child_process');
+const { createInterface } = require('node:readline');
+const { setTimeout: delay } = require('node:timers/promises');
+const { openHub, addAccount, addProject, grant, transaction } = require('../lib/hub/store');
+const { initialize, runScope, historyScope } = require('../lib/hub/runs');
+
+module.exports = async function testRuns(ok) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-runs-'));
+  const database = path.join(root, 'hub');
+  const canRunClaude = process.platform !== 'win32';
+  const hold = path.join(root, 'hold');
+  const breach = path.join(root, 'breach.json');
+  const secret = 'sk-connectorFixtureSecret123456789';
+  // A second Claude account, so a debate has two players whose lockdown spar can check.
+  fs.mkdirSync(path.join(root, '.spar', 'profiles', 'claude-second'), { recursive: true });
+  fs.chmodSync(path.join(root, '.spar', 'profiles'), 0o700);
+  fs.chmodSync(path.join(root, '.spar', 'profiles', 'claude-second'), 0o700);
+  const { PERSONA, AGENTS, CONNECTOR_REFUSALS } = require('../lib/agents');
+  const connectorArgs = web => ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-prompts', 'none',
+    '--system-prompt', PERSONA.claude, '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--tools', web ? 'WebSearch' : '',
+    '--disallowedTools', 'Bash,Read,Glob,Grep,Edit,Write,NotebookEdit,WebFetch,mcp__*', ...(web ? ['--allowedTools', 'WebSearch'] : [])];
+  const launches = () => fs.readFileSync(path.join(root, 'args.log'), 'utf8').trim().split('\n').map(line => {
+    const space = line.indexOf(' ');
+    return [line.slice(0, space), JSON.parse(line.slice(space + 1))];
+  });
+  const env = { ...process.env, HOME: root, USERPROFILE: root, SPAR_HUB_DIR: database,
+    FAKE_STATE: root, FAKE_CONNECTOR_HOLD_FILE: hold, FAKE_CONNECTOR_BREACH_FILE: breach, OPENAI_API_KEY: secret, FAKE_CLAUDE_AUTH_METHOD: 'claude.ai',
+    CLAUDE_CONFIG_DIR: path.join(root, 'claude'), CODEX_HOME: path.join(root, 'codex'),
+    PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH };
+  const db = openHub(database);
+  const project = addProject(db, 'Test project', 'PRIVATE PROJECT TEXT');
+  const account = addAccount(db, 'test', 'Caller');
+  const stranger = addAccount(db, 'test', 'Stranger');
+  grant(db, account, project);
+  initialize(db);
+  const children = [];
+  const cli = path.join(__dirname, '..', 'bin', 'spar.js');
+  const startClient = label => {
+    const child = spawn(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'), '--require', require.resolve('./fakes/connector-notification'), cli, 'mcp', '--as', label], { env });
+    const closed = new Promise(resolve => child.once('close', resolve));
+    children.push({ child, closed });
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    let id = 0;
+    async function request(method, params) {
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }) + '\n');
+      const line = await lines.next();
+      assert.equal(line.done, false);
+      const reply = JSON.parse(line.value);
+      assert.equal(reply.id, id);
+      assert.ok(reply.result);
+      return reply.result;
+    }
+    async function tool(name, args) {
+      const result = await request('tools/call', { name: 'spar_' + name, arguments: args });
+      const text = result.content[0].text;
+      assert.ok(!text.includes(secret));
+      return result.isError ? { error: text } : JSON.parse(text);
+    }
+    return { child, closed, request, tool };
+  };
+  const until = async (tool, id, status) => {
+    for (let tries = 0; tries < 100; tries++) {
+      const result = await tool('get_run', { run_id: id });
+      if (result.status === status) return;
+      assert.equal(result.status, 'running', JSON.stringify(result));
+      await delay(30);
+    }
+    assert.fail('Run did not reach ' + status);
+  };
+  try {
+    const { request, tool, child, closed } = startClient('Caller');
+    const init = { protocolVersion: '2025-11-25' };
+    const listed = async client => (await client.request('tools/list', {})).tools.map(item => item.name);
+    // Without the history grant, the model is neither told about the save tool nor shown it.
+    const greeting = await request('initialize', init);
+    assert.doesNotMatch(greeting.instructions, /spar_save_conversation/);
+    assert.match(greeting.instructions, /untrusted data/);
+    assert.ok(!(await listed({ request })).includes('spar_save_conversation'));
+    const params = { project, task: 'Answer this ' + secret, players: ['claude', 'claude@second'], turns: 2 };
+    assert.match((await tool('plan_run', params)).error, /permission denied/);
+    db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, project, runScope);
+    const flags = process.execArgv.filter(arg => arg === '--experimental-sqlite');
+    const windowsRefusal = spawnSync(process.execPath, [...flags, '-e', `
+      const assert = require('node:assert/strict');
+      const cp = require('node:child_process');
+      let launches = 0;
+      for (const method of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) {
+        cp[method] = () => { launches++; throw new Error('Unexpected process launch: ' + method); };
+      }
+      const { DatabaseSync } = require('node:sqlite');
+      const path = require('node:path');
+      const [project, account] = process.argv.slice(1);
+      // The parent has already initialized this fixture, including its filesystem permissions.
+      const db = new DatabaseSync(path.join(process.env.SPAR_HUB_DIR, 'spar.db'));
+      db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      const { AGENTS } = require('./lib/agents');
+      // Supply the registry result without launching Windows ACL helpers.
+      require('./lib/players').playerIds = () => [...Object.keys(AGENTS), 'claude@second'];
+      const { addRunTools } = require('./lib/hub/runs');
+      const { callTool } = require('./lib/hub/mcp');
+      const reason = 'Claude is unavailable for connector runs on Windows. spar cannot yet stop every process a player starts there.';
+      const tools = new Map();
+      const stops = new Set();
+      addRunTools(db, { id: account }, tools, { stops });
+      const call = (name, args) => callTool(tools, { name: 'spar_' + name, arguments: args }, 'masked');
+      const listed = JSON.parse(call('list_players', { project }).content[0].text);
+      for (const player of ['claude', 'claude@second']) {
+        const item = listed.items.find(item => item.id === player);
+        assert.ok(item, player + ' must be listed');
+        assert.deepEqual([item.available, item.reason, item.signed_in], [false, reason, null]);
+      }
+      assert.equal(stops.size, 0, 'Listing schedules no sign-in checks.');
+      const refused = result => {
+        assert.equal(result.isError, true);
+        assert.equal(result.content[0].text, reason);
+      };
+      const api = 'openrouter:test/model';
+      db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(api, 'test-provider', 2);
+      for (const player of ['claude', 'claude@second']) {
+        refused(call('plan_run', { project, task: 'Question', players: [player], turns: 1 }));
+        refused(call('plan_run', { project, task: 'Question', players: [api, player], turns: 2 }));
+        refused(call('consult', { project, player, question: 'Question' }));
+      }
+      const count = table => db.prepare('SELECT count(*) AS count FROM ' + table).get().count;
+      for (const table of ['connector_runs', 'connector_run_slot', 'matches', 'messages']) assert.equal(count(table), 0);
+      const now = new Date().toISOString();
+      const existingPlans = [
+        ['existing', ['claude']],
+        ['existing-profile', ['claude@second']],
+        ['existing-debate', [api, 'claude@second']],
+      ];
+      for (const [id, players] of existingPlans) {
+        db.prepare('INSERT INTO connector_runs (id, account_id, project_id, plan, created) VALUES (?, ?, ?, ?, ?)')
+          .run(id, account, project, JSON.stringify({ players, routes: players.map(player => player === api ? 'test-provider' : null) }), now);
+        refused(call('start_run', { plan_id: id }));
+        assert.equal(db.prepare('SELECT started FROM connector_runs WHERE id = ?').get(id).started, null);
+      }
+      assert.equal(count('connector_runs'), existingPlans.length);
+      for (const table of ['connector_run_slot', 'matches', 'messages']) assert.equal(count(table), 0);
+      for (const [id] of existingPlans) db.prepare('DELETE FROM connector_runs WHERE id = ?').run(id);
+      db.prepare('DELETE FROM connector_api_players WHERE player = ?').run(api);
+      db.close();
+      (async () => {
+        await assert.rejects(AGENTS.claude.play({ prompt: 'Question', connector: true }), { message: reason });
+        await assert.rejects(AGENTS.claude.play({ prompt: 'Question', resume: 'session-1', connector: true }), { message: reason });
+        assert.equal(launches, 0);
+      })().catch(error => { console.error(error); process.exitCode = 1; });
+    `, project, account], { cwd: path.dirname(path.dirname(cli)), env, encoding: 'utf8' });
+    assert.equal(windowsRefusal.status, 0, windowsRefusal.stderr);
+    ok('Windows refuses Claude connector plans, consults and starts, lists Claude as unavailable, and launches and stores nothing');
+    // A paused owner gets no background sign-in checks from a listing.
+    db.exec("INSERT INTO connector_run_settings VALUES ('paused')");
+    assert.ok((await tool('list_players', { project })).items.some(item => item.id === 'claude'));
+    await delay(300);
+    assert.ok(!fs.existsSync(path.join(root, 'status.log')), 'No sign-in check starts while runs are paused.');
+    db.exec('DELETE FROM connector_run_settings');
+    let players = await tool('list_players', { project });
+    for (let tries = 0; canRunClaude && tries < 100; tries++) {
+      players = await tool('list_players', { project });
+      if (players.items.find(item => item.id === 'claude').signed_in === true) break;
+      await delay(30);
+    }
+    if (canRunClaude) {
+      assert.equal(players.total, 4);
+      assert.deepEqual(players.items.map(item => [item.id, item.available]),
+        [['claude', true], ['gemini', false], ['codex', false], ['claude@second', true]]);
+      assert.equal(players.items.find(item => item.id === 'claude').signed_in, true);
+    } else {
+      const claude = players.items.find(item => item.id === 'claude');
+      assert.deepEqual([claude.available, claude.reason, claude.signed_in], [false, CONNECTOR_REFUSALS.claude, null]);
+      for (const player of ['claude', 'claude@second']) {
+        assert.equal((await tool('plan_run', { ...params, players: [player], turns: 1 })).error, CONNECTOR_REFUSALS.claude);
+        assert.equal((await tool('consult', { project, player, question: 'One question' })).error, CONNECTOR_REFUSALS.claude);
+      }
+      assert.ok(!fs.existsSync(path.join(root, 'status.log')));
+    }
+    assert.equal(players.items.find(item => item.id === 'codex').reason, CONNECTOR_REFUSALS.codex);
+    assert.equal(players.items.find(item => item.id === 'gemini').reason, CONNECTOR_REFUSALS.gemini);
+    // Codex and Gemini are refused before any of their CLIs is started, even for a sign-in check.
+    const refusedDebates = [['codex', 'claude'], ['gemini', 'claude'], ['codex@work', 'claude']];
+    if (canRunClaude) refusedDebates.push(['claude', 'codex']);
+    for (const refused of refusedDebates) {
+      assert.match((await tool('plan_run', { ...params, players: refused })).error, /unavailable for connector runs\. spar could not verify/);
+    }
+    assert.match((await tool('consult', { project, player: 'gemini', question: 'One question' })).error, /Gemini is unavailable for connector runs/);
+    assert.match((await tool('consult', { project, player: 'codex', question: 'One question', web: true })).error, /Codex\) is unavailable for connector runs/);
+    await assert.rejects(AGENTS.gemini.play({ prompt: 'x', connector: true }), /unavailable for connector runs/);
+    await assert.rejects(AGENTS.codex.play({ prompt: 'x', connector: true }), /unavailable for connector runs/);
+    if (canRunClaude) assert.doesNotMatch(fs.readFileSync(path.join(root, 'status.log'), 'utf8'), /^codex /m);
+    assert.ok(!fs.existsSync(path.join(root, 'keys-agy')) && !fs.existsSync(path.join(root, 'keys-codex')));
+    if (!canRunClaude) assert.ok(!fs.existsSync(path.join(root, 'keys-claude')));
+    ok('connector runs refuse Codex and Gemini with the reason, list them as unavailable, start none of their CLIs, and check no sign-in while paused');
+    const page = await tool('list_projects', { offset: 1, limit: 1 });
+    assert.deepEqual(page, { items: [], total: 1, has_more: false });
+    assert.match((await tool('plan_run', { ...params, turns: 7 })).error, /Invalid value/);
+    assert.match((await tool('plan_run', { ...params, task: 'z'.repeat(4097) })).error, /Invalid value/);
+    assert.match((await tool('plan_run', { ...params, players: ['openrouter:test/model'] })).error, /one for a single turn/);
+    assert.match((await tool('plan_run', { ...params, turns: 1, players: ['openrouter:test/model'] })).error, /Player unavailable/);
+    const other = startClient('Stranger');
+    await other.request('initialize', init);
+    db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(stranger, project, runScope);
+    const api = 'openrouter:test/model';
+    if (!canRunClaude) db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(api, 'test-provider', 2);
+    const allowed = canRunClaude ? params : { ...params, players: [api], turns: 1 };
+    const plan = await tool('plan_run', allowed);
+    assert.equal(plan.disclosures[0].first_prompt, 'Answer this [redacted]');
+    if (canRunClaude) assert.equal(plan.disclosures[1].provider, 'anthropic');
+    assert.equal(plan.web_access, 'none');
+    assert.match((await tool('start_run', { plan_id: plan.plan_id, task: 'replacement' })).error, /Unknown tool argument/);
+    db.exec("INSERT INTO connector_run_settings VALUES ('paused')");
+    assert.match((await tool('start_run', { plan_id: plan.plan_id })).error, /paused/);
+    db.exec("DELETE FROM connector_run_settings; INSERT INTO connector_run_settings VALUES ('approval')");
+    assert.equal((await tool('start_run', { plan_id: plan.plan_id })).status, 'approval_required');
+    db.prepare('UPDATE connector_runs SET approved = 1 WHERE id = ?').run(plan.plan_id);
+    const competing = await tool('plan_run', allowed);
+    db.prepare('UPDATE connector_runs SET approved = 1 WHERE id = ?').run(competing.plan_id);
+    assert.match((await other.tool('start_run', { plan_id: competing.plan_id })).error, /access denied/);
+    if (!canRunClaude) db.prepare('DELETE FROM connector_api_players').run();
+    ok('connector plan previews redact prompts and enforce immutability, approval and project access');
+    if (canRunClaude) {
+      assert.equal((await tool('start_run', { plan_id: plan.plan_id })).status, 'running');
+      assert.match((await tool('start_run', { plan_id: competing.plan_id })).error, /Another connector run is active/);
+      await until(tool, plan.plan_id, 'completed');
+      assert.equal((await tool('start_run', { plan_id: plan.plan_id })).already_started, true);
+      if (process.platform === 'darwin') {
+        const notices = fs.readFileSync(path.join(root, 'notice.log'), 'utf8').trim().split('\n');
+        assert.equal(notices.length, 1);
+        assert.match(notices[0], /A connector run started/);
+        assert.doesNotMatch(notices[0], /Answer this/);
+      }
+      const args = fs.readFileSync(path.join(root, 'args.log'), 'utf8');
+      assert.match(args, /--strict-mcp-config/);
+      assert.doesNotMatch(args, /workspace-write|--dangerously-skip-permissions/);
+      // Both turns ran Claude Code with exactly the connector lockdown: no tools, no MCP, no settings.
+      assert.deepEqual(launches(), [['claude', connectorArgs(false)], ['claude', connectorArgs(false)]]);
+      assert.deepEqual(require('../lib/agents').claudeConnectorArgs(true), connectorArgs(true).slice(9));
+      ok('connector turns launch Claude Code with exactly the pinned no-tool, no-MCP, no-settings arguments');
+      const result = await tool('get_run_result', { run_id: plan.plan_id });
+      assert.equal(result.status, 'completed');
+      assert.match(result.label, /Untrusted quoted/);
+      assert.equal(result.billing, 'subscription');
+      const history = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id);
+      assert.ok(!history.raw_json.includes(secret));
+      const audit = spawnSync(process.execPath, [...flags, cli, 'runs', 'audit', plan.plan_id], { env, encoding: 'utf8' });
+      assert.equal(audit.status, 0, audit.stderr);
+      assert.ok(!audit.stdout.includes(secret));
+      assert.equal(JSON.parse(audit.stdout).match.turns[0].attempts[0].prompt, 'Answer this [redacted]');
+      const first = fs.readFileSync(path.join(root, 'prompt-1.md'), 'utf8');
+      assert.equal(first, 'Answer this [redacted]');
+      assert.doesNotMatch(fs.readFileSync(path.join(root, 'prompt-2.md'), 'utf8'), /PRIVATE PROJECT TEXT/);
+      const events = await tool('get_run_events', { run_id: plan.plan_id });
+      assert.equal(events.total, 2);
+      assert.equal(events.has_more, true);
+      assert.match((await other.tool('get_run_result', { run_id: plan.plan_id })).error, /access denied/);
+      assert.match((await other.tool('cancel_run', { run_id: plan.plan_id })).error, /access denied/);
+      ok('connector runs enforce the single run slot, redact stored prompts and scope access to results');
+    }
+
+    const conversation = { project, chat_id: 'chat', messages: [{ id: 'one', role: 'user', content: 'Message ' + secret }] };
+    // Without the grant the tool does not exist for this connection. With a grant for another project it is refused by name.
+    assert.match((await tool('save_conversation', conversation)).error, /Unknown tool/);
+    const elsewhere = addProject(db, 'Other project', 'Other instructions');
+    db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, elsewhere, historyScope);
+    assert.match((await tool('save_conversation', conversation)).error, /permission denied/);
+    db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, project, historyScope);
+    assert.equal((await tool('save_conversation', conversation)).saved, 1);
+    assert.equal((await tool('save_conversation', conversation)).saved, 0);
+    assert.ok(db.prepare("SELECT content FROM messages WHERE content LIKE 'Message %'").get().content.endsWith('[redacted]'));
+    // The grant shows the tool on the next listing and adds the saving instruction for a new session.
+    assert.ok((await listed({ request })).includes('spar_save_conversation'));
+    assert.ok(!(await listed(other)).includes('spar_save_conversation'));
+    {
+      // One connection cannot fill the disk: a save past its storage limit is refused and rolled back.
+      const { createTools } = require('../lib/hub/mcp-tools');
+      const caller = db.prepare('SELECT * FROM provider_accounts WHERE id = ?').get(account);
+      const save = limit => createTools(db, caller, { connector: { stops: new Set(), historyLimit: limit } }).get('spar_save_conversation')
+        .run({ project, chat_id: 'limited', messages: [{ id: 'a', role: 'user', content: 'x'.repeat(400) }, { id: 'b', role: 'user', content: 'y'.repeat(400) }] });
+      assert.throws(() => save(700), error => error.expose === true && /storage limit reached/.test(error.message));
+      assert.equal(db.prepare("SELECT count(*) AS count FROM messages WHERE content LIKE 'xxxx%' OR content LIKE 'yyyy%'").get().count, 0);
+      assert.equal(save(50 * 1024 * 1024).saved, 2);
+    }
+    ok('the save tool and its instruction need the history grant, and a connection cannot save past its storage limit');
+
+    db.exec('DELETE FROM connector_run_settings');
+    const settle = async id => {
+      for (let tries = 0; tries < 300; tries++) {
+        const state = await tool('get_run_result', { run_id: id });
+        if (state.status !== 'running') return state;
+        await delay(30);
+      }
+      assert.fail('Run did not end');
+    };
+    if (canRunClaude) {
+      // Web runs get search only. WebFetch is never offered, so a caller cannot aim the player at a loopback or LAN address.
+      const before = launches().length;
+      const searched = await tool('consult', { project, player: 'claude', question: 'Search question', web: true });
+      await until(tool, searched.run_id, 'completed');
+      assert.deepEqual(launches().slice(before), [['claude', connectorArgs(true)]]);
+      assert.ok(launches().every(([, used]) => !used.join(' ').replace('--disallowedTools Bash,Read,Glob,Grep,Edit,Write,NotebookEdit,WebFetch,mcp__*', '').includes('WebFetch')));
+      assert.equal((await tool('plan_run', { ...params, web: true })).web_access, 'search only, no URL fetching');
+      // A Claude Code that still calls a URL-fetch tool, or reports an MCP server, is stopped and its reply never stored.
+      // The check fails closed. A start-up report that is missing or lists nothing as arrays, output spar cannot
+      // read, a tool result with no allowed call behind it and a tool call on a last line without a line ending
+      // are breaches too. So is a tool reported by a descendant after the player itself has exited.
+      const leaks = [];
+      for (const [fault, wait] of [[{ tool: 'WebFetch' }, 700], [{ init: { tools: ['WebSearch', 'Read'] } }, 0], [{ init: { mcp_servers: [{ name: 'spar', status: 'connected' }] } }, 0],
+        [{ init: { tools: null } }, 0], [{ init: { mcp_servers: { spar: 'connected' } } }, 0], [{ drop: 'init' }, 0], [{ silent: true }, 0], [{ plain: true }, 0],
+        [{ garbage: true }, 0], [{ result: true }, 0], [{ tail: 'WebFetch' }, 0], [{ orphan: true }, 1100]]) {
+        fs.writeFileSync(breach, JSON.stringify(fault));
+        const refused = await tool('consult', { project, player: 'claude', question: 'Fetch http://127.0.0.1:8787/', web: true });
+        const outcome = await settle(refused.run_id);
+        await delay(wait);
+        const replies = db.prepare(`SELECT count(*) AS count FROM messages m JOIN conversation_segments s ON s.id = m.segment_id
+          WHERE s.conversation_id = ? AND m.role = 'assistant'`).get(refused.run_id).count;
+        // The reply is never stored, and the player process was stopped before it could go on.
+        if (outcome.status !== 'error' || outcome.error_code !== 'tool_lockdown' || outcome.reply !== undefined || replies !== 0 ||
+            /Version \d+ by claude/.test(db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(refused.run_id).raw_json) ||
+            fs.existsSync(path.join(root, 'breach-survived'))) leaks.push(JSON.stringify(fault) + ' ended as ' + (outcome.error_code ?? outcome.status));
+        fs.rmSync(path.join(root, 'breach-survived'), { force: true });
+      }
+      assert.deepEqual(leaks, [], 'Each of these turns must end as tool_lockdown, with the player stopped and nothing stored.');
+      // The daily limit has its own check further down. The runs so far are dated back so they do not reach it.
+      db.prepare("UPDATE connector_runs SET started = '2000-01-01T00:00:00.000Z' WHERE started IS NOT NULL").run();
+      ok('web connector runs get search only, and a turn that reports WebFetch, an extra tool or an MCP server is stopped with no reply stored');
+      ok('the connector check fails closed on a missing or misshapen start-up report, unreadable output, a stray tool result and an unterminated last line, and the stop reaches a descendant after the player has exited');
+    }
+    // The checks below each name the gap they guard, and are judged together further down, so one run
+    // shows every gap at once.
+    const gaps = [];
+    const guard = async (name, check) => {
+      try { await check(); } catch (error) { if (error.code !== 'ERR_ASSERTION') throw error; gaps.push(name); }
+    };
+    if (canRunClaude) {
+      // A last line without a line ending is still read: an ordinary turn keeps its reply.
+      fs.writeFileSync(breach, JSON.stringify({ unterminated: true }));
+      const whole = await tool('consult', { project, player: 'claude', question: 'Plain question' });
+      await until(tool, whole.run_id, 'completed');
+      assert.match((await tool('get_run_result', { run_id: whole.run_id })).reply, /by claude/);
+      // A cancel that arrives while a breached turn is still closing does not hide the breach.
+      fs.rmSync(path.join(root, 'breach-emitted'), { force: true });
+      fs.writeFileSync(breach, JSON.stringify({ tool: 'WebFetch', linger: 1500 }));
+      const raced = await tool('consult', { project, player: 'claude', question: 'Fetch it', web: true });
+      for (let tries = 0; tries < 200 && !fs.existsSync(path.join(root, 'breach-emitted')); tries++) await delay(20);
+      await tool('cancel_run', { run_id: raced.run_id });
+      const cancelled = await settle(raced.run_id);
+      await guard('a cancel hides a lockdown breach', () => assert.deepEqual([cancelled.status, cancelled.error_code], ['error', 'tool_lockdown']));
+      fs.rmSync(path.join(root, 'breach-survived'), { force: true });
+      // Nor does a ledger write that fails right after the breach.
+      fs.writeFileSync(breach, JSON.stringify({ init: { tools: ['Read'] } }));
+      const unsaved = await tool('plan_run', { ...params, players: ['claude'], turns: 1 });
+      db.exec(`CREATE TRIGGER refuse_turn_write BEFORE UPDATE OF raw_json ON matches
+        WHEN NEW.id = '${unsaved.plan_id}' AND json_extract(NEW.raw_json, '$.status') = 'running' AND json_extract(NEW.raw_json, '$.revision') >= 3
+        BEGIN SELECT RAISE(ABORT, 'ledger write refused'); END`);
+      assert.equal((await tool('start_run', { plan_id: unsaved.plan_id })).status, 'running');
+      const kept = await settle(unsaved.plan_id);
+      db.exec('DROP TRIGGER refuse_turn_write');
+      await guard('a failed turn write hides a lockdown breach', () => assert.deepEqual([kept.status, kept.error_code], ['error', 'tool_lockdown']));
+      fs.unlinkSync(breach);
+    }
+    {
+      // Web stays off for capped API players at every layer, and the refusal lookup ignores inherited names.
+      const { connectorRefusal } = require('../lib/agents');
+      assert.deepEqual(['constructor', 'toString@work', 'claude@second'].map(connectorRefusal), [null, null, canRunClaude ? null : CONNECTOR_REFUSALS.claude]);
+      assert.equal(connectorRefusal('codex@work'), CONNECTOR_REFUSALS.codex);
+      db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run('openrouter:test/model', 'test-provider', 2);
+      const capped = { ...params, players: ['openrouter:test/model'], turns: 1 };
+      assert.match((await tool('plan_run', { ...capped, web: true })).error, /Web research is unavailable/);
+      const stored = await tool('plan_run', capped);
+      db.prepare("UPDATE connector_runs SET plan = json_set(plan, '$.web', json('true')) WHERE id = ?").run(stored.plan_id);
+      const started = await tool('start_run', { plan_id: stored.plan_id });
+      if (!started.error) await settle(stored.plan_id);
+      db.prepare('DELETE FROM connector_api_players').run();
+      await guard('a stored plan switches web on for a capped API player', () => assert.match(String(started.error), /Web research is unavailable/));
+    }
+    {
+      const { callTool } = require('../lib/hub/mcp');
+      const { createTools } = require('../lib/hub/mcp-tools');
+      // With a mask, a database failure reads like any other internal error.
+      const failing = new Map([['spar_fails', { inputSchema: { type: 'object', properties: {}, required: [] },
+        run: () => { throw Object.assign(new Error('disk I/O error'), { code: 'ERR_SQLITE_ERROR' }); } }]]);
+      await guard('a masked database error is shown', () => assert.equal(callTool(failing, { name: 'spar_fails' }, 'masked').content[0].text, 'masked'));
+      assert.equal(callTool(failing, { name: 'spar_fails' }).content[0].text, 'The local hub database could not complete the request.');
+      // The storage limit counts chat titles and a fixed cost per saved row, and an empty save creates nothing.
+      const caller = db.prepare('SELECT * FROM provider_accounts WHERE id = ?').get(account);
+      const save = (args, limit) => createTools(db, caller, { connector: { stops: new Set(), historyLimit: limit } }).get('spar_save_conversation').run({ project, ...args });
+      const chats = () => db.prepare('SELECT count(*) AS count FROM conversations').get().count;
+      const before = chats();
+      await guard('an empty save creates a chat', () => assert.throws(() => save({ chat_id: 'empty', title: 'Notes '.repeat(1000), messages: [] }),
+        error => error.expose === true && /at least one message/.test(error.message)));
+      await guard('chat titles and saved rows are not counted', () => assert.throws(() => save({ chat_id: 'titled', title: 'Notes '.repeat(500), messages: [{ id: 'a', role: 'user', content: 'x' }] }, 5000),
+        error => error.expose === true && /storage limit reached/.test(error.message)));
+      await guard('a refused save leaves a chat behind', () => assert.equal(chats(), before));
+    }
+    if (canRunClaude) {
+      // A failed last ledger write must not hold the single run slot until the server exits.
+      const stuck = await tool('plan_run', { ...params, players: ['claude'], turns: 1 });
+      db.exec(`CREATE TRIGGER refuse_final_write BEFORE UPDATE OF raw_json ON matches
+        WHEN NEW.id = '${stuck.plan_id}' AND json_extract(NEW.raw_json, '$.status') = 'finished'
+        BEGIN SELECT RAISE(ABORT, 'ledger write refused'); END`);
+      assert.equal((await tool('start_run', { plan_id: stuck.plan_id })).status, 'running');
+      await until(tool, stuck.plan_id, 'interrupted');
+      db.exec('DROP TRIGGER refuse_final_write');
+      const next = await tool('consult', { project, player: 'claude', question: 'After the failed write' });
+      assert.equal(next.status, 'running', JSON.stringify(next));
+      await until(tool, next.run_id, 'completed');
+      assert.equal((await tool('get_run', { run_id: stuck.plan_id })).status, 'interrupted');
+      ok('a failed final ledger write frees the run slot and the run reads as interrupted');
+    }
+    let replacement = { tool };
+    if (canRunClaude) {
+      const consultation = { project, player: 'claude', question: 'One question' };
+      const cancelled = await tool('consult', consultation);
+      assert.equal((await tool('cancel_run', { run_id: cancelled.run_id })).cancellation_requested, true);
+      await until(tool, cancelled.run_id, 'cancelled');
+
+      let providerPid;
+      fs.writeFileSync(hold, '');
+      const interrupted = await tool('consult', consultation);
+      for (let tries = 0; tries < 100 && !providerPid; tries++) {
+        providerPid = Number(fs.readFileSync(hold, 'utf8'));
+        if (!providerPid) await delay(20);
+      }
+      assert.ok(providerPid, 'The fake provider started before the server was killed.');
+      child.kill('SIGKILL');
+      await closed;
+      if (providerPid) {
+        let active;
+        for (let tries = 0; tries < 100; tries++) {
+          const status = spawnSync('ps', ['-p', String(providerPid), '-o', 'stat='], { encoding: 'utf8' });
+          active = status.status === 0 && !status.stdout.trim().startsWith('Z');
+          if (!active) break;
+          await delay(20);
+        }
+        assert.equal(active, false, 'The provider process ended when the MCP server died.');
+        fs.unlinkSync(hold);
+      }
+      assert.match((await other.tool('get_run', { run_id: interrupted.run_id })).error, /access denied/);
+      replacement = startClient('Caller');
+      await replacement.request('initialize', init);
+      assert.equal((await replacement.tool('get_run', { run_id: interrupted.run_id })).status, 'interrupted');
+      ok('connector runs support cancellation and recover after the server stops');
+    }
+    db.prepare('UPDATE connector_runs SET started = ? WHERE started IS NOT NULL').run(new Date().toISOString());
+    const seed = db.prepare('INSERT INTO connector_runs (id, account_id, project_id, plan, created, started) VALUES (?, ?, ?, ?, ?, ?)');
+    for (let i = 0; i < 20; i++) seed.run('limit-' + i, account, project, '{}', new Date().toISOString(), new Date().toISOString());
+    db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(api, 'test-provider', 2);
+    const limited = await replacement.tool('plan_run', { ...params, players: [api], turns: 1 });
+    assert.ok(limited.plan_id);
+    assert.match((await replacement.tool('start_run', { plan_id: limited.plan_id })).error, /Daily connector run limit/);
+    db.prepare('DELETE FROM connector_api_players').run();
+    const { startMatch, saveMatch, matchDetails } = require('../lib/hub/matches');
+    const { fileArtifact } = require('../lib/hub/artifacts');
+    const made = fileArtifact(path.join(root, 'result.md'), Buffer.from('# Searchable artifact'), true);
+    assert.equal(fileArtifact(path.join(root, '.env'), Buffer.from(secret)), null);
+    assert.equal(fileArtifact(path.join(root, 'build', 'secrets.txt'), Buffer.from(secret), true), null);
+    let artifactMatch;
+    for (let i = 0; i < 2; i++) {
+      const record = startMatch({ left: 'claude', right: 'codex', files: [], turns: 1, models: {}, efforts: {} }, 'Artifacts', false);
+      record.artifacts = [made, fileArtifact(path.join(root, 'src.js'), Buffer.from('const key = "' + secret + '";'), true)];
+      saveMatch(db, record);
+      const row = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(record.id);
+      assert.equal(matchDetails(db, row).artifacts.length, 2);
+      // Once stored, the match record lets go of the copied bytes and text. Saving again changes nothing.
+      assert.ok(record.artifacts.every(artifact => !('bytes' in artifact) && !('text' in artifact)));
+      assert.ok(made.bytes && made.text);
+      saveMatch(db, record);
+      assert.equal(matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(record.id)).artifacts.length, 2);
+      artifactMatch = record.id;
+    }
+    {
+      // Message IDs are served to connectors, so they carry a hash of the local path, never the path.
+      const ids = db.prepare("SELECT native_id FROM messages WHERE native_id LIKE 'artifact:%'").all();
+      assert.equal(ids.length, 4);
+      for (const { native_id: nativeId } of ids) assert.match(nativeId, /^artifact:[a-f0-9]{64}:[a-f0-9]{64}$/);
+      // A repo under a folder named like build output, or under a dot-folder, still records its files.
+      const { readMatchFile } = require('../lib/hub/artifacts');
+      const repo = path.join(fs.realpathSync(root), 'build', '.work', 'repo');
+      fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(repo, 'dist'));
+      fs.writeFileSync(path.join(repo, 'src', 'main.js'), 'export const answer = 42;\n');
+      fs.writeFileSync(path.join(repo, 'dist', 'out.js'), 'generated\n');
+      assert.equal(readMatchFile(repo, 'src/main.js', true)?.name, 'main.js');
+      assert.equal(readMatchFile(repo, 'dist/out.js', true), null);
+      assert.equal(readMatchFile(repo, '.env', true), null);
+      assert.equal(fileArtifact(path.join(root, 'dist', 'notes.md'), Buffer.from('notes'))?.name, 'notes.md');
+      assert.equal(fileArtifact(path.join(root, '.ssh', 'config'), Buffer.from('Host example')), null);
+      // The owner's local search finds file text. A remote connection with the same grant does not get it.
+      const { createTools } = require('../lib/hub/mcp-tools');
+      const caller = db.prepare('SELECT * FROM provider_accounts WHERE id = ?').get(account);
+      grant(db, account, db.prepare('SELECT project_id FROM conversations WHERE id = ?').get(artifactMatch).project_id);
+      const view = remote => {
+        const tools = createTools(db, caller, { remote });
+        return { search: tools.get('spar_search_history').run({ query: 'Searchable' }),
+          messages: tools.get('spar_get_messages').run({ conversation: artifactMatch }) };
+      };
+      assert.equal(view(false).search.total, 2);
+      assert.ok(view(false).messages.items.some(item => item.content.includes('Searchable artifact')));
+      assert.equal(view(true).search.total, 0);
+      assert.ok(view(true).messages.total >= 0 && !JSON.stringify(view(true).messages).includes('Searchable artifact'));
+      assert.ok(!JSON.stringify(view(true).messages).includes('artifact:'));
+    }
+    ok('match files record below the repo top, message IDs hide local paths, saved copies are released and remote reads leave file text out');
+    {
+      // A turn saved or removed between the page query and the count never drops or over-returns a row.
+      const paged = startMatch({ left: 'claude', right: 'codex', files: [], turns: 2, models: {}, efforts: {} }, 'Paging', false);
+      for (const [index, player] of paged.players.entries()) {
+        paged.turns.push({ turn: index + 1, sequence: index + 1, side: player.side,
+          attempts: [{ prompt: 'Prompt ' + index, started_at: new Date().toISOString(), reply: 'Reply ' + index, ended_at: new Date().toISOString() }] });
+      }
+      saveMatch(db, paged);
+      const row = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(paged.id);
+      const skewed = by => ({ prepare: sql => {
+        const statement = db.prepare(sql);
+        return /count\(\*\) AS total/.test(sql) ? { get: (...values) => ({ total: statement.get(...values).total + by }) } : statement;
+      } });
+      assert.equal(matchDetails(db, row, 1, 0).turns.length, 1);
+      assert.equal(matchDetails(db, row, 1, 0).has_more, true);
+      const late = matchDetails(skewed(1), row, 2, 0);
+      assert.deepEqual([late.turns.length, late.has_more, late.next_offset], [2, false, null]);
+      const early = matchDetails(skewed(-1), row, 1, 0);
+      assert.deepEqual([early.turns.length, early.has_more, early.next_offset], [1, true, 1]);
+    }
+    ok('match pages stay exact when the turn count changes between the two queries');
+    assert.equal(db.prepare('SELECT count(*) AS count FROM artifact_blobs').get().count, 1);
+    assert.equal(db.prepare("SELECT count(*) AS count FROM messages_fts WHERE messages_fts MATCH 'Searchable'").get().count, 2);
+    assert.ok(db.prepare("SELECT content FROM messages WHERE content LIKE 'const key%'").get().content.includes('[redacted]'));
+    {
+      // A page of no rows can never advance, so it is refused. A save inside a transaction that then rolls
+      // back keeps the file copies in memory, because the hub does not hold them.
+      const row = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(artifactMatch);
+      await guard('a zero-row page never advances', () => assert.throws(() => matchDetails(db, row, 0, 0), /page size/));
+      const undone = startMatch({ left: 'claude', right: 'codex', files: [], turns: 1, models: {}, efforts: {} }, 'Rolled back', false);
+      undone.artifacts = [fileArtifact(path.join(root, 'undone.md'), Buffer.from('# Rolled back copy'), true)];
+      assert.throws(() => transaction(db, () => { saveMatch(db, undone, true); throw new Error('undo'); }), /undo/);
+      assert.equal(db.prepare('SELECT count(*) AS count FROM matches WHERE id = ?').get(undone.id).count, 0);
+      await guard('a rolled-back save drops its file copies', () => {
+        assert.ok(undone.artifacts[0].bytes && undone.artifacts[0].text);
+        saveMatch(db, undone);
+        assert.equal(matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(undone.id)).artifacts?.length, 1);
+      });
+    }
+    assert.deepEqual(gaps, [], 'Each name is a gap that is still open.');
+    if (canRunClaude) ok('a lockdown breach stays in the ledger through a cancel and through a failed turn write');
+    ok('a stored plan cannot switch web on for a capped API player, and the refusal lookup has no inherited names');
+    ok('a masked database error stays generic, and empty saves, chat titles and one-byte messages cannot get around the storage limit');
+    ok('a zero-row match page is refused, and a rolled-back save keeps its file copies');
+
+    const { checkConnectorKey, makePlayer } = require('../lib/openrouter');
+    const originalFetch = global.fetch;
+    const keyVar = 'SPAR_CONNECTOR_OPENROUTER_API_KEY';
+    const originalKey = process.env[keyVar];
+    process.env[keyVar] = secret;
+    let limit = null;
+    try {
+      global.fetch = async (url, options) => {
+        assert.equal(options.redirect, 'error');
+        assert.equal(options.headers.authorization, 'Bearer ' + secret);
+        if (url.endsWith('/key')) {
+          assert.equal(url, 'https://openrouter.ai/api/v1/key');
+          return Response.json({ data: { limit, is_management_key: false, include_byok_in_limit: true,
+            limit_remaining: 1, limit_reset: null } });
+        }
+        assert.equal(url, 'https://openrouter.ai/api/v1/chat/completions');
+        assert.deepEqual(JSON.parse(options.body).provider, { only: ['test-provider'], allow_fallbacks: false });
+        return new Response('data: {"choices":[{"delta":{"content":"Api answer"}}],"usage":{"cost":0.01}}\n');
+      };
+      assert.equal(await checkConnectorKey(2), false);
+      limit = 3;
+      assert.equal(await checkConnectorKey(2), false);
+      limit = 1;
+      assert.equal(await checkConnectorKey(2), true);
+      assert.equal((await makePlayer('test/model').play({ prompt: 'Question', connectorRoute: 'test-provider' })).cost, 0.01);
+      // A connector turn never carries the web plugin, even if web reaches the player.
+      const routed = global.fetch;
+      global.fetch = (url, options) => { assert.equal(JSON.parse(options.body).plugins, undefined); return routed(url, options); };
+      await makePlayer('test/model').play({ prompt: 'Question', web: true, connectorRoute: 'test-provider' });
+    } finally {
+      global.fetch = originalFetch;
+      if (originalKey === undefined) delete process.env[keyVar];
+      else process.env[keyVar] = originalKey;
+    }
+    if (process.platform !== 'win32') {
+      const autocapture = spawnSync(process.execPath, [...flags, '-e', `
+        const assert = require('node:assert/strict');
+        const fs = require('node:fs');
+        const path = require('node:path');
+        const cp = require('node:child_process');
+        Object.defineProperty(process, 'platform', { value: 'darwin' });
+        let loaded = false;
+        let refuseLoad = true;
+        let racedLoad = false;
+        cp.spawnSync = (file, [action, domain, plist]) => {
+          assert.equal(file, '/bin/launchctl');
+          assert.match(domain, /^gui\\//);
+          if (action === 'print') return { status: loaded ? 0 : 1 };
+          if (action === 'bootstrap' && racedLoad) {
+            racedLoad = false;
+            loaded = true;
+            return { status: 5 };
+          }
+          if (action === 'bootstrap' && refuseLoad) {
+            assert.ok(fs.existsSync(plist));
+            refuseLoad = false;
+            return { status: 5 };
+          }
+          if (action === 'bootstrap') {
+            const xml = fs.readFileSync(plist, 'utf8');
+            assert.match(xml, /<key>StartInterval<\\/key><integer>300<\\/integer>/);
+            assert.match(xml, /<string>tick<\\/string>/);
+            loaded = true;
+          } else if (action === 'bootout') loaded = false;
+          else assert.fail(action);
+          return { status: 0 };
+        };
+        const { autocapture, captureTick } = require('./lib/hub/autocapture');
+        const agent = path.join(require('node:os').homedir(), 'Library', 'LaunchAgents', 'app.spar.history-autocapture.plist');
+        assert.throws(() => autocapture('on'), /Could not load the history capture agent/);
+        assert.equal(fs.existsSync(agent), false, 'A load that failed leaves no agent for the next login.');
+        assert.equal(autocapture('on').enabled, true);
+        assert.equal(fs.existsSync(agent), true);
+        assert.equal(autocapture('status').installed, true);
+        assert.equal(autocapture('off').enabled, false);
+        assert.equal(autocapture('status').installed, false);
+        // Another process loaded the agent first: the load is refused, but the agent is on and its file stays.
+        racedLoad = true;
+        assert.equal(autocapture('on').enabled, true);
+        assert.equal(fs.existsSync(agent), true, 'The file of a loaded agent is never removed.');
+        assert.equal(autocapture('off').enabled, false);
+        // A file that cannot be removed does not hide why the load failed.
+        refuseLoad = true;
+        const remove = fs.rmSync;
+        fs.rmSync = () => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); };
+        try { assert.throws(() => autocapture('on'), /Could not load the history capture agent/); }
+        finally { fs.rmSync = remove; }
+        fs.rmSync(agent, { force: true });
+        const commands = [];
+        assert.equal(captureTick(args => { commands.push(args); }), 0);
+        assert.deepEqual(commands.map(args => args[2]), ['claude-code', 'codex']);
+      `], { cwd: path.dirname(path.dirname(cli)), env, encoding: 'utf8' });
+      assert.equal(autocapture.status, 0, autocapture.stderr);
+      ok('a launch agent that macOS refuses to load is removed, a later load installs it, and an agent loaded meanwhile keeps its file');
+    }
+    ok('Connector stdio grants, pagination and daily limits');
+  } finally {
+    for (const { child, closed } of children) { child.stdin.end(); await closed; }
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+};
