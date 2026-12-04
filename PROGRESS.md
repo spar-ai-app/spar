@@ -2,6 +2,8 @@
 
 ## Done
 
+- Windows named profiles now use an explicit private ACL for the profile registry and account folders. Setup and sign-in recovery hints identify PowerShell. The stubbed Windows regression failed before the fix and passed afterward. npm test passed 75 checks before the sandbox denied the remote loopback bind. Live Windows and PowerShell remain unverified. Claude review follows.
+
 - Hardened named profile launches in chat and code matches. Added Claude credential-path tool denials, keyring-first Codex setup, provider environment filtering, Windows config variable cleanup and validated, pinned profile paths. The installed Codex accepted the storage flag but the authoring session has no default keychain. Live provider sign-ins and Claude file-tool enforcement remain unverified. npm test passed 75 checks before the remote loopback bind failed. Claude review follows.
 
 - Fixed three profile re-review findings. Windows launch environments strip credentials regardless of case, Claude login hints clear both inherited Anthropic credentials, and Codex usage survives non-object session records. All three regressions reproduced before their fixes. Focused tests and a POSIX login-hint run with a stand-in passed. Live PowerShell and provider sign-ins remain unverified. Claude review follows.

@@ -245,7 +245,7 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
     ]) {
       r = run(['players', 'add', provider, name], { env });
       assert.equal(r.status, 0, r.stderr);
-      assert.equal(r.stderr.trim().split(/\r?\n/)[0], `Run ${hint}`);
+      assert.equal(r.stderr.trim().split(/\r?\n/)[0], `${process.platform === 'win32' ? 'In PowerShell, run: ' : 'Run '}${hint}`);
       if (provider === 'codex') assert.match(r.stderr, /cannot confirm keyring support.*same OS user.*read file-backed credentials/i);
       assert.deepStrictEqual(fs.readdirSync(dir), []);
       if (process.platform !== 'win32') assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
@@ -255,17 +255,49 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
     // Exercise the Windows hint generator on every test platform without launching a CLI.
     const windows = spawnSync(process.execPath, ['-e', `
       require('./lib/run').IS_WIN = true;
-      const { runPlayers } = require('./lib/players');
+      const assert = require('assert/strict');
+      require('os').userInfo = () => ({ username: 'Test User' });
+      const account = 'TEST' + String.fromCharCode(92) + 'Test User';
+      const acls = new Map();
+      const summary = '\\r\\n\\r\\nSuccessfully processed 1 files; Failed processing 0 files\\r\\n';
+      require('child_process').spawnSync = (file, args, options) => {
+        assert.equal(options.shell, false);
+        if (file.endsWith('whoami.exe')) return { status: 0, stdout: account + '\\r\\n', stderr: '' };
+        assert.ok(file.endsWith('icacls.exe'));
+        const [dir, ...flags] = args;
+        if (flags.length) {
+          assert.deepEqual(flags, ['/inheritance:r', '/grant:r', account + ':(OI)(CI)F']);
+          assert.equal(acls.has(dir), false);
+          acls.set(dir, ' ' + account + ':(OI)(CI)(F)');
+        }
+        return { status: 0, stdout: dir + acls.get(dir) + summary, stderr: '' };
+      };
+      const { player, runPlayers } = require('./lib/players');
       (async () => {
         await runPlayers(['add', 'codex', 'quotes'], console.log);
         await runPlayers(['add', 'claude', 'quotes'], console.log);
+        assert.equal(acls.size, 3);
+        const codex = player('codex@quotes');
+        assert.match(codex.login, /^PowerShell command: & /);
+        const dir = codex.configDir;
+        const ace = acls.get(dir);
+        for (const unexpected of [
+          ace + '\\r\\n    Everyone:(RX)',
+          ' OTHER' + String.fromCharCode(92) + 'Test User:(OI)(CI)(F)',
+          ' ' + account + ':(I)(OI)(CI)(F)',
+          undefined,
+        ]) {
+          acls.set(dir, unexpected);
+          assert.throws(() => player('codex@quotes'), /cannot verify a private Windows ACL/i);
+          await assert.rejects(runPlayers(['add', 'codex', 'quotes'], console.log), /cannot verify a private Windows ACL/i);
+        }
       })().catch(error => { console.error(error); process.exitCode = 1; });
     `], {
       cwd: path.dirname(path.dirname(BIN)), encoding: 'utf8',
-      env: { ...process.env, HOME: quotedHome, USERPROFILE: quotedHome },
+      env: { ...process.env, HOME: quotedHome, USERPROFILE: quotedHome, SystemRoot: 'C:/Windows' },
     });
     assert.equal(windows.status, 0, windows.stderr);
-    const [codexHint, claudeHint] = windows.stdout.split(/\r?\n/).filter(line => line.startsWith('Run '));
+    const [codexHint, claudeHint] = windows.stdout.split(/\r?\n/).filter(line => line.startsWith('In PowerShell, run: '));
     assert.ok(codexHint.includes("O''‘‘’’‚‚‛‛Connor"), codexHint);
     assert.match(codexHint, /\$oldConfig = \$env:CODEX_HOME; try .*codex -c cli_auth_credentials_store=keyring login } finally { \$env:CODEX_HOME = \$oldConfig }/);
     assert.match(claudeHint, /\$oldConfig = \$env:CLAUDE_CONFIG_DIR; .*finally { \$env:CLAUDE_CONFIG_DIR = \$oldConfig;/);
@@ -280,7 +312,7 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
       assert.ok(body.includes(`$env:${name} = $null;`), claudeHint);
       assert.ok(restore.includes(`$env:${name} = ${saved}`), claudeHint);
     }
-    ok('PowerShell hints double ASCII and curly quotes and restore the login environment');
+    ok('Windows profiles verify private ACLs and label PowerShell login hints');
 
     if (process.platform !== 'win32') {
       const sparHome = path.dirname(profiles);
@@ -367,7 +399,7 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
     } finally { fs.unlinkSync(auth); }
     r = run(['--auto', '--left', 'codex@work', 'x'], { env: { ...env, FAKE_AUTHFAIL: 'codex' } });
     assert.equal(r.status, 1);
-    assert.ok(r.stderr.includes(`Run: ${login('CODEX_HOME', work, codexLogin)}`), r.stderr);
+    assert.ok(r.stderr.includes(`Run: ${process.platform === 'win32' ? 'PowerShell command: ' : ''}${login('CODEX_HOME', work, codexLogin)}`), r.stderr);
     ok('Codex profiles use their own home and re-login command, and a signed-out Claude profile stops before play');
 
     const sessions = path.join(work, 'sessions', '2026', '12', '03');
