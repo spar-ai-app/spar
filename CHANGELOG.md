@@ -8,6 +8,9 @@
 
 - Redaction no longer crashes or stalls on very long lines made of dotted names, key label words, escaped quotes, `name=` runs or repeated `curl`. A header value such as `Cookie: theme, sid=...` is redacted again, also in a JSON list that sits inside another credential-named list. A header in escaped quotes, such as `\"Authorization: Basic ...\"`, is replaced on its own and the rest of the line stays. TypeScript generic types and Python `Annotated` parameters named like headers are kept.
 
+- Hub redaction now recognizes short and word-only values under explicit password names, SMTP passwords, common API credential headers, and the short password options for MySQL clients and sshpass. MySQL redaction covers quoted commands, quoted short password options and case-insensitive client basenames. Redaction preserves recognizable password code references, descriptive credential identifiers and environment metadata. Capture saves a complete-line cursor that older readers can use.
+- Import and hub cleanup scan UTF-16 attachments with a byte-order mark and preserve their encoding. Redaction recognizes the PowerShell environment table format. Cleanup reports how many attachments it could not scan and warns about existing backup files that may still contain credentials.
+
 - Use `spar remote setup --tailscale` to run the private connector through Tailscale Funnel on your device's stable hostname. Add `--all-projects` to either private setup command to allow per-client grants for any project and a separate grant for global history.
 
 - Play Gemini on either side of a chat match through the Antigravity CLI and your Google AI sign-in. Check setup with `spar doctor` or `spar players list`. spar streams prompts, records available Gemini metadata and retries a denied action once in the same conversation. Code matches refuse Gemini until its isolation can be verified.

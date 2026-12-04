@@ -98,7 +98,6 @@ module.exports = function testRedact(ok) {
     // Encrypted or encoded data in the URL-safe alphabet can hold any short prefix by chance.
     'gAAAAAB' + 'x9-sk-' + mixed(20) + '-hf_' + mixed(12) + '-ghp_' + mixed(12) + '-AKIA' + 'AB12'.repeat(4) + '-xoxb-' + mixed(6),
     `-----BEGIN ${word} KEY----- is the first line of a PEM file.`,
-    'password: "secret"\ntoken = "value"\nPASSWORD=changeme',
     'for (const token of tokens) total += token.length;',
     'connect(host=db, password=db_password_2024, timeout=30)\nlogin(user, token=oauth2_access_token)',
     'PATH=/usr/local/bin:/usr/bin node script.js',
@@ -308,6 +307,165 @@ module.exports = function testRedact(ok) {
   ok.check('review 12: only lowercase sk- starts a key', () => {
     kept('SK-2026-12-04-release-notes and Sk-DefaultButtonComponentLarge');
     gone(`use sk-${key} here`, 'use [redacted] here');
+  });
+
+  ok.check('explicit password names redact short and word-only values', () => {
+    for (const [input, expected] of [
+      ['DB_PASSWORD=Summer2024', 'DB_PASSWORD=[redacted]'],
+      ['password: "secret"\ntoken = "value"\nPASSWORD=changeme',
+        'password: "[redacted]"\ntoken = "value"\nPASSWORD=[redacted]'],
+      ['PGPASSWORD=letmein123 psql -h db', 'PGPASSWORD=[redacted] psql -h db'],
+      ['{"password": "hunter22"}', '{"password": "[redacted]"}'],
+      ['password: correcthorsebatterystaple', 'password: [redacted]'],
+      ['tool --password hunter22', 'tool --password [redacted]'],
+    ]) gone(input, expected);
+    for (const input of ['password: ${DB_PASSWORD}', 'password: <password>', 'password: config.db.password',
+      'password: /run/secrets/database', 'password: ../private/password']) kept(input);
+  });
+
+  ok.check('common mail and API credential names are redacted', () => {
+    gone("auth: { user: 'me@example.com', pass: 'Tr0ub4dor&3x', pw: 'hunter22' }",
+      "auth: { user: 'me@example.com', pass: '[redacted]', pw: '[redacted]' }");
+    gone('curl -H "X-Auth: 9f8e7d6c5b4a3210ffee" -H "Ocp-Apim-Subscription-Key: ' + '0123456789abcdef'.repeat(2) + '"',
+      'curl -H "X-Auth: [redacted]" -H "Ocp-Apim-Subscription-Key: [redacted]"');
+  });
+
+  ok.check('short password options redact attached and separate values', () => {
+    gone('mysql -u root -pS3cretPass; sshpass -p S3cretPass1 ssh host',
+      'mysql -u root -p[redacted]; sshpass -p [redacted] ssh host');
+    gone("mysqldump -p'a b c' db; mariadb -p\"hunter22\" db",
+      "mysqldump -p'[redacted]' db; mariadb -p\"[redacted]\" db");
+    kept('mysql -p db; sshpass -p "$SSH_PASSWORD" ssh host; grep -pSomething file');
+  });
+
+  ok.check('environment metadata stays in prose and JSON keys while secrets are replaced', () => {
+    const metadata = {
+      OAUTH_TOKEN_URL: 'https://oauth2.googleapis.com/token',
+      ACTIONS_ID_TOKEN_REQUEST_URL: 'https://example.com/plans/0b9d8c7e-1f2a-4b3c-8d4e-5f6a7b8c9d0e/' +
+        'jobs/1c9d8c7e-1f2a-4b3c-8d4e-5f6a7b8c9d0e/idtoken?api-version=2.0',
+      API_KEY_HEADER: 'X-Api-Key', AUTHORIZATION_HEADER: 'Authorization',
+      GOOGLE_APPLICATION_CREDENTIALS: 'key.json', PASSWORD_PROMPT: 'Enter password:',
+    };
+    const plain = Object.values(metadata).join(' and ');
+    const source = JSON.stringify({ Authorization: 'see RFC 7235', note: plain + ' and ' + env.DEMO_SERVICE_TOKEN });
+    const opaque = 'Pv8'.repeat(6);
+    const credentialUrl = 'https://example.com/retrieve?ticket=' + 'Qx7'.repeat(6);
+    const credentialPath = 'https://example.com/' + 'Wp6'.repeat(6);
+    const redact = redactor({ env: { ...env, ...metadata, LOCAL_PASSWORD: 'shortCase9',
+      OTHER_TOKEN_HEADER: opaque, OTHER_TOKEN_URL: credentialUrl, ANOTHER_TOKEN_URL: credentialPath } });
+    assert.deepEqual(JSON.parse(redact(source)), { Authorization: 'see RFC 7235', note: plain + ' and [redacted]' });
+    assert.equal(redact('Printed shortCase9 in the log'), 'Printed [redacted] in the log');
+    assert.equal(redact('Printed ' + opaque + ', ' + credentialUrl + ' and ' + credentialPath),
+      'Printed [redacted], [redacted] and [redacted]');
+  });
+
+  ok.check('password code references and types survive redaction', () => {
+    for (const input of ['connect(user=u, password=password)', 'password: string;',
+      'password = password', 'pass: passCount,', 'password: db_password_2024;']) kept(input);
+    gone('PASSWORD="password"', 'PASSWORD="[redacted]"');
+    gone('DB_PASSWORD=db_password_2024', 'DB_PASSWORD=[redacted]');
+    gone('password: ' + 'data_'.repeat(500) + 'data;', 'password: [redacted]');
+  });
+
+  ok.check('secret identifiers survive while similarly shaped passwords are removed', () => {
+    kept('secretName: prod-tls-cert-01');
+    kept('credentialsId: aws-deploy-2023');
+    gone('DB_PASSWORD=prod-tls-cert-01', 'DB_PASSWORD=[redacted]');
+  });
+
+  ok.check('descriptive environment values stay in prose and literal secrets are matched', () => {
+    const metadata = { PASSWORD_PROMPT: 'Password: ', TOKEN_SCOPE: 'repo,read:org',
+      SECRET_BACKEND: 'hashicorp-vault', CREDENTIAL_PROVIDER: 'aws-sso-profile',
+      AUTH_TOKEN_NAME: 'my-service-token' };
+    const redact = redactor({ env: { ...metadata, DB_PASSWORD: 'literal test phrase',
+      API_TOKEN: 'word-word-word' } });
+    for (const value of Object.values(metadata)) assert.equal(redact('Example: ' + value), 'Example: ' + value);
+    assert.equal(redact('Example: literal test phrase, word-word-word'), 'Example: [redacted], [redacted]');
+  });
+
+  ok.check('quoted MySQL client names and arguments still redact attached passwords', () => {
+    gone('"mysql" -pSynthetic9', '"mysql" -p[redacted]');
+    gone('mysql -u "mysql" -pX -pY', 'mysql -u "mysql" -p[redacted] -p[redacted]');
+    gone('mysql -p"has | ; & separators" -pZ', 'mysql -p"[redacted]" -p[redacted]');
+    gone('mysql -pX\nother -pY', 'mysql -p[redacted]\nother -pY');
+    kept('mysql -p db | other -pX; other -pY & other -pZ');
+    kept('mysql -p"$DB_PASSWORD" -p"%s" "-p$DB_PASSWORD" "-p%s"');
+    gone("mysql -u 'mysql' -pSynthetic9", "mysql -u 'mysql' -p[redacted]");
+  });
+
+  ok.check('MySQL attached password inside a double-quoted option', () => {
+    gone('mysql "-pquoted-option"', 'mysql "-p[redacted]"');
+  });
+
+  for (const [label, input] of [
+    ['single-quoted option', "mysql '-pS3cretPass'"],
+    ['uppercase client with executable extension', 'MYSQL.EXE -pS3cretPass'],
+    ['trailing apostrophe', "users' mysql -pS3cretPass … 'x'"],
+    ['mid-word apostrophe', "I can't connect: mysql -u root -pS3cretPass"],
+    ['prose contraction', "Don't run mysql -pS3cretPass"],
+    ['double-quoted command', 'sh -c "mysql -uroot -pS3cretPass db"'],
+    ['single-quoted command', "ssh host 'mysql -pS3cretPass'"],
+    ['path-qualified client', '/usr/bin/mysql -pS3cretPass'],
+  ]) {
+    ok.check('MySQL attached password after ' + label, () => {
+      gone(input, input.replace('S3cretPass', MARK));
+    });
+  }
+
+  for (const [label, prefix, repeated, suffix = ''] of [
+    ['repeated double-quoted client', '', '"mysql" '],
+    ['repeated single-quoted client', '', "'mysql' "],
+    ['alternating bare and quoted clients', '', 'mysql "mysql" '],
+    ['one unclosed double quote', '"mysql ', 'x'],
+    ['nested quoted commands', `'"mysql `, 'mysql ', `"'`],
+  ]) {
+    ok.check('24 MiB single-line MySQL timing with ' + label, () => {
+      const { spawnSync } = require('node:child_process');
+      const result = spawnSync(process.execPath, ['-e', `
+        const assert = require('node:assert/strict');
+        const { performance } = require('node:perf_hooks');
+        const { redactor } = require('./lib/hub/redact');
+        const [prefix, repeated, suffix] = process.argv.slice(1);
+        const remaining = 24 * 1024 * 1024 - prefix.length - suffix.length;
+        const input = prefix + repeated.repeat(Math.ceil(remaining / repeated.length)).slice(0, remaining) + suffix;
+        const redact = redactor({ env: {} });
+        let quoteTableBytes = 0;
+        global.Int32Array = class extends Int32Array {
+          constructor(length) {
+            super(length);
+            quoteTableBytes += this.byteLength;
+          }
+        };
+        const begun = performance.now();
+        const output = redact(input);
+        const elapsed = performance.now() - begun;
+        console.log(elapsed.toFixed(0) + ' ms');
+        assert.ok(output === input, 'the input should be preserved');
+        assert.ok(elapsed < 5000, 'redaction took ' + elapsed.toFixed(0) + ' ms');
+        assert.ok(quoteTableBytes <= input.length * Int32Array.BYTES_PER_ELEMENT,
+          'quote tables allocated ' + quoteTableBytes + ' bytes');
+      `, prefix, repeated, suffix], { cwd: require('node:path').join(__dirname, '..'), timeout: 10000, encoding: 'utf8' });
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
+      console.log('    ' + label + ' took ' + result.stdout.trim());
+    });
+  }
+
+  ok.check('UTF-16 attachments are redacted with their byte order and BOM intact', () => {
+    const redact = redactor({ env: {} });
+    const dirty = Buffer.from('\uFEFFDB_PASSWORD=Summer2024\r\nMODE=café\r\n', 'utf16le');
+    const clean = Buffer.from('\uFEFFDB_PASSWORD=[redacted]\r\nMODE=café\r\n', 'utf16le');
+    for (const [source, expected] of [[dirty, clean], [Buffer.from(dirty).swap16(), Buffer.from(clean).swap16()]]) {
+      assert.deepEqual(redactBytes(redact, source), expected);
+      assert.equal(redactBytes(redact, expected), expected);
+    }
+  });
+
+  ok.check('PowerShell environment tables redact named passwords in UTF-16 attachments', () => {
+    const table = 'Name             Value\r\n----             -----\r\n' +
+      'DB_PASSWORD      Summer2024\r\nMODE             normal\r\n';
+    const encode = value => Buffer.from('\uFEFF' + value, 'utf16le');
+    assert.deepEqual(redactBytes(redactor({ env: {} }), encode(table)), encode(table.replace('Summer2024', MARK)));
   });
 
   // Second review of 4 Dec 2026: five findings, then the same two problems in the other patterns.

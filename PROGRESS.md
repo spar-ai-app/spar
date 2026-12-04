@@ -2,7 +2,17 @@
 
 ## Done
 
-- Hub-wide credential redaction. History import and Claude Code and Codex capture now redact before storing, and `spar hub redact [--dry-run]` cleans an existing hub with a private backup, an index rebuild and compaction. The shared rules live in `lib/hub/redact.js`. New checks in `test/redact.js` and `test/hub-redact.js` cover missed formats, ordinary code, JSON validity, repeat runs, 24 MiB lines, unfinished session lines and raw database bytes, all with synthetic data in a temporary home. Before the patterns were bounded, the old rules threw `RangeError` on a 24 MiB JSON string and took 2.6 seconds on 200 KB of URL-safe base64. An independent review of 4 Dec 2026 raised 14 findings. All but half of one were real and are fixed, each with a check that failed on the old code (the `review N` checks in the two test files): the owner command now warns about the backup and prints its path, commits the redaction and the index rebuild together, removes the backup when nothing was committed, still reports after a compaction failure, and never keeps an unredacted match record because its ID changed. See DECISIONS 25 for the rules that were widened, the ordinary text that is now kept and the known gaps. The claim that the backup staging name can collide within one millisecond was not real: the staging file is always removed before `backupDatabase` returns. A second independent review left five medium findings. All were real and are fixed, each with a check that failed first (`second review N` in `test/redact.js`), and an audit of the other patterns fixed the same slow-scan problem in two more. See DECISIONS 26. `npm test` passes 137 checks. Not verified: a real hub (by instruction), Windows, Node 18 (this round ran on Node 25 only), real Claude Code and Codex session files, and a review of this last round by another model. Possible follow-up: redact memory and checkpoints when an MCP client writes them, and `name`/`value` header pairs in HAR files.
+- History import and session capture redact recognized credentials before storage and indexing. The cleanup command backs up an existing hub, replaces credentials and rebuilds the indexes in one transaction, then compacts the database. Regression tests cover explicit passwords, credential headers, short password options, environment metadata, UTF-16 attachments, PowerShell environment tables and existing backup warnings. The re-review adds checks for bare password code, credential identifiers, environment metadata, quoted MySQL commands and older capture readers. The MySQL scanner handles quoted short password options, case-insensitive client basenames and trailing prose apostrophes. All five single-line 24 MiB timing checks passed under five seconds each. The nested fixture stayed within one quote table.
+
+The full suite ran to completion: `npm test` passed all 164 checks, the 159 from the previous round plus five added in this one. The new quoted `-p`, uppercase `MYSQL.EXE` and nested quote-table checks failed when their fixes were temporarily reverted, and passed once the fixes were restored.
+
+### Not verified
+
+- A real hub and real Claude Code and Codex session files.
+- Windows and Node 18. Local checks used Node 25.3.0.
+- Independent review of the final edits. Claude Code reported that it was signed out.
+
+## Earlier work
 
 - Added Tailscale Funnel for private remote connectors and explicit all-project scope with a separate global history grant. Fake CLI checks cover prerequisites, conflicting routes, OAuth, grants, doctor, watch and foreground cleanup. No Tailscale CLI is installed here for a live check. Independent Claude review was incomplete because the CLI was signed out.
 

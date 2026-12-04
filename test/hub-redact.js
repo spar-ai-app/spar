@@ -91,6 +91,8 @@ module.exports = function testHubRedact(ok) {
     const rawSecret = `{ "request": {"headers": {"Authorization": "Bearer ${key}", "Accept": "*/*"}}, "arguments": ` +
       JSON.stringify(JSON.stringify({ command: 'deploy', api_key: key, retries: 3 })) + ', "big": 12345678901234567890 }';
     const binary = Buffer.from([0, 255, 254, 1, 2, 3]);
+    const utf16 = Buffer.from('\uFEFFDB_PASSWORD=Summer2024\r\nMODE=café\r\n', 'utf16le');
+    const cleanUtf16 = Buffer.from('\uFEFFDB_PASSWORD=[redacted]\r\nMODE=café\r\n', 'utf16le');
     const records = [
       { type: 'account', id: 'acct-import', provider: 'chatgpt', label: 'import-demo' },
       { type: 'project', id: 'proj-redact', name: 'redact-demo', instructions: `Deploy with DEPLOY_TOKEN=${key} from the ordinary runbook.` },
@@ -104,6 +106,8 @@ module.exports = function testHubRedact(ok) {
       { type: 'attachment', id: 'att-binary', message_id: 'msg-1', name: 'image.bin', content_base64: binary.toString('base64') },
       { type: 'attachment', id: 'att-text', message_id: 'msg-1', name: 'settings.env', note: `fetched with ?api_key=${key}&page=2`,
         content_base64: Buffer.from(`SERVICE_API_KEY=${key}\nMODE=test\n`).toString('base64') },
+      { type: 'attachment', id: 'att-utf16', message_id: 'msg-1', name: 'windows.env',
+        content_base64: utf16.toString('base64') },
       null,
       { type: 'memory', id: 'mem-1', scope: 'project', project_id: 'proj-redact', kind: 'fact', status: 'verified', source: 'import',
         content: `The staging value is ${env.DEMO_SERVICE_TOKEN} and the word ordinary.` },
@@ -134,6 +138,7 @@ module.exports = function testHubRedact(ok) {
     assert.equal(seen.attachments[0].hex, binary.toString('hex').toUpperCase());
     assert.equal(text(seen.attachments[1].hex), 'SERVICE_API_KEY=[redacted]\nMODE=test\n');
     assert.equal(seen.attachments[1].note, 'fetched with ?api_key=[redacted]&page=2');
+    assert.deepEqual(Buffer.from(seen.attachments[2].hex, 'hex'), cleanUtf16);
     ok('history import redacts messages, raw JSON, text attachments, memory, checkpoints, titles and the search index');
 
     // Claude Code and Codex capture. The last line of each session file is unfinished at first.
@@ -182,12 +187,17 @@ module.exports = function testHubRedact(ok) {
     // The unfinished lines hold a credential. Only the cursor is saved, plus one line of Codex session context.
     const [claudeState, codexState] = seen.state;
     assert.equal(claudeState.hex, '');
-    assert.ok(claudeState.offset < claudeState.size && codexState.offset < codexState.size);
     assert.equal(text(codexState.hex).indexOf('\n'), text(codexState.hex).length - 1);
     assert.equal(JSON.parse(text(codexState.hex)).sessionId, 'codex-session');
     for (const [target, lines] of [[claudeFile, claudeLines], [codexFile, codexLines]]) {
       fs.appendFileSync(target, lines.at(-1).slice(-12) + '\n');
     }
+    ok.check('legacy size cursors read the full newly completed session line', () => {
+      for (const [target, lines, state] of [[claudeFile, claudeLines, claudeState], [codexFile, codexLines, codexState]]) {
+        assert.equal(state.size, state.offset, 'legacy and current readers must start at the same byte');
+        assert.equal(fs.readFileSync(target).subarray(state.size).toString('utf8'), lines.at(-1) + '\n');
+      }
+    });
     assert.deepEqual([capture('claude-code').counts.message, capture('codex').counts.message], [1, 1]);
     seen = look();
     assert.equal(seen.claude[2].content, 'x-api-key: [redacted]\nThat header came from the ordinary log.');
@@ -205,6 +215,7 @@ module.exports = function testHubRedact(ok) {
       decisions: JSON.stringify([`Use ${env.DEMO_SERVICE_TOKEN} for staging`, 'An ordinary decision']),
       title: `Token glpat-${key} leaked`,
       attachment: [`PGPASSWORD=${pass} psql`, `curl -u demo:${short} https://example.com`],
+      utf16: Buffer.from(utf16).swap16().toString('base64'),
       instructions: `See https://api.example.com/v1?api_key=${key}&page=2`,
       problems: JSON.stringify([{ line: 1, code: 'invalid_record', message: `Unexpected token in "password": "${pass}"` }]),
       tail: `{"uuid":"c9","message":{"content":"x-api-key: ${late}`,
@@ -217,6 +228,7 @@ module.exports = function testHubRedact(ok) {
       db.prepare('UPDATE checkpoints SET decisions = ?').run(data.decisions);
       db.prepare("UPDATE conversations SET title = ? WHERE id = 'conv-redact'").run(data.title);
       db.prepare("UPDATE attachments SET content = ?, note = ? WHERE id = 'att-text'").run(Buffer.from(data.attachment[0]), data.attachment[1]);
+      db.prepare("UPDATE attachments SET content = ? WHERE id = 'att-utf16'").run(Buffer.from(data.utf16, 'base64'));
       db.prepare("UPDATE projects SET instructions = ? WHERE name = 'redact-demo'").run(data.instructions);
       db.prepare('UPDATE import_runs SET problems = ? WHERE rowid = (SELECT min(rowid) FROM import_runs)').run(data.problems);
       for (const row of db.prepare('SELECT rowid AS n, partial FROM capture_state').all()) {
@@ -224,9 +236,9 @@ module.exports = function testHubRedact(ok) {
           .run(Buffer.concat([Buffer.from(row.partial), Buffer.from(data.tail)]), row.n);
       }
     `);
-    const patterns = { assignment: 3, basic_auth: 1, environment: 1, field: 2, header: 1, option: 1, parameter: 1,
+    const patterns = { assignment: 4, basic_auth: 1, environment: 1, field: 2, header: 1, option: 1, parameter: 1,
       service_token: 1, unfinished_line: 2, url_credentials: 1 };
-    const rows = { messages: 2, matches: 1, memory_entries: 1, checkpoints: 1, conversations: 1, attachments: 1, projects: 1,
+    const rows = { messages: 2, matches: 1, memory_entries: 1, checkpoints: 1, conversations: 1, attachments: 2, projects: 1,
       import_runs: 1, capture_state: 2 };
     const backups = () => fs.readdirSync(hub).filter(name => name.includes('pre-redact'));
     const output = [];
@@ -237,14 +249,14 @@ module.exports = function testHubRedact(ok) {
       return JSON.parse(result.stdout);
     };
 
-    assert.deepEqual(redactHub('--dry-run'), { dry_run: true, found: 14, patterns, rows, backup: null });
+    assert.deepEqual(redactHub('--dry-run'), { dry_run: true, found: 15, patterns, rows, unscanned_attachments: 1, backup: null });
     assert.deepEqual(backups(), []);
     assert.equal(inspect({}, `console.log(db.prepare("SELECT content FROM messages WHERE id = 'msg-1'").get().content)`).trim(),
       plant.messageA[0]);
 
     const report = redactHub();
     assert.deepEqual({ ...report, backup: null, compacted: null },
-      { dry_run: false, found: 14, patterns, rows, backup: null, compacted: null });
+      { dry_run: false, found: 15, patterns, rows, unscanned_attachments: 1, backup: null, compacted: null });
     assert.ok(report.compacted.after.database_bytes > 0 && report.compacted.after.wal_bytes === 0);
     // The copy made before the first change is private and still holds the original text.
     assert.deepEqual(backups(), [path.basename(report.backup)]);
@@ -266,13 +278,14 @@ module.exports = function testHubRedact(ok) {
     assert.equal(seen.attachments[0].hex, binary.toString('hex').toUpperCase());
     assert.deepEqual([text(seen.attachments[1].hex), seen.attachments[1].note],
       ['PGPASSWORD=[redacted] psql', 'curl -u demo:[redacted] https://example.com']);
+    assert.deepEqual(Buffer.from(seen.attachments[2].hex, 'hex'), Buffer.from(cleanUtf16).swap16());
     assert.equal(seen.state[0].hex, '');
     assert.equal(JSON.parse(text(seen.state[1].hex)).sessionId, 'codex-session');
     assert.equal(text(seen.state[1].hex).indexOf('\n'), text(seen.state[1].hex).length - 1);
 
     // A second run finds nothing and makes no second copy. No run printed a value.
     assert.deepEqual({ ...redactHub(), compacted: null },
-      { dry_run: false, found: 0, patterns: {}, rows: {}, backup: null, compacted: null });
+      { dry_run: false, found: 0, patterns: {}, rows: {}, unscanned_attachments: 1, backup: null, compacted: null });
     assert.equal(backups().length, 1);
     assert.doesNotMatch(output.join('\n'), /ab3ab3|synth3tic|zx9zx9|qr7qr7|hunter2/i);
     assert.equal(spar('hub', 'redact', 'extra').status, 2);
@@ -331,14 +344,14 @@ module.exports = function testHubRedact(ok) {
     let real;
     ok.check('review 14: a dry run counts unfinished session lines as findings', () => {
       dry = spar('hub', 'redact', '--dry-run');
-      assert.deepEqual(JSON.parse(dry.stdout), { dry_run: true, ...expected, backup: null });
+      assert.deepEqual(JSON.parse(dry.stdout), { dry_run: true, ...expected, unscanned_attachments: 1, backup: null });
       assert.equal(dry.stderr, '');
     });
     ok.check('review 1: hub redact warns that the backup still holds the original text and prints its path', () => {
       real = spar('hub', 'redact');
       assert.equal(real.status, 0, real.stderr);
       const report = JSON.parse(real.stdout);
-      assert.deepEqual({ ...report, backup: null, compacted: null }, { dry_run: false, ...expected, backup: null, compacted: null });
+      assert.deepEqual({ ...report, backup: null, compacted: null }, { dry_run: false, ...expected, unscanned_attachments: 1, backup: null, compacted: null });
       assert.deepEqual(backups(), [path.basename(report.backup)]);
       assert.ok(real.stderr.includes(report.backup), real.stderr);
       assert.match(real.stderr, /still holds the original text/);
@@ -351,6 +364,31 @@ module.exports = function testHubRedact(ok) {
       assert.deepEqual(JSON.parse(seen.checkpoint.files), [notes]);
     });
     dropBackups();
+
+    ok.check('hub redact reports attachments it could not scan separately from replacements', () => {
+      for (const args of [[], ['--dry-run']]) {
+        const report = cli('hub', 'redact', ...args);
+        assert.equal(report.unscanned_attachments, 1);
+        assert.equal(report.found, 0);
+      }
+    });
+
+    ok.check('hub redact warns about old backup and staging files without opening or deleting them', () => {
+      const names = ['spar.db.pre-v5-synthetic.bak', 'spar.db.pre-v5-synthetic.partial', 'another.db.old.bak'];
+      const original = 'synthetic backup contents';
+      for (const name of names) fs.writeFileSync(path.join(hub, name), original);
+      try {
+        const result = spar('hub', 'redact', '--dry-run');
+        assert.equal(result.status, 0, result.stderr);
+        for (const name of names.slice(0, 2)) assert.ok(result.stderr.includes(name), result.stderr);
+        assert.match(result.stderr, /delete/i);
+        assert.ok(!result.stderr.includes(names[2]));
+        assert.ok(!result.stderr.includes(original));
+        for (const name of names) assert.equal(fs.readFileSync(path.join(hub, name), 'utf8'), original);
+      } finally {
+        for (const name of names) fs.unlinkSync(path.join(hub, name));
+      }
+    });
 
     // A failure before the commit: nothing changes, and no copy of the original text is left behind.
     const original = `reviewmarker export SERVICE_API_KEY=${key}`;
@@ -394,7 +432,7 @@ module.exports = function testHubRedact(ok) {
       assert.equal(busy.status, 2, busy.stdout + busy.stderr);
       const report = JSON.parse(busy.stdout);
       assert.deepEqual({ ...report, backup: null }, { dry_run: false, found: 2, patterns: { assignment: 1, service_token: 1 },
-        rows: { messages: 1, conversations: 1 }, backup: null, compacted: null });
+        rows: { messages: 1, conversations: 1 }, unscanned_attachments: 1, backup: null, compacted: null });
       assert.deepEqual(backups(), [path.basename(report.backup)]);
       assert.ok(busy.stderr.includes(report.backup), busy.stderr);
       assert.match(busy.stderr, /still holds the original text/);

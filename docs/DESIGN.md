@@ -1,23 +1,20 @@
-## 2026-12-04: Hub-wide credential redaction
+## 2026-12-04 Redaction re-review
 
-**Goal:** passwords and keys stay out of imported and captured history, and the owner can clean a hub that already holds them. **Not doing:** project file indexes, provider source files, old exports and backups, a schema change.
+- Keep recognizable password code and credential identifiers while preserving literal credential coverage.
+- Keep descriptive environment metadata out of hub-wide matching while retaining exact matching for credential values.
+- Scan MySQL, mysqldump and mariadb command words in one forward pass for attached short password options. Keep the separate sshpass rule.
+- Save the complete-line cursor for current and older capture readers without a schema change.
+- Verify with synthetic code, credential, metadata, large-text and capture tests. Confirm MCP and remote match reachability by tracing the tool registry.
+- Restore public scope and verification disclosures and append the review decision.
 
-**Approach:**
-- Move the match redaction into `lib/hub/redact.js` and share it. `lib/hub/matches.js` keeps its behavior through `redactCredentials`.
-- `lib/hub/import.js` redacts message content and `raw_json`, UTF-8 text attachments, memory, checkpoints, titles, notes, project instructions and restored match headers before the insert, so the search index never sees the value.
-- `lib/hub/capture.js` redacts message text and the archived event. It reads from the saved byte offset and no longer stores the unfinished last line of a session file.
-- `spar hub redact [--dry-run]` in `lib/hub/owner.js` scans every stored text field in one write transaction, saves a private copy before the first change, and rebuilds both indexes inside the same transaction. It compacts after the commit. A failure before the commit removes the copy. The command warns on standard error that the copy holds the original text.
-- JSON is rewritten one string token at a time, so numbers, spacing and untouched strings keep their bytes. Nested JSON strings are handled the same way.
+## Hub-wide credential redaction
 
-**Data:** no schema change. Rows change only where a value is replaced by `[redacted]`. The copy is `spar.db.pre-redact-<UTC time>.bak`, mode 0600.
-
-**States:** dry run writes nothing. A run with nothing to change makes no copy and still rebuilds and compacts. A busy hub fails compaction with the existing message after the redaction has committed.
-
-**Edge cases and failure modes:** content with a NUL is read as a BLOB so it is not cut short. Binary attachments are left alone. String tokens of many MiB and long base64url runs stay linear. A second run finds nothing. Identity fields (IDs, native IDs, labels, project names, checkpoint file paths) are never rewritten, and a match keeps its own ID while the rest of its record is redacted. Review fixes and the trade-offs behind them are in DECISIONS 25.
-
-**Tests:** `test/redact.js` (formats, ordinary code and prose, JSON validity, repeat runs, large inputs) and `test/hub-redact.js` (import, Claude Code and Codex capture, unfinished lines, the owner command, raw database bytes).
-
-**Risks / rollback:** redaction is best effort and one-way. The private copy holds the original text until the owner deletes it.
+- Import and capture redact recognized credentials before storage and indexing. Capture reads unfinished lines again from the session file and saves the cursor without the unfinished text.
+- Hub cleanup saves a private backup before the first change, then replaces credentials and rebuilds the indexes in one transaction. It compacts after the commit. A failure before the commit removes the new copy. The command warns about backups that may hold the original text.
+- JSON is rewritten one string at a time to preserve numbers and layout. IDs, project names, account labels and checkpoint file references keep their original values.
+- Redaction recognizes explicit password names, common credential headers and password options used by MySQL clients and sshpass. It keeps recognized environment metadata in ordinary text and JSON keys.
+- Import and cleanup scan byte-order-marked UTF-16 attachments in their original encoding, including PowerShell environment tables. Cleanup counts unscanned attachments separately from redaction matches.
+- Regression tests use synthetic data and cover storage, indexing, long inputs, repeat runs, attachment encoding and backup warnings.
 
 ## 2026-12-03 Tailscale Funnel
 

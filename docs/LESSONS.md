@@ -53,3 +53,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - A guard that throws away a redacted result (an ID changed, so keep the original) keeps the credentials too. Protect the one field and redact the rest.
 - Narrowing a character class to stop a false positive can leak part of a real value: without `@`, a URL password that holds `@` is cut short. Decide such cases in the replace callback.
 - A step that runs after the commit and outside error handling loses the report when it fails. Put it in the transaction or catch it and report it.
+- Keep past decisions and their review status. Append changes in scope and keep actionable details of unresolved weaknesses private.
+- Check that a performance fixture exercises the intended scanner before using its timing as evidence.
+- Exercise quoted commands in ordinary prose as well as quoted client names when changing command-line redaction.
+- Check for attached short password options after unwrapping a quoted shell argument. Measure quote-table allocations with a fixture that enters a nested scan.
