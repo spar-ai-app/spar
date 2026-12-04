@@ -1,16 +1,16 @@
 # SPAR remote connector
 
-SPAR remote lets an MCP app connect to a continuity hub over HTTP or through a Cloudflare Tunnel. It uses Node 22.5 or later with SQLite. Early Node 22 releases need `NODE_OPTIONS=--experimental-sqlite`. The rest of spar still runs on Node 18.
+SPAR remote lets an MCP app connect to a continuity hub over loopback HTTP or through a named Cloudflare Tunnel or Tailscale Funnel. It uses Node 22.5 or later with SQLite. Early Node 22 releases need `NODE_OPTIONS=--experimental-sqlite`. The rest of spar still runs on Node 18.
 
 ## Modes
 
 - **LOCAL** is the default. There is no listener. The local hub and stdio MCP still work.
 - **SYNTHETIC** runs in the foreground on `127.0.0.1`. It uses `~/.spar/remote-synthetic/spar.db` and seeds Fake Moon Orchard and Fake Cloud Harbor with fictional conversations, memory and checkpoints. You can set `SPAR_REMOTE_SYNTHETIC_DIR` to another empty directory. Keep the same setting for start and grant commands. The connector refuses overlapping paths and existing unmarked databases.
-- **PRIVATE** runs in the foreground behind a locally managed, named Cloudflare Tunnel. It can serve one owner-selected project from your local hub. Setup and activation are separate commands.
+- **PRIVATE** runs in the foreground behind a locally managed, named Cloudflare Tunnel or a foreground Tailscale Funnel. By default it can serve one owner-selected project from your local hub. Setup and activation are separate commands.
 
 Keep the synthetic hub fictional, including anything a connected client writes. The database stays on your computer. Retrieved text goes to the connected AI provider and may pass through your tunnel provider during testing.
 
-## Set up private mode
+## Set up private mode with Cloudflare
 
 1. Set up the local hub and create or import the project you want to share. Have a hostname ready on a domain you manage in Cloudflare, such as `spar.example.com`. Install the official `cloudflared` CLI for your platform.
 2. Run `spar remote setup`. It checks the runtime, cloudflared and the local port. If you have no origin certificate, complete the official Cloudflare login in your browser.
@@ -21,13 +21,24 @@ Keep the synthetic hub fictional, including anything a connected client writes. 
 7. In Claude, open **Settings**, **Connectors**, then **Add custom connector**. In ChatGPT, open **Plugins**, select **+**, then **Add custom MCP server**. Paste the connector URL. Use `spar remote pending` to inspect the request, `spar remote approve <id>` to approve it, and **Continue** in the browser to finish.
 8. Use `spar remote clients` to find the client ID. Run `spar remote grant <client-id> <project>`. Add `--checkpoint-write` only if setup allowed writing and you want to grant it to that client. Each client needs its own grant, and only the project selected during setup is available.
 
-Use `spar remote stop` to end the bridge and its tunnel process. Every restart requires an explicit `spar remote start --private` and fresh OAuth authorization. To change the hostname, selected project, or setup checkpoint policy, stop, reset, and run setup again. Private and synthetic clients and grants are separate. Owner commands use the active mode, or private setup while stopped if one is complete.
+## Set up private mode with Tailscale
+
+1. Install Tailscale and sign in to a tailnet you control. Put the CLI on PATH. On macOS, spar also checks `/Applications/Tailscale.app/Contents/MacOS/Tailscale`.
+2. Enable MagicDNS and HTTPS Certificates in the Tailscale DNS admin console. Ask your tailnet admin to authorize this device for Funnel with the `funnel` node attribute. See [Tailscale Funnel requirements](https://tailscale.com/docs/features/tailscale-funnel). SPAR leaves installation, sign-in and tailnet policy to you.
+3. Run `spar remote setup --tailscale`. SPAR reads the device's stable `ts.net` name, checks Serve and Funnel for conflicts with HTTPS port 443 or the configured loopback port, and verifies public HTTPS using the fictional hub. Select a project and choose whether to allow checkpoint writes.
+4. Run `spar remote start --private`. Keep that terminal open. SPAR starts a foreground Funnel to its loopback listener and prints the public connector URL. Use the same OAuth approval and client grant steps as with Cloudflare.
+
+## Select all projects and global history
+
+Add `--all-projects` to either setup command to make all current and future projects eligible for individual client grants. Each approved client still needs `spar remote grant <client-id> <project>` for each project. Grant history without a project separately with `spar remote grant <client-id> global`. Use `spar remote ungrant <client-id> global` to remove that grant. Global grants are read-only. The setup checkpoint choice still applies to project grants.
+
+Use `spar remote stop` to end the bridge and its tunnel process. For Tailscale, this ends the SPAR foreground session. Every restart requires an explicit `spar remote start --private` and fresh OAuth authorization. To change the hostname, selected project, or setup checkpoint policy, stop, reset, and run setup again. Private and synthetic clients and grants are separate. Owner commands use the active mode, or private setup while stopped if one is complete.
 
 ## Watch, diagnose and reset
 
-- `spar remote watch` follows new audit entries and pending approvals in a second terminal. It shows the time, client name, tool, project ID, result and response size. It prints the local approval command for new requests. Press Ctrl-C to exit. The monitor reads state and prints no request or response text, tokens or authorization codes.
-- `spar remote doctor` checks cloudflared, the named tunnel, its configuration, loopback HTTP, public HTTPS, the effective DNS route and OAuth discovery. Start the bridge and tunnel for full checks. Cloudflare can proxy the DNS record, so doctor verifies routing by checking that the public hostname reaches the current bridge.
-- `spar remote reset` asks you to type `reset`. It removes the SPAR tunnel configuration, saved selection and private client registrations. Use `spar remote reset --delete-tunnel` to also delete the tunnel if this setup created it. Both forms leave DNS records, your Cloudflare login certificate, the local hub and other tunnels in place. When deleting the tunnel, cloudflared also attempts to remove that tunnel’s credentials file. Remove or update obsolete DNS records yourself in Cloudflare.
+- `spar remote watch` follows new audit entries and pending approvals in a second terminal. It shows the time, a shortened client ID, tool, project ID, result and response size. It prints the local approval command for new requests. Press Ctrl-C to exit. The monitor reads state and prints no request or response text, tokens or authorization codes.
+- `spar remote doctor` checks the configured transport, loopback HTTP, public HTTPS, the effective DNS route and OAuth discovery. For Funnel it checks the Tailscale CLI, device DNS name and tailnet prerequisites. Start the bridge and tunnel for full checks. Cloudflare can proxy the DNS record, so doctor verifies routing by checking that the public hostname reaches the current bridge.
+- `spar remote reset` asks you to type `reset`. With Funnel it clears SPAR’s saved setup and private client registrations and leaves Serve, other Funnels and tailnet policy alone. With Cloudflare it removes the SPAR tunnel configuration, saved selection and private client registrations. Use `spar remote reset --delete-tunnel` to also delete the tunnel if this setup created it. Both forms leave DNS records, your Cloudflare login certificate, the local hub and other tunnels in place. When deleting the tunnel, cloudflared also attempts to remove that tunnel’s credentials file. Remove or update obsolete DNS records yourself in Cloudflare.
 
 ## Local owner commands
 
@@ -69,9 +80,9 @@ The quick tunnel URL is public during the test. OAuth still controls access. The
 
 ## Security model
 
-The real hub and its database stay on your computer. Retrieved text passes through Cloudflare and goes to the connected AI provider. Both are part of the trust boundary. Keep the hostname and Cloudflare account under your control and share only a project whose contents you are comfortable sending to those services.
+The real hub and its database stay on your computer. The configured tunnel exposes a public HTTPS endpoint. Retrieved text reaches the connected AI provider through that transport. Keep the hostname and the Cloudflare account or Tailscale device and tailnet under your control. Private mode requires a stable hostname. Cloudflare quick tunnels are for synthetic data only.
 
 
-OAuth public clients register redirect URIs and use PKCE S256. The owner approves each authorization request locally. The form is bound to that request and checked for cross-site submissions. An OAuth authorization code in the client’s own callback URL is standard. The callback page belongs to the client. The bridge derives the acting account from an access token bound to the configured issuer, MCP resource and scope. Tokens are short-lived, held only as hashes in memory and invalidated when the bridge stops. Refresh tokens rotate. Each tool call checks the current named project permissions in the active hub. In private mode the bridge restricts those grants to the owner-selected project, including reads by conversation, segment, file or memory ID. Checkpoint creation requires both the setup permission and a client grant. Owner operations are available only through the local CLI.
+OAuth public clients register redirect URIs and use PKCE S256. The owner approves each authorization request locally. The form is bound to that request and checked for cross-site submissions. An OAuth authorization code in the client’s own callback URL is standard. The callback page belongs to the client. The bridge derives the acting account from an access token bound to the configured issuer, MCP resource and scope. Tokens are short-lived, held only as hashes in memory and invalidated when the bridge stops. Refresh tokens rotate. Each tool call checks the current named project permissions in the active hub. In private mode the bridge restricts those grants to the scope selected by the owner, including reads by conversation, segment, file or memory ID. Checkpoint creation requires both the setup permission and a client grant. Owner operations are available only through the local CLI.
 
 The bridge limits request size, response size, request rate and concurrency. Use `limit` and `offset` to page through list and search results. If a response exceeds the 40,000-character limit, request a smaller page or resume budget. The private audit log at `~/.spar/remote/audit.jsonl` records tool calls using time, client ID, tool, project ID when available, result and response bytes. It contains no request or response text, codes or tokens.

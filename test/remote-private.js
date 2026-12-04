@@ -9,14 +9,15 @@ const { createHash } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 
 async function privateSession(write) {
-  const { log } = require('./fakes/remote-runtime');
+  const { log, tailscaleLog } = require('./fakes/remote-runtime');
   const { runRemote } = require('../lib/remote/cli');
   const { watch } = require('../lib/remote/monitor');
   const { probe } = require('../lib/remote/tunnel');
   const { storage } = require('../lib/remote/state');
   const { openHub, grant } = require('../lib/hub/store');
   const store = storage();
-  const issuer = 'https://spar.example.com';
+  const { hostname, provider, allProjects } = store.setup();
+  const issuer = 'https://' + hostname;
   const request = (route, options) => fetch(issuer + route, options);
   const post = (route, data, form = false, token) => request(route, {
     method: 'POST',
@@ -78,7 +79,21 @@ async function privateSession(write) {
     };
     const list = async () => JSON.parse((await tool('list_projects', {})).content[0].text);
     assert.deepEqual(await list(), []);
-    await assert.rejects(runRemote(['grant', client, 'other']), /unselected project/);
+    if (allProjects) {
+      assert.equal((await tool('get_conversation', { conversation: 'global-chat' })).isError, true);
+      await assert.rejects(runRemote(['grant', client, 'global', '--checkpoint-write']), /read access only/);
+      await runRemote(['grant', client, 'global']);
+      assert.match((await tool('get_conversation', { conversation: 'global-chat' })).content[0].text, /global title/);
+      assert.deepEqual(await list(), []);
+      await runRemote(['ungrant', client, 'global']);
+      assert.equal((await tool('get_conversation', { conversation: 'global-chat' })).isError, true);
+      await runRemote(['grant', client, 'other']);
+      assert.deepEqual((await list()).map(project => project.id), ['other']);
+      await runRemote(['ungrant', client, 'other']);
+    } else {
+      await assert.rejects(runRemote(['grant', client, 'other']), /unselected project/);
+      await assert.rejects(runRemote(['grant', client, 'global']), /requires --all-projects/);
+    }
     if (!write) await assert.rejects(runRemote(['grant', client, 'chosen', '--checkpoint-write']), /does not allow/);
     await runRemote(['grant', client, 'chosen']);
     assert.equal((await tool('create_checkpoint', { project: 'chosen', objective: 'checkpoint marker' })).isError, true);
@@ -86,7 +101,7 @@ async function privateSession(write) {
 
     // Simulate stale or locally inserted grants, including the checkpoint grant.
     const db = openHub(store.realLocation());
-    grant(db, client, 'other');
+    if (!allProjects) grant(db, client, 'other');
     if (!write) db.prepare('INSERT INTO remote_checkpoint_grants VALUES (?, ?)').run(client, 'chosen');
     db.close();
 
@@ -105,7 +120,7 @@ async function privateSession(write) {
     await runRemote(['stop']);
     await start;
     assert.equal(store.state().mode, 'LOCAL');
-    assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').at(-1), 'stopped');
+    assert.equal(fs.readFileSync(provider === 'tailscale' ? tailscaleLog : log, 'utf8').trim().split('\n').at(-1), 'stopped');
     assert.equal(await runRemote(['doctor']), 2);
     const closingWatch = watch(store, { print: () => {} });
     process.emit('SIGINT');
@@ -151,6 +166,7 @@ function testPrivate(ok = console.log) {
       addProject(db, 'Chosen', 'chosen instructions', undefined, undefined, 'chosen');
       addProject(db, 'Other', 'other instructions', undefined, undefined, 'other');
       db.prepare("INSERT INTO conversations VALUES ('other-chat', 'other', 'other title', '2026-01-01', '2026-01-01')").run();
+      db.prepare("INSERT INTO conversations VALUES ('global-chat', NULL, 'global title', '2026-01-01', '2026-01-01')").run();
       db.close();
     `));
     const noCloudflared = path.join(home, 'no-cloudflared');
@@ -163,6 +179,7 @@ function testPrivate(ok = console.log) {
     fs.unlinkSync(busy);
     const login = run('https://bad.example/path\n', 'setup');
     fail(login, /valid hostname/);
+    fail(run('spar.trycloudflare.com\n', 'setup'), /stable hostname/);
     assert.match(login.stderr, /Fake login URL/);
     fs.writeFileSync(dns, 'unrelated.example.com');
     fail(run('spar.example.com\n', 'setup'), /conflicting DNS record/);
@@ -237,6 +254,59 @@ function testPrivate(ok = console.log) {
     assert.ok(fs.existsSync(record), 'default reset preserves the Cloudflare tunnel');
     assert.equal(fs.readFileSync(dns, 'utf8'), 'spar.example.com');
     ok('private reset requires confirmation and preserves DNS and unrelated files');
+
+    const tailscaleStatus = path.join(home, 'tailscale-status');
+    const serve = path.join(home, 'serve-config');
+    const hostname = 'spar.test-tailnet.ts.net';
+    const caps = { https: [], funnel: [], 'https://tailscale.com/cap/funnel-ports?ports=443,8443,10000': [] };
+    const status = { BackendState: 'Running', Self: { DNSName: hostname + '.', CapMap: caps }, CertDomains: [hostname] };
+    const writeStatus = value => fs.writeFileSync(tailscaleStatus, JSON.stringify(value));
+    const noTailscale = path.join(home, 'no-tailscale');
+    fs.writeFileSync(noTailscale, '');
+    fail(run('', 'setup', '--tailscale'), /Install the official Tailscale CLI/);
+    fs.unlinkSync(noTailscale);
+    writeStatus({ BackendState: 'NeedsLogin' });
+    fail(run('', 'setup', '--tailscale'), /sign in to your tailnet/);
+    writeStatus({ ...status, CertDomains: [] });
+    fail(run('', 'setup', '--tailscale'), /HTTPS certificates are unavailable/);
+    writeStatus({ ...status, Self: { ...status.Self, CapMap: { https: [] } } });
+    fail(run('', 'setup', '--tailscale'), /grant the funnel node attribute/);
+    writeStatus(status);
+    const unrelatedRoutes = { TCP: { 8443: { TCPForward: '127.0.0.1:8080' } } };
+    fs.writeFileSync(serve, JSON.stringify(unrelatedRoutes));
+    const funnelSetup = pass(run('1\n\n', 'setup', '--tailscale'));
+    assert.match(funnelSetup, /Synthetic HTTPS verification passed/);
+    assert.match(funnelSetup, /One project selected/);
+    assert.ok(!fs.existsSync(config));
+    fail(run('', 'setup', '--tailscale', '--all-projects'), /reset first/);
+    const conflict = { Foreground: { other: { Web: {
+      [hostname + ':8443']: { Handlers: { '/': { Proxy: 'http://127.0.0.1:8787' } } }
+    } } } };
+    fs.writeFileSync(serve, JSON.stringify(conflict));
+    fail(run('', 'start', '--private'), /already uses HTTPS port 443 or local port 8787/);
+    fs.writeFileSync(serve, JSON.stringify({ TCP: { 443: { HTTPS: true } } }));
+    fail(run('', 'start', '--private'), /already uses HTTPS port 443/);
+    fs.writeFileSync(serve, JSON.stringify(unrelatedRoutes));
+    writeStatus({ ...status, Self: { DNSName: 'renamed.test-tailnet.ts.net.' } });
+    fail(run('', 'start', '--private'), /DNS name changed/);
+    writeStatus(status);
+    const single = pass(command('', __filename, '--session'));
+    assert.match(single, /Tailscale Funnel is ready/);
+    assert.match(single, /Private MCP listening at https:\/\/spar.test-tailnet.ts.net\/mcp/);
+    fail(run('reset\n', 'reset', '--delete-tunnel'), /foreground session/);
+    pass(run('reset\n', 'reset'));
+    assert.deepEqual(JSON.parse(fs.readFileSync(serve)), unrelatedRoutes);
+    assert.ok(fs.existsSync(record), 'Funnel reset preserves the unrelated Cloudflare tunnel');
+    const all = pass(run('\n', 'setup', '--tailscale', '--all-projects'));
+    assert.match(all, /All projects and global history selected/);
+    const allSession = pass(command('', __filename, '--session'));
+    assert.match(allSession, /Global history access granted/);
+    const funnelCalls = fs.readFileSync(path.join(home, 'tailscale-log'), 'utf8');
+    assert.equal(funnelCalls.match(/^funnel --bg=false/gm).length, 4);
+    assert.equal(funnelCalls.match(/^stopped$/gm).length, 4);
+    assert.doesNotMatch(funnelCalls, /(?:reset| off| login)/);
+    ok('Funnel preflight, conflict checks, foreground cleanup, private OAuth, project and global grants');
+
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 }
 
