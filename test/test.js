@@ -6,6 +6,12 @@ const BIN = path.join(__dirname, '..', 'bin', 'spar.js');
 // Run from a git hook, GIT_DIR and GIT_INDEX_FILE would point every fixture's git at this repo.
 for (const k of Object.keys(process.env)) if (k.toUpperCase().startsWith('GIT_')) delete process.env[k];
 let n = 0; const ok = m => console.log(`  ✓ ${++n}. ${m}`);
+// The suite never uses the real home folder. Everything it starts gets this throwaway one unless a
+// check passes its own. It sits outside the temp folders, where a code match refuses a HOME.
+const TEST_HOME = path.join(__dirname, `.home-${process.pid}-suite`);
+fs.mkdirSync(TEST_HOME, { recursive: true });
+process.env.HOME = process.env.USERPROFILE = TEST_HOME;
+process.on('exit', () => fs.rmSync(TEST_HOME, { recursive: true, force: true }));
 
 let hasSqlite = true;
 try { require('node:sqlite'); }
@@ -127,6 +133,8 @@ function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env
   const prompt = i => fs.readFileSync(path.join(state, `prompt-${i}.md`), 'utf8');
   return { ...r, log, prompt, state };
 }
+
+require('./audit')(ok, { sqlite: hasSqlite });
 
 {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-agy-test-'));
