@@ -2,6 +2,10 @@
 
 ## Done
 
+- Fixed the second in-chat review (DECISIONS 28). The connector check on Claude Code fails closed: no valid start-up report, unreadable output, a stray tool result and a breach on an unterminated last line all end the run with `tool_lockdown`, and the stop reaches the whole process group after its leader has exited. Also fixed: breach recorded through a cancel or a failed turn write, masked database errors on the quick tunnel, the app chat storage limit, reset removing a setup made meanwhile, the launch agent file of a loaded agent, tunnel start-up errors, web for capped API players, zero-row match pages and rolled-back saves. Every new check was seen failing against the old code before its fix, except the OpenRouter web plugin check and the refusal lookup, which were fixed alongside others. Not changed: `ended()` already matches Node's documented `pid` of `undefined` for a child that never started. No real Claude Code probe was run.
+
+- Fixed the in-chat review findings (DECISIONS 26 and 27). Connector runs start Claude Code only, with no tools, MCP servers, skills or settings and with web search as the only web tool. Codex and Gemini are refused there because their lockdown could not be proven. spar checks the tools Claude Code reports and discards a turn that breaks the list. The quick tunnel masks internal errors, the save tool needs its grant, file text stays out of remote reads, and the run slot, launch agent, quick tunnel start, paging and reset fixes each have a regression test. Only `claude --help` could be run in the authoring session: `codex --help`, `agy --help` and a real Claude probe turn were not permitted, so the Claude lockdown has no live confirmation yet. `npm test` passed 120 checks on macOS. The new checks were not run against the old code, because that needs a git command that writes.
+
 - Added in-chat MCP debates and consultations over local stdio and runs-only quick tunnels. Local OAuth approval and per-connection project grants control access. The ledger records outgoing prompts and untrusted quoted replies. The owner can pause, require per-plan approval and audit each run. Capped OpenRouter players require explicit owner opt-in, a pinned provider and an upstream-capped key.
 - Added separately granted chat saves, macOS launchd capture, local artifact provenance and copies, hub size reporting and paginated list totals. Funnel teardown signals the foreground process group and checks that its routes are gone.
 
@@ -75,6 +79,10 @@
 4. A real git-lfs check on a Mac that has git-lfs installed (the tests use a stand-in).
 
 ## Known issues
+
+- Connector lockdown: no real Claude Code turn has confirmed the pinned connector flags or the shape of its start-up tool report. Run one probe (canary file, MCP tool, loopback URL) and save the raw output before relying on it. If the real CLI lists a tool spar did not expect, or sends no start-up report with `tools` and `mcp_servers` as lists, Claude connector runs stop with `tool_lockdown`. The check detects and stops a breach. It cannot prove the stop lands before a tool acts.
+- `spar runs audit` can print a `total` one ahead of the turns it lists while a run is being written. Codex and Gemini stay refused until the same probe passes for them and the maintainer agrees.
+- On Windows a connector run has no supervisor process, so a player can finish its turn after the MCP server dies.
 
 - In-chat verification covers fake providers, fake quick tunnels and launchd, and a fake Funnel that ignores SIGTERM. The Funnel regression failed before the fix. The full suite reaches the existing real loopback bind, where this sandbox returns EPERM. Live app compatibility, provider tool restrictions, billing, launchd and Tailscale teardown remain unverified. The independent Claude review was incomplete because the CLI was signed out.
 

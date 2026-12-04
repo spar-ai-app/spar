@@ -47,3 +47,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - When testing incremental persistence, check the saved turn count together with the reply after an abrupt exit.
 - A private Windows directory does not guarantee that an existing file inside it has a private DACL.
 - A foreground Funnel leader can exit before its descendants or Serve registration. Signal the POSIX process group and check Serve status after teardown before reporting success.
+- A POSIX process group outlives its leader. A kill guarded by "the child has not exited" skips whatever the child started, which can also hold the output pipe open. Signal the group whenever the child was started.
+- A check that reads a CLI's event stream fails open unless it requires the start-up report, counts every line it could not read and reads the last line without a line ending.
+- A fake that announces an event from a stream write callback can be killed before the callback runs. Write the marker first, then the line.
+- Connector run tests share the limit of 20 starts a day. Date finished runs back before adding more starts, or a later start is refused for the wrong reason.

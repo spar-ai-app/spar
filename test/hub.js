@@ -359,11 +359,13 @@ module.exports = function testHub(ok) {
       assert.equal(replies[0].result.protocolVersion, '2025-06-18');
       assert.deepEqual(replies[1].result, {});
       const tools = replies[2].result.tools;
+      // No account here has the history write grant, so spar_save_conversation is not listed
+      // (test/runs.js checks that the grant adds it).
       assert.deepEqual(tools.map(tool => tool.name).sort(), [
         'append_segment', 'cancel_run', 'consult', 'create_checkpoint', 'get_checkpoint', 'get_conversation', 'get_memory', 'get_messages',
         'get_run', 'get_run_events', 'get_run_result',
         'get_project', 'get_working_state', 'list_conversations', 'list_players', 'list_project_files', 'list_projects', 'plan_run', 'propose_memory', 'read_project_file',
-        'resume_context', 'save_conversation', 'search_history', 'search_memory', 'search_project_files', 'start_run'
+        'resume_context', 'search_history', 'search_memory', 'search_project_files', 'start_run'
       ].map(name => 'spar_' + name).sort());
       assert.ok(tools.every(tool => tool.description && tool.inputSchema.type === 'object'));
       return replies.slice(3).map(({ result: { isError, content: [item] } }) => {
