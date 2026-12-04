@@ -23,6 +23,8 @@ if (args.includes('--settings') && !settings.startsWith('{')) {
 fs.appendFileSync(path.join(state, 'args.log'), `${who} ${JSON.stringify(args)}\n`);
 fs.writeFileSync(path.join(state, `path-${who}`), process.env.PATH || '');
 fs.writeFileSync(path.join(state, `nodeopts-${who}`), process.env.NODE_OPTIONS || '');
+// A turn that never ends. It records its PID so a test can check that spar stopped it.
+if (process.env.FAKE_HANG === who) { fs.writeFileSync(path.join(state, 'agent.pid'), String(process.pid)); setInterval(() => {}, 1000); return; }
 if (process.env.FAKE_NET_DOWN === who && args.includes('--json')) {
   process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 't-down' }) + '\n');
   setInterval(() => process.stdout.write(JSON.stringify({ type: 'error', message: 'Reconnecting... waiting for network (Connection failed: error sending request)' }) + '\n'), 100);
