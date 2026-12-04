@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { AGENTS } = require('../lib/agents');
+const { validPlayer, isNamedPlayer, player, runPlayers } = require('../lib/players');
 const openrouter = require('../lib/openrouter');
 const { which, runCli, agentEnv, CODE_PLATFORMS, pinCli, pinnedFiles, inside, inWritable, writableConfigDirs, findRepoTop, managedClaudeSources } = require('../lib/run');
 const { play, report, save } = require('../lib/match');
@@ -20,6 +21,8 @@ const HELP = `
     cat notes.md | spar "tighten this"      pipe in material
     spar --right openrouter:google/gemini-2.5-pro "..."   any model, your OpenRouter key
     spar doctor                             check both players are ready
+    spar players list                       show player IDs, sign-in status and usage
+    spar players add <claude|codex> <profile>   set up a separate sign-in
     spar remote setup                       guide private remote connector setup
     spar remote watch                       watch remote connector activity
     spar hub init                           create the local continuity store
@@ -28,7 +31,8 @@ const HELP = `
     -f, --file <path>          give them a file to work with (repeatable)
     -l, --left <player>        who serves first (default: claude)
     -r, --right <player>       who returns (default: the other one of claude/codex)
-                               a player is claude, codex, or openrouter:<model>
+                               claude, codex, claude@<profile>, codex@<profile>,
+                               or openrouter:<model>
                                (e.g. openrouter:google/gemini-2.5-pro, with OPENROUTER_API_KEY set)
         --swap                 ChatGPT serves, Claude returns
         --code                 code match in the current git repo
@@ -58,7 +62,7 @@ const HELP = `
 `;
 
 function parseArgs(argv) {
-  const o = { files: [], left: 'claude', right: null, web: null, webExplicit: false, code: false, auto: false, turns: 0, save: false, models: {}, efforts: {}, rest: [] };
+  const o = { files: [], left: null, right: null, web: null, webExplicit: false, code: false, auto: false, turns: 0, save: false, models: {}, efforts: {}, rest: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const val = () => { const v = argv[++i]; if (v === undefined) throw new Error(`${a} needs a value`); return v; };
@@ -88,17 +92,10 @@ function parseArgs(argv) {
     }
   }
   if (o.web === null) o.web = !o.code;   // web is off by default in code matches
-  const valid = x => AGENTS[x] || /^openrouter:\S+\/\S+$/.test(x);
-  if (!valid(o.left)) throw new Error('--left must be claude, codex or openrouter:<provider>/<model>');
-  if (!o.right) o.right = o.left === 'claude' ? 'codex' : 'claude';
-  if (!valid(o.right)) throw new Error('--right must be claude, codex or openrouter:<provider>/<model>');
+  for (const side of ['left', 'right']) {
+    if (o[side] !== null && !validPlayer(o[side])) throw new Error(`Invalid --${side} player ID. See ${SPAR} players list.`);
+  }
   return o;
-}
-
-// "claude" / "codex" → the official CLI; "openrouter:google/gemini-2.5-pro" → that model with your key.
-function player(spec) {
-  if (AGENTS[spec]) return { ...AGENTS[spec] };   // a copy, so a Claude-vs-Claude match can name its sides apart
-  return openrouter.makePlayer(spec.slice('openrouter:'.length));
 }
 
 // How you ran spar, so hints show a command that works for you.
@@ -130,6 +127,10 @@ function readStdin() {
 
 async function main() {
   const argv = process.argv.slice(2);
+  if (argv[0] === 'players') {
+    try { return await runPlayers(argv.slice(1), ui.say); }
+    catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
+  }
   if (argv[0] === 'remote') {
     try { return await require('../lib/remote/cli').runRemote(argv.slice(1)); }
     catch (e) { console.error(e.message); return 2; }
@@ -157,6 +158,15 @@ async function main() {
   // Code matches rely on each agent's OS sandbox; refuse where that hasn't been verified, before
   // checking players or running anything in the repo.
   if (o.code && !CODE_PLATFORMS.includes(process.platform)) { ui.say(c.red("  Code matches aren't supported on this platform yet.")); return 1; }
+  o.left ??= 'claude';
+  o.right ??= /^claude(?:@|$)/.test(o.left) ? 'codex' : 'claude';
+  if (o.keepKeys && [o.left, o.right].some(isNamedPlayer)) {
+    ui.say(c.red('  --use-api-keys cannot be used with named player profiles. Run named players on your plans.'));
+    return 2;
+  }
+  let L, R;
+  try { L = player(o.left); R = player(o.right); }
+  catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
 
   const materials = [];
   for (const f of o.files) {
@@ -170,13 +180,16 @@ async function main() {
   if (!task && !piped && ui.TTY) task = ((await ui.ask(`  ${c.bold('What should they spar about?')} › `)) || '').trim();
   if (!task) { ui.say(HELP); return 2; }
 
-  const L = player(o.left), R = player(o.right);
+  const installed = new Map();
   for (const a of [L, R]) {
     if (a.api) {
       if (!process.env.OPENROUTER_API_KEY) { ui.say(c.red('  No OpenRouter key.') + c.dim(' Get one at https://openrouter.ai/settings/keys and set OPENROUTER_API_KEY.')); return 1; }
       if (o.code) { ui.say(c.red(`  ${a.name} can't edit files.`) + c.dim(' Code matches need Claude Code or Codex on both sides.')); return 1; }
       if (!(await openrouter.knownModel(a.model))) { ui.say(c.red(`  OpenRouter has no model called ${a.model}.`) + c.dim(' See https://openrouter.ai/models')); return 1; }
-    } else if (!pinCli(a.bin)) { ui.say(c.red(`  ${a.name} isn't installed.`) + c.dim(` Install: ${a.install}, then sign in with: ${a.login}`)); return 1; }
+    } else {
+      if (!installed.has(a.bin)) installed.set(a.bin, pinCli(a.bin));
+      if (!installed.get(a.bin)) { ui.say(c.red(`  ${a.name} isn't installed.`) + c.dim(` Install: ${a.install}, then sign in with: ${a.login}`)); return 1; }
+    }
   }
   let top = null;
   if (o.code) {
@@ -193,7 +206,16 @@ async function main() {
     }
     const badDirs = writableConfigDirs(top);
     if (badDirs.length) { ui.say(c.red(`  ${badDirs.join(', ')} points into this repo or a temp folder, where the agents could change your settings. Point it elsewhere for code matches.`)); return 1; }
-    const managed = [L, R].some(x => x.id === 'claude') ? managedClaudeSources() : [];
+    for (const a of [L, R]) {
+      if (!a.configDir) continue;
+      const real = fs.realpathSync(a.configDir);
+      if ([a.configDir, real].some(dir => inWritable(path.join(dir, 'x'), top))) {
+        ui.say(c.red(`  ${a.id} config is in this repo or a temp folder. Move your home outside those folders for code matches.`));
+        return 1;
+      }
+      a.configDir = real;
+    }
+    const managed = [...new Set([L, R].filter(a => a.bin === 'claude').flatMap(a => managedClaudeSources(a.configDir)))];
     if (managed.length && !o.allowManagedClaude) {
       ui.say(c.red("  Your organisation manages Claude Code on this computer, so spar can't confirm Claude's sandbox settings will be in force."));
       ui.say(c.dim(`  Found: ${managed.join(', ')}
@@ -204,10 +226,10 @@ async function main() {
   // Signed out is the most common first-run problem: catch it before the match, not halfway through.
   // In code mode the checks run from "/", so nothing starts in the checkout or a temp folder.
   if (!o.keepKeys) {
-    const cli = [L, R].filter((a, i, all) => !a.api && all.findIndex(b => b.id === a.id) === i);
+    const cli = [L, R].filter((a, i, all) => a.signedIn && all.findIndex(b => b.id === a.id) === i);
     const signed = await Promise.all(cli.map(a => a.signedIn(undefined, o.code ? '/' : undefined, top)));
     const out = cli.filter((a, i) => signed[i] === false);
-    if (out.length) { for (const a of out) ui.say(c.red(`  ${a.name} isn't signed in.`) + c.dim(` Run: ${a.login}  (uses your ${a.id === 'claude' ? 'Claude' : 'ChatGPT'} plan)`)); return 1; }
+    if (out.length) { for (const a of out) ui.say(c.red(`  ${a.name} isn't signed in.`) + c.dim(` Run: ${a.login}  (uses your ${a.bin === 'claude' ? 'Claude' : 'ChatGPT'} plan)`)); return 1; }
   }
   if (L.name === R.name) R.name += ' 2';
   // Before spending anyone's money: what an OpenRouter turn will roughly cost.

@@ -2,6 +2,22 @@
 
 ## Done
 
+- Windows named profiles accept inherited ACLs limited to the current user, SYSTEM and Administrators. New folders grant the same three principals with inheritance disabled. The inherited ACL regression failed before the fix and passed afterward. The real Windows CI run and Claude review remain pending.
+
+- Finished the last named-profile fix round: added `CODEX_PROFILE_VARS` in `lib/run.js` and stripped it on named Codex launches, sign-in checks and printed login hints (case-insensitively on Windows, leaving default `codex` players unchanged); closed `codexUsage` file descriptors in a `finally` block if anything throws before `createReadStream` takes ownership; and documented the local OS user / extended ACL scope limit in `docs/DECISIONS.md`. Both regressions reproduced before their fixes. `npm test` passed 76 checks before the sandbox blocked the remote loopback connect (`EPERM`). Live Windows and provider sign-ins remain unverified.
+
+- Finished the named-profile review fixes for Claude provider routing and credential denies, Codex auth file types, registry listing and Windows ACLs. The mixed-case routing regression failed before the fix. Profile checks pass, including exact code-mode arguments. The suite reaches the sandbox-blocked remote loopback listener after 76 checks. Live sign-ins, Claude tool enforcement and Windows remain unverified. Claude review follows.
+
+- Windows named profiles now use an explicit private ACL for the profile registry and account folders. Setup and sign-in recovery hints identify PowerShell. The stubbed Windows regression failed before the fix and passed afterward. npm test passed 75 checks before the sandbox denied the remote loopback bind. Live Windows and PowerShell remain unverified. Claude review follows.
+
+- Hardened named profile launches in chat and code matches. Added Claude credential-path tool denials, keyring-first Codex setup, provider environment filtering, Windows config variable cleanup and validated, pinned profile paths. The installed Codex accepted the storage flag but the authoring session has no default keychain. Live provider sign-ins and Claude file-tool enforcement remain unverified. npm test passed 75 checks before the remote loopback bind failed. Claude review follows.
+
+- Fixed three profile re-review findings. Windows launch environments strip credentials regardless of case, Claude login hints clear both inherited Anthropic credentials, and Codex usage survives non-object session records. All three regressions reproduced before their fixes. Focused tests and a POSIX login-hint run with a stand-in passed. Live PowerShell and provider sign-ins remain unverified. Claude review follows.
+
+- Fixed named-player review findings for PowerShell quoting and environment restoration, Claude login token isolation, shell API-key refusal, and POSIX directory ownership and permissions. Regression checks cover all five findings. PowerShell command generation was checked with a synthetic home. Live PowerShell and real provider sign-ins remain unverified.
+
+- Finished Claude Code and Codex profiles, including separate sign-in folders, scoped login hints, per-profile Claude policy checks and local Codex usage in `players list`. Fake-CLI coverage includes account isolation and exact code-mode arguments. The profile tests pass. The full suite stops at the remote loopback listener because this sandbox denies TCP binds. Claude’s review fixed provider animations, restored default chat credential handling and found a shell OAuth token that could override profile sign-in. Both named Claude launches and code matches now strip that token. Real profile sign-ins and Windows shell commands still need verification.
+
 - Added local Codex capture with shared grant checks and byte cursors. Synthetic fixtures cover replay, privacy filtering and tool placeholders. Claude’s review added context and fork handling. Follow-up verification covered mixed messages and omission of their raw JSON.
 - Added guided private remote setup, activation for one owner-selected project, watch, doctor and confirmed reset. Cloudflared and HTTP fakes exercise the lifecycle, owner approval, grants and audit. Claude review improved login and first-run handling. Setup now also stops when cloudflared reports a different DNS name.
 

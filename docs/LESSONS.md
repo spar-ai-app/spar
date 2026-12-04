@@ -32,5 +32,13 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Use the index tokenizer to pick search excerpts. Regex matching can confuse a substring with a token and miss accented text.
 - Hub CLI validation errors return exit status 2. Assert the specific stderr message so a fixture proves why the command failed.
 - When filtering injected context from captured messages, check archived raw JSON as well as searchable text.
-
+- Keep first-time setup hints distinct from expired sign-in recovery commands for default players.
+- When separating account homes, check inherited OAuth credentials as well as API keys in both status and turn launches.
+- Check manual login hints for the same credential isolation as automatic launches. PowerShell treats curly single quotes as delimiters and environment assignments outlive a script block unless restored.
+- Match Windows credential names case-insensitively after copying the environment, and validate JSONL record types before reading their fields.
+- Match login hints by their `Run ` prefix in tests when setup can also print a warning.
+- Windows ignores POSIX mkdir modes for ACL privacy. Set and verify the ACL before using a profile folder.
+- Pass Claude chat settings by file on Windows because the launcher rejects embedded double quotes.
+- Use unlinkSync for dangling symlink fixtures. Recursive forced removal can leave the link in place.
+- Windows private folders commonly inherit SYSTEM and Administrators access. Exercise those entries when testing profile ACLs.
 - Pin cloudflared DNS overwrite to false and strip its environment overrides. A default setting should never decide whether setup replaces a record.
