@@ -164,7 +164,7 @@ module.exports = function testMatchHistory(run, ok) {
       const mkdir = fs.mkdirSync;
       fs.mkdirSync = (dir, ...args) => String(dir).endsWith('history-pending') ? error() : mkdir(dir, ...args);
     `);
-    const warned = play(['--turns', '2', 'ACL warning'], { env: { NODE_OPTIONS: `--require "${warningStub}"` } });
+    const warned = play(['--turns', '2', 'ACL warning'], { env: { NODE_OPTIONS: `--require "${warningStub.replace(/\\/g, '/')}"` } });
     assert.equal(warned.status, 0, warned.stderr);
     assert.equal(warned.stderr.match(/Couldn't verify a private Windows ACL/g)?.length, 1);
     assert.doesNotMatch(warned.stderr, /Couldn't record or queue match history/);
@@ -340,7 +340,7 @@ module.exports = function testMatchHistory(run, ok) {
       return new Response('data: ' + JSON.stringify(event) + '\\n\\ndata: [DONE]\\n\\n');
     };`);
     const router = play(['--right', 'openrouter:demo/model', '--turns', '2', 'router'],
-      { env: { NODE_OPTIONS: `--require "${stub}"`, OPENROUTER_API_KEY: secret } });
+      { env: { NODE_OPTIONS: `--require "${stub.replace(/\\/g, '/')}"`, OPENROUTER_API_KEY: secret } });
     assert.equal(router.status, 0, router.stderr);
     const routed = openHub(hub);
     try {
@@ -362,7 +362,7 @@ module.exports = function testMatchHistory(run, ok) {
       return new Promise(() => {});
     };`);
     const closed = play(['--right', 'openrouter:demo/model', '--turns', '3', 'fix 2 bugs, true story'],
-      { env: { NODE_OPTIONS: `--require "${hangup}"`, OPENROUTER_API_KEY: secret, CLAUDE_CODE_MAX_OUTPUT_TOKENS: '2', SYNTHETIC_TOKEN_CACHE: 'true' } });
+      { env: { NODE_OPTIONS: `--require "${hangup.replace(/\\/g, '/')}"`, OPENROUTER_API_KEY: secret, CLAUDE_CODE_MAX_OUTPUT_TOKENS: '2', SYNTHETIC_TOKEN_CACHE: 'true' } });
     assert.equal(closed.status, 129, closed.stderr);
     const cut = openHub(hub);
     try {
@@ -391,7 +391,7 @@ module.exports = function testMatchHistory(run, ok) {
       process.kill(process.pid, 'SIGKILL');
     };`);
     const killed = play(['--right', 'openrouter:demo/model', '--turns', '3', 'abrupt interruption'],
-      { env: { NODE_OPTIONS: `--require "${killedStub}"`, OPENROUTER_API_KEY: secret } });
+      { env: { NODE_OPTIONS: `--require "${killedStub.replace(/\\/g, '/')}"`, OPENROUTER_API_KEY: secret } });
     assert.notEqual(killed.status, 0, killed.stderr);
     assert.ok(fs.existsSync(beforeKill), killed.stderr);
     if (process.platform !== 'win32') assert.equal(killed.signal, 'SIGKILL', killed.stderr);
