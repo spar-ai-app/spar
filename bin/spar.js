@@ -206,10 +206,13 @@ async function main() {
     const badDirs = writableConfigDirs(top);
     if (badDirs.length) { ui.say(c.red(`  ${badDirs.join(', ')} points into this repo or a temp folder, where the agents could change your settings. Point it elsewhere for code matches.`)); return 1; }
     for (const a of [L, R]) {
-      if (a.configDir && inWritable(path.join(fs.realpathSync(a.configDir), 'x'), top)) {
+      if (!a.configDir) continue;
+      const real = fs.realpathSync(a.configDir);
+      if ([a.configDir, real].some(dir => inWritable(path.join(dir, 'x'), top))) {
         ui.say(c.red(`  ${a.id} config is in this repo or a temp folder. Move your home outside those folders for code matches.`));
         return 1;
       }
+      a.configDir = real;
     }
     const managed = [...new Set([L, R].filter(a => a.bin === 'claude').flatMap(a => managedClaudeSources(a.configDir)))];
     if (managed.length && !o.allowManagedClaude) {

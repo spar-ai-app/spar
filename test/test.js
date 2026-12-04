@@ -75,16 +75,18 @@ function parseCall(line) {
   return [line.slice(0, sp), ...args];
 }
 const CODE_TESTS = ['Bash(npm test:*)', 'Bash(pnpm test:*)', 'Bash(yarn test:*)', 'Bash(pytest:*)', 'Bash(python -m pytest:*)', 'Bash(cargo test:*)', 'Bash(go test:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)'];
+const CLAUDE_CREDENTIAL_DENIES = ['Read', 'Glob', 'Grep'].flatMap(tool =>
+  ['~/.spar/profiles/**', '~/.claude/.credentials.json', '~/.codex/auth.json'].map(file => `${tool}(${file})`));
 function claudeCodeArgs(root, resume, web) {
   const r = root.replace(/^\/+/, '');
-  const settings = JSON.stringify({ permissions: { deny: [`Edit(//${r}/.git)`, `Edit(//${r}/.git/**)`] },
+  const settings = JSON.stringify({ permissions: { deny: [`Edit(//${r}/.git)`, `Edit(//${r}/.git/**)`, ...CLAUDE_CREDENTIAL_DENIES] },
     sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [], network: { allowedDomains: [] } } });
   return ['claude', '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-prompts', 'none', ...(resume ? ['--resume', resume] : []),
     '--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'acceptEdits', '--tools', 'Read,Glob,Grep,Edit,Write,Bash' + (web ? ',WebSearch' : ''),
     '--disallowedTools', 'WebFetch,mcp__*', '--settings', settings, '--allowedTools', ['Read', 'Glob', 'Grep', 'Edit', 'Write', ...CODE_TESTS, ...(web ? ['WebSearch'] : [])].join(',')];
 }
-function codexCodeArgs(resume, web) {
-  const pre = ['codex', '-c', 'approval_policy=never', '-c', `web_search="${web ? 'live' : 'disabled'}"`];
+function codexCodeArgs(resume, web, named) {
+  const pre = ['codex', ...(named ? ['-c', 'cli_auth_credentials_store=keyring'] : []), '-c', 'approval_policy=never', '-c', `web_search="${web ? 'live' : 'disabled'}"`];
   const tail = ['-c', 'sandbox_workspace_write.network_access=false', '-c', 'sandbox_workspace_write.writable_roots=[]'];
   return resume
     ? [...pre, 'exec', 'resume', '--json', '--skip-git-repo-check', '--ignore-user-config', '-o', 'OUT', '-c', 'sandbox_mode=workspace-write', ...tail, resume, '-']
@@ -188,12 +190,17 @@ const { CODE_PLATFORMS, configKeyAllowed } = require('../lib/run');
 {
   const windows = spawnSync(process.execPath, ['-e', `
     Object.defineProperty(process, 'platform', { value: 'win32' });
-    process.env = { anthropic_api_key: 'fake-key', claude_code_oauth_token: 'fake-token' };
+    process.env = { anthropic_api_key: 'fake-key', claude_code_oauth_token: 'fake-token', openrouter_api_key: 'fake-key' };
     const assert = require('assert');
     const { agentEnv } = require('./lib/run');
     const profile = { CLAUDE_CONFIG_DIR: 'profile' };
     assert.deepStrictEqual(agentEnv(false, null, profile), profile);
-    assert.deepStrictEqual(agentEnv(true, null, profile), { anthropic_api_key: 'fake-key', ...profile });
+    assert.deepStrictEqual(agentEnv(true, null, profile), profile);
+    process.env.claude_config_dir = 'inherited';
+    process.env.Codex_Home = 'inherited';
+    assert.deepStrictEqual(agentEnv(false, null, { ...profile, CODEX_HOME: 'profile' }), { ...profile, CODEX_HOME: 'profile' });
+    delete process.env.claude_config_dir;
+    delete process.env.Codex_Home;
     assert.deepStrictEqual(Object.keys(agentEnv(true, process.cwd())), ['PATH']);
   `], { cwd: path.dirname(path.dirname(BIN)), encoding: 'utf8' });
   assert.equal(windows.status, 0, windows.stderr);
@@ -208,6 +215,7 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
   const personal = path.join(profiles, 'claude-personal');
   const business = path.join(profiles, 'claude-business');
   const work = path.join(profiles, 'codex-work');
+  const codexLogin = 'codex -c cli_auth_credentials_store=keyring login';
   const configs = result => fs.readFileSync(path.join(result.state, 'configs.log'), 'utf8').trim().split('\n').map(JSON.parse);
   const login = (variable, dir, command) => {
     const quoted = "'" + dir.replace(/'/g, "'\\''") + "'";
@@ -233,11 +241,12 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
     for (const [provider, name, dir, hint] of [
       ['claude', 'personal', personal, login('CLAUDE_CONFIG_DIR', personal, 'claude') + ', then enter /login.'],
       ['claude', 'business', business, login('CLAUDE_CONFIG_DIR', business, 'claude') + ', then enter /login.'],
-      ['codex', 'work', work, login('CODEX_HOME', work, 'codex login')],
+      ['codex', 'work', work, login('CODEX_HOME', work, codexLogin)],
     ]) {
       r = run(['players', 'add', provider, name], { env });
       assert.equal(r.status, 0, r.stderr);
-      assert.equal(r.stderr.trim(), `Run ${hint}`);
+      assert.equal(r.stderr.trim().split(/\r?\n/)[0], `Run ${hint}`);
+      if (provider === 'codex') assert.match(r.stderr, /cannot confirm keyring support.*same OS user.*read file-backed credentials/i);
       assert.deepStrictEqual(fs.readdirSync(dir), []);
       if (process.platform !== 'win32') assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
     }
@@ -256,9 +265,9 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
       env: { ...process.env, HOME: quotedHome, USERPROFILE: quotedHome },
     });
     assert.equal(windows.status, 0, windows.stderr);
-    const [codexHint, claudeHint] = windows.stdout.trim().split(/\r?\n/);
+    const [codexHint, claudeHint] = windows.stdout.split(/\r?\n/).filter(line => line.startsWith('Run '));
     assert.ok(codexHint.includes("O''‘‘’’‚‚‛‛Connor"), codexHint);
-    assert.match(codexHint, /\$oldConfig = \$env:CODEX_HOME; try .*codex login } finally { \$env:CODEX_HOME = \$oldConfig }/);
+    assert.match(codexHint, /\$oldConfig = \$env:CODEX_HOME; try .*codex -c cli_auth_credentials_store=keyring login } finally { \$env:CODEX_HOME = \$oldConfig }/);
     assert.match(claudeHint, /\$oldConfig = \$env:CLAUDE_CONFIG_DIR; .*finally { \$env:CLAUDE_CONFIG_DIR = \$oldConfig;/);
     for (const [name, saved] of [
       ['CLAUDE_CODE_OAUTH_TOKEN', '$oldToken'],
@@ -275,7 +284,7 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
 
     if (process.platform !== 'win32') {
       const sparHome = path.dirname(profiles);
-      for (const dir of [sparHome, profiles, personal]) {
+      for (const dir of [fs.realpathSync(profileHome), sparHome, profiles, personal]) {
         const foreignOwner = spawnSync(process.execPath, ['-e', `
           const fs = require('fs');
           const lstat = fs.lstatSync;
@@ -299,11 +308,24 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
         assert.ok(r.stderr.includes(`${sparHome} must not be writable by group or others`), r.stderr);
       }
       fs.chmodSync(sparHome, 0o755);
+      fs.chmodSync(profileHome, 0o770);
+      r = run(['players', 'list'], { env });
+      assert.equal(r.status, 2, r.stderr);
+      assert.match(r.stderr, /must not be writable by group or others/);
+      fs.chmodSync(profileHome, 0o700);
       r = run(['players', 'add', 'claude', 'personal'], { env });
       assert.equal(r.status, 0, r.stderr);
       ok('profile lookup checks ownership at every level and rejects writable .spar folders');
     }
 
+    for (const args of [['players', 'list'], ['players', 'add', 'claude', 'personal']]) {
+      r = run(args, { env: { HOME: 'relative', USERPROFILE: 'relative' } });
+      assert.equal(r.status, 2, r.stderr);
+      assert.match(r.stderr, /home directory must be an absolute path/i);
+      r = run(args, { env: { HOME: profileHome + '\nspoof', USERPROFILE: profileHome + '\nspoof' } });
+      assert.equal(r.status, 2, r.stderr);
+      assert.match(r.stderr, /home directory.*control characters/i);
+    }
     r = run(['players', 'add', 'claude', '../Personal'], { env });
     assert.equal(r.status, 2);
     r = run(['--left', 'claude@absent', 'x'], { env });
@@ -330,13 +352,22 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
     assert.equal(r.status, 1);
     assert.ok(r.stderr.includes("claude@business isn't signed in.") && r.stderr.includes(login('CLAUDE_CONFIG_DIR', business, 'claude')), r.stderr);
     assert.equal(r.log, '');
-    r = run(['--auto', ...sides, 'x'], { pass: 2, env: { ...env, OPENAI_API_KEY: 'fake-key' } });
+    r = run(['--auto', ...sides, 'x'], { pass: 2, env: { ...env, OPENAI_API_KEY: 'fake-key', CLAUDE_CODE_OAUTH_TOKEN: 'fake-token', OPENROUTER_API_KEY: 'fake-key' } });
     assert.equal(r.status, 0, r.stderr);
     assert.deepStrictEqual(configs(r).filter(row => row[0] === 'codex'), [['codex', 'status', work], ['codex', 'play', work]]);
-    assert.ok(recordedKeys(r, 'codex').every(keys => !keys.includes('OPENAI_API_KEY')));
+    assert.ok(recordedKeys(r, 'codex').every(keys =>
+      ['OPENAI_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENROUTER_API_KEY'].every(key => !keys.includes(key))));
+    assert.match(r.log, /cli_auth_credentials_store=keyring/);
+    const auth = path.join(work, 'auth.json');
+    fs.writeFileSync(auth, '{}');
+    try {
+      r = run(['--auto', ...sides, 'x'], { pass: 2, env });
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.log, /cli_auth_credentials_store=file/);
+    } finally { fs.unlinkSync(auth); }
     r = run(['--auto', '--left', 'codex@work', 'x'], { env: { ...env, FAKE_AUTHFAIL: 'codex' } });
     assert.equal(r.status, 1);
-    assert.ok(r.stderr.includes(`Run: ${login('CODEX_HOME', work, 'codex login')}`), r.stderr);
+    assert.ok(r.stderr.includes(`Run: ${login('CODEX_HOME', work, codexLogin)}`), r.stderr);
     ok('Codex profiles use their own home and re-login command, and a signed-out Claude profile stops before play');
 
     const sessions = path.join(work, 'sessions', '2026', '12', '03');
@@ -369,9 +400,25 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
         };
         git('init', '-q');
         git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-qm', 'start');
+        const alias = path.join(repo, 'linked-home');
+        fs.symlinkSync(profileHome, alias);
+        const args = ['--code', '--auto', '--turns', '2', ...sides, 'x'];
+        const aliasEnv = { ...env, HOME: alias };
+        r = run(args, { cwd: repo, env: aliasEnv });
+        assert.equal(r.status, 1, r.stderr);
+        assert.match(r.stderr, /config is in this repo or a temp folder/);
+        assert.equal(r.log, '');
+        fs.unlinkSync(alias);
+        const stableAlias = path.join(profileHome, 'linked-home');
+        fs.symlinkSync(profileHome, stableAlias);
+        r = run(args, { cwd: repo, env: { ...aliasEnv, HOME: stableAlias }, pass: 2 });
+        assert.equal(r.status, 0, r.stderr);
+        assert.deepStrictEqual(configs(r).map(row => row[2]).sort(),
+          [business, business, work, work].map(dir => fs.realpathSync(dir)).sort());
+        fs.unlinkSync(stableAlias);
+
         const policy = path.join(business, 'remote-settings.json');
         fs.writeFileSync(policy, '{"env":{}}');
-        const args = ['--code', '--auto', '--turns', '2', ...sides, 'x'];
         r = run(args, { cwd: repo, env });
         assert.equal(r.status, 1);
         assert.match(r.stderr, /organisation manages Claude Code/);
@@ -380,7 +427,7 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
         fs.writeFileSync(policy, '{}');
         r = run(args, { cwd: repo, env, pass: 2 });
         assert.equal(r.status, 0, r.stderr);
-        assert.deepStrictEqual(r.log.trim().split('\n').map(parseCall), [claudeCodeArgs(fs.realpathSync(repo), null, false), codexCodeArgs(null, false)]);
+        assert.deepStrictEqual(r.log.trim().split('\n').map(parseCall), [claudeCodeArgs(fs.realpathSync(repo), null, false), codexCodeArgs(null, false, true)]);
         assert.deepStrictEqual(configs(r).filter(row => row[1] === 'play').map(row => row[2]), [business, work]);
         r = run(['--code', '--auto', '--turns', '4', ...sides, 'x'], {
           cwd: repo, env: { ...env, FAKE_POLICY: policy, FAKE_LOSE: 'claude' },
@@ -942,7 +989,7 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
 // The Claude sandbox settings: exact keys, since Claude Code silently ignores misspelt ones.
 {
   const st = JSON.parse(claudeCodeSettings('/Users/me/my repo'));
-  assert.deepStrictEqual(st, { permissions: { deny: ['Edit(//Users/me/my repo/.git)', 'Edit(//Users/me/my repo/.git/**)'] },
+  assert.deepStrictEqual(st, { permissions: { deny: ['Edit(//Users/me/my repo/.git)', 'Edit(//Users/me/my repo/.git/**)', ...CLAUDE_CREDENTIAL_DENIES] },
     sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [], network: { allowedDomains: [] } } });
   assert.ok(!TEST_COMMANDS.some(t => /npm run|pnpm run|\(ls|\(cat/.test(t)), 'no npm run, ls or cat in the allowlist');
   ok('code-mode sandbox settings are spelled exactly and the allowlist has no npm run, ls or cat');

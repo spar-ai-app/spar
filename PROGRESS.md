@@ -2,6 +2,8 @@
 
 ## Done
 
+- Hardened named profile launches in chat and code matches. Added Claude credential-path tool denials, keyring-first Codex setup, provider environment filtering, Windows config variable cleanup and validated, pinned profile paths. The installed Codex accepted the storage flag but the authoring session has no default keychain. Live provider sign-ins and Claude file-tool enforcement remain unverified. npm test passed 75 checks before the remote loopback bind failed. Claude review follows.
+
 - Fixed three profile re-review findings. Windows launch environments strip credentials regardless of case, Claude login hints clear both inherited Anthropic credentials, and Codex usage survives non-object session records. All three regressions reproduced before their fixes. Focused tests and a POSIX login-hint run with a stand-in passed. Live PowerShell and provider sign-ins remain unverified. Claude review follows.
 
 - Fixed named-player review findings for PowerShell quoting and environment restoration, Claude login token isolation, shell API-key refusal, and POSIX directory ownership and permissions. Regression checks cover all five findings. PowerShell command generation was checked with a synthetic home. Live PowerShell and real provider sign-ins remain unverified.

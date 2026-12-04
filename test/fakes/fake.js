@@ -8,12 +8,13 @@ const keyNames = Object.keys(process.env).filter(name => name.endsWith('_API_KEY
 fs.appendFileSync(path.join(state, `keys-${who}`), JSON.stringify(keyNames) + '\n');
 // Sign-in checks: answered before anything is logged, like the real CLIs do.
 const config = who === 'claude' ? process.env.CLAUDE_CONFIG_DIR : process.env.CODEX_HOME;
-const checkingStatus = (args[0] === 'auth' || args[0] === 'login') && args[1] === 'status';
+const statusArgs = who === 'codex' && args[0] === '-c' && args[1].startsWith('cli_auth_credentials_store=') ? args.slice(2) : args;
+const checkingStatus = (statusArgs[0] === 'auth' || statusArgs[0] === 'login') && statusArgs[1] === 'status';
 fs.appendFileSync(path.join(state, 'configs.log'), JSON.stringify([who, checkingStatus ? 'status' : 'play', config]) + '\n');
 const out_ = process.env.FAKE_SIGNED_OUT === who || (config && process.env.FAKE_SIGNED_OUT_CONFIG === config);
 if (checkingStatus) fs.appendFileSync(path.join(state, 'status.log'), `${who} ${process.cwd()}\n`);
 if (who === 'claude' && args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: !out_ })); process.exit(out_ ? 1 : 0); }
-if (who === 'codex' && args[0] === 'login' && args[1] === 'status') { console.log(out_ ? 'Not logged in' : 'Logged in using ChatGPT'); process.exit(out_ ? 1 : 0); }
+if (who === 'codex' && checkingStatus) { console.log(out_ ? 'Not logged in' : 'Logged in using ChatGPT'); process.exit(out_ ? 1 : 0); }
 fs.appendFileSync(path.join(state, 'args.log'), `${who} ${JSON.stringify(args)}\n`);
 fs.writeFileSync(path.join(state, `path-${who}`), process.env.PATH || '');
 fs.writeFileSync(path.join(state, `nodeopts-${who}`), process.env.NODE_OPTIONS || '');

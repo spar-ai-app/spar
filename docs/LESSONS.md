@@ -36,3 +36,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - When separating account homes, check inherited OAuth credentials as well as API keys in both status and turn launches.
 - Check manual login hints for the same credential isolation as automatic launches. PowerShell treats curly single quotes as delimiters and environment assignments outlive a script block unless restored.
 - Match Windows credential names case-insensitively after copying the environment, and validate JSONL record types before reading their fields.
+- Match login hints by their `Run ` prefix in tests when setup can also print a warning.

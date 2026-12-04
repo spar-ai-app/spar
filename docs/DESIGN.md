@@ -1,3 +1,10 @@
+## 2026-12-03 Profile launch hardening
+
+- Validate the profile home before creating folders. Check both path spellings against writable locations and pin code launches to the resolved profile.
+- Filter all known provider credentials from named launches. Replace matching Windows config variables before spawning.
+- Deny Claude file-tool access to profile and default credential paths. Request keyring storage for new Codex profiles and retain file storage for existing sign-ins.
+- Cover invalid homes, symlinked homes, mixed-case variables and launch arguments with synthetic fixtures. Windows ACLs are outside this change.
+
 ## 2026-12-03: Claude and Codex profiles
 
 - Use private per-account config folders as the profile registry. Existing player IDs and accounts need no migration.
