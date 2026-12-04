@@ -41,3 +41,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Pass Claude chat settings by file on Windows because the launcher rejects embedded double quotes.
 - Use unlinkSync for dangling symlink fixtures. Recursive forced removal can leave the link in place.
 - Windows private folders commonly inherit SYSTEM and Administrators access. Exercise those entries when testing profile ACLs.
+- Pin cloudflared DNS overwrite to false and strip its environment overrides. A default setting should never decide whether setup replaces a record.

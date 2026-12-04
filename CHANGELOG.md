@@ -22,7 +22,10 @@
 
 - Approve or deny remote authorization requests in the local CLI. Use named project permissions and view immutable checkpoint versions. Local hub commands refuse synthetic storage, and remote stop waits for in-flight operations.
 
-- Add an opt-in remote MCP connector for a separate fictional hub, with OAuth and per-client project permissions. Private mode remains disabled.
+- Add an opt-in remote MCP connector for a separate fictional hub, with OAuth and per-client project permissions.
+
+- Guide owners through private remote setup with a named Cloudflare Tunnel. Private activation shares one selected hub project with approved, individually granted clients.
+- Add remote watch, doctor and confirmed reset. Watch shows tool activity and approval requests without archived text, codes or tokens.
 
 - Stream canonical hub imports and report lines over 256 MiB by number.
 - Back up the hub before schema upgrades and keep database sidecars, backups and exports private.

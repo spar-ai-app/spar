@@ -19,6 +19,7 @@
 - Finished Claude Code and Codex profiles, including separate sign-in folders, scoped login hints, per-profile Claude policy checks and local Codex usage in `players list`. Fake-CLI coverage includes account isolation and exact code-mode arguments. The profile tests pass. The full suite stops at the remote loopback listener because this sandbox denies TCP binds. Claude’s review fixed provider animations, restored default chat credential handling and found a shell OAuth token that could override profile sign-in. Both named Claude launches and code matches now strip that token. Real profile sign-ins and Windows shell commands still need verification.
 
 - Added local Codex capture with shared grant checks and byte cursors. Synthetic fixtures cover replay, privacy filtering and tool placeholders. Claude’s review added context and fork handling. Follow-up verification covered mixed messages and omission of their raw JSON.
+- Added guided private remote setup, activation for one owner-selected project, watch, doctor and confirmed reset. Cloudflared and HTTP fakes exercise the lifecycle, owner approval, grants and audit. Claude review improved login and first-run handling. Setup now also stops when cloudflared reports a different DNS name.
 
 - Added shared project folders, scans, and grant-scoped file list, search and verified reads. Hub schema 4 upgrades populated v3 databases with a private backup. The persistent file index is contentless, and excerpts use the same tokenizer on verified originals.
 
@@ -26,7 +27,7 @@
 
 - Fixed remote review findings for per-request owner approval, consumption before writes, hub separation, stop locking and display sanitization. Added invalid JSON-RPC ID coverage. Claude review follows.
 
-- Added the opt-in synthetic remote MCP connector, OAuth and owner CLI. See docs/REMOTE.md. Private mode refuses startup. Claude review follows this authoring turn.
+- Added the opt-in synthetic remote MCP connector, OAuth and owner CLI. See docs/REMOTE.md. Claude review followed that authoring turn.
 
 - Completed the continuity hub pre-merge checks. Canonical import streams and hashes input, historical migrations have private backups and rollback tests, and the owner CLI can compact the hub. Claude review follows.
 
@@ -61,7 +62,7 @@
 
 ## Known issues
 
-- Remote: the owner CLI and authenticated project-file bridge checks pass in process. The authoring sandbox denies TCP binds with EPERM, so npm test stops at listener startup. Real HTTP and connector app checks remain pending.
+- Remote: fake tunnel and HTTP checks pass. The sandbox denies loopback binds with EPERM, so npm test stops at the existing synthetic listener test. The installed cloudflared validates the ingress config. Live Cloudflare, Claude and ChatGPT checks remain pending.
 
 - Task 1.3: 27 checks pass locally; `SPAR_REAL_CLI=1` also passed against the real Claude Code and Codex on macOS.
 - Code matches run on macOS only; Linux and Windows are refused until their sandbox checks pass.
