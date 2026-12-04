@@ -30,3 +30,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Compare file timestamps using the same stat mode. Node can round ordinary and BigInt stat timestamps differently.
 - A plain FTS5 table stores a full copy of every indexed value. Use `content=''` when the source text must stay out of the database.
 - Use the index tokenizer to pick search excerpts. Regex matching can confuse a substring with a token and miss accented text.
+- Hub CLI validation errors return exit status 2. Assert the specific stderr message so a fixture proves why the command failed.
+- When filtering injected context from captured messages, check archived raw JSON as well as searchable text.

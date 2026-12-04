@@ -13,7 +13,7 @@ Read this first if you are continuing the continuity work (Claude Code, Codex or
 - Search (`lib/hub/search.js`): FTS5 with phrase, project, provider, account and date filters; results carry source references and exact excerpts.
 - MCP (`lib/hub/mcp.js`): `spar mcp --as <account>` over stdio. Tools: spar_list_projects, spar_get_project, spar_list_conversations, spar_get_conversation, spar_get_messages, spar_search_history, spar_search_memory, spar_get_memory, spar_propose_memory (pending only), spar_create_checkpoint, spar_get_checkpoint, spar_resume_context, spar_append_segment, spar_get_working_state.
 - Project files (`lib/hub/files.js`): the local owner registers folders and scans metadata and bounded UTF-8 text. Granted clients use `spar_list_project_files`, `spar_search_project_files` and `spar_read_project_file`. Reads check the relative path and source hash. The synthetic remote bridge exposes the same tools under `continuity:read`.
-- Capture (`lib/hub/capture.js`): `spar history capture claude-code`, read-only and incremental over `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/*/*.jsonl`.
+- Capture in `lib/hub/capture.js` is read-only and incremental. Run `spar history capture claude-code` for the Claude Code projects tree or `spar history capture codex` for dated rollout files under the Codex home’s `sessions/` tree. Both use saved folder mappings and grants from the account selected with `--as`.
 
 ## Tests and evidence
 
@@ -25,7 +25,7 @@ Read this first if you are continuing the continuity work (Claude Code, Codex or
 
 - Remote MCP serves a separate synthetic hub only. See [SPAR remote](REMOTE.md) for activation, OAuth registration, test data and tunnel setup. Private mode requires acceptance tests and owner approval. Claude and ChatGPT app compatibility is still unverified.
 - Memory review, conflict UI and desktop screens are pending.
-- Codex session capture (`~/.codex/sessions`) and ChatGPT export reading are not built.
+- ChatGPT export reading remains on the roadmap.
 - Provider branch data can omit a parent or current leaf. Active views flag an unavailable path. Canonical exports restore user records and grants. Capture cursors, mappings and import logs stay local.
 - A date-only `--until` means midnight UTC.
 - Real Claude exports may contain formats the reader has not seen; it fails cleanly and reports.

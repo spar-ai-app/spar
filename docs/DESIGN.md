@@ -1,3 +1,10 @@
+## 2026-12-03 Codex session capture
+
+- Add a Codex provider to the local history capture command. Reuse the existing read-only file checks, transactions, mappings and grants.
+- Walk dated rollout directories. Store Codex session and turn context with the per-file cursor so appends can resume after metadata has passed.
+- Preserve message and tool events verbatim. Index conversational text and tool names, and skip instruction and environment records.
+- Check synthetic fixtures for partial writes, replay, format variations, grant failures and confinement to the session tree.
+
 ## 2026-12-03 Shared project files
 
 - Let the local owner register, list, remove and scan project folders. Store canonical roots and recheck the source before reading.

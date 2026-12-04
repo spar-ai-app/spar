@@ -15,7 +15,7 @@ module.exports = function testHub(ok) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-hub-'));
   const sqliteArgs = process.execArgv.filter(arg => arg === '--experimental-sqlite');
   const config = path.join(dir, 'claude-fixture');
-  const env = { ...process.env, SPAR_HUB_DIR: dir, CLAUDE_CONFIG_DIR: config, NO_COLOR: '1' };
+  const env = { ...process.env, SPAR_HUB_DIR: dir, CLAUDE_CONFIG_DIR: config, CODEX_HOME: path.join(dir, 'codex'), NO_COLOR: '1' };
   const db = openHub(dir);
   try {
     const spawnCli = (args, input, label) => spawnSync(process.execPath, [
@@ -29,6 +29,9 @@ module.exports = function testHub(ok) {
         fs[method] = function (file, ...args) {
           if (typeof file === 'string' && /(?:credential|outside|skip-me)\\.jsonl$/.test(file)) {
             process.exit(97);
+          }
+          if (typeof file === 'string' && /(?:^|\\/)codex\\/(?:auth[.]json|config[.]toml|state[.]sqlite|rollout-)/.test(file.split(require('node:path').sep).join('/'))) {
+            process.exit(98);
           }
           return original.call(this, file, ...args);
         };
@@ -610,6 +613,114 @@ module.exports = function testHub(ok) {
     assert.deepEqual(compactedActive.items.map(item => item.native_message_id), ['c1', 'c2', 'c3', 'c4']);
     assert.equal(compactedActive.active_path_unavailable, true);
     ok('Claude Code sessions read as a log: the active view keeps messages from before a /compact');
+
+    const codexHome = env.CODEX_HOME;
+    const rolloutDir = path.join(codexHome, 'sessions', '2026', '11', '01');
+    fs.mkdirSync(rolloutDir, { recursive: true });
+    const name = 'rollout-2026-11-01T12-00-00-12345678-1234-1234-1234-123456789abc.jsonl';
+    const rollout = path.join(rolloutDir, name);
+    const codexEvent = (type, ordinal, payload) => ({ type, ordinal, timestamp: date, payload });
+    const response = (ordinal, payload) => codexEvent('response_item', ordinal, payload);
+    const chat = (ordinal, role, text) => response(ordinal, {
+      type: 'message', role, content: [{ type: role === 'assistant' ? 'output_text' : 'input_text', text }]
+    });
+    const codexPrefix = [
+      codexEvent('session_meta', 0, { id: 'codex-local', cwd, model: 'initial', instructions: 'metadata canary' }),
+      chat(1, 'system', 'system canary'),
+      chat(2, 'developer', 'developer canary'),
+      chat(3, 'user', '<environment_context>\nenvironment canary\n</environment_context>'),
+      chat(4, 'user', '# AGENTS.md instructions for fixture\ninstructions canary'),
+      chat(5, 'user', 'apple meadow'),
+      codexEvent('event_msg', 6, { type: 'user_message', message: 'duplicate canary' }),
+      codexEvent('turn_context', 7, { model: 'next-model' }),
+      codexEvent('session_meta', 7, { id: 'codex-parent', cwd: dir }),
+      response(7, { type: 'ghost_snapshot' }),
+      response(8, { type: 'function_call', name: 'synthetic_tool', call_id: 'call-1', arguments: 'argument canary' })
+    ].map(line).join('');
+    fs.writeFileSync(rollout, codexPrefix);
+    const outside = path.join(codexHome, 'outside.jsonl');
+    fs.writeFileSync(outside, codexPrefix.replace('codex-local', 'outside-session'));
+    fs.copyFileSync(outside, path.join(codexHome, name));
+    for (const file of ['auth.json', 'config.toml', 'state.sqlite']) fs.copyFileSync(outside, path.join(codexHome, file));
+    if (process.platform !== 'win32') {
+      fs.symlinkSync(outside, path.join(rolloutDir, name.replace('abc', 'def')));
+      fs.linkSync(outside, path.join(rolloutDir, name.replace('abc', 'eee')));
+      fs.symlinkSync(codexHome, path.join(codexHome, 'sessions', '2025'));
+    }
+    const captureCodex = (...args) => cli('history', 'capture', 'codex', '--as', 'Reader', ...args);
+    const wrongProvider = command('history', 'capture', 'codex', '--as', 'Capture');
+    assert.equal(wrongProvider.status, 2);
+    assert.match(wrongProvider.stderr, /Capture requires a codex account/);
+    const deniedMapping = command('history', 'capture', 'codex', '--as', 'Reader', '--map', workspace + '=Y');
+    assert.equal(deniedMapping.status, 2);
+    assert.match(deniedMapping.stderr, /Access denied/);
+    const deniedGlobal = captureCodex();
+    assert.equal(deniedGlobal.counts.message, 0);
+    assert.ok(deniedGlobal.problems.some(problem => /Access denied.*global/i.test(problem.message ?? '')));
+    const codexInitial = captureCodex('--config-dir', codexHome, '--map', workspace + '=X');
+    assert.equal(codexInitial.counts.message, 2);
+    assert.equal(codexInitial.counts.file, 1);
+    assert.equal(codexInitial.counts.skipped, process.platform === 'win32' ? 0 : 2);
+    assert.equal(fs.readFileSync(rollout, 'utf8'), codexPrefix);
+    assert.equal(captureCodex().counts.message, 0);
+
+    const outputRaw = '  ' + JSON.stringify(response(9, {
+      type: 'function_call_output', call_id: 'call-1', output: 'output canary'
+    })) + ' ';
+    const answer = Buffer.from(line(chat(10, 'assistant', 'apple café')));
+    const codexSplit = answer.indexOf(Buffer.from('é')) + 1;
+    fs.appendFileSync(rollout, outputRaw + '\r\n');
+    fs.appendFileSync(rollout, answer.subarray(0, codexSplit));
+    assert.equal(captureCodex().counts.message, 1);
+    fs.appendFileSync(rollout, answer.subarray(codexSplit));
+    cli('grant', 'revoke', 'Reader', 'X');
+    assert.equal(captureCodex().counts.message, 0);
+    cli('grant', 'Reader', 'X');
+    assert.equal(captureCodex().counts.message, 1);
+    assert.equal(projectOf.get(reader, 'codex-local').project_id, projectByName(db, 'X').id);
+    const codexMessages = db.prepare(`
+      SELECT m.native_id, role, content, model, raw_json, m.created_at FROM messages m
+      JOIN conversation_segments s ON s.id = m.segment_id WHERE s.native_id = 'codex-local' ORDER BY position
+    `).all();
+    assert.deepEqual(codexMessages.map(row => [row.native_id, row.role, row.content, row.model]), [
+      ['codex-local:5', 'user', 'apple meadow', 'initial'],
+      ['codex-local:8', 'assistant', '[Tool call: synthetic_tool]', 'next-model'],
+      ['codex-local:9', 'tool', '[Tool output: synthetic_tool]', 'next-model'],
+      ['codex-local:10', 'assistant', 'apple café', 'next-model']
+    ]);
+    assert.equal(codexMessages[2].raw_json, outputRaw);
+    assert.equal(codexMessages[3].created_at, date);
+    assert.equal(searchMessages(db, reader, 'apple', { project: 'X', provider: 'codex' }).length, 2);
+    assert.equal(searchMessages(db, reader, 'canary', { provider: 'codex' }).length, 0);
+
+    fs.truncateSync(rollout, Buffer.byteLength(codexPrefix));
+    assert.equal(captureCodex().counts.message, 0);
+    const codexReplacement = rollout + '.codexReplacement';
+    fs.writeFileSync(codexReplacement, codexPrefix + outputRaw + '\n' + answer.toString() +
+      line(chat(undefined, 'assistant', 'legacy ordinal')) + line(codexEvent('unknown', 12, {})) + '{bad json}\n');
+    fs.renameSync(codexReplacement, rollout);
+    const replay = captureCodex();
+    assert.equal(replay.counts.message, 1);
+    assert.ok(replay.problems.some(problem => problem.code === 'unsupported_event'));
+    assert.ok(replay.problems.some(problem => problem.code === 'invalid_event'));
+    assert.equal(captureCodex().counts.message, 0);
+    assert.equal(replay.problems.filter(problem => problem.code?.startsWith('unsupported')).length, 1);
+
+    const parts = (...texts) => ({ type: 'message', role: 'user', content: texts.map(text => ({ type: 'input_text', text })) });
+    fs.appendFileSync(rollout, [
+      response(13, parts('<environment_context>\ncanary\n</environment_context>', 'pear orchard')),
+      response(14, parts('# AGENTS.md instructions\n\n<INSTRUCTIONS>\ncanary')),
+      response(15, parts('<user_shell_command>\ncanary')),
+      response(16, parts('<instructions>typed by the user</instructions>'))
+    ].map(line).join(''));
+    assert.equal(captureCodex().counts.message, 2);
+    assert.equal(searchMessages(db, reader, 'pear', { provider: 'codex' }).length, 1);
+    const archivedCodex = db.prepare('SELECT raw_json FROM messages WHERE native_id = ?');
+    assert.equal(archivedCodex.get('codex-local:13').raw_json, null);
+    assert.equal(archivedCodex.get('codex-local:16').raw_json,
+      JSON.stringify(response(16, parts('<instructions>typed by the user</instructions>'))));
+    assert.equal(searchMessages(db, reader, 'canary', { provider: 'codex' }).length, 0);
+    ok('Codex capture filters context, preserves tool data, and resumes synthetic rollouts with grants');
 
     const globalConversation = db.prepare("SELECT conversation_id FROM conversation_segments WHERE native_id = 'global-session'").get().conversation_id;
     const globalMemory = db.prepare("SELECT id FROM memory_entries WHERE scope = 'global'").get().id;
