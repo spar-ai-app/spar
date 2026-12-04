@@ -60,3 +60,12 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - When a test checks that a filter or hook never runs, the test's own setup git commands (`commit -a`, `add`) can run it. Clear the marker after setup, right before the step under test.
 - zsh doesn't word-split `$VAR`, so `G="git -c x"; $G status` runs nothing. Use arrays in bash, or spell the command out, in probe scripts.
 - Claude Code silently accepts misspelt settings keys. Prove a setting works by behaviour (a blocked write, a refused command), never by "it was accepted".
+
+- A server started for one launch does not confine a CLI. Check everything else that launch can reach: its file tools and shell, the user's own settings and MCP servers, and its environment.
+- Redact the whole text before cutting an excerpt from it. A cut can drop the header or prefix that makes a secret recognisable.
+- `node:sqlite` ignores `readOnly` before Node 22.12. Set `PRAGMA query_only = ON` as well and check that it took.
+- If a CLI's `--help` cannot be run in a session, treat its flags as unverified and take the fallback that needs none.
+
+- Test value-based redaction in the process that returns archive text. A filtered child environment can omit credentials the parent knows.
+- Give each Windows recall launch a fresh MCP config so it always carries that launch's project and redaction arguments.
+- Record follow-up decisions in a new entry. Edit an earlier entry only to remove an exploitable detail. Record verification gaps publicly and exploitable unfixed weaknesses privately.
