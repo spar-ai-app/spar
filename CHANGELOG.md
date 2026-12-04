@@ -8,6 +8,9 @@
 - Windows creates profile folders with an owner-only ACL and refuses folders whose ACL it cannot verify. Windows profile sign-in hints specify PowerShell.
 - Named players drop inherited provider credentials in all matches. Code matches pin profile paths and restrict Claude file-tool access to credential paths. New Codex profiles request keyring storage and warn about same-user access to file-backed credentials.
 
+- Named Claude profiles ignore inherited provider routing during sign-in and play. Claude chat and code turns deny file-tool access to the profile directory and default credential files.
+- Named Codex profiles refuse symlinked or non-regular auth files. Player lists ignore stray registry folders. Windows checks drive-letter paths and requires a private ACL on the profile registry's parent.
+
 - Capture local Codex CLI sessions in the continuity hub with project mappings and incremental imports.
 
 - Share project folders through the continuity hub. The owner registers and scans folders locally, and granted MCP clients can list, search and read indexed files.

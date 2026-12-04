@@ -2,6 +2,8 @@
 
 ## Done
 
+- Finished the named-profile review fixes for Claude provider routing and credential denies, Codex auth file types, registry listing and Windows ACLs. The mixed-case routing regression failed before the fix. Profile checks pass, including exact code-mode arguments. The suite reaches the sandbox-blocked remote loopback listener after 76 checks. Live sign-ins, Claude tool enforcement and Windows remain unverified. Claude review follows.
+
 - Windows named profiles now use an explicit private ACL for the profile registry and account folders. Setup and sign-in recovery hints identify PowerShell. The stubbed Windows regression failed before the fix and passed afterward. npm test passed 75 checks before the sandbox denied the remote loopback bind. Live Windows and PowerShell remain unverified. Claude review follows.
 
 - Hardened named profile launches in chat and code matches. Added Claude credential-path tool denials, keyring-first Codex setup, provider environment filtering, Windows config variable cleanup and validated, pinned profile paths. The installed Codex accepted the storage flag but the authoring session has no default keychain. Live provider sign-ins and Claude file-tool enforcement remain unverified. npm test passed 75 checks before the remote loopback bind failed. Claude review follows.

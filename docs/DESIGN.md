@@ -1,3 +1,10 @@
+## 2026-12-03 Named profile review fixes
+
+- Share Claude provider environment filtering with login hints, and share credential deny rules between chat and code turns.
+- Validate Codex auth file type, match registry directory names directly, and verify Windows drive paths and the registry parent ACL.
+- Keep existing regular file sign-ins and reuse only checked folders. No data migration.
+- Test synthetic status and turn environments, settings, auth paths, listing and Windows ACL refusal. Claude reviews after this turn.
+
 ## 2026-12-03 Profile launch hardening
 
 - Validate the profile home before creating folders. Check both path spellings against writable locations and pin code launches to the resolved profile.

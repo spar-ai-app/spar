@@ -38,3 +38,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Match Windows credential names case-insensitively after copying the environment, and validate JSONL record types before reading their fields.
 - Match login hints by their `Run ` prefix in tests when setup can also print a warning.
 - Windows ignores POSIX mkdir modes for ACL privacy. Set and verify the ACL before using a profile folder.
+- Pass Claude chat settings by file on Windows because the launcher rejects embedded double quotes.
+- Use unlinkSync for dangling symlink fixtures. Recursive forced removal can leave the link in place.
