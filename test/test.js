@@ -5,14 +5,6 @@ const { spawnSync } = require('child_process');
 const BIN = path.join(__dirname, '..', 'bin', 'spar.js');
 // Run from a git hook, GIT_DIR and GIT_INDEX_FILE would point every fixture's git at this repo.
 for (const k of Object.keys(process.env)) if (k.toUpperCase().startsWith('GIT_')) delete process.env[k];
-// The suite runs with a stand-in home, so no test (and no spar it starts) can reach your real ~/.spar,
-// ~/.claude or ~/.codex. It sits beside the tests because a home in a temp folder is refused by code matches.
-if (process.platform !== 'win32') {
-  const TEST_HOME = path.join(__dirname, `.home-suite-${process.pid}`);
-  fs.mkdirSync(TEST_HOME, { recursive: true, mode: 0o700 });
-  process.env.HOME = TEST_HOME;
-  process.on('exit', () => fs.rmSync(TEST_HOME, { recursive: true, force: true }));
-}
 let n = 0; const ok = m => console.log(`  ✓ ${++n}. ${m}`);
 // The suite never uses the real home folder. Everything it starts gets this throwaway one unless a
 // check passes its own. It sits outside the temp folders, where a code match refuses a HOME.

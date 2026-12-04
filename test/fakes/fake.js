@@ -171,7 +171,9 @@ function recallServer() {
     const at = args.indexOf('--mcp-config');
     if (at < 0) return null;
     const value = args[at + 1];
-    const [name, server] = Object.entries(JSON.parse(value.startsWith('{') ? value : fs.readFileSync(value, 'utf8')).mcpServers)[0];
+    const first = Object.entries(JSON.parse(value.startsWith('{') ? value : fs.readFileSync(value, 'utf8')).mcpServers ?? {})[0];
+    if (!first) return null;
+    const [name, server] = first;
     return { name, command: server.command, args: server.args, env: process.env };
   }
   const overrides = args.filter((a, i) => args[i - 1] === '-c' && a.startsWith('mcp_servers.'));
