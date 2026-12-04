@@ -46,3 +46,10 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Treat OS uptime as optional for process liveness checks. macOS can deny the underlying call in a sandbox.
 - When testing incremental persistence, check the saved turn count together with the reply after an abrupt exit.
 - A private Windows directory does not guarantee that an existing file inside it has a private DACL.
+- A regex alternation repeated with `*` across megabytes overflows the V8 regex stack. Give it a fixed limit or scan with `indexOf`.
+- An unbounded name scan such as `\b[\w-]+` in front of a separator is quadratic on long URL-safe base64. Limit the length and start only at the start of a run.
+- URL-safe base64 holds every short token prefix somewhere by chance. Anchor key prefixes to the start of a run, and use fixed test noise so a failure can be reproduced.
+- Write each redaction rule so a second pass finds nothing. Test that redacting twice equals redacting once and that the second pass counts zero.
+- A guard that throws away a redacted result (an ID changed, so keep the original) keeps the credentials too. Protect the one field and redact the rest.
+- Narrowing a character class to stop a false positive can leak part of a real value: without `@`, a URL password that holds `@` is cut short. Decide such cases in the replace callback.
+- A step that runs after the commit and outside error handling loses the report when it fails. Put it in the transaction or catch it and report it.
