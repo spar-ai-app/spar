@@ -14,6 +14,12 @@ if (process.platform !== 'win32') {
   process.on('exit', () => fs.rmSync(TEST_HOME, { recursive: true, force: true }));
 }
 let n = 0; const ok = m => console.log(`  ✓ ${++n}. ${m}`);
+// The suite never uses the real home folder. Everything it starts gets this throwaway one unless a
+// check passes its own. It sits outside the temp folders, where a code match refuses a HOME.
+const TEST_HOME = path.join(__dirname, `.home-${process.pid}-suite`);
+fs.mkdirSync(TEST_HOME, { recursive: true });
+process.env.HOME = process.env.USERPROFILE = TEST_HOME;
+process.on('exit', () => fs.rmSync(TEST_HOME, { recursive: true, force: true }));
 
 let hasSqlite = true;
 try { require('node:sqlite'); }
@@ -135,6 +141,8 @@ function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env
   const prompt = i => fs.readFileSync(path.join(state, `prompt-${i}.md`), 'utf8');
   return { ...r, log, prompt, state };
 }
+
+require('./audit')(ok, { sqlite: hasSqlite });
 
 {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-agy-test-'));
@@ -1001,7 +1009,12 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
       }
       const detail = run(['history', 'match', match.id], { env: { SPAR_HUB_DIR: hub } });
       assert.equal(detail.status, 0, detail.stderr);
-      assert.equal(JSON.parse(detail.stdout).branch_outcome.value, 'discarded');
+      const details = JSON.parse(detail.stdout);
+      assert.equal(details.branch_outcome.value, 'discarded');
+      const artifact = details.artifacts.find(file => file.name === 'notes.txt');
+      assert.equal(artifact.created, true);
+      assert.equal(artifact.path, path.join(fs.realpathSync(d), 'notes.txt'));
+      assert.equal(db.prepare('SELECT count(*) AS total FROM artifact_blobs').get().total, 1);
     } finally {
       db.close();
       fs.rmSync(target, { recursive: true, force: true });
@@ -1543,7 +1556,10 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
   const orState = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-or-'));
   let srv;
   (async () => {
-    if (hasSqlite) require('./remote-private')(ok);
+    if (hasSqlite) {
+      await require('./runs')(ok);
+      require('./remote-private')(ok);
+    }
     await require('./remote')(ok);
     srv = spawn('node', [path.join(__dirname, 'fakes', 'openrouter-server.js'), orState]);
     const p = await new Promise(res => srv.stdout.once('data', d => res(String(d).trim())));
