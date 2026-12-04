@@ -82,6 +82,9 @@ const CLAUDE_PROFILE_VARS = [
   'ANTHROPIC_VERTEX_PROJECT_ID', 'CLOUD_ML_REGION', 'ANTHROPIC_VERTEX_BASE_URL',
   'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_AUTH_TOKEN', 'ANTHROPIC_FOUNDRY_RESOURCE', 'ANTHROPIC_FOUNDRY_BASE_URL',
   'CLAUDE_CODE_SKIP_BEDROCK_AUTH', 'CLAUDE_CODE_SKIP_VERTEX_AUTH', 'CLAUDE_CODE_SKIP_FOUNDRY_AUTH',
+  'CLAUDE_CODE_USE_MANTLE', 'CLAUDE_CODE_SKIP_MANTLE_AUTH',
+  'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH',
+  'ANTHROPIC_AWS_API_KEY', 'ANTHROPIC_AWS_BASE_URL', 'ANTHROPIC_AWS_WORKSPACE_ID',
   'CLAUDE_CODE_GATEWAY_TOKEN', 'CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR', 'CLAUDE_CODE_GATEWAY_HINT_HEADERS',
   'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'CLAUDE_CODE_OAUTH_REFRESH_TOKEN',
   'ANTHROPIC_IDENTITY_TOKEN', 'ANTHROPIC_IDENTITY_TOKEN_FILE',
@@ -331,6 +334,10 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
         acls.set(sparHome, undefined);
         await assert.rejects(runPlayers(['list'], console.log), /private Windows ACL/i);
         await assert.rejects(runPlayers(['add', 'codex', 'quotes'], console.log), /private Windows ACL/i);
+        const registry = require('path').dirname(codex.configDir);
+        fs.renameSync(registry, registry + '-aside');
+        await runPlayers(['list'], () => {});
+        fs.renameSync(registry + '-aside', registry);
         acls.set(sparHome, homeAce);
         const dir = codex.configDir;
         const ace = acls.get(dir);
