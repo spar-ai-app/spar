@@ -47,16 +47,20 @@ module.exports = function testHub(ok) {
       }
       require('node:http2').connect = global.fetch;
       const cp = require('node:child_process');
+      const spawnSync = cp.spawnSync;
       cp.spawn = cp.spawnSync = cp.exec = cp.execSync = cp.execFile = cp.execFileSync = cp.fork = global.fetch;
+      // Windows verifies hub storage ACLs with these two built-in tools; everything else stays blocked.
+      if (process.platform === 'win32') cp.spawnSync = (file, ...rest) =>
+        /\\\\System32\\\\(?:whoami|icacls)[.]exe$/i.test(file) ? spawnSync(file, ...rest) : global.fetch();
     `);
     const cli = (...args) => {
       const result = command(...args);
       assert.equal(result.status, 0, result.stderr + result.stdout);
       return JSON.parse(result.stdout);
     };
-    assert.equal(cli('hub', 'init').schema_version, 4);
+    assert.equal(cli('hub', 'init').schema_version, 5);
     const status = cli('hub', 'status');
-    assert.equal(status.schema_version, 4);
+    assert.equal(status.schema_version, 5);
     assert.equal(status.node_version, process.version);
     assert.equal(status.sqlite_available, true);
     assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');
@@ -546,9 +550,10 @@ module.exports = function testHub(ok) {
       DROP TABLE project_files_fts;
       DROP TABLE project_files;
       DROP TABLE project_folders;
+      DROP TABLE matches;
       DELETE FROM migrations WHERE version >= 3;
     `);
-    assert.equal(cli('hub', 'status').schema_version, 4);
+    assert.equal(cli('hub', 'status').schema_version, 5);
     assert.equal(db.prepare('SELECT parent_native_id FROM messages WHERE id = ?').get(stored.id).parent_native_id, 'u1');
     assert.equal(db.prepare('SELECT current_leaf_native_id FROM conversation_segments WHERE id = ?')
       .get(stored.segment_id).current_leaf_native_id, null);

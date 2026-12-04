@@ -15,6 +15,7 @@ const out_ = process.env.FAKE_SIGNED_OUT === who || (config && process.env.FAKE_
 if (checkingStatus) fs.appendFileSync(path.join(state, 'status.log'), `${who} ${process.cwd()}\n`);
 if (who === 'claude' && args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: !out_ })); process.exit(out_ ? 1 : 0); }
 if (who === 'codex' && checkingStatus) { console.log(out_ ? 'Not logged in' : 'Logged in using ChatGPT'); process.exit(out_ ? 1 : 0); }
+if (args.includes('--version')) { console.log(`fake-${who} 1.0`); process.exit(0); }
 const settings = args[args.indexOf('--settings') + 1];
 if (args.includes('--settings') && !settings.startsWith('{')) {
   fs.writeFileSync(path.join(state, 'claude-settings.json'), fs.readFileSync(settings));
@@ -27,7 +28,6 @@ if (process.env.FAKE_NET_DOWN === who && args.includes('--json')) {
   setInterval(() => process.stdout.write(JSON.stringify({ type: 'error', message: 'Reconnecting... waiting for network (Connection failed: error sending request)' }) + '\n'), 100);
   return;
 }
-if (args.includes('--version')) { console.log(`fake-${who} 1.0`); process.exit(0); }
 let prompt = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', d => { prompt += d; });
@@ -40,7 +40,8 @@ process.stdin.on('end', () => {
     console.error('No conversation found with session ID'); process.exit(1);
   }
   if (process.env.FAKE_FAIL_AFTER_WRITE === who && n > 1) { fs.appendFileSync('notes.txt', `${who} half-done\n`); console.error('Error: something broke'); process.exit(1); }
-  if (process.env.FAKE_FAIL === who) { console.error('Error: You have hit your usage limit.'); process.exit(1); }
+  if (process.env.FAKE_FAIL === who) {
+    console.error('Error: You have hit your usage limit.', process.env.FAKE_HISTORY_METADATA ? process.env.OPENAI_API_KEY : ''); process.exit(1); }
   if (process.env.FAKE_AUTHFAIL === who) { console.error('Failed to authenticate: OAuth session expired and could not be refreshed'); process.exit(1); }
   const pass = n >= +(process.env.FAKE_PASS_AT || 99);
   const code = /coding task|took a turn on the code/.test(prompt);
@@ -86,6 +87,20 @@ process.stdin.on('end', () => {
     fs.writeFileSync(args[args.indexOf('-o') + 1], out);
     const ri = args.indexOf('resume'); const tid = ri >= 0 ? args[args.indexOf('-', ri) - 1] : `thread-${who}-${n}`;
     if (args.includes('--json')) process.stdout.write(lines(codexStream(tid, out)));
+    if (process.env.FAKE_HISTORY_ROLLOUT && config) {
+      const now = new Date();
+      const dir = path.join(config, 'sessions', ...now.toISOString().slice(0, 10).split('-'));
+      fs.mkdirSync(dir, { recursive: true });
+      const rollout = path.join(dir, `rollout-synthetic-${tid}.jsonl`);
+      if (!fs.existsSync(rollout)) fs.writeFileSync(rollout, lines([
+        { timestamp: '2000-01-01T00:00:00.000Z', type: 'session_meta', payload: { id: tid } },
+        { timestamp: '2000-01-01T00:00:00.000Z', type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 99 } } } },
+      ]));
+      fs.appendFileSync(rollout, lines([
+        { timestamp: now.toISOString(), type: 'turn_context', payload: { model: 'synthetic-codex-model' } },
+        { timestamp: now.toISOString(), type: 'event_msg', payload: { type: 'token_count', rate_limits: { secondary: { used_percent: 24 } } } },
+      ]));
+    }
   } else if (args.includes('stream-json')) {
     const sid = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : `sess-${who}-${n}`;
     process.stdout.write(lines(claudeStream(sid, out)));
@@ -120,5 +135,6 @@ function codexStream(tid, text) {
   });
   const search = { id: 'item-search', type: 'web_search', query: 'best dog names' };
   events.splice(events.findIndex(e => e.type === 'item.completed'), 0, { type: 'item.started', item: search }, { type: 'item.completed', item: search });
+  if (process.env.FAKE_HISTORY_METADATA) events.push({ type: 'token_count', info: { total_token_usage: { input_tokens: 17 } }, rate_limits: { primary: { used_percent: 42 } } });
   return events;
 }

@@ -42,3 +42,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Use unlinkSync for dangling symlink fixtures. Recursive forced removal can leave the link in place.
 - Windows private folders commonly inherit SYSTEM and Administrators access. Exercise those entries when testing profile ACLs.
 - Pin cloudflared DNS overwrite to false and strip its environment overrides. A default setting should never decide whether setup replaces a record.
+- Inspect the raw SQLite database bytes only after closing connections in that process. Closing a separate descriptor for the database can release SQLite locks and invalidate a concurrent writer test.
+- Treat OS uptime as optional for process liveness checks. macOS can deny the underlying call in a sandbox.
+- When testing incremental persistence, check the saved turn count together with the reply after an abrupt exit.
+- A private Windows directory does not guarantee that an existing file inside it has a private DACL.
