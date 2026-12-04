@@ -128,6 +128,81 @@ function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env
   return { ...r, log, prompt, state };
 }
 
+{
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-agy-test-'));
+  const attachment = path.join(tmp, 'large.txt');
+  fs.writeFileSync(attachment, 'x'.repeat(150000));
+  const keys = { GEMINI_API_KEY: 'fixture-key', GOOGLE_API_KEY: 'fixture-google-key', AGY_ADC_AUTH: '1' };
+  const calls = result => fs.readFileSync(path.join(result.state, 'agy.log'), 'utf8').trim().split('\n').map(JSON.parse);
+  const launch = run(['--auto', '--turns', '1', '--left', 'gemini', '--left-model', 'gemini-fixture',
+    '--left-effort', 'high', '--no-web', '--file', attachment, '--use-api-keys', 'answer this'], { env: keys });
+  assert.strictEqual(launch.status, 0, launch.stderr);
+  assert.match(launch.stdout, /Gemini answer/);
+  const [call] = calls(launch);
+  const arg = name => call.args[call.args.indexOf(name) + 1];
+  assert.strictEqual(arg('--mode'), 'plan');
+  assert.strictEqual(arg('--input-format'), 'stream-json');
+  assert.strictEqual(arg('--output-format'), 'stream-json');
+  assert.strictEqual(arg('--model'), 'gemini-fixture');
+  assert.strictEqual(arg('--effort'), 'high');
+  assert.strictEqual(arg('--print-timeout'), '29m');
+  assert.deepStrictEqual(call.settings.permissions.allow, []);
+  for (const rule of ['command(*)', 'write_file(*)', 'read_url(*)']) assert.ok(call.settings.permissions.deny.includes(rule));
+  assert.ok(!call.args.includes('--dangerously-skip-permissions'));
+  assert.ok(call.promptBytes > 150000);
+  assert.ok(call.args.join(' ').length < 1000);
+  assert.match(fs.readFileSync(path.join(launch.state, 'agy-prompt-1.txt'), 'utf8'), /No terminal commands are allowed/);
+  const received = fs.readFileSync(path.join(launch.state, 'keys-agy'), 'utf8');
+  for (const key of Object.keys(keys)) assert.ok(!received.includes(key), key);
+  ok('Gemini uses plan mode and streams a large prompt without inherited Google credential overrides');
+
+  const hub = path.join(tmp, 'hub');
+  const env = { SPAR_HUB_DIR: hub, FAKE_AGY_DENY: 'once' };
+  const recovered = run(['--auto', '--turns', '4', '--right', 'gemini', 'answer this'], { env, history: hasSqlite });
+  assert.strictEqual(recovered.status, 0, recovered.stderr);
+  assert.match(recovered.stderr, /action denied: command\(npm test\).*Retrying once/);
+  const [denial, retry, nextTurn] = calls(recovered);
+  assert.ok(!denial.args.includes('--conversation'));
+  for (const resumed of [retry, nextTurn]) {
+    assert.strictEqual(resumed.args[resumed.args.indexOf('--conversation') + 1], 'gemini-test-conversation');
+    assert.deepStrictEqual(resumed.settings, denial.settings);
+  }
+  if (hasSqlite) {
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(path.join(hub, 'spar.db'), { readOnly: true });
+    try {
+      const header = JSON.parse(db.prepare('SELECT raw_json FROM matches').get().raw_json);
+      assert.strictEqual(header.players[1].provider, 'google');
+      assert.strictEqual(header.players[1].surface, 'antigravity-cli');
+      const turn = JSON.parse(db.prepare("SELECT raw_json FROM messages WHERE json_extract(raw_json, '$.side') = 'right' ORDER BY position LIMIT 1").get().raw_json);
+      assert.strictEqual(turn.attempts.length, 2);
+      assert.deepStrictEqual(turn.attempts[0].provider.denied_actions, ['command(npm test)']);
+      const saved = turn.attempts[1];
+      assert.strictEqual(saved.provider.model, 'reported-gemini');
+      assert.strictEqual(saved.provider.usage.total_tokens, 32);
+      assert.strictEqual(saved.provider.tool_steps.length, 1);
+      assert.strictEqual(saved.provider.tool_steps[0].state, 'DONE');
+      assert.strictEqual(saved.provider.conversation_id, 'gemini-test-conversation');
+      assert.strictEqual(saved.provenance.session, 'provider_reported');
+    } finally { db.close(); }
+  }
+  const blocked = run(['--auto', '--left', 'gemini', 'answer this'], { env: { FAKE_AGY_DENY: 'always' } });
+  assert.strictEqual(calls(blocked).length, 2);
+  assert.match(blocked.stderr, /✗ Gemini action denied/);
+  ok('Gemini retries a denial once in the same conversation and records both attempts');
+
+  const doctor = run(['doctor']);
+  assert.match(doctor.stderr, /Gemini: 1\.5\.23.*signed in/);
+  const list = run(['players', 'list'], { env: { FAKE_SIGNED_OUT: 'agy' } });
+  assert.match(list.stderr, /gemini \| gemini \| subscription sign-in \| installed \| signed out/);
+  const refused = run(['--code', '--right', 'gemini', 'add notes']);
+  assert.notStrictEqual(refused.status, 0);
+  assert.match(refused.stderr, /Gemini is available for chat only.*\.git writes/);
+  assert.ok(!fs.existsSync(path.join(refused.state, 'keys-agy')));
+  ok('Gemini status is visible and code matches refuse before launching it');
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
 const { asksUser, parse, volley } = require('../lib/prompts');
 for (const code of [false, true]) {
   for (const resumed of [false, true]) {
