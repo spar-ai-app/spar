@@ -2,6 +2,8 @@
 
 ## 0.1.4 (unreleased)
 
+- Capture local Codex CLI sessions in the continuity hub with project mappings and incremental imports.
+
 - Share project folders through the continuity hub. The owner registers and scans folders locally, and granted MCP clients can list, search and read indexed files.
 
 - Code matches no longer refuse to start when Claude Code's settings cache is just an empty `{}` file, which newer Claude Code writes for ordinary accounts. Any real managed policy still stops the match.
