@@ -205,9 +205,11 @@ async function main() {
   };
   const sigint = () => interrupt(130);
   const sigterm = () => interrupt(143);
+  const sighup = () => interrupt(129); // the terminal was closed
   if (history) {
     process.on('SIGINT', sigint);
     process.on('SIGTERM', sigterm);
+    process.on('SIGHUP', sighup);
   }
   try {
     exitCode = await runMatch(o, task, piped, history);
@@ -218,6 +220,7 @@ async function main() {
   } finally {
     process.off('SIGINT', sigint);
     process.off('SIGTERM', sigterm);
+    process.off('SIGHUP', sighup);
     finish();
     if (o.save && o.noHistory) ui.say(c.dim('  Match history skipped for this match.'));
   }

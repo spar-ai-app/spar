@@ -133,6 +133,27 @@ module.exports = function testMatchHistory(run, ok) {
     } finally { routed.close(); }
     ok('OpenRouter history preserves the requested model, reported model, completion ID and cost');
 
+    // Settings whose names merely look secret (a token limit, a flag) must not blank out history.
+    const hangup = path.join(home, 'hangup.cjs');
+    fs.writeFileSync(hangup, `global.fetch = async url => {
+      if (url.endsWith('/models')) return Response.json({ data: [{ id: 'demo/model' }] });
+      process.emit('SIGHUP');
+      return new Promise(() => {});
+    };`);
+    const closed = play(['--right', 'openrouter:demo/model', '--turns', '3', 'fix 2 bugs, true story'],
+      { env: { NODE_OPTIONS: `--require "${hangup}"`, OPENROUTER_API_KEY: secret, CLAUDE_CODE_MAX_OUTPUT_TOKENS: '2', SYNTHETIC_TOKEN_CACHE: 'true' } });
+    assert.equal(closed.status, 129, closed.stderr);
+    const cut = openHub(hub);
+    try {
+      const match = matches(cut).at(-1);
+      assert.equal(match.task, 'fix 2 bugs, true story');
+      assert.ok(Number.isFinite(Date.parse(match.started_at)), match.started_at);
+      assert.equal(match.outcome.ended_reason, 'interrupted');
+      assert.equal(match.outcome.completed_turns, 1);
+      assert.equal(turns(cut, match.id)[1].attempts[0].error, 'Interrupted');
+    } finally { cut.close(); }
+    ok('a closed terminal still records the match, and numeric or boolean settings are not redacted');
+
     const legacy = path.join(home, 'legacy');
     const old = openHub(legacy);
     old.exec(`DROP TABLE matches; DELETE FROM migrations WHERE version = 5;
