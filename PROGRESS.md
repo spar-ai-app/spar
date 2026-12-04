@@ -2,6 +2,8 @@
 
 ## Done
 
+- Resolved the recall and in-chat connector merge in the working tree. Claude connector launches retain the lockdown path and never configure recall MCP tools. Ordinary Claude recall chat launches retain the tool denies and a fresh private Windows MCP config per launch. A direct stand-in check passed with both connector and recall options set, with web off and on. The merge remains unstaged.
+
 - Resolved the in-chat and main merge. Both POSIX tunnel types use the reviewed process-group shutdown, and Funnel checks Serve status afterward. The new quick-tunnel launcher regression failed before the merge fix and passed afterward. The focused connector and private remote suites passed 18 and 11 checks respectively.
 
 - Refused Claude connector runs on Windows before sign-in or launch and kept the breach checks strict on macOS and Linux. Grant, save, approval and limit checks still run on Windows; checks that start Claude, including cancellation and restart recovery, are skipped there. The simulated Windows refusal failed before the fix and passed afterward. The independent review added named-profile listing and start checks, second-player refusal coverage, and Windows stdio assertions. The focused connector test passed all 18 checks on macOS. npm test passed 124 checks before the sandbox denied the remote loopback bind (EPERM). Windows stdio remains unverified on a Windows host.
@@ -16,6 +18,8 @@
 
 - Added in-chat MCP debates and consultations over local stdio and runs-only quick tunnels. Local OAuth approval and per-connection project grants control access. The ledger records outgoing prompts and untrusted quoted replies. The owner can pause, require per-plan approval and audit each run. Capped OpenRouter players require explicit owner opt-in, a pinned provider and an upstream-capped key.
 - Added separately granted chat saves, macOS launchd capture, local artifact provenance and copies, hub size reporting and paginated list totals. Funnel teardown signals the foreground process group and checks that its routes are gone.
+
+- Added player recall with a redacted brief for both players and project-scoped search for Claude Code in chat matches. All players need a grant and the match is filed under the recalled project. Search now redacts credential values known to the match using private, temporary fingerprints. Claude recall launches explicitly deny more file and agent tools and keep WebSearch as the only built-in web tool. Stand-in tests cover stripped credentials, the tool restrictions, and Windows empty-argument quoting. The second review added a fresh private Windows MCP config per Claude launch and put fingerprints in the private lookup-log directory. The final review fixed repeated URL scheme scans while preserving credential removal for long schemes.
 
 - Added Tailscale Funnel for private remote connectors and explicit all-project scope with a separate global history grant. Fake CLI checks cover prerequisites, conflicting routes, OAuth, grants, doctor, watch and foreground cleanup. No Tailscale CLI is installed here for a live check. Independent Claude review was incomplete because the CLI was signed out.
 
@@ -87,6 +91,8 @@
 
 ## Known issues
 
+- For the recall and connector merge, `npm test` passed 50 checks before two OpenRouter fixture checks failed on the sandbox loopback bind. A separate run of the remaining sections reached 167 distinct passing checks across both runs, including recall and all 18 connector checks, before the remote integration listener also hit `EPERM`. The independent Claude review could not run because Claude Code was signed out.
+
 - In the merge checkout, `npm test` reported 50 passing checks and stopped on two OpenRouter fixture checks because the sandbox denied the loopback bind with EPERM. A separate run of the remaining test sections brought the total to 144 distinct passing checks before the remote integration listener hit the same restriction. The sandbox also denied the Git index write. The independent shutdown review was incomplete because Claude Code was signed out.
 
 - A remote lock left by an earlier version is no longer cleared on its own. The refusal names the folder to delete by hand.
@@ -98,6 +104,9 @@
 
 - In-chat verification covers fake providers, fake quick tunnels and launchd, and a fake Funnel that ignores SIGTERM. The Funnel regression failed before the fix. The full suite reaches the existing real loopback bind, where this sandbox returns EPERM. Live app compatibility, provider tool restrictions, billing, launchd and Tailscale teardown remain unverified. The independent Claude review was incomplete because the CLI was signed out.
 
+- Recall launch behavior remains unverified with real CLIs, including the empty `--setting-sources` value, the added tool denies and MCP tool permissions and events. spar does not inspect managed Claude policy in chat matches. On Windows, whether Claude Code passes `SystemRoot` to the recall server for ACL checks is unverified. The maintainer has not reviewed the choices marked open in decision 29.
+
+- Final recall review verification on Node 25.3.0: the full `npm test` passed 129 checks outside the Codex sandbox (inside it, 122 ran before the sandbox denied the remote loopback listener with `EPERM`). The URL redaction timing check failed before the fix and passed afterward. A second-vendor review approved the final round. Native Windows and Node 18 remain unverified.
 
 - Match history verification reached 93 passing checks before the existing remote loopback bind was denied with EPERM. Windows ACLs were tested with stand-ins. Independent Claude review was incomplete because the CLI was signed out.
 
