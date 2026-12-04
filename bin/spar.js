@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { AGENTS } = require('../lib/agents');
-const { validPlayer, player, preferredPlayers, runPlayers } = require('../lib/players');
+const { validPlayer, player, runPlayers } = require('../lib/players');
 const openrouter = require('../lib/openrouter');
 const { which, runCli, agentEnv, CODE_PLATFORMS, pinCli, pinnedFiles, inside, inWritable, writableConfigDirs, findRepoTop, managedClaudeSources } = require('../lib/run');
 const { play, report, save } = require('../lib/match');
@@ -20,8 +20,9 @@ const HELP = `
     spar --code "fix the failing test"      they take turns editing this repo
     cat notes.md | spar "tighten this"      pipe in material
     spar --right openrouter:google/gemini-2.5-pro "..."   any model, your OpenRouter key
-    spar doctor                             check your player setup
-    spar players list                       show available player IDs and sign-in status
+    spar doctor                             check both players are ready
+    spar players list                       show player IDs, sign-in status and usage
+    spar players add <claude|codex> <profile>   set up a separate sign-in
     spar remote init                        configure the synthetic remote connector
     spar hub init                           create the local continuity store
 
@@ -29,10 +30,9 @@ const HELP = `
     -f, --file <path>          give them a file to work with (repeatable)
     -l, --left <player>        who serves first (default: claude)
     -r, --right <player>       who returns (default: the other one of claude/codex)
-                               claude, codex, gemini, claude@<profile>, codex@<profile>,
+                               claude, codex, claude@<profile>, codex@<profile>,
                                or openrouter:<model>
                                (e.g. openrouter:google/gemini-2.5-pro, with OPENROUTER_API_KEY set)
-        --project <name>       use saved player preferences
         --swap                 ChatGPT serves, Claude returns
         --code                 code match in the current git repo
     -a, --auto                 no pauses: play until someone concedes
@@ -55,8 +55,8 @@ const HELP = `
     any text   a note for the next turn (it beats everything else)
     d          done: keep the current answer
 
-  Claude, Codex and Gemini use the official CLIs and your sign-in.
-  OpenRouter players use your own key.
+  Uses your own Claude and ChatGPT plans through the official Claude Code and
+  Codex CLIs. OpenRouter players use your own key; you pay OpenRouter directly.
 `;
 
 function parseArgs(argv) {
@@ -70,7 +70,6 @@ function parseArgs(argv) {
       case '-f': case '--file': o.files.push(val()); break;
       case '-l': case '--left': o.left = val(); break;
       case '-r': case '--right': o.right = val(); break;
-      case '--project': o.project = val(); break;
       case '--swap': o.left = 'codex'; o.right = 'claude'; break;
       case '--code': o.code = true; break;
       case '-a': case '--auto': o.auto = true; break;
@@ -104,15 +103,15 @@ async function doctor() {
   ui.say();
   let ok = true;
   for (const a of Object.values(AGENTS)) {
-    if (!which(a.bin)) { if (a.id !== 'gemini') ok = false; ui.say(`  ${c.red('✗')} ${a.name}: not installed. ${c.dim(`Install: ${a.install}, then sign in: ${a.login}`)}`); continue; }
-    const [v, signed] = await Promise.all([runCli(a.bin, ['--version'], { env: agentEnv(), timeoutMs: 30000 }).catch(() => null), a.signedIn?.()]);
+    if (!which(a.bin)) { ok = false; ui.say(`  ${c.red('✗')} ${a.name}: not installed. ${c.dim(`Install: ${a.install}, then sign in: ${a.login}`)}`); continue; }
+    const [v, signed] = await Promise.all([runCli(a.bin, ['--version'], { env: agentEnv(), timeoutMs: 30000 }).catch(() => null), a.signedIn()]);
     const ver = (v && v.stdout.trim().split('\n')[0]) || 'installed';
     if (signed === false) { ok = false; ui.say(`  ${c.red('✗')} ${a.name}: ${ver}, but not signed in. ${c.dim(`Run: ${a.login}`)}`); }
     else ui.say(`  ${c.green('✓')} ${a.name}: ${ver}${signed ? c.dim(' · signed in') : c.dim(` (sign in: ${a.login})`)}`);
   }
   ui.say(process.env.OPENROUTER_API_KEY ? `  ${c.green('✓')} OpenRouter: key found ${c.dim('(use --right openrouter:<model>)')}` : `  ${c.dim('·')} OpenRouter: optional. ${c.dim('Set OPENROUTER_API_KEY to play any model: https://openrouter.ai/settings/keys')}`);
   ui.say();
-  ui.say(ok ? `  Ready. Try: ${SPAR} "what should I name my dog?"` : '  Fix your player setup, then play.');
+  ui.say(ok ? `  Ready. Try: ${SPAR} "what should I name my dog?"` : '  Fix the line marked ✗, then play.');
   ui.say();
   return ok ? 0 : 1;
 }
@@ -154,21 +153,14 @@ async function main() {
     if (o.code) { ui.say(c.red('  doctor checks your setup; run it without --code.')); return 2; }
     return doctor();
   }
-  const routed = o.project !== undefined && !o.left && !o.right;
-  let L, R;
-  try {
-    if (routed) [o.left, o.right] = preferredPlayers(o.project);
-    o.left ||= 'claude';
-    o.right ||= /^claude(?:@|$)/.test(o.left) ? 'codex' : 'claude';
-    if (o.code && [o.left, o.right].includes('gemini')) {
-      ui.say(c.red('  gemini is unavailable in code matches. It needs its own sandbox review first.'));
-      return 1;
-    }
   // Code matches rely on each agent's OS sandbox; refuse where that hasn't been verified, before
   // checking players or running anything in the repo.
-    if (o.code && !CODE_PLATFORMS.includes(process.platform)) { ui.say(c.red("  Code matches aren't supported on this platform yet.")); return 1; }
-    L = player(o.left); R = player(o.right);
-  } catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
+  if (o.code && !CODE_PLATFORMS.includes(process.platform)) { ui.say(c.red("  Code matches aren't supported on this platform yet.")); return 1; }
+  o.left ??= 'claude';
+  o.right ??= /^claude(?:@|$)/.test(o.left) ? 'codex' : 'claude';
+  let L, R;
+  try { L = player(o.left); R = player(o.right); }
+  catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
 
   const materials = [];
   for (const f of o.files) {
@@ -185,7 +177,7 @@ async function main() {
   const installed = new Map();
   for (const a of [L, R]) {
     if (a.api) {
-      if (!process.env.OPENROUTER_API_KEY) { ui.say(c.red(routed ? `  ${a.id} is unavailable. No OpenRouter key.` : '  No OpenRouter key.') + c.dim(' Get one at https://openrouter.ai/settings/keys and set OPENROUTER_API_KEY.')); return 1; }
+      if (!process.env.OPENROUTER_API_KEY) { ui.say(c.red('  No OpenRouter key.') + c.dim(' Get one at https://openrouter.ai/settings/keys and set OPENROUTER_API_KEY.')); return 1; }
       if (o.code) { ui.say(c.red(`  ${a.name} can't edit files.`) + c.dim(' Code matches need Claude Code or Codex on both sides.')); return 1; }
       if (!(await openrouter.knownModel(a.model))) { ui.say(c.red(`  OpenRouter has no model called ${a.model}.`) + c.dim(' See https://openrouter.ai/models')); return 1; }
     } else {
@@ -259,7 +251,7 @@ async function main() {
   if (ui.TTY) ui.say(c.dim('\n  Want projects, your chat history and a proper app? https://spar-ai-app.github.io/spar/'));
   // A match spar stopped for safety (disallowed config, a branch switch, .git/hooks changed), or one
   // where no turn finished, exits with an error.
-  return res.refused || !res.turns || (routed && res.ended === 'error') ? 1 : 0;
+  return res.refused || !res.turns ? 1 : 0;
 }
 
 main().then(code => { process.exitCode = code; }, e => { console.error(e); process.exitCode = 1; });

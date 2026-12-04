@@ -2,6 +2,8 @@
 
 ## Done
 
+- Finished Claude Code and Codex profiles, including separate sign-in folders, scoped login hints, per-profile Claude policy checks and local Codex usage in `players list`. Fake-CLI coverage includes account isolation and exact code-mode arguments. The profile tests pass. The full suite stops at the remote loopback listener because this sandbox denies TCP binds. Real profile sign-ins and Windows shell commands still need verification. Claude review follows.
+
 - Added local Codex capture with shared grant checks and byte cursors. Synthetic fixtures cover replay, privacy filtering and tool placeholders. Claude’s review added context and fork handling. Follow-up verification covered mixed messages and omission of their raw JSON.
 
 - Added shared project folders, scans, and grant-scoped file list, search and verified reads. Hub schema 4 upgrades populated v3 databases with a private backup. The persistent file index is contentless, and excerpts use the same tokenizer on verified originals.

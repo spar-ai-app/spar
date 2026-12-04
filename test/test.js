@@ -187,6 +187,119 @@ ok('chat matches with --use-api-keys pass the Anthropic key through');
 const { CODE_PLATFORMS, configKeyAllowed } = require('../lib/run');
 const { TEST_COMMANDS, claudeCodeSettings } = require('../lib/agents');
 const CODE_OK = CODE_PLATFORMS.includes(process.platform);
+{
+  const profileHome = fs.mkdtempSync(path.join(__dirname, '.player-home-'));
+  const env = { HOME: profileHome, USERPROFILE: profileHome, CODEX_HOME: path.join(profileHome, 'default-codex') };
+  const profiles = path.join(profileHome, '.spar', 'profiles');
+  const personal = path.join(profiles, 'claude-personal');
+  const business = path.join(profiles, 'claude-business');
+  const work = path.join(profiles, 'codex-work');
+  const configs = result => fs.readFileSync(path.join(result.state, 'configs.log'), 'utf8').trim().split('\n').map(JSON.parse);
+  const quote = dir => `'${dir.replace(/'/g, process.platform === 'win32' ? "''" : "'\\''")}'`;
+  const login = (variable, dir, command) => process.platform === 'win32'
+    ? `$env:${variable} = ${quote(dir)}; ${command}`
+    : `${variable}=${quote(dir)} ${command}`;
+
+  try {
+    for (const [provider, name, dir, hint] of [
+      ['claude', 'personal', personal, login('CLAUDE_CONFIG_DIR', personal, 'claude') + ', then enter /login.'],
+      ['claude', 'business', business, login('CLAUDE_CONFIG_DIR', business, 'claude') + ', then enter /login.'],
+      ['codex', 'work', work, login('CODEX_HOME', work, 'codex login')],
+    ]) {
+      r = run(['players', 'add', provider, name], { env });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stderr.trim(), `Run ${hint}`);
+      assert.deepStrictEqual(fs.readdirSync(dir), []);
+      if (process.platform !== 'win32') assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+    }
+    r = run(['players', 'add', 'claude', '../Personal'], { env });
+    assert.equal(r.status, 2);
+    r = run(['--left', 'claude@absent', 'x'], { env });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /claude@absent is unavailable.*spar players add claude absent/);
+    assert.equal(r.log, '');
+    ok('Claude and Codex profile setup creates private folders and prints scoped sign-in commands');
+
+    r = run(['--auto', '--left', 'claude@business', '--right', 'claude@personal', '--turns', '3', 'x'], { env });
+    assert.equal(r.status, 0, r.stderr);
+    const calls = configs(r);
+    assert.deepStrictEqual(calls.filter(row => row[1] === 'status').map(row => row[2]).sort(), [business, personal].sort());
+    assert.deepStrictEqual(calls.filter(row => row[1] === 'play').map(row => row[2]), [business, personal, business]);
+    assert.ok(recordedKeys(r, 'claude').every(keys => !keys.includes('ANTHROPIC_API_KEY')));
+    r = run(['--auto', '--left', 'claude@business', '--right', 'claude@personal', 'x'], { env, fail: 'claude' });
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, /claude@business hit your plan's usage limit/);
+    assert.deepStrictEqual(configs(r).filter(row => row[1] === 'play').map(row => row[2]), [business]);
+    ok('two Claude profiles keep status checks, turns and resumes on their selected account');
+
+    const sides = ['--left', 'claude@business', '--right', 'codex@work'];
+    r = run(['--auto', ...sides, 'x'], { env: { ...env, FAKE_SIGNED_OUT_CONFIG: business } });
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes("claude@business isn't signed in.") && r.stderr.includes(login('CLAUDE_CONFIG_DIR', business, 'claude')), r.stderr);
+    assert.equal(r.log, '');
+    r = run(['--auto', ...sides, 'x'], { pass: 2, env: { ...env, OPENAI_API_KEY: 'fake-key' } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepStrictEqual(configs(r).filter(row => row[0] === 'codex'), [['codex', 'status', work], ['codex', 'play', work]]);
+    assert.ok(recordedKeys(r, 'codex').every(keys => !keys.includes('OPENAI_API_KEY')));
+    r = run(['--auto', '--left', 'codex@work', 'x'], { env: { ...env, FAKE_AUTHFAIL: 'codex' } });
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes(`Run: ${login('CODEX_HOME', work, 'codex login')}`), r.stderr);
+    ok('Codex profiles use their own home and re-login command, and a signed-out Claude profile stops before play');
+
+    const sessions = path.join(work, 'sessions', '2026', '12', '03');
+    fs.mkdirSync(sessions, { recursive: true });
+    const tokenCount = (used, timestamp) => JSON.stringify({
+      type: 'event_msg', timestamp,
+      payload: { type: 'token_count', rate_limits: { primary: { used_percent: used, window_minutes: 300 } } },
+    }) + '\n';
+    const old = path.join(sessions, 'rollout-old.jsonl');
+    fs.writeFileSync(old, tokenCount(99, '2026-12-03T10:00:00Z'));
+    fs.utimesSync(old, new Date('2026-12-03'), new Date('2026-12-03'));
+    fs.writeFileSync(path.join(sessions, 'rollout-new.jsonl'),
+      tokenCount(30, '2026-12-03T11:00:00Z') + tokenCount(42, '2026-12-03T12:00:00Z') + '{partial');
+    r = run(['players', 'list'], { env: { ...env, FAKE_SIGNED_OUT_CONFIG: business } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /^claude@business \| claude \| subscription sign-in \| signed out \| usage not available$/m);
+    assert.match(r.stderr, /^claude@personal \| claude \| subscription sign-in \| signed in \| usage not available$/m);
+    assert.match(r.stderr, /^codex@work \| codex \| subscription sign-in \| signed in \| usage primary 42% used \(300 min\) observed 2026-12-03T12:00:00.000Z$/m);
+    assert.match(r.stderr, /^codex \| codex \| subscription sign-in \| signed in \| usage unknown$/m);
+    assert.match(r.stderr, /^openrouter:<provider>\/<model> \| openrouter \| API key reference \(OPENROUTER_API_KEY\)/m);
+    assert.doesNotMatch(r.stderr, /99%|30%/);
+    ok('players list reports profile sign-in and usage from the newest Codex rollout with the observation time');
+
+    if (CODE_OK) {
+      const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-profile-repo-'));
+      try {
+        const git = (...args) => {
+          const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+          assert.equal(result.status, 0, result.stderr);
+        };
+        git('init', '-q');
+        git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-qm', 'start');
+        const policy = path.join(business, 'remote-settings.json');
+        fs.writeFileSync(policy, '{"env":{}}');
+        const args = ['--code', '--auto', '--turns', '2', ...sides, 'x'];
+        r = run(args, { cwd: repo, env });
+        assert.equal(r.status, 1);
+        assert.match(r.stderr, /organisation manages Claude Code/);
+        assert.ok(r.stderr.includes(policy), r.stderr);
+        assert.ok(!fs.existsSync(path.join(r.state, 'configs.log')), 'policy checked before either CLI starts');
+        fs.writeFileSync(policy, '{}');
+        r = run(args, { cwd: repo, env, pass: 2 });
+        assert.equal(r.status, 0, r.stderr);
+        assert.deepStrictEqual(r.log.trim().split('\n').map(parseCall), [claudeCodeArgs(fs.realpathSync(repo), null, false), codexCodeArgs(null, false)]);
+        assert.deepStrictEqual(configs(r).filter(row => row[1] === 'play').map(row => row[2]), [business, work]);
+        r = run(['--code', '--auto', '--turns', '4', ...sides, 'x'], {
+          cwd: repo, env: { ...env, FAKE_POLICY: policy, FAKE_LOSE: 'claude' },
+        });
+        assert.match(r.stderr, /policy appeared during the match.*claude@business's turn/);
+        assert.equal(r.log.trim().split('\n').length, 3, 'policy prevents a fresh launch after the lost session');
+        ok('profile code matches check their own Claude policy and preserve both pinned launch arguments');
+      } finally { fs.rmSync(repo, { recursive: true, force: true }); }
+    }
+  } finally { fs.rmSync(profileHome, { recursive: true, force: true }); }
+}
+
 if (CODE_OK) {
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'sparrepo-'));
 const g = a => spawnSync('git', a, { cwd: repo, encoding: 'utf8' });

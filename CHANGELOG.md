@@ -2,6 +2,8 @@
 
 ## 0.1.4 (unreleased)
 
+- Set up separate Claude Code and Codex accounts with `spar players add`. Select a named profile on either side and use `spar players list` to see sign-in status and observed Codex usage.
+
 - Capture local Codex CLI sessions in the continuity hub with project mappings and incremental imports.
 
 - Share project folders through the continuity hub. The owner registers and scans folders locally, and granted MCP clients can list, search and read indexed files.

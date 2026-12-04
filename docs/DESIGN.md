@@ -1,10 +1,9 @@
-## 2026-12-03: Named players
+## 2026-12-03: Claude and Codex profiles
 
-- Resolve named Claude and Codex players to private config folders. Preserve the existing code launch arguments and check each Claude folder for managed policy.
-- Add a headless Gemini chat player with JSON output, sandboxing and a deny-all tool policy.
-- Store ordered player IDs by project in a private JSON file. Use the project list or its default when no sides are explicit. Stop on failure of either selected player.
-- Show CLI-reported sign-in status and numeric Codex usage from local session events. Missing observations are unknown.
-- Exercise profile isolation, managed policy, preferences, listing and Gemini through synthetic CLI fixtures. Existing installs need no migration.
+- Use private per-account config folders as the profile registry. Existing player IDs and accounts need no migration.
+- Keep the existing launch arguments and check the selected Claude folder for managed policy before and during code matches.
+- List CLI-reported sign-in status and the latest observed Codex rate limits from the newest local rollout. Missing observations are unknown.
+- Use fake CLIs to check account separation, signed-out and usage-limit failures, exact code arguments and profile-specific policy checks. Use synthetic rollouts to check usage and timestamps.
 
 ## 2026-12-03 Codex session capture
 

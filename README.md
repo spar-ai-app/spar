@@ -78,6 +78,23 @@ spar --left openrouter:deepseek/deepseek-chat --right openrouter:x-ai/grok-4 "..
 
 Any model on [openrouter.ai/models](https://openrouter.ai/models) can play either side. spar shows roughly what a turn costs before it starts and what the match cost at the end. You pay OpenRouter directly; spar never touches the bill. Web search is off for OpenRouter sides unless you pass `--web`, since it costs extra there.
 
+### Players
+
+Use named profiles for separate Claude Code or Codex accounts. Run the sign-in command printed by each setup command once for that account.
+
+```sh
+spar players add claude personal
+spar players add claude business
+spar players add codex work
+spar players list
+spar --left claude@business --right codex@work "Review this plan"
+spar --left claude@business --right openrouter:google/gemini-2.5-pro "Review this plan"
+```
+
+Each profile has a private folder under `~/.spar/profiles`. Spar uses the account you select and never switches accounts when one is signed out or hits a usage limit. The list shows sign-in status when the provider CLI reports it and observed Codex usage with its timestamp when available.
+
+When the Gemini CLI player is added, use `spar --left claude@business --right gemini "..."`.
+
 ### Code matches
 
 ```bash
