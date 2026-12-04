@@ -86,7 +86,13 @@ async function privateSession(write, runsOnly) {
         return (await response.json()).result.tools.map(tool => tool.name);
       };
       assert.deepEqual(new Set(await tools()), require('../lib/hub/runs').runTools);
-      const direct = { project: 'chosen', task: 'Question', players: ['claude'], turns: 1 };
+      const player = process.platform === 'win32' ? 'openrouter:test/model' : 'claude';
+      if (player !== 'claude') {
+        const setup = openHub(store.realLocation());
+        try { setup.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(player, 'test-provider', 2); }
+        finally { setup.close(); }
+      }
+      const direct = { project: 'chosen', task: 'Question', players: [player], turns: 1 };
       assert.equal((await tool('plan_run', direct)).isError, true);
       const { runOwner } = require('../lib/hub/run-owner');
       runOwner(['grant', client, 'chosen', 'continuity:run']);
@@ -94,8 +100,8 @@ async function privateSession(write, runsOnly) {
       // An internal failure reaches the app as the generic refusal, never as the local error text.
       const broken = JSON.parse((await tool('plan_run', direct)).content[0].text).plan_id;
       const ledger = openHub(store.realLocation());
-      ledger.prepare('UPDATE connector_runs SET plan = ? WHERE id = ?').run('{"players":', broken);
-      ledger.close();
+      try { ledger.prepare('UPDATE connector_runs SET plan = ? WHERE id = ?').run('{"players":', broken); }
+      finally { ledger.close(); }
       const failure = await tool('start_run', { plan_id: broken });
       assert.equal(failure.isError, true);
       assert.equal(failure.content[0].text, 'Tool request invalid, unavailable or access denied.');

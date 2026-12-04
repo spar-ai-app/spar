@@ -51,3 +51,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - A check that reads a CLI's event stream fails open unless it requires the start-up report, counts every line it could not read and reads the last line without a line ending.
 - A fake that announces an event from a stream write callback can be killed before the callback runs. Write the marker first, then the line.
 - Connector run tests share the limit of 20 starts a day. Date finished runs back before adding more starts, or a later start is refused for the wrong reason.
+- When a connector cannot enforce a process stop on a platform, refuse the launch there and keep the breach checks strict on supported platforms.
+- Set the simulated platform before loading the code under test, and put a refused player second behind an allowed player to verify both debate slots.

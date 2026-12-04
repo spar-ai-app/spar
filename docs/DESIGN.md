@@ -1,7 +1,13 @@
+## 2026-12-04 Claude connector refusal on Windows
+
+- Use the shared connector refusal for default and named Claude players on Windows. Planning, starting and listing use the same reason before a sign-in check or turn can start.
+- Keep the Claude adapter guarded for direct connector calls. Keep terminal matches on their existing path.
+- Simulate Windows in the regression test and check the refusal, player listing, process launches and ledger. Keep the strict breach cases on macOS and Linux and keep provider-independent checks on Windows.
+
 ## 2026-12-04 In-chat review fixes, second review
 
 - Make the Claude connector check stateful and fail closed in `lib/agents.js`: require a start-up report with tool and MCP lists before any other output, treat unread lines and unmatched tool results as breaches, flush the last line, and take replies from checked events only.
-- Signal the POSIX process group in `killTree` whenever the child started, including after the leader exits. Leave Windows on a live-root tree kill.
+- Signal the POSIX process group in `killTree` whenever the child started, including after the leader exits. Claude connector runs are now refused on Windows.
 - Keep `tool_lockdown` in the ledger through a cancel and a failed turn write. Recheck web for capped API players at start.
 - Mask database errors under a mask, count titles and a row cost in the app chat limit, recheck private setup inside the reset lock, keep the plist of a loaded agent, and watch a tunnel only after it has started.
 - Tests drive the fake Claude CLI through each breach shape, a descendant that outlives the player, and a helper outside the group that holds the pipe open. Other checks use a SQLite trigger and subprocess stand-ins.
