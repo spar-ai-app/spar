@@ -189,14 +189,15 @@ module.exports = function testRecall({ run, ok, parseCall, claudeCodeArgs, codex
     ok('chat recall seeds the same labelled brief into each first prompt: checkpoint, verified memory and history, redacted and neutralised');
 
     const launches = r.log.trim().split('\n').map(parseCall);
-    const allowed = [...TOOLS.map(tool => `mcp__spar_recall__${tool}`), 'WebSearch', 'WebFetch'].join(',');
-    const serverArgs = (label, side) => [bin, 'mcp', '--recall=garden', `--as=${label}`, `--hub=${hub}`, `--log=LOG/${side}.jsonl`];
-    const masked = args => args.slice(args.indexOf(bin)).map(arg => arg.replace(/^--log=.*[\\/](left|right)\.jsonl$/, '--log=LOG/$1.jsonl'));
+    const allowed = [...TOOLS.map(tool => `mcp__spar_recall__${tool}`), 'WebSearch'].join(',');
+    const serverArgs = (label, side) => [bin, 'mcp', '--recall=garden', `--as=${label}`, `--hub=${hub}`, `--log=LOG/${side}.jsonl`, '--redact-file=FINGERPRINTS'];
+    const masked = args => args.slice(args.indexOf(bin)).map(arg => arg.replace(/^--log=.*[\\/](left|right)\.jsonl$/, '--log=LOG/$1.jsonl')
+      .replace(/^--redact-file=.+[\\/]fingerprints\.json$/, '--redact-file=FINGERPRINTS'));
     for (const turn of [1, 3]) {
       const launch = launches[turn - 1];
       const tail = launch.slice(launch.indexOf('--mcp-config'));
-      assert.deepEqual([tail[0], ...tail.slice(2)], ['--mcp-config', '--strict-mcp-config', '--tools', 'WebSearch,WebFetch',
-        '--disallowedTools', 'Bash,Read,Glob,Grep,Edit,Write', '--allowedTools', allowed]);
+      assert.deepEqual([tail[0], ...tail.slice(2)], ['--mcp-config', '--strict-mcp-config', '--tools', 'WebSearch',
+        '--disallowedTools', 'Bash,Read,Glob,Grep,Edit,Write,LS,MultiEdit,NotebookRead,NotebookEdit,Agent,Task,Skill,SlashCommand,LSP,PowerShell,Monitor,REPL,EnterWorktree,ExitWorktree,ListMcpResourcesTool,ReadMcpResourceTool,WebFetch', '--allowedTools', allowed]);
       assert.deepEqual(launch.slice(launch.indexOf('--mcp-config') - 2, launch.indexOf('--mcp-config')), ['--setting-sources', '']);
       const config = readClaudeMcpConfig(tail[1], r.state, turn);
       assert.deepEqual(Object.keys(config), ['mcpServers']);

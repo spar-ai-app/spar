@@ -50,6 +50,18 @@ module.exports = function testRecallHardening({ run, ok, parseCall }) {
     try { work(); console.log(`  (probe) passes: ${name}`); }
     catch (error) { console.log(`  (probe) FAILS: ${name}\n      ${String(error.message).split('\n')[0].slice(0, 220)}`); }
   };
+  check('URL credential redaction is linear on dotted runs', () => {
+    const { redactor } = require('../lib/hub/matches');
+    const redact = redactor();
+    const prefix = 'a.'.repeat(200000);
+    const start = performance.now();
+    const result = redact(prefix + ' mysql://u:p@h');
+    const elapsed = performance.now() - start;
+    assert.ok(elapsed < 2000, `URL redaction took ${elapsed.toFixed(1)} ms (limit 2000 ms)`);
+    assert.equal(result, prefix + ' mysql://[redacted]@h');
+    const longScheme = 'a'.repeat(33);
+    assert.equal(redact(longScheme + '://u:p@h'), longScheme + '://[redacted]@h');
+  });
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-recall-hardening-'));
   const hub = path.join(tmp, 'hub');
   try {
@@ -67,6 +79,69 @@ module.exports = function testRecallHardening({ run, ok, parseCall }) {
     };
     const body = answer => JSON.parse(answer.content[0].text);
     const launches = result => result.log.trim().split('\n').map(parseCall);
+
+    check('recall removes parent-only credential values from message reads and search excerpts', () => {
+      const credential = 'quince-blue-sky-fixture';
+      const db = openHub(hub);
+      try {
+        db.prepare("UPDATE messages SET content = ? WHERE id = 'garden-key-m0'")
+          .run(`Orchard archive: ${credential} was recorded here.`);
+      } finally { db.close(); }
+      const r = run(['--auto', '--turns', '1', '--no-web', '--recall-project', 'Garden', TASK], {
+        history: true,
+        env: { ...env, ANTHROPIC_API_KEY: credential, FAKE_MCP_CALLS: JSON.stringify({ claude: [
+          ['spar_get_messages', { conversation: 'garden-key' }],
+          ['spar_search_history', { query: 'orchard' }]
+        ] }) }
+      });
+      assert.equal(r.status, 0, r.stderr);
+      const trace = fs.readFileSync(path.join(r.state, 'mcp-claude-1.json'), 'utf8');
+      const { status, stderr, replies, args } = JSON.parse(trace);
+      assert.equal(status, 0, stderr);
+      assert.doesNotMatch(r.log + trace + r.prompt(1), /quince-blue-sky-fixture/);
+      assert.doesNotMatch(fs.readFileSync(path.join(r.state, 'keys-claude'), 'utf8').trim().split('\n').at(-1), /ANTHROPIC_API_KEY/);
+      assert.match(body(replies[2].result).result.items[0].content, /Orchard archive: \[redacted\]/);
+      assert.match(body(replies[3].result).result.items.find(item => item.message_id === 'garden-key-m0').excerpt, /Orchard archive: \[redacted\]/);
+      const file = args.find(arg => arg.startsWith('--redact-file=')).slice('--redact-file='.length);
+      const log = args.find(arg => arg.startsWith('--log=')).slice('--log='.length);
+      assert.equal(path.dirname(file), path.dirname(log), 'fingerprints share the private lookup log folder');
+      assert.ok(!fs.existsSync(file), 'redaction fingerprints are removed at match exit');
+      const refused = run(['mcp', '--as', 'claude', '--recall', 'garden', '--hub', hub, '--redact-file', file], { input: hello });
+      assert.equal(refused.status, 2, refused.stderr);
+      assert.match(refused.stderr, /Recall could not load credential fingerprints/);
+      assert.equal(refused.stdout, '');
+      const noHistory = run(['--auto', '--turns', '1', '--recall-project', 'Garden', TASK], {
+        env: { ...env, ANTHROPIC_API_KEY: credential, FAKE_MCP_CALLS: JSON.stringify({ claude: [
+          ['spar_get_messages', { conversation: 'garden-key' }]
+        ] }) }
+      });
+      assert.equal(noHistory.status, 0, noHistory.stderr);
+      const standalone = JSON.parse(fs.readFileSync(path.join(noHistory.state, 'mcp-claude-1.json'), 'utf8'));
+      assert.equal(standalone.status, 0, standalone.stderr);
+      assert.match(body(standalone.replies[2].result).result.items[0].content, /Orchard archive: \[redacted\]/);
+      assert.ok(!standalone.args.some(arg => arg.startsWith('--log=')));
+      const standaloneFile = standalone.args.find(arg => arg.startsWith('--redact-file=')).slice('--redact-file='.length);
+      assert.ok(!fs.existsSync(standaloneFile), 'fingerprints are removed even with history disabled');
+    });
+
+    check('recall explicitly denies legacy file tools, agents and WebFetch', () => {
+      const r = run(['--auto', '--turns', '1', '--recall-project', 'Garden', TASK], { env });
+      assert.equal(r.status, 0, r.stderr);
+      const [args] = launches(r);
+      const denied = args[args.indexOf('--disallowedTools') + 1].split(',');
+      for (const tool of ['LS', 'NotebookRead', 'MultiEdit', 'NotebookEdit', 'Task', 'Agent']) {
+        assert.ok(denied.includes(tool), `recall must deny ${tool}`);
+      }
+    });
+
+    check('recall retains WebSearch and removes WebFetch from the selected tools', () => {
+      const r = run(['--auto', '--turns', '1', '--recall-project', 'Garden', TASK], { env });
+      assert.equal(r.status, 0, r.stderr);
+      const [args] = launches(r);
+      assert.equal(args[args.indexOf('--tools') + 1], 'WebSearch');
+      assert.ok(!args[args.indexOf('--allowedTools') + 1].split(',').includes('WebFetch'));
+      assert.ok(args[args.indexOf('--disallowedTools') + 1].split(',').includes('WebFetch'));
+    });
 
     // Findings 1 and 2.
     check('recall isolation: Claude searches with none of your settings, no file or shell tools and only spar\'s server; Codex gets the brief only on an unchanged launch; no player is told where the hub is', () => {
@@ -86,15 +161,15 @@ module.exports = function testRecallHardening({ run, ok, parseCall }) {
       assert.ok(on.stderr.includes("Claude can search it. ChatGPT gets the brief only: spar can't hold Codex to one project."), on.stderr);
 
       const recallTools = TOOLS.map(tool => `mcp__spar_recall__${tool}`);
-      const denied = 'Bash,Read,Glob,Grep,Edit,Write';
+      const denied = 'Bash,Read,Glob,Grep,Edit,Write,LS,MultiEdit,NotebookRead,NotebookEdit,Agent,Task,Skill,SlashCommand,LSP,PowerShell,Monitor,REPL,EnterWorktree,ExitWorktree,ListMcpResourcesTool,ReadMcpResourceTool,WebFetch';
       const tail = claude.slice(claude.indexOf('--settings') + 2);
       assert.deepEqual([...tail.slice(0, 3), ...tail.slice(4)], ['--setting-sources', '', '--mcp-config', '--strict-mcp-config',
-        '--tools', 'WebSearch,WebFetch', '--disallowedTools', denied, '--allowedTools', [...recallTools, 'WebSearch', 'WebFetch'].join(',')]);
+        '--tools', 'WebSearch', '--disallowedTools', denied, '--allowedTools', [...recallTools, 'WebSearch'].join(',')]);
       assert.deepEqual(Object.keys(readClaudeMcpConfig(tail[3], on.state, 1).mcpServers), ['spar_recall']);
       assert.deepEqual(claudeOff.slice(claudeOff.indexOf('--settings') + 2), ['--allowedTools', 'Read,Glob,Grep,WebSearch,WebFetch'],
         'without recall the Claude launch is what it was');
       const offline = launches(run(['--auto', '--turns', '1', '--no-web', '--recall-project', 'Garden', TASK], { env }))[0];
-      assert.deepEqual(offline.slice(offline.indexOf('--tools')), ['--tools', '', '--disallowedTools', denied, '--allowedTools', recallTools.join(',')]);
+      assert.deepEqual(offline.slice(offline.indexOf('--tools')), ['--tools', '', '--disallowedTools', denied + ',WebSearch', '--allowedTools', recallTools.join(',')]);
 
       // The names of the variables each play launch was given (the last launch of each CLI is a turn).
       const told = (result, who) => fs.readFileSync(path.join(result.state, `keys-${who}`), 'utf8').trim().split('\n').at(-1);
@@ -112,9 +187,14 @@ module.exports = function testRecallHardening({ run, ok, parseCall }) {
       const script = `
         process.env.TEMP = require('os').tmpdir();
         Object.defineProperty(process, 'platform', { value: 'win32' });
-        const assert = require('assert'), fs = require('fs');
+        const assert = require('assert'), fs = require('fs'), path = require('path');
         const { EventEmitter } = require('events');
-        const lines = [], errors = [];
+        const lines = [], errors = [], checkedAcls = [];
+        const mkdtemp = fs.mkdtempSync;
+        const scratch = mkdtemp(path.join(require('os').tmpdir(), 'spar-test-config-'));
+        const stale = path.join(scratch, 'claude-recall-left.json');
+        fs.writeFileSync(stale, JSON.stringify({ mcpServers: { spar_recall: { args: ['--recall=other'] } } }));
+        fs.mkdtempSync = () => scratch;
         require('child_process').spawn = command => {
           lines.push(command);
           const child = new EventEmitter();
@@ -125,20 +205,32 @@ module.exports = function testRecallHardening({ run, ok, parseCall }) {
           setImmediate(() => child.emit('close', 0));
           return child;
         };
+        require('./lib/players').privateWindowsAcl = file => checkedAcls.push(file);
         process.env.PATH = ${JSON.stringify(path.join(__dirname, 'fakes', 'bin'))};
         delete process.env.PATHEXT;
         const { AGENTS } = require('./lib/agents');
-        const values = ['--recall=%PATH%"id', "--hub=C:\\\\hub's %USERNAME%", '--log=C:\\\\t\\\\left.jsonl'];
+        const values = ['--recall=garden', "--hub=C:\\\\hub's %USERNAME%", '--log=C:\\\\t\\\\left.jsonl', '--redact-file=current-fingerprints.json', '--fixture=%PATH%"id'];
         const recall = { server: 'spar_recall', key: 'left', tools: ['spar_search_history'], command: 'C:\\\\node.exe', args: ['spar.js', 'mcp', ...values] };
         (async () => {
-          for (const who of ['claude', 'codex']) await AGENTS[who].play({ prompt: 'x', cwd: process.cwd(), web: true, recall, recalling: true }).catch(error => errors.push(error.message));
-          assert.equal(lines.length, 2, 'both CLIs were launched, not ' + lines.length + ': ' + errors.join(' | '));
+          for (const who of ['claude', 'codex', 'claude']) await AGENTS[who].play({ prompt: 'x', cwd: process.cwd(), web: false, recall, recalling: true }).catch(error => errors.push(error.message));
+          assert.equal(lines.length, 3, 'expected three launches: ' + errors.join(' | '));
           for (const line of lines) {
-            for (const value of ['%PATH%', '%USERNAME%', 'left.jsonl', '--recall=', '--hub=', 'mcp_servers']) assert.ok(!line.includes(value), value + ' in ' + line);
+            for (const value of ['%PATH%', '%USERNAME%', 'left.jsonl', '--recall=', '--hub=', '--redact-file=', 'mcp_servers']) assert.ok(!line.includes(value), value + ' in ' + line);
           }
-          const file = /--mcp-config (\\S+claude-recall-left\\.json)/.exec(lines[0]);
-          assert.ok(file, lines[0]);
-          assert.deepStrictEqual(JSON.parse(fs.readFileSync(file[1], 'utf8')).mcpServers.spar_recall.args, recall.args);
+          assert.ok(lines[0].includes('--setting-sources "" --mcp-config'), lines[0]);
+          assert.ok(lines[0].includes('--tools "" --disallowedTools'), lines[0]);
+          const configs = [lines[0], lines[2]].map(line => {
+            const file = /--mcp-config (?:"([^"]+)"|(\\S+))/.exec(line);
+            assert.ok(file, line);
+            return file[1] || file[2];
+          });
+          for (const file of configs) {
+            assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers.spar_recall.args, recall.args);
+            assert.match(path.basename(file), /^claude-recall-left-\\d+-[0-9a-f]{16}\\.json$/);
+          }
+          assert.notEqual(configs[0], configs[1]);
+          assert.deepStrictEqual(checkedAcls, configs);
+          assert.deepStrictEqual(JSON.parse(fs.readFileSync(stale, 'utf8')).mcpServers.spar_recall.args, ['--recall=other']);
         })().catch(error => { console.error(error); process.exit(1); });
       `;
       const r = spawnSync(process.execPath, ['-e', script], { cwd: path.join(__dirname, '..'), encoding: 'utf8' });
