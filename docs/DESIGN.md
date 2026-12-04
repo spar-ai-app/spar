@@ -1,3 +1,27 @@
+## 2026-12-03 Match history review fixes
+
+- Redact common credential formats in a copied snapshot before SQLite, FTS or JSONL persistence. Apply the same filter when replaying pending snapshots from earlier versions. Keep schema 5.
+- Reuse the Windows profile ACL verifier for hub and pending folders before use. Refuse transcript writes to unverified folders and warn once per match on ACL refusal.
+- Follow-up: match credential-like values in headers and structured fields while preserving syntax and usage counters. Verify existing database files, sidecars and pending snapshots with the same DACL rules before use. Test both refusals and safe fallback without a schema change.
+- Count a successful turn before saving its attempt. Keep recording failures inside the recorder and refuse code-mode hub paths in the checkout or temp folders.
+- Test format coverage and ordinary text, Windows ACL creation and refusal, interrupted turn counts, recorder failure isolation and unsafe hub paths.
+
+## 2026-12-03: Match history reading and durability
+
+Use schema 5 and the existing conversation grants, messages and FTS triggers. Scope matches to a unique repo folder registration, with a dedicated grant-scoped project for unfiled matches. Apply the same filing rule to schema 5 history when the hub opens.
+
+- Persist a running header, then update it and append messages at attempt completion. Keep the last durable snapshot in the private queue if SQLite is unavailable. Reconcile dead writers on local hub open.
+- Add owner list, detail, branch outcome and confirmed deletion. Expose match summaries, paged turns and search hits through the grant-scoped MCP tools.
+- Record provenance on attempts and keep provider metadata separate from observed launch and timing data.
+- Verify with synthetic CLI, interrupted-process, project grant, MCP and deletion fixtures. The existing schema and backup format remain usable.
+
+## 2026-12-03 Match history recording
+
+- Record match metadata in schema 5, with one conversation, one segment per side, and prompt and reply messages carrying turn provenance. Use the existing staged migration backup and owner deletion.
+- Capture each launch attempt, including failures and fresh retries, at the match loop. Collect provider usage from stream events and the matching Codex rollout, when present. Retain the exact prompt and reply with credential redaction.
+- Part A wrote each match in one transaction. Part B writes the header and completed attempts as they are ready. Preserve failed writes in private per-match JSONL files, scoped to the destination hub and replayed by match ID. Node 18 can spool records for later import on a SQLite-capable runtime.
+- Verify synthetic chat, code commits, OpenRouter, failed and retried turns, opt-out, locked-hub recovery, schema 4 upgrade and credential exclusion. Part B covers reading commands, search and MCP.
+
 ## 2026-12-03 Windows profile ACL compatibility
 
 - Verify current-user, SYSTEM and Administrators access in `lib/players.js`, including inherited entries on existing folders. Refuse unknown principals and malformed output.

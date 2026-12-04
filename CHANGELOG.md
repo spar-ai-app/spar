@@ -2,6 +2,12 @@
 
 ## 0.1.4 (unreleased)
 
+- Record chat and code matches in the local continuity hub by default, including prompts, replies, player provenance, available usage and code commits. Use `--no-history` to skip one match. `--save` prints the hub record location and no longer writes a Markdown transcript to `./spar-matches`. When SQLite is unavailable, spar queues snapshots locally and imports them on the next hub open.
+- List and inspect matches from `spar history`, find match turns through hub search and MCP, update code branch outcomes, and confirm match deletion. Completed attempts survive abrupt interruption. Project grants control access, including for unfiled matches.
+
+- Match history uses best-effort redaction for common credentials in prompts, attachments and replies before writing SQLite, the search index or the pending queue. Redaction covers Authorization and cookie headers and credential-like values in JSON, YAML and JavaScript fields. On Windows, spar verifies ACLs on history folders and existing database, sidecar and pending files, and warns once per match if verification fails.
+- Match history counts successful turns before saving replies and keeps recording failures from interrupting matches. Code matches refuse hub destinations inside the checkout or a temp folder.
+
 - Set up separate Claude Code and Codex accounts with `spar players add`. Select a named profile on either side and use `spar players list` to see sign-in status and observed Codex usage.
 - Named profiles refuse `--use-api-keys` and require owner-controlled directories on POSIX. Login hints clear Claude's inherited OAuth token for the login and restore the caller's environment on PowerShell. PowerShell hints also handle apostrophes and curly single quotes in paths.
 - Windows strips inherited agent credentials regardless of case. Claude profile login commands also clear inherited Anthropic API keys and auth tokens during login. Codex usage reporting skips non-object session records.

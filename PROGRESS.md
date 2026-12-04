@@ -2,6 +2,12 @@
 
 ## Done
 
+- Expanded match history redaction to authorization and cookie headers and credential-like structured fields. Windows now verifies existing SQLite and pending files before use. Both new regression checks failed against the old behavior and passed after the fixes. The offline hub passed. Windows ACLs were checked with stand-ins, and independent Claude review was incomplete because the CLI was signed out.
+
+- Addressed five match ledger review findings. Tests cover credential redaction in attachments, replies, SQLite, FTS and pending snapshots, Windows ACL creation and refusal, single warnings, turn counts after abrupt exit, recorder failure isolation and unsafe code-mode destinations.
+
+- Match history Parts A and B use schema 5. The owner can list and inspect matches, record code branch outcomes, and confirm deletion. Search and MCP apply project grants, including the dedicated unfiled project. Completed attempts persist incrementally and abrupt exits recover as interrupted. Synthetic checks cover Git commits, provider provenance, active and killed writers, pending replay, owner commands and the grant boundary. Claude review follows this authoring turn.
+
 - Windows named profiles accept inherited ACLs limited to the current user, SYSTEM and Administrators. New folders grant the same three principals with inheritance disabled. The inherited ACL regression failed before the fix and passed afterward. The real Windows CI run and Claude review remain pending.
 
 - Finished the last named-profile fix round: added `CODEX_PROFILE_VARS` in `lib/run.js` and stripped it on named Codex launches, sign-in checks and printed login hints (case-insensitively on Windows, leaving default `codex` players unchanged); closed `codexUsage` file descriptors in a `finally` block if anything throws before `createReadStream` takes ownership; and documented the local OS user / extended ACL scope limit in `docs/DECISIONS.md`. Both regressions reproduced before their fixes. `npm test` passed 76 checks before the sandbox blocked the remote loopback connect (`EPERM`). Live Windows and provider sign-ins remain unverified.
@@ -61,6 +67,8 @@
 4. A real git-lfs check on a Mac that has git-lfs installed (the tests use a stand-in).
 
 ## Known issues
+
+- Match history verification reached 93 passing checks before the existing remote loopback bind was denied with EPERM. Windows ACLs were tested with stand-ins. Independent Claude review was incomplete because the CLI was signed out.
 
 - Remote: fake tunnel and HTTP checks pass. The sandbox denies loopback binds with EPERM, so npm test stops at the existing synthetic listener test. The installed cloudflared validates the ingress config. Live Cloudflare, Claude and ChatGPT checks remain pending.
 
