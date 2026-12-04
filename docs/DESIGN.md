@@ -1,3 +1,9 @@
+## 2026-12-03 Windows profile ACL compatibility
+
+- Verify current-user, SYSTEM and Administrators access in `lib/players.js`, including inherited entries on existing folders. Refuse unknown principals and malformed output.
+- Grant all three principals when creating folders with inheritance disabled. Reuse existing folders only after verification, with no migration.
+- Exercise inherited and explicit ACLs, extra principals and parse failures in `test/test.js`. Record the policy in the decision and release notes.
+
 ## 2026-12-03 Named profile review fixes
 
 - Share Claude provider environment filtering with login hints, and share credential deny rules between chat and code turns.

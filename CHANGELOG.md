@@ -5,7 +5,7 @@
 - Set up separate Claude Code and Codex accounts with `spar players add`. Select a named profile on either side and use `spar players list` to see sign-in status and observed Codex usage.
 - Named profiles refuse `--use-api-keys` and require owner-controlled directories on POSIX. Login hints clear Claude's inherited OAuth token for the login and restore the caller's environment on PowerShell. PowerShell hints also handle apostrophes and curly single quotes in paths.
 - Windows strips inherited agent credentials regardless of case. Claude profile login commands also clear inherited Anthropic API keys and auth tokens during login. Codex usage reporting skips non-object session records.
-- Windows creates profile folders with an owner-only ACL and refuses folders whose ACL it cannot verify. Windows profile sign-in hints specify PowerShell.
+- Windows allows the current user, SYSTEM and Administrators in profile ACLs, including inherited entries on existing folders. New folders disable inheritance and grant access to those three principals. Windows profile sign-in hints specify PowerShell.
 - Named players drop inherited provider credentials in all matches. Code matches pin profile paths and restrict Claude file-tool access to credential paths. New Codex profiles request keyring storage and warn about same-user access to file-backed credentials.
 
 - Named Claude profiles ignore inherited provider routing during sign-in and play. Claude chat and code turns deny file-tool access to the profile directory and default credential files.

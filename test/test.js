@@ -302,9 +302,11 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
         const [dir, ...flags] = args;
         if (flags.length && failGrant) return { status: 5, stdout: '', stderr: 'Access is denied.' };
         if (flags.length) {
-          assert.deepEqual(flags, ['/inheritance:r', '/grant:r', account + ':(OI)(CI)F']);
+          assert.deepEqual(flags, ['/inheritance:r', '/grant:r', account + ':(OI)(CI)F',
+            '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F']);
           assert.equal(acls.has(dir), false);
-          acls.set(dir, ' ' + account + ':(OI)(CI)(F)');
+          acls.set(dir, ' ' + account + ':(OI)(CI)(F)' +
+            '\\r\\n    *S-1-5-18:(OI)(CI)(F)\\r\\n    S-1-5-32-544:(OI)(CI)(F)');
         }
         return { status: 0, stdout: dir + acls.get(dir) + summary, stderr: '' };
       };
@@ -331,6 +333,12 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
           await assert.rejects(runPlayers(['add', 'codex', 'quotes'], console.log), /private Windows ACL/i);
           process.env.SystemRoot = systemRoot;
         }
+        const sparHome = require('path').join(process.env.HOME, '.spar');
+        fs.mkdirSync(sparHome);
+        const system = 'NT AUTHORITY' + String.fromCharCode(92) + 'SYSTEM';
+        const admins = 'BUILTIN' + String.fromCharCode(92) + 'Administrators';
+        acls.set(sparHome, ' ' + system + ':(I)(OI)(CI)(F)' +
+          '\\r\\n    ' + admins + ':(I)(OI)(CI)(F)' + '\\r\\n    ' + account + ':(I)(OI)(CI)(F)');
         await runPlayers(['add', 'codex', 'quotes'], console.log);
         await runPlayers(['add', 'claude', 'quotes'], console.log);
         assert.equal(acls.size, 4);
@@ -343,7 +351,6 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
         assert.equal(acls.size, 5);
         const codex = player('codex@quotes');
         assert.match(codex.login, /^PowerShell command: & /);
-        const sparHome = require('path').dirname(require('path').dirname(codex.configDir));
         const homeAce = acls.get(sparHome);
         acls.set(sparHome, undefined);
         await assert.rejects(runPlayers(['list'], console.log), /private Windows ACL/i);
@@ -358,7 +365,8 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
         for (const unexpected of [
           ace + '\\r\\n    Everyone:(RX)',
           ' OTHER' + String.fromCharCode(92) + 'Test User:(OI)(CI)(F)',
-          ' ' + account + ':(I)(OI)(CI)(F)',
+          ace + '\\r\\n    ' + system + ':(I)(UNKNOWN)(F)',
+          ' ' + account + ':(I)(OI)(CI)(IO)(F)',
           undefined,
         ]) {
           acls.set(dir, unexpected);
