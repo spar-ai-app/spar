@@ -33,6 +33,12 @@ process.stdin.setEncoding('utf8');
 process.stdin.on('data', d => { prompt += d; });
 process.stdin.on('end', () => {
   const cf = path.join(state, 'count'); const n = (fs.existsSync(cf) ? +fs.readFileSync(cf, 'utf8') : 0) + 1; fs.writeFileSync(cf, String(n));
+  const mcpAt = args.indexOf('--mcp-config');
+  const mcpArg = mcpAt >= 0 ? args[mcpAt + 1] : '';
+  if (process.platform === 'win32' && who === 'claude' && mcpArg && !mcpArg.startsWith('{')) {
+    // spar removes the original scratch file before the tests inspect the launch.
+    fs.copyFileSync(mcpArg, path.join(state, `claude-mcp-config-${n}.json`));
+  }
   fs.writeFileSync(path.join(state, `prompt-${n}.md`), prompt);
   // A resumed session that's gone (and, for the policy test, a policy that appears meanwhile).
   if (process.env.FAKE_LOSE === who && (args.includes('--resume') || args.includes('resume'))) {

@@ -15,6 +15,13 @@ const KEY = 'sk-' + 'Ab3'.repeat(10);
 const TASK = 'Why does the orchard parser fail on leap years?';
 const LEAKS = ['zebra', 'walrus', 'rumor', 'Rejected', 'Sunday', 'Old orchard objective', KEY];
 
+function readClaudeMcpConfig(value, state, turn) {
+  if (process.platform !== 'win32') return JSON.parse(value);
+  assert.ok(typeof value === 'string' && !value.startsWith('{') && path.isAbsolute(value),
+    `expected Windows --mcp-config scratch file path, got ${JSON.stringify(value)}`);
+  return JSON.parse(fs.readFileSync(path.join(state, `claude-mcp-config-${turn}.json`), 'utf8'));
+}
+
 // Two projects, history without a project, and memory in every state. Garden is the one recalled.
 function seed(dir) {
   const db = openHub(dir);
@@ -185,12 +192,13 @@ module.exports = function testRecall({ run, ok, parseCall, claudeCodeArgs, codex
     const allowed = [...TOOLS.map(tool => `mcp__spar_recall__${tool}`), 'WebSearch', 'WebFetch'].join(',');
     const serverArgs = (label, side) => [bin, 'mcp', '--recall=garden', `--as=${label}`, `--hub=${hub}`, `--log=LOG/${side}.jsonl`];
     const masked = args => args.slice(args.indexOf(bin)).map(arg => arg.replace(/^--log=.*[\\/](left|right)\.jsonl$/, '--log=LOG/$1.jsonl'));
-    for (const launch of [launches[0], launches[2]]) {
+    for (const turn of [1, 3]) {
+      const launch = launches[turn - 1];
       const tail = launch.slice(launch.indexOf('--mcp-config'));
       assert.deepEqual([tail[0], ...tail.slice(2)], ['--mcp-config', '--strict-mcp-config', '--tools', 'WebSearch,WebFetch',
         '--disallowedTools', 'Bash,Read,Glob,Grep,Edit,Write', '--allowedTools', allowed]);
       assert.deepEqual(launch.slice(launch.indexOf('--mcp-config') - 2, launch.indexOf('--mcp-config')), ['--setting-sources', '']);
-      const config = JSON.parse(tail[1]);
+      const config = readClaudeMcpConfig(tail[1], r.state, turn);
       assert.deepEqual(Object.keys(config), ['mcpServers']);
       assert.deepEqual(Object.keys(config.mcpServers), ['spar_recall']);
       assert.ok(path.isAbsolute(config.mcpServers.spar_recall.command));
@@ -412,4 +420,4 @@ module.exports = function testRecall({ run, ok, parseCall, claudeCodeArgs, codex
     fs.rmSync(beside, { recursive: true, force: true });
   }
 };
-Object.assign(module.exports, { seed, KEY, TASK });
+Object.assign(module.exports, { seed, KEY, TASK, readClaudeMcpConfig });

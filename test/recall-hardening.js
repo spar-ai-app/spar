@@ -9,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { openHub, openHubReadOnly, addProject, grant } = require('../lib/hub/store');
 const { TOOLS, readCalls } = require('../lib/hub/recall');
-const { seed, KEY, TASK } = require('./recall');
+const { seed, KEY, TASK, readClaudeMcpConfig } = require('./recall');
 
 const PEM_LINE = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7';
 const BASIC = 'dXNlcjpwYXNzd29yZDEyMw';
@@ -90,7 +90,7 @@ module.exports = function testRecallHardening({ run, ok, parseCall }) {
       const tail = claude.slice(claude.indexOf('--settings') + 2);
       assert.deepEqual([...tail.slice(0, 3), ...tail.slice(4)], ['--setting-sources', '', '--mcp-config', '--strict-mcp-config',
         '--tools', 'WebSearch,WebFetch', '--disallowedTools', denied, '--allowedTools', [...recallTools, 'WebSearch', 'WebFetch'].join(',')]);
-      assert.deepEqual(Object.keys(JSON.parse(tail[3]).mcpServers), ['spar_recall']);
+      assert.deepEqual(Object.keys(readClaudeMcpConfig(tail[3], on.state, 1).mcpServers), ['spar_recall']);
       assert.deepEqual(claudeOff.slice(claudeOff.indexOf('--settings') + 2), ['--allowedTools', 'Read,Glob,Grep,WebSearch,WebFetch'],
         'without recall the Claude launch is what it was');
       const offline = launches(run(['--auto', '--turns', '1', '--no-web', '--recall-project', 'Garden', TASK], { env }))[0];
