@@ -121,6 +121,33 @@ module.exports = function testMatchHistory(run, ok) {
     `, { SPAR_HUB_DIR: reviewHub });
     ok('ledger redacts credential formats in pending snapshots, SQLite messages and FTS while preserving ordinary text');
 
+    const inlineHeaders = `curl -H "Authorization: Basic ZGVtbzp0ZXN0" -H 'authorization: token Ab3-example' https://example.com`;
+    const dockerConfig = {
+      auths: { 'registry.example.com': { auth: 'ZGVtbzp0ZXN0', identitytoken: 'opaque-registry-token' } },
+      defaults: { auth: 'none', authMethod: 'opaque-registry-token' },
+    };
+    for (const [description, content, expected] of [
+      ['inline authorization headers preserve shell quoting', inlineHeaders,
+        `curl -H "Authorization: [redacted]" -H 'authorization: [redacted]' https://example.com`],
+      ['Docker credentials are redacted without changing other JSON fields', JSON.stringify(dockerConfig),
+        JSON.stringify({ ...dockerConfig, auths: {
+          'registry.example.com': { auth: '[redacted]', identitytoken: '[redacted]' },
+        } })],
+    ]) {
+      const redactionHome = fs.mkdtempSync(path.join(home, 'redaction-'));
+      isolated(`
+        const { startMatch, recordMatch } = require('./lib/hub/matches');
+        const record = startMatch({ files: [], left: 'claude', right: 'codex', models: {}, efforts: {} },
+          ${JSON.stringify(content)}, false);
+        record.ended_at = record.started_at;
+        fs.mkdirSync(hub, { mode: 0o700 });
+        fs.writeFileSync(path.join(hub, 'synthetic.json'), '{}');
+        const snapshot = JSON.parse(fs.readFileSync(recordMatch(record).pending, 'utf8'));
+        assert.equal(snapshot.task, ${JSON.stringify(expected)});
+      `, { HOME: redactionHome, USERPROFILE: redactionHome, SPAR_HUB_DIR: path.join(redactionHome, 'hub') });
+      ok(description);
+    }
+
     isolated(`
       const { recordMatch } = require('./lib/hub/matches');
       assert.deepEqual(recordMatch({ get git() { throw new Error('unavailable'); } }), {});
