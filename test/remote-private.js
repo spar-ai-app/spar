@@ -89,7 +89,7 @@ async function privateSession(write, runsOnly) {
       const player = process.platform === 'win32' ? 'openrouter:test/model' : 'claude';
       if (player !== 'claude') {
         const setup = openHub(store.realLocation());
-        try { setup.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(player, 'test-provider', 2); }
+        try { setup.prepare('INSERT OR IGNORE INTO connector_api_players VALUES (?, ?, ?)').run(player, 'test-provider', 2); }
         finally { setup.close(); }
       }
       const direct = { project: 'chosen', task: 'Question', players: [player], turns: 1 };
