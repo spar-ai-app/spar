@@ -90,6 +90,10 @@ const CLAUDE_PROFILE_VARS = [
   'ANTHROPIC_IDENTITY_TOKEN', 'ANTHROPIC_IDENTITY_TOKEN_FILE',
   'CLAUDE_CODE_API_KEY_HELPER_TTL_MS', 'CLAUDE_CODE_LAUNCHER_RUNS_API_KEY_HELPER',
 ];
+const CODEX_PROFILE_VARS = [
+  'OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN',
+  'OPENAI_BASE_URL', 'CODEX_REFRESH_TOKEN_URL_OVERRIDE', 'CODEX_OSS_BASE_URL',
+];
 const CODE_TESTS = ['Bash(npm test:*)', 'Bash(pnpm test:*)', 'Bash(yarn test:*)', 'Bash(pytest:*)', 'Bash(python -m pytest:*)', 'Bash(cargo test:*)', 'Bash(go test:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)'];
 const CLAUDE_CREDENTIAL_DENIES = ['Read', 'Glob', 'Grep', 'Write', 'Edit'].flatMap(tool =>
   ['~/.spar/profiles', '~/.spar/profiles/**', '~/.claude/.credentials.json', '~/.codex/auth.json'].map(file => `${tool}(${file})`));
@@ -209,17 +213,27 @@ const { CODE_PLATFORMS, configKeyAllowed } = require('../lib/run');
     process.env = { anthropic_api_key: 'fake-key', claude_code_oauth_token: 'fake-token', openrouter_api_key: 'fake-key' };
     const assert = require('assert');
     const { agentEnv } = require('./lib/run');
-    const profile = { CLAUDE_CONFIG_DIR: 'profile' };
-    process.env = { ...process.env, ...Object.fromEntries(${JSON.stringify(CLAUDE_PROFILE_VARS)}.map(name => [name.toLowerCase(), 'synthetic'])) };
-    assert.deepStrictEqual(agentEnv(false, null, profile), profile);
-    assert.deepStrictEqual(agentEnv(true, null, profile), profile);
+    const claudeProfile = { CLAUDE_CONFIG_DIR: 'profile' };
+    const codexProfile = { CODEX_HOME: 'profile' };
+    const codexVars = ${JSON.stringify(CODEX_PROFILE_VARS)};
+    process.env = { ...process.env, ...Object.fromEntries([...${JSON.stringify(CLAUDE_PROFILE_VARS)}, ...codexVars].map(name => [name.toLowerCase(), 'synthetic'])) };
+    assert.deepStrictEqual(agentEnv(false, null, { ...claudeProfile, ...codexProfile }), { ...claudeProfile, ...codexProfile });
+    assert.equal(agentEnv(false, null, claudeProfile).openai_base_url, 'synthetic');
+    assert.equal(agentEnv(false, null, claudeProfile).claude_code_use_bedrock, undefined);
+    for (const keepKeys of [false, true]) {
+      const codexEnv = agentEnv(keepKeys, null, codexProfile);
+      for (const name of codexVars) assert.equal(codexEnv[name.toLowerCase()], undefined);
+      assert.equal(codexEnv.CODEX_HOME, 'profile');
+    }
     process.env.claude_config_dir = 'inherited';
     process.env.Codex_Home = 'inherited';
-    assert.deepStrictEqual(agentEnv(false, null, { ...profile, CODEX_HOME: 'profile' }), { ...profile, CODEX_HOME: 'profile' });
+    assert.deepStrictEqual(agentEnv(false, null, { ...claudeProfile, ...codexProfile }), { ...claudeProfile, ...codexProfile });
     delete process.env.claude_config_dir;
     delete process.env.Codex_Home;
     const defaultEnv = agentEnv(true, process.cwd());
     assert.equal(defaultEnv.claude_code_use_bedrock, 'synthetic');
+    assert.equal(defaultEnv.openai_base_url, 'synthetic');
+    assert.equal(defaultEnv.codex_refresh_token_url_override, 'synthetic');
     assert.equal(defaultEnv.anthropic_api_key, undefined);
   `], { cwd: path.dirname(path.dirname(BIN)), encoding: 'utf8' });
   assert.equal(windows.status, 0, windows.stderr);
@@ -238,7 +252,7 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
   const configs = result => fs.readFileSync(path.join(result.state, 'configs.log'), 'utf8').trim().split('\n').map(JSON.parse);
   const login = (variable, dir, command) => {
     const quoted = "'" + dir.replace(/'/g, "'\\''") + "'";
-    const vars = command === 'claude' ? CLAUDE_PROFILE_VARS : [];
+    const vars = command === 'claude' ? CLAUDE_PROFILE_VARS : CODEX_PROFILE_VARS;
     const prefix = vars.length ? `env ${vars.map(name => `-u ${name} `).join('')}` : '';
     if (process.platform !== 'win32') return `${prefix}${variable}=${quoted} ${command}`;
     const escaped = dir.replace(/['‘’‚‛]/g, '$&$&');
@@ -359,15 +373,17 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
     assert.equal(windows.status, 0, windows.stderr);
     const [codexHint, claudeHint] = windows.stdout.split(/\r?\n/).filter(line => line.startsWith('In PowerShell, run: '));
     assert.ok(codexHint.includes("O''‘‘’’‚‚‛‛Connor"), codexHint);
-    assert.match(codexHint, /\$oldConfig = \$env:CODEX_HOME; try .*codex -c cli_auth_credentials_store=keyring login } finally { \$env:CODEX_HOME = \$oldConfig }/);
+    assert.match(codexHint, /\$oldConfig = \$env:CODEX_HOME; .*codex -c cli_auth_credentials_store=keyring login } finally { \$env:CODEX_HOME = \$oldConfig;/);
     assert.match(claudeHint, /\$oldConfig = \$env:CLAUDE_CONFIG_DIR; .*finally { \$env:CLAUDE_CONFIG_DIR = \$oldConfig;/);
-    for (const [index, name] of CLAUDE_PROFILE_VARS.entries()) {
-      const saved = `$old${index}`;
-      const [save, rest] = claudeHint.split('try { ');
+    for (const [hint, vars] of [[codexHint, CODEX_PROFILE_VARS], [claudeHint, CLAUDE_PROFILE_VARS]]) {
+      const [save, rest] = hint.split('try { ');
       const [body, restore] = rest.split(' } finally { ');
-      assert.ok(save.includes(`${saved} = $env:${name};`), claudeHint);
-      assert.ok(body.includes(`$env:${name} = $null;`), claudeHint);
-      assert.ok(restore.includes(`$env:${name} = ${saved}`), claudeHint);
+      for (const [index, name] of vars.entries()) {
+        const saved = `$old${index}`;
+        assert.ok(save.includes(`${saved} = $env:${name};`), hint);
+        assert.ok(body.includes(`$env:${name} = $null;`), hint);
+        assert.ok(restore.includes(`$env:${name} = ${saved}`), hint);
+      }
     }
     ok('Windows profiles verify private ACLs and label PowerShell login hints');
 
@@ -453,12 +469,19 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
     assert.equal(r.status, 1);
     assert.ok(r.stderr.includes("claude@business isn't signed in.") && r.stderr.includes(login('CLAUDE_CONFIG_DIR', business, 'claude')), r.stderr);
     assert.equal(r.log, '');
-    r = run(['--auto', ...sides, 'x'], { pass: 2, env: { ...env, OPENAI_API_KEY: 'fake-key', CLAUDE_CODE_OAUTH_TOKEN: 'fake-token', OPENROUTER_API_KEY: 'fake-key' } });
+    const codexOverrides = Object.fromEntries(CODEX_PROFILE_VARS.map(name => [name, 'synthetic']));
+    r = run(['--auto', ...sides, 'x'], { pass: 2, env: { ...env, ...codexOverrides, CLAUDE_CODE_OAUTH_TOKEN: 'fake-token', OPENROUTER_API_KEY: 'fake-key' } });
     assert.equal(r.status, 0, r.stderr);
     assert.deepStrictEqual(configs(r).filter(row => row[0] === 'codex'), [['codex', 'status', work], ['codex', 'play', work]]);
+    assert.equal(recordedKeys(r, 'codex').length, 2);
     assert.ok(recordedKeys(r, 'codex').every(keys =>
-      ['OPENAI_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENROUTER_API_KEY'].every(key => !keys.includes(key))));
+      [...CODEX_PROFILE_VARS, 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENROUTER_API_KEY'].every(key => !keys.includes(key))));
     assert.match(r.log, /cli_auth_credentials_store=keyring/);
+    r = run(['--auto', '--left', 'claude', '--right', 'codex', 'x'], { pass: 2, env: { ...env, ...codexOverrides } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(recordedKeys(r, 'codex').length, 2);
+    assert.ok(recordedKeys(r, 'codex').every(keys =>
+      ['OPENAI_BASE_URL', 'CODEX_REFRESH_TOKEN_URL_OVERRIDE', 'CODEX_OSS_BASE_URL', 'CODEX_ACCESS_TOKEN'].every(key => keys.includes(key))));
     const auth = path.join(work, 'auth.json');
     fs.writeFileSync(auth, '{}');
     try {
@@ -506,6 +529,36 @@ const CODE_OK = CODE_PLATFORMS.includes(process.platform);
     assert.match(r.stderr, /^codex \| codex \| subscription sign-in \| signed in \| usage unknown$/m);
     assert.match(r.stderr, /^openrouter:<provider>\/<model> \| openrouter \| API key reference \(OPENROUTER_API_KEY\)/m);
     assert.doesNotMatch(r.stderr, /99%|30%|claude@work/);
+    for (const failAt of ['fstatSync', 'createReadStream']) {
+      const fdCheck = spawnSync(process.execPath, ['-e', `
+        const assert = require('assert/strict');
+        const fs = require('fs');
+        const failAt = process.argv[1];
+        const opened = [], closed = [];
+        const realOpen = fs.openSync, realClose = fs.closeSync, realTarget = fs[failAt];
+        fs.openSync = (...args) => {
+          const fd = realOpen(...args);
+          if (String(args[0]).endsWith('rollout-new.jsonl')) opened.push(fd);
+          return fd;
+        };
+        fs.closeSync = fd => { closed.push(fd); return realClose(fd); };
+        fs[failAt] = (...args) => {
+          const fd = failAt === 'fstatSync' ? args[0] : args[1]?.fd;
+          if (opened.includes(fd)) throw new Error(failAt + ' boom');
+          return realTarget(...args);
+        };
+        process.env.PATH = '';
+        const lines = [];
+        require('./lib/players').runPlayers(['list'], line => lines.push(line)).then(() => {
+          assert.equal(opened.length, 1);
+          assert.ok(closed.includes(opened[0]), 'fd should close when ' + failAt + ' throws');
+          assert.ok(lines.some(line => /^codex@work \\| codex \\| subscription sign-in \\| sign-in unknown \\| usage unknown$/.test(line)), lines.join('\\n'));
+        }).catch(error => { console.error(error); process.exitCode = 1; });
+      `, failAt], {
+        cwd: path.dirname(path.dirname(BIN)), encoding: 'utf8', env: { ...process.env, ...env },
+      });
+      assert.equal(fdCheck.status, 0, fdCheck.stderr);
+    }
     ok('players list reports profile sign-in and usage from the newest Codex rollout with the observation time');
 
     if (CODE_OK) {

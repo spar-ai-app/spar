@@ -9,7 +9,7 @@
 - Named players drop inherited provider credentials in all matches. Code matches pin profile paths and restrict Claude file-tool access to credential paths. New Codex profiles request keyring storage and warn about same-user access to file-backed credentials.
 
 - Named Claude profiles ignore inherited provider routing during sign-in and play. Claude chat and code turns deny file-tool access to the profile directory and default credential files.
-- Named Codex profiles refuse symlinked or non-regular auth files. Player lists ignore stray registry folders. Windows checks drive-letter paths and requires a private ACL on the profile registry's parent.
+- Named Codex profiles refuse symlinked or non-regular auth files, clear inherited Codex credential and endpoint overrides during sign-in and play (leaving default `codex` players unchanged), and close session file descriptors if usage inspection fails before streaming. Player lists ignore stray registry folders. Windows checks drive-letter paths and requires a private ACL on the profile registry's parent.
 
 - Capture local Codex CLI sessions in the continuity hub with project mappings and incremental imports.
 

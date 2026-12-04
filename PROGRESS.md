@@ -2,6 +2,8 @@
 
 ## Done
 
+- Finished the last named-profile fix round: added `CODEX_PROFILE_VARS` in `lib/run.js` and stripped it on named Codex launches, sign-in checks and printed login hints (case-insensitively on Windows, leaving default `codex` players unchanged); closed `codexUsage` file descriptors in a `finally` block if anything throws before `createReadStream` takes ownership; and documented the local OS user / extended ACL scope limit in `docs/DECISIONS.md`. Both regressions reproduced before their fixes. `npm test` passed 76 checks before the sandbox blocked the remote loopback connect (`EPERM`). Live Windows and provider sign-ins remain unverified.
+
 - Finished the named-profile review fixes for Claude provider routing and credential denies, Codex auth file types, registry listing and Windows ACLs. The mixed-case routing regression failed before the fix. Profile checks pass, including exact code-mode arguments. The suite reaches the sandbox-blocked remote loopback listener after 76 checks. Live sign-ins, Claude tool enforcement and Windows remain unverified. Claude review follows.
 
 - Windows named profiles now use an explicit private ACL for the profile registry and account folders. Setup and sign-in recovery hints identify PowerShell. The stubbed Windows regression failed before the fix and passed afterward. npm test passed 75 checks before the sandbox denied the remote loopback bind. Live Windows and PowerShell remain unverified. Claude review follows.
