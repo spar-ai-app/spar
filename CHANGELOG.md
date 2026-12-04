@@ -2,6 +2,8 @@
 
 ## 0.1.4 (unreleased)
 
+- Use `spar remote setup --tailscale` to run the private connector through Tailscale Funnel on your device's stable hostname. Add `--all-projects` to either private setup command to allow per-client grants for any project and a separate grant for global history.
+
 - Play Gemini on either side of a chat match through the Antigravity CLI and your Google AI sign-in. Check setup with `spar doctor` or `spar players list`. spar streams prompts, records available Gemini metadata and retries a denied action once in the same conversation. Code matches refuse Gemini until its isolation can be verified.
 
 - Record chat and code matches in the local continuity hub by default, including prompts, replies, player provenance, available usage and code commits. Use `--no-history` to skip one match. `--save` prints the hub record location and no longer writes a Markdown transcript to `./spar-matches`. When SQLite is unavailable, spar queues snapshots locally and imports them on the next hub open.

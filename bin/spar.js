@@ -23,7 +23,8 @@ const HELP = `
     spar doctor                             check both players are ready
     spar players list                       show player IDs, sign-in status and usage
     spar players add <claude|codex> <profile>   set up a separate sign-in
-    spar remote setup                       guide private remote connector setup
+    spar remote setup [--tailscale] [--all-projects]
+                                            guide private remote connector setup
     spar remote watch                       watch remote connector activity
     spar hub init                           create the local continuity store
 

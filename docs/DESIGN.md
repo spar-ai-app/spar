@@ -1,3 +1,10 @@
+## 2026-12-03 Tailscale Funnel
+
+- Add a foreground Funnel transport using the node's existing ts.net name and read-only CLI checks for login, HTTPS, policy and Serve/Funnel conflicts.
+- Reuse synthetic HTTPS verification, activation and owner project selection. Store the provider in private setup and default old records to Cloudflare.
+- Allow explicit all-project selection with per-client grants for projects and global history. Preserve the single-project grant filter and checkpoint policy.
+- Check signed-out, missing-feature, conflict, hostname change, scoped grants and child cleanup cases with stand-ins. Reset only local spar state for Funnel.
+
 ## 2026-12-03 Gemini player
 
 - Register Antigravity CLI as a subscription player for chat. Use plan mode, an empty command allowlist and streamed stdin for prompts of any supported size.
