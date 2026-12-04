@@ -909,11 +909,19 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
         .map(row => JSON.parse(row.raw_json));
       const commits = gg(['log', '--reverse', '--format=%H', `${start}..HEAD`]).stdout.trim().split('\n');
       assert.deepEqual(turns.map(turn => turn.commit), commits);
+      for (const outcome of ['kept', 'merged', 'discarded']) {
+        const update = run(['history', 'match', match.id, '--outcome', outcome], { env: { SPAR_HUB_DIR: hub } });
+        assert.equal(update.status, 0, update.stderr);
+        assert.equal(JSON.parse(update.stdout).branch_outcome.value, outcome);
+      }
+      const detail = run(['history', 'match', match.id], { env: { SPAR_HUB_DIR: hub } });
+      assert.equal(detail.status, 0, detail.stderr);
+      assert.equal(JSON.parse(detail.stdout).branch_outcome.value, 'discarded');
     } finally {
       db.close();
       fs.rmSync(target, { recursive: true, force: true });
     }
-    ok('code history records exact commit IDs and never follows the old transcript path');
+    ok('code history records exact commit IDs and later owner outcomes, and ignores the old transcript path');
   }
   [d, gg] = mk('sparplant2-');
   r = run(['--code', '--auto', '--turns', '2', 'x'], { cwd: d, env: { PATH: ['tools', FAKES, process.env.PATH].join(path.delimiter), FAKE_PLANT: 'claude' } });

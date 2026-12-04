@@ -55,8 +55,6 @@ spar --no-history "..."                            # skip local recording for th
 
 <p align="center"><img src="assets/demo.svg" alt="Claude serves an answer, ChatGPT finds two problems, Claude can't find a hole: match report" width="860"></p>
 
-Spar records matches in the local continuity hub. When the hub is unavailable, it queues history for import on a later match.
-
 They behave the way their own apps do:
 
 - **Each side keeps its own conversation.** Claude continues one Claude conversation and ChatGPT one ChatGPT conversation, so each remembers what it said and only gets what's new.
@@ -137,6 +135,17 @@ It's a single `npx` command, it runs on the subscriptions you already have (no A
 
 **Something's not working.**
 Run `npx spar-ai doctor`. Most problems are a tool that isn't installed or isn't signed in, and doctor says which. Otherwise, [open an issue](https://github.com/spar-ai-app/spar/issues).
+
+## Match history
+
+Spar saves each completed attempt as it happens. If the process dies, the next hub open marks the match interrupted and keeps the completed turns. When SQLite is unavailable, spar queues snapshots locally for later import.
+
+- `spar history matches` lists dates, players, models, modes and outcomes.
+- `spar history match <id>` shows the full match, including prompts, replies and where the metadata came from.
+- `spar history match <id> --outcome merged|discarded|kept` records what you did with a code branch.
+- `spar history match <id> --delete --confirm` removes the match, its turns and their search entries.
+
+Matches appear in hub search and the connector’s conversation tools. A repo folder mapped to one project with `spar history capture --map` or registered as a project folder uses that project’s grants. Other matches go in the **spar matches** project, which requires its own grant.
 
 ## Want more?
 

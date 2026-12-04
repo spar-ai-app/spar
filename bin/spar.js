@@ -162,6 +162,15 @@ async function main() {
 
   const ledger = o.noHistory ? null : require('../lib/hub/matches');
   const history = ledger?.startMatch(o, task, piped);
+  if (history) {
+    try {
+      const repo = findRepoTop(process.cwd());
+      if (repo) history.git = { repo };
+    } catch { /* The match preflight handles checkout errors. */ }
+    const started = ledger.recordMatch(history);
+    if (started.created) ui.say(c.dim(`  Created the local continuity hub at ${started.file}`));
+    if (started.replayFailed) ui.say(c.dim("  Some pending match history couldn't be imported."));
+  }
   let exitCode = 1;
   let interrupted = false;
   const finish = () => {
@@ -186,6 +195,7 @@ async function main() {
           attempt.duration_ms = Date.parse(history.ended_at) - Date.parse(attempt.started_at);
           turn.duration_ms = Date.parse(history.ended_at) - Date.parse(turn.started_at);
           attempt.error = 'Interrupted';
+          ledger.attemptProvenance(attempt, history.players.find(player => player.side === turn.side));
         }
       }
       const saved = ledger.recordMatch(history);
@@ -264,6 +274,8 @@ async function runMatch(o, task, piped, history) {
       if (history) {
         const side = history.players[a === L ? 0 : 1];
         side.cli_path = installed.get(a.bin);
+        try { side.cli_realpath = side.cli_path ? fs.realpathSync(side.cli_path) : null; }
+        catch { side.cli_realpath = null; }
         if (a.configDir) side.config_dir = a.configDir;
       }
       if (!installed.get(a.bin)) { ui.say(c.red(`  ${a.name} isn't installed.`) + c.dim(` Install: ${a.install}, then sign in with: ${a.login}`)); return refuse(`missing_cli:${a.id}`); }
@@ -338,7 +350,7 @@ async function runMatch(o, task, piped, history) {
     task, materials, left: o.left, right: o.right, leftAgent: L, rightAgent: R, code: o.code, web: o.web, webExplicit: o.webExplicit, turns: o.turns,
     interactive: !o.auto && !piped && ui.TTY && !!process.stdin.isTTY,
     models: o.models, efforts: o.efforts, keepKeys: o.keepKeys, allowDirty: o.allowDirty, allowManagedClaude: o.allowManagedClaude,
-    user: 'the user', cwd: process.cwd(), history,
+    user: 'the user', cwd: process.cwd(), history, persistHistory: history && require('../lib/hub/matches').recordMatch,
   };
   if (history) history.turn_limit = opts.turns || (opts.interactive ? null : 6);
   let res;

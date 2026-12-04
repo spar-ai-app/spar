@@ -4,9 +4,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { openHub, sqlite } = require('../lib/hub/store');
+const { openHub, sqlite, addAccount, addProject, grant } = require('../lib/hub/store');
 const { exportCanonical, deleteConversation } = require('../lib/hub/owner');
 const { importCanonical } = require('../lib/hub/import');
+const { createHash } = require('node:crypto');
+const { createTools } = require('../lib/hub/mcp-tools');
+const { callTool } = require('../lib/hub/mcp');
 
 module.exports = function testMatchHistory(run, ok) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-match-history-'));
@@ -15,6 +18,8 @@ module.exports = function testMatchHistory(run, ok) {
   const secret = 'synthetic-secret-for-history-test';
   const env = { HOME: home, USERPROFILE: home, SPAR_HUB_DIR: hub, OPENAI_API_KEY: secret, FAKE_HISTORY_METADATA: '1', CODEX_HOME: path.join(home, 'codex'), FAKE_HISTORY_ROLLOUT: '1' };
   const play = (args, options = {}) => run(['--auto', ...args], { ...options, history: true, env: { ...env, ...options.env } });
+  const command = (args, options = {}) => run(args, { ...options, env: { ...env, ...options.env } });
+  const json = result => { assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout); };
   const rows = (db, statement, ...params) => db.prepare(statement).all(...params);
   const matches = db => rows(db, 'SELECT raw_json FROM matches ORDER BY rowid').map(row => JSON.parse(row.raw_json));
   const turns = (db, id) => rows(db, `SELECT m.raw_json FROM messages m JOIN conversation_segments s ON s.id = m.segment_id
@@ -70,6 +75,13 @@ module.exports = function testMatchHistory(run, ok) {
       assert.equal(codex.point, 'left');
       assert.equal(codex.verdict, 'PASS');
       assert.ok(claude.steps.length);
+      assert.equal(claude.attempts[0].provenance.prompt, 'spar_observed');
+      assert.equal(claude.attempts[0].provenance.model, 'provider_reported');
+      assert.equal(claude.attempts[0].provenance.usage, 'provider_reported');
+      assert.equal(claude.attempts[0].provenance.cost, 'provider_reported');
+      assert.equal(claude.attempts[0].provenance.session_id, 'provider_reported');
+      assert.equal(codex.attempts[0].provenance.cost, 'unknown');
+      assert.equal(claude.attempts[0].cli_realpath, fs.realpathSync(claude.attempts[0].cli_path));
       const [lost, fresh] = turns(db, retried.id)[2].attempts;
       assert.equal(lost.resumed_session, 'sess-claude-1');
       assert.equal(lost.lost_session, true);
@@ -109,6 +121,68 @@ module.exports = function testMatchHistory(run, ok) {
       assert.equal(matches(db).filter(match => match.id === backlog.id).length, 1);
       ok('a locked hub queues one private fallback file and the next match imports it');
     } finally { db.close(); }
+
+    const history = json(command(['history', 'matches']));
+    const listed = history.find(row => row.outcome.ended_reason === 'agreement');
+    assert.ok(listed);
+    assert.equal(listed.mode, 'chat');
+    assert.ok(Number.isFinite(Date.parse(listed.started_at)));
+    assert.ok(listed.players.every(player => player.id && player.reported_model));
+    const detail = json(command(['history', 'match', listed.id]));
+    assert.equal(detail.turns.length, 2);
+    assert.equal(detail.turns[0].attempts[0].prompt, chat.prompt(1));
+    assert.equal(detail.turns[0].attempts[0].provenance.model, 'provider_reported');
+    ok('owner match listing shows dates, players, observed models and outcomes, and detail shows turns');
+
+    const repo = path.join(home, 'checkout');
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    const sharing = openHub(hub);
+    try {
+      const project = addProject(sharing, 'Synthetic checkout');
+      const account = { id: addAccount(sharing, 'remote', 'history-reader') };
+      const tools = createTools(sharing, account, { remote: true });
+      const invoke = (name, args = {}) => {
+        const result = callTool(tools, { name: 'spar_' + name, arguments: args });
+        return result.isError ? result : JSON.parse(result.content[0].text);
+      };
+      sharing.prepare('INSERT INTO capture_mappings VALUES (?, ?, ?)').run(account.id, fs.realpathSync(repo), project);
+      grant(sharing, account.id, project);
+      const filed = play(['--turns', '1', 'quartzmarker'], { cwd: repo });
+      assert.equal(filed.status, 0, filed.stderr);
+      const [visible] = invoke('list_conversations').items;
+      assert.equal(visible.project_id, project);
+      assert.equal(invoke('list_conversations').items.length, 1);
+      assert.equal(invoke('get_conversation', { conversation: listed.id }).isError, true);
+      assert.deepEqual(invoke('search_history', { query: '"ordinary chat"' }).items, []);
+      assert.equal(invoke('search_history', { query: 'quartzmarker' }).items[0].match_id, visible.id);
+
+      const area = sharing.prepare('SELECT id FROM projects WHERE id = ?').get(listed.project_id);
+      assert.equal(area.id, 'spar-matches');
+      grant(sharing, account.id, area.id);
+      assert.ok(invoke('list_conversations').items.some(row => row.match.id === listed.id));
+      const read = invoke('get_conversation', { conversation: listed.id, limit: 1 });
+      assert.equal(read.match.turns[0].attempts[0].reply, detail.turns[0].attempts[0].reply);
+      assert.equal(read.match.next_offset, 1);
+      assert.equal(invoke('get_conversation', { conversation: listed.id, limit: 1, offset: 1 }).match.turns[0].sequence, 2);
+      assert.ok(invoke('search_history', { query: '"ordinary chat"' }).items.some(row => row.match_id === listed.id));
+      const hits = json(command(['history', 'search', '"ordinary chat"', '--as', 'history-reader']));
+      assert.ok(hits.some(row => row.match_id === listed.id));
+      ok('MCP lists, gets and searches matches with project grants, and denies unfiled matches until granted');
+
+      const prefix = createHash('sha256').update(fs.realpathSync(hub)).digest('hex');
+      const staging = path.join(pending, `${prefix}-${listed.id}.jsonl.abandoned.partial`);
+      fs.writeFileSync(staging, 'synthetic aborted snapshot', { mode: 0o600 });
+      const denied = command(['history', 'match', listed.id, '--delete']);
+      assert.equal(denied.status, 2);
+      assert.match(denied.stderr, /Confirm deletion/);
+      assert.deepEqual(json(command(['history', 'match', listed.id, '--delete', '--confirm'])), { deleted: true });
+      assert.equal(invoke('get_conversation', { conversation: listed.id }).isError, true);
+      assert.deepEqual(invoke('search_history', { query: '"ordinary chat"' }).items, []);
+      assert.deepEqual(turns(sharing, listed.id), []);
+      assert.ok(!fs.existsSync(staging));
+      assert.ok(!matches(sharing).some(row => row.id === listed.id));
+      ok('confirmed owner deletion removes the match, turns and FTS hits');
+    } finally { sharing.close(); }
 
     const stub = path.join(home, 'openrouter.cjs');
     fs.writeFileSync(stub, `global.fetch = async (url, opts) => {
@@ -153,6 +227,38 @@ module.exports = function testMatchHistory(run, ok) {
       assert.equal(turns(cut, match.id)[1].attempts[0].error, 'Interrupted');
     } finally { cut.close(); }
     ok('a closed terminal still records the match, and numeric or boolean settings are not redacted');
+
+    const killedStub = path.join(home, 'killed.cjs');
+    const store = require.resolve('../lib/hub/store');
+    const beforeKill = path.join(home, 'before-kill');
+    fs.writeFileSync(killedStub, `global.fetch = async url => {
+      if (url.endsWith('/models')) return Response.json({ data: [{ id: 'demo/model' }] });
+      const db = require(${JSON.stringify(store)}).openHub();
+      const row = db.prepare("SELECT id, raw_json FROM matches WHERE json_extract(raw_json, '$.task') = 'abrupt interruption'").get();
+      if (JSON.parse(row.raw_json).status !== 'running' ||
+          !db.prepare("SELECT 1 FROM messages m JOIN conversation_segments s ON s.id = m.segment_id WHERE s.conversation_id = ? AND m.role = 'assistant'").get(row.id)) {
+        process.exit(77);
+      }
+      db.close();
+      require('node:fs').writeFileSync(${JSON.stringify(beforeKill)}, 'ready');
+      process.kill(process.pid, 'SIGKILL');
+    };`);
+    const killed = play(['--right', 'openrouter:demo/model', '--turns', '3', 'abrupt interruption'],
+      { env: { NODE_OPTIONS: `--require "${killedStub}"`, OPENROUTER_API_KEY: secret } });
+    assert.notEqual(killed.status, 0, killed.stderr);
+    assert.ok(fs.existsSync(beforeKill), killed.stderr);
+    if (process.platform !== 'win32') assert.equal(killed.signal, 'SIGKILL', killed.stderr);
+    const reopened = openHub(hub);
+    let recovered;
+    try { recovered = matches(reopened).find(match => match.task === 'abrupt interruption'); }
+    finally { reopened.close(); }
+    assert.equal(recovered.status, 'interrupted');
+    const afterKill = json(command(['history', 'match', recovered.id]));
+    assert.equal(afterKill.task, 'abrupt interruption');
+    assert.equal(afterKill.outcome.ended_reason, 'interrupted');
+    assert.equal(afterKill.turns.length, 1);
+    assert.match(afterKill.turns[0].attempts[0].reply, /Version 1 by claude/);
+    ok('a forced kill retains the completed attempt and the next hub open marks the match interrupted');
 
     const legacy = path.join(home, 'legacy');
     const old = openHub(legacy);

@@ -2,7 +2,8 @@
 
 ## 0.1.4 (unreleased)
 
-- Record chat and code matches in the local continuity hub by default, including prompts, replies, player provenance, available usage and code commits. Use `--no-history` to skip one match. `--save` prints the hub record location and no longer writes a Markdown transcript to `./spar-matches`. When SQLite is unavailable, spar queues the match locally and imports it on a later recorded match.
+- Record chat and code matches in the local continuity hub by default, including prompts, replies, player provenance, available usage and code commits. Use `--no-history` to skip one match. `--save` prints the hub record location and no longer writes a Markdown transcript to `./spar-matches`. When SQLite is unavailable, spar queues snapshots locally and imports them on the next hub open.
+- List and inspect matches from `spar history`, find match turns through hub search and MCP, update code branch outcomes, and confirm match deletion. Completed attempts survive abrupt interruption. Project grants control access, including for unfiled matches.
 
 - Set up separate Claude Code and Codex accounts with `spar players add`. Select a named profile on either side and use `spar players list` to see sign-in status and observed Codex usage.
 - Named profiles refuse `--use-api-keys` and require owner-controlled directories on POSIX. Login hints clear Claude's inherited OAuth token for the login and restore the caller's environment on PowerShell. PowerShell hints also handle apostrophes and curly single quotes in paths.

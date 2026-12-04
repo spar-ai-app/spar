@@ -2,7 +2,7 @@
 
 ## Done
 
-- Added default local match recording with schema 5, per-attempt provenance, Git commits, credential redaction and private pending replay. Synthetic tests cover chat, code, OpenRouter, refusals, retries, opt-out, lock recovery, migration and canonical restore. The sandbox blocks the existing remote loopback listener and writes to the Git index. Real provider runs were outside this synthetic test pass. Part B covers reading commands, search and MCP. Claude review follows.
+- Match history Parts A and B use schema 5. The owner can list and inspect matches, record code branch outcomes, and confirm deletion. Search and MCP apply project grants, including the dedicated unfiled project. Completed attempts persist incrementally and abrupt exits recover as interrupted. Synthetic checks cover Git commits, provider provenance, active and killed writers, pending replay, owner commands and the grant boundary. Claude review follows this authoring turn.
 
 - Windows named profiles accept inherited ACLs limited to the current user, SYSTEM and Administrators. New folders grant the same three principals with inheritance disabled. The inherited ACL regression failed before the fix and passed afterward. The real Windows CI run and Claude review remain pending.
 
@@ -63,6 +63,8 @@
 4. A real git-lfs check on a Mac that has git-lfs installed (the tests use a stand-in).
 
 ## Known issues
+
+- Match history verification reached 89 passing checks before the existing remote loopback bind was denied with EPERM. Focused tests use synthetic providers. The authoring sandbox also denied the Git index lock.
 
 - Remote: fake tunnel and HTTP checks pass. The sandbox denies loopback binds with EPERM, so npm test stops at the existing synthetic listener test. The installed cloudflared validates the ingress config. Live Cloudflare, Claude and ChatGPT checks remain pending.
 
