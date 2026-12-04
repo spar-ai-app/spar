@@ -1,3 +1,10 @@
+## 2026-12-04 Windows history autocapture
+
+- Register a per-user, per-hub Task Scheduler task through the system schtasks executable. Use the current account SID, a limited interactive token and one five-minute time trigger. Run the first tick in the CLI process after confirming the task is enabled.
+- Use the built-in headless console host to run Node. Pass the hub and optional CLI config directories through validated tick arguments. Use the existing capture accounts and database schema.
+- Read task state from scheduler XML and exit codes. Store an ASCII action fingerprint and installed paths in the description so status survives code-page loss. Check for missing executables and report orphaned tasks in doctor. Preserve rollback ownership with a registration ID. Use `off` to remove the schedule.
+- Exercise scheduler calls and XML through a fake, run tick against a fixture hub, and compare the launchd plist with its existing output. Verify standard-user registration, recurrence after reboot and sign-in, and console flash on a real Windows PC.
+
 ## 2026-12-04 Claude connector refusal on Windows
 
 - Use the shared connector refusal for default and named Claude players on Windows. Planning, starting and listing use the same reason before a sign-in check or turn can start.

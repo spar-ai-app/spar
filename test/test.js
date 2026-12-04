@@ -19,7 +19,10 @@ catch (err) {
   if (err.code !== 'ERR_UNKNOWN_BUILTIN_MODULE') throw err;
   hasSqlite = false;
 }
-if (hasSqlite) require('./hub')(ok);
+if (hasSqlite) {
+  require('./hub')(ok);
+  require('./autocapture')(ok);
+}
 else console.log('  Hub tests skipped: node:sqlite is unavailable.');
 
 {

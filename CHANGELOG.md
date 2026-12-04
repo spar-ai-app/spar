@@ -2,6 +2,8 @@
 
 ## 0.1.4 (unreleased)
 
+- Windows history autocapture registers a per-user task that captures Claude Code and Codex sessions every five minutes and attempts an immediate capture when the schedule is started. Windows status reports missing Node and spar paths. The schedule has not yet been run on a real Windows PC.
+
 - On macOS and Linux, stopping a quick tunnel also stops cloudflared when it was started through a launcher or shim.
 - Claude connector runs are refused on Windows because spar cannot yet stop every process Claude starts there. The player listing shows the reason, and matches started in the terminal are unchanged.
 - spar clears a remote lock only when its record names a process on this computer that has ended. A lock it cannot be sure about stays, and the message names the folder and says to delete it by hand if no `spar remote` command is running. This includes a lock left by an earlier version. A lock taken on another computer or in a container is never cleared from here.

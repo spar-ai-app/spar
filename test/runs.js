@@ -612,8 +612,24 @@ module.exports = async function testRuns(ok) {
           }
           if (action === 'bootstrap') {
             const xml = fs.readFileSync(plist, 'utf8');
-            assert.match(xml, /<key>StartInterval<\\/key><integer>300<\\/integer>/);
-            assert.match(xml, /<string>tick<\\/string>/);
+            const encode = value => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+              .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;');
+            const string = value => '<string>' + encode(value) + '</string>';
+            const sqliteFlag = '--experimental-sqlite';
+            const runtime = [...process.execArgv, ...(process.env.NODE_OPTIONS ?? '').split(/\\s+/)]
+              .includes(sqliteFlag) ? [sqliteFlag] : [];
+            const program = [process.execPath, ...runtime, path.resolve('bin/spar.js'), 'history', 'autocapture', 'tick'];
+            const entries = [
+              ['SPAR_HUB_DIR', fs.realpathSync(process.env.SPAR_HUB_DIR)],
+              ...['CLAUDE_CONFIG_DIR', 'CODEX_HOME'].filter(key => process.env[key])
+                .map(key => [key, path.resolve(process.env[key])])
+            ];
+            assert.equal(xml, '<?xml version="1.0" encoding="UTF-8"?>\\n<plist version="1.0"><dict>' +
+              '<key>Label</key>' + string('app.spar.history-autocapture') +
+              '<key>ProgramArguments</key><array>' + program.map(string).join('') + '</array>' +
+              '<key>EnvironmentVariables</key><dict>' +
+              entries.map(([key, value]) => '<key>' + key + '</key>' + string(value)).join('') + '</dict>' +
+              '<key>StartInterval</key><integer>300</integer><key>RunAtLoad</key><true/></dict></plist>\\n');
             loaded = true;
           } else if (action === 'bootout') loaded = false;
           else assert.fail(action);

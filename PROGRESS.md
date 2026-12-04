@@ -2,6 +2,10 @@
 
 ## Done
 
+- Applied Gemini round 3 to Windows history autocapture. `icacls` gets `/grant:r` before each of the three principals, and the test fake checks that exact argument list. A temporary XML folder that cannot be removed after a successful create no longer fails `on`: removal retries, and `on` reports the folder as `temp_dir_not_removed`. The task name and the action fingerprint both use lower-case paths. The failed-create rollback reads the Description with the same tolerant parse as status. Each fix has a fixture check, and `npm test` passed 161 checks. None of this has run on a real Windows PC.
+
+- Applied Fable round 2 to Windows history autocapture. The task uses one repeating trigger and a SID, and `on` captures in-process after confirming the task is enabled. Status compares the action fingerprint and reports missing launch paths. Doctor flags orphaned tasks for the selected hub. Seven Windows fixture checks passed. The existing cursor regression proves a partial line split inside UTF-8 stays pending, and the connector suite passed the byte-for-byte macOS plist check.
+
 - Resolved the in-chat and main merge. Both POSIX tunnel types use the reviewed process-group shutdown, and Funnel checks Serve status afterward. The new quick-tunnel launcher regression failed before the merge fix and passed afterward. The focused connector and private remote suites passed 18 and 11 checks respectively.
 
 - Refused Claude connector runs on Windows before sign-in or launch and kept the breach checks strict on macOS and Linux. Grant, save, approval and limit checks still run on Windows; checks that start Claude, including cancellation and restart recovery, are skipped there. The simulated Windows refusal failed before the fix and passed afterward. The independent review added named-profile listing and start checks, second-player refusal coverage, and Windows stdio assertions. The focused connector test passed all 18 checks on macOS. npm test passed 124 checks before the sandbox denied the remote loopback bind (EPERM). Windows stdio remains unverified on a Windows host.
@@ -86,6 +90,8 @@
 4. A real git-lfs check on a Mac that has git-lfs installed (the tests use a stand-in).
 
 ## Known issues
+
+- Windows autocapture still needs a real PC check for standard-user registration, recurrence after reboot and sign-in, literal paths through Task Scheduler, and console flash with Windows Terminal. `npm test` reached 57 passing checks before two OpenRouter checks failed because the sandbox denied the fixture loopback bind with EPERM. Separate connector, private-remote and non-HTTP remote runs passed 18, 11 and 3 checks. The independent Claude Code review was incomplete because the CLI was signed out.
 
 - In the merge checkout, `npm test` reported 50 passing checks and stopped on two OpenRouter fixture checks because the sandbox denied the loopback bind with EPERM. A separate run of the remaining test sections brought the total to 144 distinct passing checks before the remote integration listener hit the same restriction. The sandbox also denied the Git index write. The independent shutdown review was incomplete because Claude Code was signed out.
 

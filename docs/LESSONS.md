@@ -2,6 +2,8 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Windows scheduler actions have one command-line string. Quote it for Windows argv parsing and keep status metadata out of lossy console encodings.
+- Escape regular expressions and newlines twice when embedding a child Node script in a template literal.
 - When shutdown verifies external state, assert that the stop happened before verification. A successful stop need not be the last event.
 - Set the simulated platform before loading the code under test, and put a refused player second behind an allowed player to verify both debate slots.
 - When a connector cannot enforce a process stop on a platform, refuse the launch there and keep the breach checks strict on supported platforms.
