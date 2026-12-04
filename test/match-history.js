@@ -163,6 +163,13 @@ module.exports = function testMatchHistory(run, ok) {
       const read = invoke('get_conversation', { conversation: listed.id, limit: 1 });
       assert.equal(read.match.turns[0].attempts[0].reply, detail.turns[0].attempts[0].reply);
       assert.equal(read.match.next_offset, 1);
+      assert.ok(detail.host && detail.players[0].config_dir && detail.turns[0].attempts[0].cli_path);
+      assert.equal(read.match.host, undefined);
+      for (const item of [...read.match.players, ...read.match.turns[0].attempts]) {
+        for (const key of ['cli_path', 'cli_realpath', 'config_dir']) assert.equal(item[key], undefined);
+      }
+      assert.equal(invoke('get_conversation', { conversation: visible.id }).match.git.repo, undefined);
+      assert.equal(detail.turns[0].attempts[0].provenance.resumed_session, 'spar_observed');
       assert.equal(invoke('get_conversation', { conversation: listed.id, limit: 1, offset: 1 }).match.turns[0].sequence, 2);
       assert.ok(invoke('search_history', { query: '"ordinary chat"' }).items.some(row => row.match_id === listed.id));
       const hits = json(command(['history', 'search', '"ordinary chat"', '--as', 'history-reader']));

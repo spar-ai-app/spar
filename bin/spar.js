@@ -350,7 +350,7 @@ async function runMatch(o, task, piped, history) {
     task, materials, left: o.left, right: o.right, leftAgent: L, rightAgent: R, code: o.code, web: o.web, webExplicit: o.webExplicit, turns: o.turns,
     interactive: !o.auto && !piped && ui.TTY && !!process.stdin.isTTY,
     models: o.models, efforts: o.efforts, keepKeys: o.keepKeys, allowDirty: o.allowDirty, allowManagedClaude: o.allowManagedClaude,
-    user: 'the user', cwd: process.cwd(), history, persistHistory: history && require('../lib/hub/matches').recordMatch,
+    user: 'the user', cwd: process.cwd(), spar: SPAR, history, persistHistory: history && require('../lib/hub/matches').recordMatch,
   };
   if (history) history.turn_limit = opts.turns || (opts.interactive ? null : 6);
   let res;
