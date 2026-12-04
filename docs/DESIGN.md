@@ -1,3 +1,32 @@
+## 2026-12-03 Windows profile ACL compatibility
+
+- Verify current-user, SYSTEM and Administrators access in `lib/players.js`, including inherited entries on existing folders. Refuse unknown principals and malformed output.
+- Grant all three principals when creating folders with inheritance disabled. Reuse existing folders only after verification, with no migration.
+- Exercise inherited and explicit ACLs, extra principals and parse failures in `test/test.js`. Record the policy in the decision and release notes.
+
+## 2026-12-03 Named profile review fixes
+
+- Share Claude provider environment filtering with login hints, and share credential deny rules between chat and code turns.
+- Validate Codex auth file type, match registry directory names directly, and verify Windows drive paths and the registry parent ACL.
+- Keep existing regular file sign-ins and reuse only checked folders. No data migration.
+- Test synthetic status and turn environments, settings, auth paths, listing and Windows ACL refusal. Claude reviews after this turn.
+
+## 2026-12-03 Profile launch hardening
+
+- Validate the profile home before creating folders. Check both path spellings against writable locations and pin code launches to the resolved profile.
+- Filter all known provider credentials from named launches. Replace matching Windows config variables before spawning.
+- Deny Claude file-tool access to profile and default credential paths. Request keyring storage for new Codex profiles and retain file storage for existing sign-ins.
+- Cover invalid homes, symlinked homes, mixed-case variables and launch arguments with synthetic fixtures. Windows ACLs are outside this change.
+
+## 2026-12-03: Claude and Codex profiles
+
+- Use private per-account config folders as the profile registry. Existing player IDs and accounts need no migration.
+- Require owner-controlled profile paths on POSIX and reject shell API keys with named players before profile lookup.
+- Scope login hints to the selected config folder, clear Claude's inherited OAuth token, and check PowerShell quoting and environment restoration in the generated command.
+- Keep the existing launch arguments and check the selected Claude folder for managed policy before and during code matches.
+- List CLI-reported sign-in status and the latest observed Codex rate limits from the newest local rollout. Missing observations are unknown.
+- Use fake CLIs to check account separation, signed-out and usage-limit failures, exact code arguments and profile-specific policy checks. Use synthetic rollouts to check usage and timestamps.
+
 ## 2026-12-03 Codex session capture
 
 - Add a Codex provider to the local history capture command. Reuse the existing read-only file checks, transactions, mappings and grants.
