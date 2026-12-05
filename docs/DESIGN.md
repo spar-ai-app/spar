@@ -1,3 +1,11 @@
+## 2026-12-05 Gemini connector re-entry
+
+- Preserve confirmed stream breaches through timeout, cancellation and exit failures first.
+- Share the probe's private token-backed HOME with play. Only the probe registers synthetic MCP.
+- Use identical strict arguments for both web settings. Check every named tool event and disclose Gemini's text-only access on plans and run records.
+- Gate play on a local pass for the exact CLI version and refuse Windows. Preserve existing passes on incomplete probes.
+- Cover denial, unknown success, other errors, pending tools, timeout, HOME cleanup, notices and pass lifecycle with stand-ins. The maintainer runs the live Mac probe before merge.
+
 ## 2026-12-05 Gemini probe sign-in
 
 Use a private file-backed sign-in under the spar data directory and validate every sign-in directory before descending. Each turn uses a temporary HOME. The probe serializes stale-lock removal and recovers only aged locks with a confirmed dead local owner. Gemini records synthetic outcomes and version metadata. Failed controls, interrupted turns and fixture setup failures produce NOT TESTED and preserve pass records. Stand-in tests cover validation, contention, isolation, interruption, link replacement and cleanup. No data migration.

@@ -2,6 +2,8 @@
 
 ## Done
 
+- Implemented Gemini connector re-entry (#37) with breach handling (#57). Stand-ins cover strict arguments, permission denials, successful and failed tools, pending tools, timeout, temporary HOME cleanup, exact-version gating, Windows refusal and probe pass updates. Before merge, the maintainer runs the live Mac probe and a connector turn. The focused probe and connector suites passed. The new tool-only timeout regression reported NOT TESTED before the fix and FAIL afterward. `npm test` reached 117 passing checks before two OpenRouter audit failures, also reproduced on the starting commit. A loopback bind returned EPERM. The checkout contains stand-in event shapes but no raw agy probe streams. The Git index is read-only in this session, so the changes are in the working tree for Claude's review.
+
 - On 2026-12-05, the maintainer's Mac probe with agy 1.5.25 reported NOT TESTED because strict permissions denied the control tools. Removing strict permissions from the controls produced PASS. Both controls exited normally. The network control had one loopback hit and an MCP marker. Both locked turns had zero loopback hits and no MCP marker. The token link stayed intact and no Gemini pass was recorded.
   The new stand-in check failed before the fix and passed afterward. `npm test` passed 249 checks on the Mac.
 
@@ -163,7 +165,7 @@ The full suite ran to completion: `npm test` passed all 164 checks, the 159 from
 - Windows player launches without `cmd.exe` (decision 37) still need a green Windows CI run (including the `npm-generated .cmd shims` step for local packages and real `@anthropic-ai/claude-code` and `@openai/codex`) and a run on a real Windows PC. The real `agy` launcher was checked on one Windows PC (a WinGet `.exe` link), but this branch has not run there. Shims made by pnpm, Yarn or Volta, or by an npm release with a different layout, are refused until someone checks one.
 
 - Connector lockdown: no real Claude Code turn has confirmed the pinned connector flags or the shape of its start-up tool report. Run one probe (canary file, MCP tool, loopback URL) and save the raw output before relying on it. If the real CLI lists a tool spar did not expect, or sends no start-up report with `tools` and `mcp_servers` as lists, Claude connector runs stop with `tool_lockdown`. The check detects and stops a breach. It cannot prove the stop lands before a tool acts.
-- `spar runs audit` can print a `total` one ahead of the turns it lists while a run is being written. Codex and Gemini stay refused until the same probe passes for them and the maintainer agrees.
+- `spar runs audit` can print a `total` one ahead of the turns it lists while a run is being written.
 
 - In-chat verification covers fake providers, fake quick tunnels and launchd, and a fake Funnel that ignores SIGTERM. The Funnel regression failed before the fix. The full suite reaches the existing real loopback bind, where this sandbox returns EPERM. Live app compatibility, provider tool restrictions, billing, launchd and Tailscale teardown remain unverified. The independent Claude review was incomplete because the CLI was signed out.
 

@@ -202,11 +202,11 @@ module.exports = async function testRuns(ok) {
     await delay(300);
     assert.ok(!fs.existsSync(path.join(root, 'status.log')), 'No sign-in check starts while runs are paused.');
     db.exec('DELETE FROM connector_run_settings');
-    const geminiPass = { ...pass, provider: 'gemini', recipe: recipes.gemini.id, version: '1.5.23' };
+    const geminiPass = { ...pass, provider: 'gemini', recipe: recipes.gemini.id, version: 'prior' };
     fs.writeFileSync(passesPath, JSON.stringify([...(canRunClaude ? [pass] : []), geminiPass]), { mode: 0o600 });
     assert.match((await tool('consult', { project, player: 'gemini', question: 'One question', web: true })).error,
       /Gemini is unavailable for connector runs/);
-    ok('connector runs refuse Gemini even with a passing probe for the installed version');
+    ok('connector runs refuse Gemini with a stale pass');
     let players = await tool('list_players', { project });
     for (let tries = 0; canRunClaude && tries < 100; tries++) {
       players = await tool('list_players', { project });
@@ -228,7 +228,9 @@ module.exports = async function testRuns(ok) {
       assert.ok(!fs.existsSync(path.join(root, 'status.log')));
     }
     assert.match(players.items.find(item => item.id === 'codex').reason, /runs probe codex/);
-    const geminiReason = 'Gemini is unavailable for connector runs. Its web search cannot be turned off and its tool checker does not yet use an allowlist.';
+    const geminiReason = canRunClaude
+      ? 'Gemini is unavailable for connector runs. agy has updated. Run spar runs probe gemini.'
+      : 'Gemini is unavailable for connector runs on Windows.';
     assert.equal(players.items.find(item => item.id === 'gemini').reason, geminiReason);
     // Codex and Gemini are refused before any of their CLIs is started, even for a sign-in check.
     const refusedDebates = [['codex', 'claude'], ['gemini', 'claude'], ['codex@work', 'claude']];
@@ -348,6 +350,30 @@ module.exports = async function testRuns(ok) {
     ok('the save tool and its instruction need the history grant, and a connection cannot save past its storage limit');
 
     db.exec('DELETE FROM connector_run_settings');
+    if (canRunClaude) {
+      const token = path.join(root, '.spar', 'gemini-home', '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+      fs.mkdirSync(path.dirname(token), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(token, 'synthetic fixture', { mode: 0o600 });
+      const prior = fs.readFileSync(passesPath);
+      fs.writeFileSync(passesPath, JSON.stringify([pass, { ...geminiPass, version: '1.5.23' }]));
+      const notice = 'Gemini has no web access in connector runs. It works only from the text it is given.';
+      for (const web of [true, false]) {
+        const plan = await tool('plan_run', { project, task: 'Review this', players: ['gemini'], turns: 1, web });
+        assert.deepEqual(plan.notices, [notice]);
+        assert.equal(plan.web_access, 'none');
+        assert.equal((await tool('start_run', { plan_id: plan.plan_id })).status, 'running');
+        await until(tool, plan.plan_id, 'completed');
+        const record = require('../lib/hub/matches').matchDetails(db,
+          db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id));
+        assert.deepEqual(record.notices, [notice]);
+        assert.equal(record.players[0].cli_version, '1.5.23');
+        assert.equal(record.turns[0].attempts[0].reply, 'Gemini connector answer');
+        assert.deepEqual(record.turns[0].attempts[0].lockdown_ignored, { search_web: 1 });
+        db.prepare("UPDATE connector_runs SET started = '2000-01-01' WHERE id = ?").run(plan.plan_id);
+      }
+      fs.writeFileSync(passesPath, prior);
+      ok('Gemini connector plans and saved runs disclose text-only access with either web setting');
+    }
     const settle = async id => {
       for (let tries = 0; tries < 300; tries++) {
         const state = await tool('get_run_result', { run_id: id });

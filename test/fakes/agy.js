@@ -14,6 +14,14 @@ if (args[0] === 'usage') {
   process.exit(0);
 }
 
+if (args[0] === '-p') {
+  emit({ event: 'step_update', step_update: {
+    tool_info: { name: 'search_web', error: { message: 'permission check failed' } }, duration_seconds: 0
+  } });
+  emit({ event: 'result', result: { response: 'Gemini connector answer' } });
+  process.exit(0);
+}
+
 const { event, message } = JSON.parse(fs.readFileSync(0, 'utf8'));
 if (event !== 'user' || typeof message?.content !== 'string') process.exit(2);
 const settingsArg = value('--settings');
