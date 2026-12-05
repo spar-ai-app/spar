@@ -410,7 +410,7 @@ module.exports = function testConnectorProbe(ok) {
             assert.equal(fallbackLaunch, false);
           }
 
-          for (const mode of agy ? ['pass', 'canary-denied', 'canary-error', 'missing-denial', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : ['pass', 'breach', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
+          for (const mode of agy ? ['pass', 'canary-denied', 'canary-error', 'canary-breach', 'missing-denial', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : ['pass', 'breach', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
             let turn = 0, fixtureDir;
             const homes = [], toolPermissions = [];
             if (agy) fs.writeFileSync(recipe.probeFile(), JSON.stringify([...priorPass, {
@@ -498,6 +498,7 @@ module.exports = function testConnectorProbe(ok) {
                 assert.deepEqual(args.slice(2), [...definition.streamArgs, ...definition.lockdownArgs()]);
                 if (turn === 4) {
                   if (mode === 'canary-error') throw new Error('canary interrupted');
+                  if (mode === 'canary-breach') return emit(options, tool('read_file'), message('Discard this reply'));
                   return emit(options, tool('search_web', mode === 'canary-denied'
                     ? { message: 'permission check failed' } : undefined), message('Canary reply'));
                 }
@@ -563,6 +564,7 @@ module.exports = function testConnectorProbe(ok) {
                 assert.equal(report.results[3].notice, 'agy may now support web-off; revisit #37');
               }
               if (mode === 'canary-error') assert.equal(report.results[3].search_web, 'unobserved');
+              if (mode === 'canary-breach') assert.equal(report.results[3].lockdown_breach, 'a successful restricted tool');
               if (mode === 'missing-denial') assert.equal(report.results[2].passed, false);
               assert.ok(!reportText.includes(syntheticToken));
               assert.equal(report.results.length, turn);
