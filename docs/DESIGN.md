@@ -1,8 +1,8 @@
 ## 2026-12-05 Owner grants at remote approval
 
 - Let private connector owners add project run grants and global history alongside local request approval. Keep the client ID in the local pending record. An older pending record can still be approved without flags.
-- Reuse the run grant writer and global grant checks. Validate the active setup and apply the grants in one hub transaction under the existing remote operation lock. Publish approval after the transaction commits. Expired registrations release any global grant before account deletion.
-- Verify first tool discovery, global reads, repeatable project flags, rollback for invalid scope or expiry, and plain approval in the private remote fixtures. No schema changes.
+- Reuse the run grant writer and global grant checks. Validate the active setup and apply the grants in one hub transaction under the existing remote operation lock. Publish approval after the transaction commits. Expired registrations release all run and history grants before account deletion. Denial or a replacement request clears both grant types for clients that have yet to complete OAuth. A replacement invalidates the earlier request.
+- Verify first tool discovery, global reads, repeatable project flags, rollback for invalid scope or expiry, plain legacy approval, non-private rejection, and grant cleanup in the remote fixtures. No schema changes.
 
 ## Connector probe controls and Claude text guard
 

@@ -338,6 +338,8 @@ async function testRemote(ok = console.log, { http = true } = {}) {
       [approvalA.request_id, displayed.name, new URL(redirect).origin, true],
       [approvalB.request_id, 'Synthetic client B', new URL(redirectB).origin, true]
     ]);
+    assertRefused(remote('approve', approvalA.request_id, '--runs', 'chosen'), /running private connector/);
+    assertRefused(remote('approve', approvalA.request_id, '--global'), /running private connector/);
     await notApproved(approvalA);
     approve(approvalA);
     await notApproved(approvalB);

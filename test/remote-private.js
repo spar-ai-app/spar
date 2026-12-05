@@ -64,7 +64,32 @@ async function privateSession(write, runsOnly) {
     await delay(25);
     assert.equal(output.filter(line => line.includes('approval needed: spar remote approve ' + approval)).length, 1);
     assert.equal((await post('/authorize', { request_id: approval, csrf }, true)).status, 403);
-    if (!runsOnly) {
+    const runFlag = ['--runs', 'chosen'];
+    const approvalRun = store.state().run;
+    const initialRequests = store.pending(approvalRun, Date.now());
+    if (runsOnly) {
+      for (const flags of [runFlag, ['--global']]) {
+        await assert.rejects(runRemote(['approve', approval, ...flags]), /running private connector/);
+      }
+    } else {
+      const config = store.config({ mode: 'PRIVATE' });
+      const record = config.clients.find(record => record.id === client);
+      const original = { ...record };
+      for (const changes of [{ revoked: true }, { created: new Date(Date.now() - 660_000).toISOString() }]) {
+        Object.assign(record, original, changes);
+        store.saveConfig(config, 'PRIVATE');
+        await assert.rejects(runRemote(['approve', approval, ...runFlag]), /expired or revoked client/);
+      }
+      Object.assign(record, original);
+      store.saveConfig(config, 'PRIVATE');
+      if (write) {
+        store.savePending(approvalRun, initialRequests.map(({ clientId, ...request }) => request));
+        for (const flags of [runFlag, ['--global']]) {
+          await assert.rejects(runRemote(['approve', approval, ...flags]), /Start a new approval request/);
+        }
+      }
+    }
+    if (!runsOnly && !write) {
       const flags = ['approve', approval, '--runs', 'chosen'];
       const reject = async (args, message) => {
         await assert.rejects(runRemote(args), message);
@@ -79,15 +104,20 @@ async function privateSession(write, runsOnly) {
       if (!allProjects) {
         await reject(flags.concat('--runs', 'other'), /not selected/);
         await reject(flags.concat('--global'), /requires --all-projects/);
+        const setup = store.setup();
+        const missingProject = { ...setup, project: undefined };
+        store.saveSetup(missingProject);
+        try { await assert.rejects(runRemote(flags), /Private setup is incomplete/); }
+        finally { store.saveSetup(setup); }
       }
-      const requests = store.pending(store.state().run, Date.now());
+      const requests = store.pending(approvalRun, Date.now());
       store.savePending(store.state().run, requests.map(record => ({ ...record, expires: Date.now() - 1 })));
       await reject(flags, /expired approval request/);
       store.savePending(store.state().run, requests);
     }
     await runRemote(allProjects
       ? ['approve', approval, '--runs', 'chosen', '--runs', 'other', '--global']
-      : ['approve', approval]);
+      : ['approve', approval, ...(!runsOnly && !write ? runFlag : [])]);
     const approved = await post('/authorize', { request_id: approval, csrf }, true);
     const code = new URL(approved.headers.get('location')).searchParams.get('code');
     const tokenResponse = await post('/token', {
@@ -153,22 +183,63 @@ async function privateSession(write, runsOnly) {
       .json()).result.tools.map(item => item.name);
     const firstTools = await runToolNames();
     const { runTools } = require('../lib/hub/runs');
-    assert.deepEqual(new Set(firstTools.filter(name => runTools.has(name))), allProjects ? runTools : new Set());
-    assert.equal((await tool('list_players', { project: 'chosen' })).isError ?? false, !allProjects);
+    assert.deepEqual(new Set(firstTools.filter(name => runTools.has(name))), write ? new Set() : runTools);
+    assert.equal((await tool('list_players', { project: 'chosen' })).isError ?? false, write);
     if (allProjects) {
       assert.equal((await tool('list_players', { project: 'other' })).isError ?? false, false);
       assert.match((await tool('get_conversation', { conversation: 'global-chat' })).content[0].text, /global title/);
-      await runRemote(['ungrant', client, 'global']);
       const register = () => post('/register', { redirect_uris: [redirect] });
-      const { client_id: abandoned } = await (await register()).json();
-      const abandonedHtml = await (await authorize(abandoned)).text();
-      const abandonedRequest = abandonedHtml.match(/name="request_id" value="([^"]+)"/)[1];
-      await runRemote(['approve', abandonedRequest, '--global']);
-      const config = store.config({ mode: 'PRIVATE' });
-      config.clients.find(record => record.id === abandoned).created = new Date(Date.now() - 11 * 60_000).toISOString();
-      store.saveConfig(config, 'PRIVATE');
-      assert.equal((await register()).status, 201);
-      assert.ok(!store.config({ mode: 'PRIVATE' }).clients.some(record => record.id === abandoned));
+      const requestFor = async id => {
+        const page = await (await authorize(id)).text();
+        return {
+          request_id: page.match(/name="request_id" value="([^"]+)"/)[1],
+          csrf: page.match(/name="csrf" value="([^"]+)"/)[1]
+        };
+      };
+      const grantCounts = id => {
+        const db = openHub(store.realLocation());
+        try {
+          return [
+            db.prepare('SELECT COUNT(*) AS count FROM access_grants WHERE provider_account_id = ?').get(id).count,
+            db.prepare('SELECT COUNT(*) AS count FROM connector_permissions WHERE account_id = ?').get(id).count
+          ];
+        } finally { db.close(); }
+      };
+      const retry = await requestFor(client);
+      await runRemote(['deny', retry.request_id]);
+      assert.deepEqual(grantCounts(client), [1, 2]);
+      await runRemote(['ungrant', client, 'global']);
+      for (const outcome of ['registration expiry', 'deny', 'request expiry', 'replacement']) {
+        const { client_id: abandoned } = await (await register()).json();
+        const abandonedRequest = await requestFor(abandoned);
+        await runRemote(['approve', abandonedRequest.request_id, ...runFlag, '--global']);
+        assert.deepEqual(grantCounts(abandoned), [1, 1]);
+        if (outcome === 'registration expiry') {
+          const db = openHub(store.realLocation());
+          try { grant(db, abandoned, 'chosen'); }
+          finally { db.close(); }
+          assert.deepEqual(grantCounts(abandoned), [2, 1]);
+          const config = store.config({ mode: 'PRIVATE' });
+          config.clients.find(record => record.id === abandoned).created = new Date(Date.now() - 660_000).toISOString();
+          store.saveConfig(config, 'PRIVATE');
+          assert.equal((await register()).status, 201);
+          assert.ok(!store.config({ mode: 'PRIVATE' }).clients.some(record => record.id === abandoned));
+        } else {
+          if (outcome === 'deny') {
+            await runRemote(['deny', abandonedRequest.request_id]);
+            assert.deepEqual(grantCounts(abandoned), [0, 0], outcome);
+          } else if (outcome === 'request expiry') {
+            const requests = store.pending(approvalRun, Date.now());
+            requests.find(record => record.id === abandonedRequest.request_id).expires = Date.now() - 1;
+            store.savePending(approvalRun, requests);
+          }
+          const replacement = await requestFor(abandoned);
+          await runRemote(['approve', replacement.request_id]);
+          assert.equal((await post('/authorize', abandonedRequest, true)).status, 403, outcome);
+          assert.equal((await post('/authorize', replacement, true)).status, 303, outcome);
+        }
+        assert.deepEqual(grantCounts(abandoned), [0, 0], outcome);
+      }
     }
     runOwner(['grant', client, 'other', 'continuity:run']);
     assert.equal((await tool('list_players', { project: 'other' })).isError ?? false, !allProjects);

@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- If approval writes account-level grants before OAuth completes, clear those grants on denial, request replacement and registration expiry.
 - Windows scheduler actions have one command-line string. Quote it for Windows argv parsing and keep status metadata out of lossy console encodings.
 - Escape regular expressions and newlines twice when embedding a child Node script in a template literal.
 - When shutdown verifies external state, assert that the stop happened before verification. A successful stop need not be the last event.

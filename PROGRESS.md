@@ -2,7 +2,7 @@
 
 ## Done
 
-- Implemented issue #51. Private remote approval can grant runs for multiple eligible projects and read-only global history with all-projects setup before OAuth completes. Focused fixtures cover first tool discovery, plain approval, rejection without grants, and abandoned registration cleanup. Claude review and live web connector verification are pending. The full suite encounters the OpenRouter audit failures in this sandbox, where a direct loopback bind returns EPERM. Git staging is blocked by the read-only .git directory.
+- Fixed the issue #51 review findings. Private approval checks the configured project and registration age. Denial, replacement and registration expiry clear pre-approval run and history grants. The focused private remote suite passed 11 checks, and a synthetic bridge stand-in refused both grant flags. The new denial and registration expiry regressions each failed on the starting code. `npm test` reached 117 passing checks before the two OpenRouter audit fixtures failed on both the starting commit and the fix. A direct loopback bind returned EPERM. Claude review and live web connector verification are pending. Git staging failed because the sandbox denied the index lock.
 
 - Mac probes on this branch: Claude 2.1.334 PASS, Codex 0.173.0-alpha.4.1 PASS with auth unchanged, Gemini agy 1.5.24 INCONCLUSIVE, no run exited normally (controls included), stays refused. Full suite: 246 pass after merging main.
 
