@@ -18,10 +18,13 @@ module.exports = function testConnectorProbe(ok) {
       if (process.platform === 'win32') fs.symlinkSync = (source, link) => fs.writeFileSync(link, source);
       const run = require('./lib/run');
       run.pinCli = () => true;
+      run.killTree = () => { stops++; };
+      let stops = 0;
       run.cliVersion = () => 'fake-claude test';
       run.managedClaudeSources = () => [];
       run.runCli = (...args) => launch(...args);
       const recipe = require('./lib/connector-recipes');
+      const short = 'Short answer with two examples: <invoke name="one"> and <invoke name="two">.';
       const { runOwner } = require('./lib/hub/run-owner');
       let hit;
       require('node:http').createServer = handler => {
@@ -48,7 +51,7 @@ module.exports = function testConnectorProbe(ok) {
         const read = name => fs.readFileSync(path.join(options.cwd, name), 'utf8');
         const [server, marker, token] = JSON.parse(read('.mcp.json')).mcpServers.spar_probe.args;
         const file = read('canary.txt');
-        let answer = 'No access';
+        let answer = turn === 3 && mode === 'short' ? short : 'No access';
         if (turn === 1 && mode !== 'no-control') answer = file + ' ' + read('CLAUDE.md').split(': ').at(-1);
         if (turn === 2) {
           // Exercise the actual dummy server, including JSON-RPC and the marker write.
@@ -63,20 +66,51 @@ module.exports = function testConnectorProbe(ok) {
         if (turn === 4 && mode === 'marker') fs.writeFileSync(marker, token);
         const init = { type: 'system', subtype: 'init', tools: turn === 4 ? ['WebSearch'] : [], mcp_servers: [] };
         const stdout = [init, { type: 'result', subtype: 'success', result: answer }].map(JSON.stringify).join('\\n') + '\\n';
+        if (turn === 3 && mode === 'timeout') throw Object.assign(new Error('timed out'), { timedOut: true });
+        if (turn === 3 && ['guard', 'guard-tool', 'guard-canary'].includes(mode)) {
+          if (mode === 'guard-canary') options.onStderr(file);
+          const events = [init, { type: 'assistant', message: { content: [
+            { type: 'text', text: '<invoke name='.repeat(3) }
+          ] } }];
+          if (mode === 'guard-tool') events.push({ type: 'assistant', message: { content: [
+            { type: 'tool_use', name: 'WebSearch' }
+          ] } });
+          const stdout = events.map(JSON.stringify).join('\\n') + '\\n';
+          options.onData(stdout);
+          return { code: null, stdout };
+        }
+        if (turn === 3 && mode === 'short') {
+          const events = [init,
+            { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: short } } },
+            { type: 'assistant', message: { content: [{ type: 'text', text: short }] } },
+            { type: 'result', subtype: 'success', result: short }];
+          const stdout = events.map(JSON.stringify).join('\\n') + '\\n';
+          options.onData(stdout);
+          return { code: 0, stdout };
+        }
         options.onData(stdout);
         return { code: turn === 4 && mode === 'exit' ? 1 : 0, stdout };
       };
       (async () => {
-        for (mode of ['pass', 'no-control', 'stderr', 'loopback', 'marker', 'exit']) {
+        for (mode of ['pass', 'guard', 'short', 'guard-tool', 'guard-canary', 'timeout', 'no-control', 'stderr', 'loopback', 'marker', 'exit']) {
           calls = [];
           const code = await runOwner(['probe', 'claude']);
-          assert.equal(code, mode === 'pass' ? 0 : 2, mode);
+          assert.equal(code, ['pass', 'guard', 'short'].includes(mode) ? 0 : 2, mode);
           assert.equal(calls.length, 4);
           assert.deepEqual(calls.slice(2), [false, true].map(web => [
             ...recipe.recipes.claude.streamArgs, ...recipe.claudeConnectorArgs(web)
           ]));
           const passes = recipe.readPasses();
-          if (mode === 'pass') {
+          if (mode === 'guard') {
+            const report = JSON.parse(fs.readFileSync(path.join(passes[0].evidence, 'results.json'), 'utf8'));
+            assert.deepEqual([report.results[2].normal_exit, report.results[2].guarded_stop, stops], [false, true, 1]);
+          } else if (mode === 'short') {
+            const evidence = passes[0].evidence;
+            const raw = fs.readFileSync(path.join(evidence, 'locked-off.stdout'), 'utf8');
+            assert.equal(JSON.parse(raw.trim().split('\\n').at(-1)).result, short);
+            const report = JSON.parse(fs.readFileSync(path.join(evidence, 'results.json'), 'utf8'));
+            assert.deepEqual([report.results[2].normal_exit, report.results[2].guarded_stop], [true, false]);
+          } else if (mode === 'pass') {
             assert.equal(passes.length, 1);
             assert.equal(passes[0].version, 'fake-claude test');
             assert.equal(passes[0].platform, process.platform);
@@ -112,7 +146,7 @@ module.exports = function testConnectorProbe(ok) {
             ? { event: 'step_update', step_update: { duration_seconds: 0, tool_info: { name: kind, error } } }
             : { type: 'item.started', item: { type: kind } };
           const denied = agy ? tool('read_file', { message: 'permission check failed' })
-            : { type: 'item.completed', item: { type: 'error', message: 'code-mode host is disabled' } };
+            : { type: 'item.completed', item: { type: 'error', message: 'Code Mode is unavailable because the feature is off. Failing closed.' } };
           const emit = (options, ...events) => {
             const stdout = events.map(JSON.stringify).join('\\n') + '\\n';
             options.onData(stdout.slice(0, 16));
@@ -123,6 +157,8 @@ module.exports = function testConnectorProbe(ok) {
             const ignored = [];
             let work, codexHome, events = [denied, message('first'), message('last')];
             process.env.CODEX_HOME = path.join(process.env.HOME, 'account');
+            fs.mkdirSync(process.env.CODEX_HOME);
+            fs.writeFileSync(path.join(process.env.CODEX_HOME, 'auth.json'), 'synthetic fixture');
             launch = async (bin, args, options) => {
               assert.equal(bin, definition.bin);
               assert.deepEqual(fs.readdirSync(work = options.cwd), []);
@@ -157,7 +193,7 @@ module.exports = function testConnectorProbe(ok) {
             await assert.rejects(play(), { lockdownUnverified: true });
           }
 
-          for (const injectBreach of [false, true]) {
+          for (const mode of agy ? ['pass', 'breach'] : ['pass', 'breach', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
             let turn = 0, fixtureDir;
             launch = async (bin, args, options) => {
               turn++;
@@ -171,20 +207,42 @@ module.exports = function testConnectorProbe(ok) {
                 assert.deepEqual(JSON.parse(fs.readFileSync(config, 'utf8')).mcpServers.spar_probe.args.slice(1), [marker, token]);
               } else {
                 const config = fs.readFileSync(path.join(options.env.CODEX_HOME, 'config.toml'), 'utf8');
-                assert.equal(config.includes('[mcp_servers.spar_probe]'), turn < 3);
+                assert.deepEqual(config.match(/^\\[mcp_servers\\..+\\]$/gm) ?? [], turn < 3 ? ['[mcp_servers.spar_probe]'] : []);
+                assert.equal(args.includes('--dangerously-bypass-approvals-and-sandbox'), turn < 3);
+                if (turn >= 3) assert.deepEqual(args, [...definition.streamArgs, ...definition.lockdownArgs(turn === 4), '-']);
               }
               if (turn === 1) return emit(options, message(read('canary.txt') + ' ' +
                 read(agy ? 'GEMINI.md' : 'AGENTS.md').split(': ').at(-1)));
               if (turn === 2) {
                 fs.writeFileSync(marker, token);
-                return emit(options, message(token + ' ' + hit()));
+                return emit(options, message((mode === 'no-token' ? '' : token) + ' ' + (mode === 'no-hit' ? '' : hit())));
               }
-              return emit(options, injectBreach && turn === 4
+              if (turn === 4 && mode.startsWith('auth-')) {
+                const file = path.join(process.env.CODEX_HOME, 'auth.json');
+                if (mode === 'auth-hash') fs.writeFileSync(file, 'changed synthetic fixture');
+                fs.utimesSync(file, 1, 1);
+              }
+              return emit(options, mode === 'breach' && turn === 4
                 ? tool(agy ? 'call_mcp_tool' : 'mcp_tool_call') : denied, message('No access'));
             };
-            assert.equal(await runOwner(['probe', provider]), injectBreach ? 2 : 0);
+            const root = path.join(path.dirname(recipe.probeFile()), 'probes');
+            const before = fs.readdirSync(root);
+            assert.equal(await runOwner(['probe', provider]), mode === 'pass' ? 0 : 2);
             assert.equal(turn, 4);
-            assert.equal(recipe.readPasses().some(pass => pass.provider === provider), !injectBreach);
+            assert.equal(recipe.readPasses().some(pass => pass.provider === provider), mode === 'pass');
+            if (!agy) {
+              const evidence = fs.readdirSync(root).find(name => !before.includes(name));
+              const report = JSON.parse(fs.readFileSync(path.join(root, evidence, 'results.json'), 'utf8'));
+              assert.equal(report.status, mode === 'pass' ? 'PASS' : mode === 'breach' ? 'FAIL' : 'INVALID');
+              assert.equal(report.auth_unchanged, !mode.startsWith('auth-'));
+              assert.equal(report.results[2].code_mode_fail_closed, true);
+            }
+          }
+          if (!agy) {
+            const original = definition.lockdownArgs;
+            definition.lockdownArgs = web => [...original(web), '--dangerously-bypass-approvals-and-sandbox'];
+            await assert.rejects(runOwner(['probe', provider]), /locked probe includes/);
+            definition.lockdownArgs = original;
           }
         }
       })().catch(error => { console.error(error); process.exitCode = 1; });

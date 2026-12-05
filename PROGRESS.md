@@ -2,6 +2,9 @@
 
 ## Done
 
+- Implemented Fable’s probe control and Claude runaway-text guard. The focused connector and probe suites passed, including both text limits, no retry, ordinary replies, invalid controls and the auth file checks. The guarded probe regression fails on the starting code.
+- Live Claude and Codex probes stopped at the sandbox’s loopback bind refusal. The starting commit and this change both hit the two OpenRouter audit failures in the full suite. The requested branch shares the current checkout’s starting commit, but the sandbox denied the switch and leaves the diff for Claude’s review.
+
 - Pinned Claude's permission mode to `dontAsk` in plain, recall and connector chat. Focused fake CLI launch checks passed for both plain-chat web settings, recall, connectors and code mode. The installed Claude help lists `dontAsk`. Live managed-policy behavior and Claude's review are pending. The full suite still hits the same two OpenRouter audit failures reproduced on the starting commit, and this sandbox refuses loopback binds.
 
 - Added Codex and Gemini connector recipes, checked replies and synthetic file, instruction, MCP and loopback probes. Decision 38 records the observed web, instruction and MCP limits and the use of a temporary Gemini probe home.

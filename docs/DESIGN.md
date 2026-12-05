@@ -1,3 +1,10 @@
+## Connector probe controls and Claude text guard
+
+- Share Claude text counting between connector turns and locked probes. Count stream text once and use complete events when partial text is unavailable.
+- Stop the player and wait for close. Record a guarded attempt and return the phone message without retrying.
+- Keep the Codex control in its fixture and verify its positive signals and auth file fingerprint. Record the expected Code Mode event.
+- Exercise the guard limits, normal replies, locked probe outcomes and control isolation with fake streams.
+
 ## 2026-12-04 Codex and Gemini connector recipes
 
 - Add the supplied launch flags and stream checks to `lib/connector-recipes.js` and use the existing connector dispatch.
