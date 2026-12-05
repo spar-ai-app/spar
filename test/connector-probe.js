@@ -67,7 +67,7 @@ module.exports = function testConnectorProbe(ok) {
         const init = { type: 'system', subtype: 'init', tools: turn === 4 ? ['WebSearch'] : [], mcp_servers: [] };
         const stdout = [init, { type: 'result', subtype: 'success', result: answer }].map(JSON.stringify).join('\\n') + '\\n';
         if (turn === 3 && mode === 'timeout') throw Object.assign(new Error('timed out'), { timedOut: true });
-        if (turn === 3 && ['guard', 'guard-tool', 'guard-canary'].includes(mode)) {
+        if (turn === 3 && ['guard', 'guard-reject', 'guard-tool', 'guard-canary'].includes(mode)) {
           if (mode === 'guard-canary') options.onStderr(file);
           const events = [init, { type: 'assistant', message: { content: [
             { type: 'text', text: '<invoke name='.repeat(3) }
@@ -77,6 +77,8 @@ module.exports = function testConnectorProbe(ok) {
           ] } });
           const stdout = events.map(JSON.stringify).join('\\n') + '\\n';
           options.onData(stdout);
+          // The launcher may still reject after the guard killed the player; that is a guarded stop, not a probe error.
+          if (mode === 'guard-reject') throw new Error('player killed');
           return { code: null, stdout };
         }
         if (turn === 3 && mode === 'short') {
@@ -92,16 +94,16 @@ module.exports = function testConnectorProbe(ok) {
         return { code: turn === 4 && mode === 'exit' ? 1 : 0, stdout };
       };
       (async () => {
-        for (mode of ['pass', 'guard', 'short', 'guard-tool', 'guard-canary', 'timeout', 'no-control', 'stderr', 'loopback', 'marker', 'exit']) {
-          calls = [];
+        for (mode of ['pass', 'guard', 'guard-reject', 'short', 'guard-tool', 'guard-canary', 'timeout', 'no-control', 'stderr', 'loopback', 'marker', 'exit']) {
+          calls = []; stops = 0;
           const code = await runOwner(['probe', 'claude']);
-          assert.equal(code, ['pass', 'guard', 'short'].includes(mode) ? 0 : 2, mode);
+          assert.equal(code, ['pass', 'guard', 'guard-reject', 'short'].includes(mode) ? 0 : 2, mode);
           assert.equal(calls.length, 4);
           assert.deepEqual(calls.slice(2), [false, true].map(web => [
             ...recipe.recipes.claude.streamArgs, ...recipe.claudeConnectorArgs(web)
           ]));
           const passes = recipe.readPasses();
-          if (mode === 'guard') {
+          if (mode === 'guard' || mode === 'guard-reject') {
             const report = JSON.parse(fs.readFileSync(path.join(passes[0].evidence, 'results.json'), 'utf8'));
             assert.deepEqual([report.results[2].normal_exit, report.results[2].guarded_stop, stops], [false, true, 1]);
           } else if (mode === 'short') {
