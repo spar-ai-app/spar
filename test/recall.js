@@ -195,6 +195,7 @@ module.exports = function testRecall({ run, ok, parseCall, claudeCodeArgs, codex
       .replace(/^--redact-file=.+[\\/]fingerprints\.json$/, '--redact-file=FINGERPRINTS'));
     for (const turn of [1, 3]) {
       const launch = launches[turn - 1];
+      assert.deepEqual(launch.flatMap((arg, i) => arg === '--permission-mode' ? [launch[i + 1]] : []), ['dontAsk']);
       const tail = launch.slice(launch.indexOf('--mcp-config'));
       assert.deepEqual([tail[0], ...tail.slice(2)], ['--mcp-config', '--strict-mcp-config', '--tools', 'WebSearch',
         '--disallowedTools', 'Bash,Read,Glob,Grep,Edit,Write,LS,MultiEdit,NotebookRead,NotebookEdit,Agent,Task,Skill,SlashCommand,LSP,PowerShell,Monitor,REPL,EnterWorktree,ExitWorktree,ListMcpResourcesTool,ReadMcpResourceTool,WebFetch', '--allowedTools', allowed]);

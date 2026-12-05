@@ -114,6 +114,11 @@ childProcess.execFile[require('node:util').promisify.custom] = (file, args, opti
 };
 
 childProcess.spawn = (file, args) => {
+  if (file === '/usr/bin/osascript') {
+    const notification = new EventEmitter();
+    notification.unref = () => {};
+    return notification;
+  }
   const isFunnel = file === 'tailscale';
   const isQuick = file === 'cloudflared' && args[1] === '--url';
   if (isFunnel) {

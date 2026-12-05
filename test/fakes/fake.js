@@ -4,6 +4,7 @@
 const fs = require('fs'), path = require('path');
 const who = process.argv[2], args = process.argv.slice(3);
 const state = process.env.FAKE_STATE;
+if (args.includes('--version')) { console.log(`fake-${who} 1.0`); process.exit(0); }
 const keyNames = Object.keys(process.env);
 fs.appendFileSync(path.join(state, `keys-${who}`), JSON.stringify(keyNames) + '\n');
 // Sign-in checks: answered before anything is logged, like the real CLIs do.
@@ -15,7 +16,6 @@ const out_ = process.env.FAKE_SIGNED_OUT === who || (config && process.env.FAKE_
 if (checkingStatus) fs.appendFileSync(path.join(state, 'status.log'), `${who} ${process.cwd()}\n`);
 if (who === 'claude' && args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: !out_, authMethod: process.env.FAKE_CLAUDE_AUTH_METHOD || 'claude.ai' })); process.exit(out_ ? 1 : 0); }
 if (who === 'codex' && checkingStatus) { console.log(out_ ? 'Not logged in' : 'Logged in using ChatGPT'); process.exit(out_ ? 1 : 0); }
-if (args.includes('--version')) { console.log(`fake-${who} 1.0`); process.exit(0); }
 const settings = args[args.indexOf('--settings') + 1];
 if (args.includes('--settings') && !settings.startsWith('{')) {
   fs.writeFileSync(path.join(state, 'claude-settings.json'), fs.readFileSync(settings));
@@ -127,6 +127,8 @@ process.stdin.on('end', () => {
     // the model calls a tool spar never offered, or the output is not the stream spar can check.
     const file = process.env.FAKE_CONNECTOR_BREACH_FILE;
     const breach = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+    if (breach.once) fs.unlinkSync(file);
+    if (breach.beforeInit) events.unshift({ type: 'result', result: 'unchecked reply' });
     const node = (script, options) => require('child_process').spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'inherit', 'ignore'], ...options });
     const call = name => {
       const use = JSON.parse(JSON.stringify(events.find(e => e.type === 'assistant')));
@@ -144,6 +146,14 @@ process.stdin.on('end', () => {
       // The CLI exits while something it started keeps the output pipe open and reports a tool later.
       node(`setTimeout(() => { process.stdout.write(${JSON.stringify(JSON.stringify(call('WebFetch')) + '\n')}); setTimeout(() => require('fs').writeFileSync(${JSON.stringify(survived)}, ''), 600); }, 300)`);
       process.stdout.write(lines(events.slice(0, 1)), () => process.exit(0));
+      return;
+    }
+    if (breach.text) {
+      const eventsForText = breach.text.map(text => ({
+        type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } }
+      }));
+      process.stdout.write(lines([events[0], ...eventsForText]));
+      setTimeout(() => { fs.writeFileSync(survived, ''); process.stdout.write(lines(events.slice(at))); }, 500);
       return;
     }
     if (breach.tool) {
