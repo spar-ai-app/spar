@@ -122,6 +122,39 @@ List and search tools accept `offset` and `limit`, as do message and segment rea
 Copy this instruction into each connected AI account:
 
 > Use SPAR as the shared context layer for my work. When starting or resuming a project, retrieve its instructions, relevant memory and latest checkpoint. At meaningful milestones, save a checkpoint. Preserve source references. Do not invent missing history.
+
+## Recall during a match
+
+`spar --recall "<task>"` gives both players a brief from one project, and lets Claude Code search that project during its turns. `--recall-project <name-or-id>` names the project. Without it, spar uses the project this folder is filed under: a project folder or a capture mapping for the repository root, or for the current folder outside a repository. Recall is off unless you pass one of the flags.
+
+Each player needs an account whose label is its player ID, with a grant for the project:
+
+```sh
+spar account add anthropic claude
+spar account add openai codex
+spar grant claude "<project>"
+spar grant codex "<project>"
+```
+
+spar adds these accounts itself the first time it records a match with that player, so often only the grants are missing. Named profiles and OpenRouter players use their full player ID as the label, for example `claude@work`. When something is missing, spar stops before the match and prints the commands to run.
+
+What a player gets:
+
+- A brief in its first prompt. It holds the latest checkpoint (the objective and up to four each of open issues, next actions, decisions, facts and completed items), up to eight verified project memory entries that no later verified entry supersedes, and up to three history excerpts that share words with the task. Prompts spar wrote for earlier matches are left out of the excerpts. The brief is about 4,400 characters at most.
+- For Claude Code in chat matches, six read tools for the same project: `spar_search_history`, `spar_search_memory`, `spar_get_messages`, `spar_get_memory`, `spar_get_checkpoint` and `spar_list_conversations`. Memory search and reads return verified entries only.
+
+spar starts `spar mcp --recall <project> --as <label>` as `spar_recall` for that Claude Code launch. spar passes flags to exclude user, project and local settings, use only the recall MCP server, deny file, shell and agent tools, and enable WebSearch unless `--no-web` is set. Pass local files with `-f`. Stand-ins verify the launch arguments. Real Claude Code enforcement, including the empty settings list, tool permissions and MCP events, remains unverified. Managed Claude policy still applies in chat matches. Whether Claude Code passes `SystemRoot` to its MCP server on Windows remains unverified.
+
+The server opens the hub read-only and creates, upgrades and recovers nothing. On Node 22.5 to 22.11, which ignore the read-only option, SQLite's query-only switch still refuses every write. It serves one project: other projects, history without a project and global memory are refused, even for an account with wider grants. It has no write tools, no project list and no file tools. Every result is wrapped in a label that marks it as untrusted quoted data. spar redacts common credential formats and matches credential values known to the match before cutting excerpts. The server receives salted fingerprints in a private temporary file that spar removes when the match ends normally.
+
+One server answers up to 100 lookups for one launch. A page holds at most 20 items, a query at most 512 characters, and one answer about 64,000 characters. When items are left out, the answer says how many.
+
+Codex gets the brief only. In a chat match Codex loads your own Codex configuration and has a shell that can read any file you can, so spar cannot hold it to one project and starts no server for it. The terminal says so when the match starts. What Codex can reach by itself in a chat match is the same with recall on or off. With recall on, no player launch is told where the hub is: `SPAR_HUB_DIR` is removed from each player's environment.
+
+Code matches get the brief only, and recall stops before the match when the hub is inside the repository or a temp folder. Gemini and OpenRouter players get the brief only.
+
+`spar history match <id>` shows what was recalled. `recall` holds the project, the exact brief with the checkpoint, memory and message IDs it was built from, and which sides could search. Each attempt lists the lookups its player made, with their arguments and the IDs they returned. A match that recalls is filed under the project it read.
+
 ## Capture local CLI sessions
 
 ```sh

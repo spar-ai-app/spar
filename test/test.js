@@ -329,6 +329,8 @@ const { CODE_PLATFORMS, configKeyAllowed } = require('../lib/run');
 }
 const { TEST_COMMANDS, claudeCodeSettings } = require('../lib/agents');
 const CODE_OK = CODE_PLATFORMS.includes(process.platform);
+if (hasSqlite) require('./recall')({ run, ok, parseCall, claudeCodeArgs, codexCodeArgs, CODE_OK });
+if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
 {
   const profileHome = fs.mkdtempSync(path.join(__dirname, '.player-home-'));
   const env = { HOME: profileHome, USERPROFILE: profileHome, CODEX_HOME: path.join(profileHome, 'default-codex') };
