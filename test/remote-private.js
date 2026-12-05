@@ -86,12 +86,10 @@ async function privateSession(write, runsOnly) {
         return (await response.json()).result.tools.map(tool => tool.name);
       };
       assert.deepEqual(new Set(await tools()), require('../lib/hub/runs').runTools);
-      const player = process.platform === 'win32' ? 'openrouter:test/model' : 'claude';
-      if (player !== 'claude') {
-        const setup = openHub(store.realLocation());
-        try { setup.prepare('INSERT OR IGNORE INTO connector_api_players VALUES (?, ?, ?)').run(player, 'test-provider', 2); }
-        finally { setup.close(); }
-      }
+      const player = 'openrouter:test/model';
+      const setup = openHub(store.realLocation());
+      try { setup.prepare('INSERT OR IGNORE INTO connector_api_players VALUES (?, ?, ?)').run(player, 'test-provider', 2); }
+      finally { setup.close(); }
       const direct = { project: 'chosen', task: 'Question', players: [player], turns: 1 };
       assert.equal((await tool('plan_run', direct)).isError, true);
       const { runOwner } = require('../lib/hub/run-owner');
@@ -127,6 +125,32 @@ async function privateSession(write, runsOnly) {
       assert.equal(revoked.status, 401);
       return;
     }
+    const { runOwner } = require('../lib/hub/run-owner');
+    const runToolNames = async () => (await (await post('/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/list' }, false, token))
+      .json()).result.tools.map(item => item.name);
+    assert.ok(!(await runToolNames()).includes('spar_list_players'));
+    assert.equal((await tool('list_players', { project: 'chosen' })).isError, true);
+    runOwner(['grant', client, 'other', 'continuity:run']);
+    assert.equal((await tool('list_players', { project: 'other' })).isError ?? false, !allProjects);
+    runOwner(['grant', client, 'chosen', 'continuity:run']);
+    assert.ok((await runToolNames()).includes('spar_list_players'));
+    assert.equal((await tool('list_players', { project: 'chosen' })).isError ?? false, false);
+    const remoteLedger = openHub(store.realLocation());
+    try { remoteLedger.prepare('INSERT OR IGNORE INTO connector_api_players VALUES (?, ?, ?)').run('openrouter:test/model', 'test-provider', 2); }
+    finally { remoteLedger.close(); }
+    const preview = await tool('plan_run', { project: 'chosen', task: 'Question', players: ['openrouter:test/model'], turns: 1 });
+    const plan = JSON.parse(preview.content[0].text).plan_id;
+    assert.equal(JSON.parse((await tool('get_run', { run_id: plan })).content[0].text).status, 'planned');
+    assert.equal(JSON.parse((await tool('start_run', { plan_id: plan })).content[0].text).run_id, plan);
+    let state;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      state = JSON.parse((await tool('get_run', { run_id: plan })).content[0].text);
+      if (state.status !== 'running') break;
+      await delay(10);
+    }
+    assert.equal(state.error_code, 'api_cap_unverified');
+    runOwner(['ungrant', client, 'chosen', 'continuity:run']);
+    assert.equal((await tool('get_run', { run_id: plan })).isError, true);
     const list = async () => JSON.parse((await tool('list_projects', {})).content[0].text).items;
     assert.deepEqual(await list(), []);
     if (allProjects) {
@@ -193,7 +217,7 @@ function testPrivate(ok = console.log) {
   const hub = path.join(home, '.spar', 'hub');
   const env = { ...process.env, HOME: home, USERPROFILE: home, SPAR_HUB_DIR: hub,
     SPAR_REMOTE_SYNTHETIC_DIR: path.join(home, 'synthetic'), SPAR_REMOTE_PUBLIC_URL: 'https://ignored.invalid',
-    TUNNEL_TOKEN: 'unused-fake' };
+    TUNNEL_TOKEN: 'unused-fake', SPAR_CONNECTOR_OPENROUTER_API_KEY: '' };
   const command = (input, ...args) => spawnSync(process.execPath, [...flags, '--require', fake, ...args],
     { env, input, encoding: 'utf8', timeout: 12_000 });
   const run = (input, ...args) => command(input, bin, 'remote', ...args);
