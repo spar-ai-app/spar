@@ -2,6 +2,9 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Serialize stale-lock removal and verify the owner has exited. File age alone cannot establish that a probe has stopped.
+- When a sign-in hint is pasted into a fresh shell, use an absolute path if the probe ran with an overridden HOME.
+
 - If approval writes account-level grants before OAuth completes, clear those grants on denial, request replacement and registration expiry.
 - Windows scheduler actions have one command-line string. Quote it for Windows argv parsing and keep status metadata out of lossy console encodings.
 - Escape regular expressions and newlines twice when embedding a child Node script in a template literal.
@@ -86,3 +89,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Record follow-up decisions in a new entry. Edit an earlier entry only to remove an exploitable detail. Record verification gaps publicly and exploitable unfixed weaknesses privately.
 - Preserve prior probe evidence on launcher and storage errors. Revoke a pass after a completed negative check.
 - Pass `--no-web` explicitly when testing an offline chat launch. Chat defaults to web on.
+- Keep confirmed lockdown breaches in probe evidence even if the same turn or a later turn fails to finish.
