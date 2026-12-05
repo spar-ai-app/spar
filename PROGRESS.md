@@ -2,6 +2,8 @@
 
 ## Done
 
+- Gemini's record-only lockdown probe uses a spar-owned file sign-in under `SPAR_DATA_DIR` (default `~/.spar`). Stand-in checks passed for token validation, locking, fixture isolation, rejected controls, link replacement and cleanup. The missing-token regression fails on the starting code. A signed-in live probe is pending because this sandbox denies loopback binds. The full suite hit the two OpenRouter audit failures already noted below.
+
 - Mac probes on this branch: Claude 2.1.334 PASS, Codex 0.173.0-alpha.4.1 PASS with auth unchanged, Gemini agy 1.5.24 INCONCLUSIVE, no run exited normally (controls included), stays refused. Full suite: 246 pass after merging main.
 
 - Implemented Fable’s probe control and Claude runaway-text guard. The focused connector and probe suites passed, including both text limits, no retry, ordinary replies, invalid controls and the auth file checks. The guarded probe regression fails on the starting code.
