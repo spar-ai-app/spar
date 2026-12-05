@@ -2,6 +2,7 @@
 
 - Let private connector owners add project run grants and global history alongside local request approval. Keep the client ID in the local pending record. An older pending record can still be approved without flags.
 - Reuse the run grant writer and global grant checks. Validate the active setup and apply the grants in one hub transaction under the existing remote operation lock. Publish approval after the transaction commits. Expired registrations release all run and history grants before account deletion. Denial or a replacement request clears both grant types for clients that have yet to complete OAuth. A replacement invalidates the earlier request.
+- Require a selected project or explicit all-project scope for run grant writes. Keep OAuth pending mutations inside the bridge’s existing operation lock, shared with CLI approval and denial. Check that lock contention leaves pending requests and grants intact. Exercise cleanup in both private scopes.
 - Verify first tool discovery, global reads, repeatable project flags, rollback for invalid scope or expiry, plain legacy approval, non-private rejection, and grant cleanup in the remote fixtures. No schema changes.
 
 ## Connector probe controls and Claude text guard

@@ -85,5 +85,3 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Record follow-up decisions in a new entry. Edit an earlier entry only to remove an exploitable detail. Record verification gaps publicly and exploitable unfixed weaknesses privately.
 - Preserve prior probe evidence on launcher and storage errors. Revoke a pass after a completed negative check.
 - Pass `--no-web` explicitly when testing an offline chat launch. Chat defaults to web on.
-
-- When a grant can be written before registration completes, check that expired registration cleanup can still delete the account and its grants.

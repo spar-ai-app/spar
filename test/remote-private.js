@@ -75,10 +75,16 @@ async function privateSession(write, runsOnly) {
       const config = store.config({ mode: 'PRIVATE' });
       const record = config.clients.find(record => record.id === client);
       const original = { ...record };
-      for (const changes of [{ revoked: true }, { created: new Date(Date.now() - 660_000).toISOString() }]) {
+      for (const [changes, reason] of [
+        [{ revoked: true }, /expired or revoked client/],
+        [{ created: new Date(Date.now() - 660_000).toISOString() }, /expired or revoked client/],
+        [{ created: undefined }, /Private remote registrations are invalid/],
+        [{ created: 'not-a-date' }, /Private remote registrations are invalid/]
+      ]) {
         Object.assign(record, original, changes);
         store.saveConfig(config, 'PRIVATE');
-        await assert.rejects(runRemote(['approve', approval, ...runFlag]), /expired or revoked client/);
+        await assert.rejects(runRemote(['approve', approval, ...runFlag]), reason);
+        assert.deepEqual(store.pending(approvalRun, Date.now()), initialRequests);
       }
       Object.assign(record, original);
       store.saveConfig(config, 'PRIVATE');
@@ -188,6 +194,8 @@ async function privateSession(write, runsOnly) {
     if (allProjects) {
       assert.equal((await tool('list_players', { project: 'other' })).isError ?? false, false);
       assert.match((await tool('get_conversation', { conversation: 'global-chat' })).content[0].text, /global title/);
+    }
+    if (!write) {
       const register = () => post('/register', { redirect_uris: [redirect] });
       const requestFor = async id => {
         const page = await (await authorize(id)).text();
@@ -205,20 +213,23 @@ async function privateSession(write, runsOnly) {
           ];
         } finally { db.close(); }
       };
-      const retry = await requestFor(client);
-      await runRemote(['deny', retry.request_id]);
-      assert.deepEqual(grantCounts(client), [1, 2]);
-      await runRemote(['ungrant', client, 'global']);
+      if (allProjects) {
+        const retry = await requestFor(client);
+        await runRemote(['deny', retry.request_id]);
+        assert.deepEqual(grantCounts(client), [1, 2]);
+        await runRemote(['ungrant', client, 'global']);
+      }
       for (const outcome of ['registration expiry', 'deny', 'request expiry', 'replacement']) {
         const { client_id: abandoned } = await (await register()).json();
         const abandonedRequest = await requestFor(abandoned);
-        await runRemote(['approve', abandonedRequest.request_id, ...runFlag, '--global']);
-        assert.deepEqual(grantCounts(abandoned), [1, 1]);
+        await runRemote(['approve', abandonedRequest.request_id, ...runFlag, ...(allProjects ? ['--global'] : [])]);
+        const globalGrants = allProjects ? 1 : 0;
+        assert.deepEqual(grantCounts(abandoned), [globalGrants, 1]);
         if (outcome === 'registration expiry') {
           const db = openHub(store.realLocation());
           try { grant(db, abandoned, 'chosen'); }
           finally { db.close(); }
-          assert.deepEqual(grantCounts(abandoned), [2, 1]);
+          assert.deepEqual(grantCounts(abandoned), [globalGrants + 1, 1]);
           const config = store.config({ mode: 'PRIVATE' });
           config.clients.find(record => record.id === abandoned).created = new Date(Date.now() - 660_000).toISOString();
           store.saveConfig(config, 'PRIVATE');
@@ -232,6 +243,14 @@ async function privateSession(write, runsOnly) {
             const requests = store.pending(approvalRun, Date.now());
             requests.find(record => record.id === abandonedRequest.request_id).expires = Date.now() - 1;
             store.savePending(approvalRun, requests);
+          }
+          if (outcome === 'replacement') {
+            const requests = store.pending(approvalRun, Date.now());
+            await store.lockAsync(async () => {
+              assert.equal((await authorize(abandoned)).status, 503);
+              assert.deepEqual(store.pending(approvalRun, Date.now()), requests);
+              assert.deepEqual(grantCounts(abandoned), [globalGrants, 1]);
+            }, 'operation');
           }
           const replacement = await requestFor(abandoned);
           await runRemote(['approve', replacement.request_id]);
@@ -355,6 +374,21 @@ function testPrivate(ok = console.log) {
       db.prepare("INSERT INTO conversations VALUES ('global-chat', NULL, 'global title', '2026-01-01', '2026-01-01')").run();
       db.close();
     `));
+    pass(command('', '-e', `
+      const assert = require('node:assert/strict');
+      const { openHub, addAccount } = require('./lib/hub/store');
+      const { initialize, runScope } = require('./lib/hub/runs');
+      const { changeRunGrant } = require('./lib/hub/run-owner');
+      const db = openHub();
+      try {
+        initialize(db);
+        addAccount(db, 'remote', 'scope-test', new Date().toISOString(), 'scope-test');
+        assert.throws(() => changeRunGrant(db, 'grant', 'scope-test', 'chosen', runScope),
+          /not selected/);
+        assert.equal(db.prepare("SELECT 1 FROM connector_permissions WHERE account_id = 'scope-test'").get(), undefined);
+      } finally { db.close(); }
+    `));
+    ok('Run grant writes require an explicit project scope');
     const noCloudflared = path.join(home, 'no-cloudflared');
     fs.writeFileSync(noCloudflared, '');
     fail(run('', 'setup'), /Install cloudflared/);
