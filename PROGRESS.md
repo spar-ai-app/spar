@@ -2,6 +2,8 @@
 
 ## Done
 
+- Updated Gemini's connector refusal to match the documented web search and tool checker limitations. Issue #49. The focused connector suite passed. `npm test` stopped at the same two OpenRouter audit failures reproduced on the starting commit. This sandbox denied the loopback bind.
+
 - Mac probes on this branch: Claude 2.1.334 PASS, Codex 0.173.0-alpha.4.1 PASS with auth unchanged, Gemini agy 1.5.24 INCONCLUSIVE, no run exited normally (controls included), stays refused. Full suite: 246 pass after merging main.
 
 - Implemented Fable’s probe control and Claude runaway-text guard. The focused connector and probe suites passed, including both text limits, no retry, ordinary replies, invalid controls and the auth file checks. The guarded probe regression fails on the starting code.
