@@ -7,7 +7,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 module.exports = function testConnectorProbe(ok) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-probe-test-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "spar-probe's-test-"));
   try {
     const fixture = spawnSync(process.execPath, ['-e', `
       const assert = require('node:assert/strict');
@@ -205,8 +205,19 @@ module.exports = function testConnectorProbe(ok) {
           if (agy) {
             let launchedWithoutToken = false;
             launch = async () => { launchedWithoutToken = true; return { code: 1 }; };
-            await assert.rejects(probeGemini(), error => error.message.includes('cd ~/.spar/gemini-home && env -i HOME="$HOME/.spar/gemini-home"') &&
-              error.message.includes('agy -p "Reply with the single word PONG."'));
+            const expectedSignIn = ' AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh LANG=en_US.UTF-8 TMPDIR="$TMPDIR"' +
+              ' PATH="$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin" agy -p "Reply with the single word PONG."';
+            const os = require('node:os');
+            const userInfo = os.userInfo;
+            os.userInfo = () => ({ homedir: process.env.HOME });
+            try {
+              await assert.rejects(probeGemini(), error => error.message.endsWith(
+                'cd ~/.spar/gemini-home && env -i HOME="$HOME/.spar/gemini-home"' + expectedSignIn));
+            } finally { os.userInfo = userInfo; }
+            const signInHome = path.join(base, 'gemini-home');
+            const quotedHome = "'" + signInHome.replaceAll("'", "'" + String.fromCharCode(92) + "''") + "'";
+            await assert.rejects(probeGemini(), error => error.message.endsWith(
+              'cd ' + quotedHome + ' && env -i HOME=' + quotedHome + expectedSignIn));
             assert.equal(fs.statSync(tokenDir).mode & 0o777, 0o700);
             assert.equal(launchedWithoutToken, false);
             fs.mkdirSync(path.join(process.env.HOME, '.gemini'));
