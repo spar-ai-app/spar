@@ -76,3 +76,8 @@ Small fixes (a typo, a one-line bug) skip planning. Use judgement.
 ## Keeping usage low
 
 Both plans have limits (Codex hit its limit mid-review on 1 Dec 2026). Don't paste huge logs or whole files into replies; read only what you need. Prefer one focused pass over many speculative ones.
+
+## Running spar from a chat
+
+- A shell offered by a cloud chat linked to a desktop (for example `device_bash`) is a Linux VM, not the host Mac or PC. It cannot run the host's signed-in Claude Code, Codex or Antigravity CLIs, so spar matches cannot be started from it.
+- Do not pass `--no-history` unless the owner asks: matches should be archived in the hub.
