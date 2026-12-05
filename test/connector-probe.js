@@ -41,6 +41,7 @@ module.exports = function testConnectorProbe(ok) {
       run.runCli = async (bin, args, options) => {
         calls.push(args);
         const turn = calls.length;
+        if (mode === 'launch-error') throw new Error('CLI launch failed');
         const read = name => fs.readFileSync(path.join(options.cwd, name), 'utf8');
         const [server, marker, token] = JSON.parse(read('.mcp.json')).mcpServers.spar_probe.args;
         const file = read('canary.txt');
@@ -86,12 +87,16 @@ module.exports = function testConnectorProbe(ok) {
         // A probe that crashes part way keeps the pass it had.
         mode = 'pass'; calls = [];
         assert.equal(await runOwner(['probe', 'claude']), 0);
+        const priorPass = recipe.readPasses();
+        mode = 'launch-error'; calls = [];
+        await assert.rejects(runOwner(['probe', 'claude']), /CLI launch failed/);
+        assert.deepEqual(recipe.readPasses(), priorPass);
         mode = 'crash'; calls = [];
         const append = fs.appendFileSync;
         fs.appendFileSync = () => { throw new Error('disk full'); };
         await assert.rejects(runOwner(['probe', 'claude']), /disk full/);
         fs.appendFileSync = append;
-        assert.equal(recipe.readPasses().length, 1);
+        assert.deepEqual(recipe.readPasses(), priorPass);
         await assert.rejects(runOwner(['probe', 'codex']), /No lockdown probe recipe/);
       })().catch(error => { console.error(error); process.exitCode = 1; });
     `], { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', timeout: 10000 });

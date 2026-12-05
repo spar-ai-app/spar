@@ -82,3 +82,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Test value-based redaction in the process that returns archive text. A filtered child environment can omit credentials the parent knows.
 - Give each Windows recall launch a fresh MCP config so it always carries that launch's project and redaction arguments.
 - Record follow-up decisions in a new entry. Edit an earlier entry only to remove an exploitable detail. Record verification gaps publicly and exploitable unfixed weaknesses privately.
+- Preserve prior probe evidence on launcher and storage errors. Revoke a pass after a completed negative check.
