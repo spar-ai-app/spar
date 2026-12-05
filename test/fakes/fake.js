@@ -4,7 +4,15 @@
 const fs = require('fs'), path = require('path');
 const who = process.argv[2], args = process.argv.slice(3);
 const state = process.env.FAKE_STATE;
-if (args.includes('--version')) { console.log(`fake-${who} 1.0`); process.exit(0); }
+const failVersion = process.env.FAKE_FAIL_VERSION_ONCE;
+if (args.includes('--version')) {
+  if (failVersion && fs.existsSync(failVersion)) {
+    fs.unlinkSync(failVersion);
+    process.exit(1);
+  }
+  console.log(`fake-${who} 1.0`);
+  process.exit(0);
+}
 const keyNames = Object.keys(process.env);
 fs.appendFileSync(path.join(state, `keys-${who}`), JSON.stringify(keyNames) + '\n');
 // Sign-in checks: answered before anything is logged, like the real CLIs do.
@@ -13,12 +21,20 @@ const statusArgs = who === 'codex' && args[0] === '-c' && args[1].startsWith('cl
 const checkingStatus = (statusArgs[0] === 'auth' || statusArgs[0] === 'login') && statusArgs[1] === 'status';
 fs.appendFileSync(path.join(state, 'configs.log'), JSON.stringify([who, checkingStatus ? 'status' : 'play', config]) + '\n');
 const out_ = process.env.FAKE_SIGNED_OUT === who || (config && process.env.FAKE_SIGNED_OUT_CONFIG === config);
-if (checkingStatus) fs.appendFileSync(path.join(state, 'status.log'), `${who} ${process.cwd()}\n`);
+if (checkingStatus) {
+  fs.appendFileSync(path.join(state, 'status.log'), `${who} ${process.cwd()}\n`);
+  // Arm after preflight checks have read the CLI version.
+  if (failVersion && fs.existsSync(failVersion + '.pending')) fs.renameSync(failVersion + '.pending', failVersion);
+}
 if (who === 'claude' && args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: !out_, authMethod: process.env.FAKE_CLAUDE_AUTH_METHOD || 'claude.ai' })); process.exit(out_ ? 1 : 0); }
 if (who === 'codex' && checkingStatus) { console.log(out_ ? 'Not logged in' : 'Logged in using ChatGPT'); process.exit(out_ ? 1 : 0); }
 const settings = args[args.indexOf('--settings') + 1];
 if (args.includes('--settings') && !settings.startsWith('{')) {
   fs.writeFileSync(path.join(state, 'claude-settings.json'), fs.readFileSync(settings));
+}
+const personaFile = args.find(arg => arg.startsWith("model_instructions_file='"));
+if (who === 'codex' && personaFile) {
+  fs.copyFileSync(personaFile.slice("model_instructions_file='".length, -1), path.join(state, 'codex-persona.md'));
 }
 fs.appendFileSync(path.join(state, 'args.log'), `${who} ${JSON.stringify(args)}\n`);
 fs.writeFileSync(path.join(state, `path-${who}`), process.env.PATH || '');
