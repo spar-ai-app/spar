@@ -4,6 +4,11 @@
 - Reuse the run grant writer and global grant checks. Validate the active setup and apply the grants in one hub transaction under the existing remote operation lock. Publish approval after the transaction commits. Expired registrations release all run and history grants before account deletion. Denial or a replacement request clears both grant types for clients that have yet to complete OAuth. A replacement invalidates the earlier request.
 - Require a selected project or explicit all-project scope for run grant writes. Keep OAuth pending mutations inside the bridge’s existing operation lock, shared with CLI approval and denial. Check that lock contention leaves pending requests and grants intact. Exercise cleanup in both private scopes.
 - Verify first tool discovery, global reads, repeatable project flags, rollback for invalid scope or expiry, plain legacy approval, non-private rejection, and grant cleanup in the remote fixtures. No schema changes.
+## 2026-12-05 Connector run records
+
+- Share persona selection and Claude connector prompt formatting between launches, disclosures and run records.
+- Read connector player versions from the pinned executable on every run, so an update while the hub runs is recorded and a failed lookup is not kept.
+- Keep the existing record schema. Compare consult records with fake CLI input in both web modes and exercise a failed version command.
 
 ## Connector probe controls and Claude text guard
 

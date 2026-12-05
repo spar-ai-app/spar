@@ -18,6 +18,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Record an owner in a lock folder. A lock that only exists cannot be told from one whose holder died.
 - Stop the process group of a tunnel or CLI, not only the child. A launcher script ends alone and leaves the real client running. A child in its own group no longer gets the terminal's signals, so handle SIGHUP and SIGQUIT as well as SIGINT and SIGTERM.
 - Connector run tests share the limit of 20 starts a day. Date finished runs back before adding more starts, or a later start is refused for the wrong reason.
+- Arm a fake CLI version failure after connector preflight and only once when testing the failed lookup cache.
 - A fake that announces an event from a stream write callback can be killed before the callback runs. Write the marker first, then the line.
 - A check that reads a CLI's event stream fails open unless it requires the start-up report, counts every line it could not read and reads the last line without a line ending.
 - A POSIX process group outlives its leader. A kill guarded by "the child has not exited" skips whatever the child started, which can also hold the output pipe open. Signal the group whenever the child was started.
