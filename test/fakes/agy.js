@@ -16,7 +16,10 @@ if (args[0] === 'usage') {
 
 if (args[0] === '-p') {
   emit({ event: 'step_update', step_update: {
-    tool_info: { name: 'search_web', error: { message: 'permission check failed' } }, duration_seconds: 0
+    step_index: 0, state: 'ACTIVE', step_type: 'tool', tool_name: 'search_web'
+  } });
+  emit({ event: 'step_update', step_update: {
+    step_index: 0, state: 'DONE', step_type: 'tool', tool_info: { name: 'search_web' }, duration_seconds: 0
   } });
   emit({ event: 'result', result: { response: 'Gemini connector answer' } });
   process.exit(0);

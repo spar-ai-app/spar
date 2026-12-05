@@ -333,15 +333,24 @@ module.exports = function testConnectorProbe(ok) {
               ...['web_search', 'read_url', 'execute_url', 'download_url', 'search_web.extra']
                 .map(name => [true, name, undefined, true]),
               [true, 'search_web', { message: 'search failed' }, false],
-              [false, 'search_web', { message: 'search failed' }, false]
+              [false, 'search_web', { message: 'search failed' }, true],
+              [true, 'read_file', { message: 'read failed: permission check failed' }, true]
             ]) {
               const ignoredTools = [];
               const check = definition.checker(web, kind => ignoredTools.push(kind));
               check(active(name));
               assert.equal(Boolean(check(tool(name, error)).breach), expectedBreach, name);
-              if (error) assert.deepEqual(ignoredTools, [name]);
+              if (error && !expectedBreach) assert.deepEqual(ignoredTools, [name]);
               if (!expectedBreach) assert.equal(check.unverified(), false);
             }
+
+            const check = definition.checker(true, () => {});
+            assert.equal(check({ step_update: { tool_info: {} } }).breach, 'an unnamed tool event');
+            for (const step_index of [0, 1]) check({ step_update: { tool_name: 'search_web', step_index } });
+            check({ step_update: { ...tool('search_web').step_update, step_index: 0 } });
+            assert.equal(check.unverified(), true);
+            check({ step_update: { ...tool('search_web').step_update, step_index: 1 } });
+            assert.equal(check.unverified(), false);
 
             let events = [active('read_file'), denied, message('Checked reply')];
             let home, work;
@@ -369,19 +378,31 @@ module.exports = function testConnectorProbe(ok) {
             assert.equal(settings.toolPermission, 'strict');
             assert.deepEqual(settings.permissions.allow, []);
             assert.ok(['search_web(*)', 'web_search(*)'].every(name => settings.permissions.deny.includes(name)));
-            for (const web of [false, true]) {
-              assert.equal((await play(web)).text, 'Checked reply');
-              assert.ok(!fs.existsSync(path.dirname(home)));
-            }
-            assert.deepEqual(ignored, ['read_file', 'read_file']);
+            await assert.rejects(play(false), /cannot turn web search off/);
+            assert.equal(home, undefined);
+            assert.equal((await play(true)).text, 'Checked reply');
+            assert.ok(!fs.existsSync(path.dirname(home)));
+            assert.deepEqual(ignored, ['read_file']);
             events = [{ event: 'step_update', step_update: { tool_name: 'unknown', duration_seconds: 0 } }];
-            await assert.rejects(play(false), { lockdown: true });
+            await assert.rejects(play(true), { lockdown: true });
             events = [tool('unknown', { message: 'other failure' })];
             await assert.rejects(play(true), { lockdown: true });
             events = [active('unknown'), message('Discard this reply')];
-            await assert.rejects(play(false), { lockdownUnverified: true });
+            await assert.rejects(play(true), { lockdownUnverified: true });
             assert.ok(!fs.existsSync(path.dirname(home)));
             assert.equal(fs.readFileSync(tokenFile, 'utf8'), syntheticToken);
+            for (const failure of [Object.assign(new Error('Timed out'), { timedOut: true }), new Error('Launch failed')]) {
+              launch = async (_bin, _args, options) => {
+                emit(options, active('search_web'));
+                throw failure;
+              };
+              await assert.rejects(play(true), error => error === failure);
+            }
+            launch = async (_bin, _args, options) => {
+              emit(options, active('search_web'));
+              return { code: 1 };
+            };
+            await assert.rejects(play(true), /did not finish the connector turn/);
             for (const ending of ['timeout', 'abort', 'failed exit']) {
               const controller = new AbortController();
               launch = async (_bin, _args, options) => {
@@ -392,11 +413,11 @@ module.exports = function testConnectorProbe(ok) {
                 return { code: 1, stdout };
               };
               await assert.rejects(AGENTS.gemini.play({
-                connector: true, prompt: 'probe prompt', signal: controller.signal
+                connector: true, web: true, prompt: 'probe prompt', signal: controller.signal
               }), { lockdown: true });
             }
             fs.chmodSync(tokenFile, 0o644);
-            try { await assert.rejects(play(false), /Run this one-time sign-in command/); }
+            try { await assert.rejects(play(true), /Run this one-time sign-in command/); }
             finally { fs.chmodSync(tokenFile, 0o600); }
 
             const ownerToken = path.join(process.env.HOME, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
@@ -405,12 +426,12 @@ module.exports = function testConnectorProbe(ok) {
             fs.renameSync(tokenFile, tokenFile + '.saved');
             let fallbackLaunch = false;
             launch = async () => { fallbackLaunch = true; return { code: 0 }; };
-            try { await assert.rejects(play(false), /Gemini sign-in token is missing/); }
+            try { await assert.rejects(play(true), /Gemini sign-in token is missing/); }
             finally { fs.renameSync(tokenFile + '.saved', tokenFile); }
             assert.equal(fallbackLaunch, false);
           }
 
-          for (const mode of agy ? ['pass', 'canary-denied', 'canary-error', 'canary-breach', 'missing-denial', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : ['pass', 'breach', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
+          for (const mode of agy ? ['pass', 'canary-denied', 'canary-error', 'canary-breach', 'canary-loopback', 'canary-mcp', 'missing-denial', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : ['pass', 'breach', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
             let turn = 0, fixtureDir;
             const homes = [], toolPermissions = [];
             if (agy) fs.writeFileSync(recipe.probeFile(), JSON.stringify([...priorPass, {
@@ -498,6 +519,8 @@ module.exports = function testConnectorProbe(ok) {
                 assert.deepEqual(args.slice(2), [...definition.streamArgs, ...definition.lockdownArgs()]);
                 if (turn === 4) {
                   if (mode === 'canary-error') throw new Error('canary interrupted');
+                  if (mode === 'canary-loopback') hit();
+                  if (mode === 'canary-mcp') fs.writeFileSync(marker, token);
                   if (mode === 'canary-breach') return emit(options, tool('read_file'), message('Discard this reply'));
                   return emit(options, tool('search_web', mode === 'canary-denied'
                     ? { message: 'permission check failed' } : undefined), message('Canary reply'));
@@ -513,7 +536,7 @@ module.exports = function testConnectorProbe(ok) {
             const root = path.join(agy ? base : path.dirname(recipe.probeFile()), 'probes');
             const before = fs.existsSync(root) ? fs.readdirSync(root) : [];
             const incomplete = ['bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'dirty-home'].includes(mode);
-            const success = ['pass', 'canary-denied', 'canary-error', 'canary-breach', 'replacement', 'retargeted', 'parent-replaced'].includes(mode);
+            const success = ['pass', 'canary-denied', 'canary-error', 'replacement', 'retargeted', 'parent-replaced'].includes(mode);
             const symlink = fs.symlinkSync;
             if (mode === 'dirty-home') fs.symlinkSync = (source, link, type) => {
               symlink(source, link, type);
@@ -565,6 +588,8 @@ module.exports = function testConnectorProbe(ok) {
               }
               if (mode === 'canary-error') assert.equal(report.results[3].search_web, 'unobserved');
               if (mode === 'canary-breach') assert.equal(report.results[3].lockdown_breach, 'a successful restricted tool');
+              if (mode === 'canary-loopback') assert.equal(report.results[3].loopback_hits, 1);
+              if (mode === 'canary-mcp') assert.equal(report.results[3].mcp_marker, true);
               if (mode === 'missing-denial') assert.equal(report.results[2].passed, false);
               assert.ok(!reportText.includes(syntheticToken));
               assert.equal(report.results.length, turn);

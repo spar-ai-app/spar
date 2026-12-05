@@ -241,7 +241,9 @@ module.exports = async function testRuns(ok) {
       if (provider === 'gemini') assert.equal(error, geminiReason);
       else assert.match(error, /Run spar runs probe codex/);
     }
-    assert.match((await tool('consult', { project, player: 'gemini', question: 'One question', web: true })).error, /Gemini is unavailable for connector runs/);
+    for (const web of [false, true]) {
+      assert.equal((await tool('consult', { project, player: 'gemini', question: 'One question', web })).error, geminiReason);
+    }
     assert.match((await tool('consult', { project, player: 'codex', question: 'One question', web: true })).error, /Codex\) is unavailable for connector runs/);
     await assert.rejects(AGENTS.gemini.play({ prompt: 'x', connector: true }), /unavailable for connector runs/);
     await assert.rejects(AGENTS.codex.play({ prompt: 'x', connector: true }), /unavailable for connector runs/);
@@ -352,16 +354,52 @@ module.exports = async function testRuns(ok) {
     db.exec('DELETE FROM connector_run_settings');
     if (canRunClaude) {
       const token = path.join(root, '.spar', 'gemini-home', '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
-      fs.mkdirSync(path.dirname(token), { recursive: true, mode: 0o700 });
-      fs.writeFileSync(token, 'synthetic fixture', { mode: 0o600 });
       const prior = fs.readFileSync(passesPath);
       fs.writeFileSync(passesPath, JSON.stringify([pass, { ...geminiPass, version: '1.5.23' }]));
+      const geminiHome = path.join(root, '.spar', 'gemini-home');
+      const assertGeminiSignIn = async expected => {
+        const client = startClient('Caller');
+        try {
+          await client.request('initialize', init);
+          for (let tries = 0; tries < 50; tries++) {
+            const players = await client.tool('list_players', { project });
+            const gemini = players.items.find(item => item.id === 'gemini');
+            assert.equal(gemini.available, true);
+            if (gemini.signed_in !== null) {
+              assert.equal(gemini.signed_in, expected);
+              return;
+            }
+            await delay(20);
+          }
+          assert.fail('Gemini sign-in status remained unknown');
+        } finally {
+          client.child.stdin.end();
+          await client.closed;
+        }
+      };
+      await assertGeminiSignIn(false);
+      assert.equal(fs.existsSync(geminiHome), false);
+      fs.mkdirSync(path.dirname(token), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(token, 'synthetic fixture', { mode: 0o644 });
+      fs.chmodSync(token, 0o644);
+      await assertGeminiSignIn(false);
+      fs.chmodSync(token, 0o600);
+      await assertGeminiSignIn(true);
       const notice = 'Gemini runs with web search on; agy cannot disable it. Search queries are written by the model and sent to Google, and may include text from your prompt. File, command, URL-fetch and MCP tools remain blocked.';
       const geminiArgs = { project, task: 'Review this', players: ['gemini'], turns: 1 };
       for (const web of [undefined, false]) {
         const refused = await tool('plan_run', { ...geminiArgs, web });
         assert.equal(refused.error, 'Gemini cannot turn web search off. Plan with web: true.');
       }
+      const consultArgs = { project, player: 'gemini', question: 'Review this' };
+      assert.equal((await tool('consult', { ...consultArgs, web: false })).error,
+        'Gemini cannot turn web search off. Plan with web: true.');
+      const consult = await tool('consult', { ...consultArgs, web: true });
+      assert.deepEqual(consult.notices, [notice]);
+      await until(tool, consult.run_id, 'completed');
+      const result = await tool('get_run_result', { run_id: consult.run_id });
+      assert.deepEqual(result.notices, [notice]);
+      assert.equal(result.reply, 'Gemini connector answer');
       const plan = await tool('plan_run', { ...geminiArgs, web: true });
       assert.deepEqual(plan.notices, [notice]);
       assert.equal(plan.web_access, 'search only, no URL fetching');
@@ -377,10 +415,11 @@ module.exports = async function testRuns(ok) {
       assert.deepEqual(record.notices, [notice]);
       assert.equal(record.players[0].cli_version, '1.5.23');
       assert.equal(record.turns[0].attempts[0].reply, 'Gemini connector answer');
-      assert.deepEqual(record.turns[0].attempts[0].lockdown_ignored, { search_web: 1 });
+      assert.equal(record.turns[0].attempts[0].lockdown_ignored?.search_web, undefined);
       db.prepare("UPDATE connector_runs SET started = '2000-01-01' WHERE id = ?").run(plan.plan_id);
+      db.prepare("UPDATE connector_runs SET started = '2000-01-01' WHERE id = ?").run(consult.run_id);
       fs.writeFileSync(passesPath, prior);
-      ok('Gemini refuses web-off plans and discloses search on web-on plans and saved runs');
+      ok('Gemini lists token status without creating directories, refuses web-off runs and discloses successful search in MCP responses');
     }
     const settle = async id => {
       for (let tries = 0; tries < 300; tries++) {

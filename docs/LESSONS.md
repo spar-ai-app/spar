@@ -2,6 +2,8 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Track agy tool attempts by step index when present. Same-name calls can overlap.
+- A capability canary may be informational about search and still invalidate a pass on confirmed restricted activity.
 - Check an unterminated final stream event for tool activity before reporting a timeout.
 - In agy 1.5.25, headless strict mode denies even allowlisted tools. Omit strict mode from the Gemini probe controls so they can exercise their allowlist.
 - Serialize stale-lock removal and verify the owner has exited. File age alone cannot establish that a probe has stopped.
