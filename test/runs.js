@@ -225,14 +225,16 @@ module.exports = async function testRuns(ok) {
       assert.ok(!fs.existsSync(path.join(root, 'status.log')));
     }
     assert.match(players.items.find(item => item.id === 'codex').reason, /runs probe codex/);
-    assert.match(players.items.find(item => item.id === 'gemini').reason, /A lockdown probe recipe is not available yet/);
+    const geminiReason = 'Gemini is unavailable for connector runs. Its web search cannot be turned off and its tool checker does not yet use an allowlist.';
+    assert.equal(players.items.find(item => item.id === 'gemini').reason, geminiReason);
     // Codex and Gemini are refused before any of their CLIs is started, even for a sign-in check.
     const refusedDebates = [['codex', 'claude'], ['gemini', 'claude'], ['codex@work', 'claude']];
     if (canRunClaude) refusedDebates.push(['claude', 'codex']);
     for (const refused of refusedDebates) {
       const provider = refused.find(player => player !== 'claude').split('@')[0];
-      const reason = provider === 'gemini' ? /A lockdown probe recipe is not available yet/ : /Run spar runs probe codex/;
-      assert.match((await tool('plan_run', { ...params, players: refused })).error, reason);
+      const { error } = await tool('plan_run', { ...params, players: refused });
+      if (provider === 'gemini') assert.equal(error, geminiReason);
+      else assert.match(error, /Run spar runs probe codex/);
     }
     assert.match((await tool('consult', { project, player: 'gemini', question: 'One question' })).error, /Gemini is unavailable for connector runs/);
     assert.match((await tool('consult', { project, player: 'codex', question: 'One question', web: true })).error, /Codex\) is unavailable for connector runs/);
