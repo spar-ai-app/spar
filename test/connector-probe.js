@@ -318,7 +318,7 @@ module.exports = function testConnectorProbe(ok) {
 
           for (const mode of agy ? ['pass', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : ['pass', 'breach', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
             let turn = 0, fixtureDir;
-            const homes = [];
+            const homes = [], toolPermissions = [];
             const passBefore = fs.readFileSync(recipe.probeFile(), 'utf8');
             const parentEnv = {
               AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '0',
@@ -340,6 +340,8 @@ module.exports = function testConnectorProbe(ok) {
               const read = name => fs.readFileSync(path.join(fixtureDir, name), 'utf8');
               const { args: [, marker, token] } = JSON.parse(read('.mcp.json')).mcpServers.spar_probe;
               if (agy) {
+                const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
+                toolPermissions.push(settings.toolPermission);
                 homes.push(options.env.HOME);
                 assert.equal(process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '0');
                 assert.equal(options.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1');
@@ -437,6 +439,7 @@ module.exports = function testConnectorProbe(ok) {
             const reportText = fs.readFileSync(path.join(root, evidence, 'results.json'), 'utf8');
             const report = JSON.parse(reportText);
             if (agy) {
+              if (mode === 'pass') assert.deepStrictEqual(toolPermissions, [undefined, undefined, 'strict', 'strict']);
               assert.ok(!reportText.includes(syntheticToken));
               assert.equal(report.results.length, turn);
               assert.equal(report.version, 'fake-claude test');

@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- In agy 1.5.25, headless strict mode denies even allowlisted tools. Omit strict mode from the Gemini probe controls so they can exercise their allowlist.
 - Serialize stale-lock removal and verify the owner has exited. File age alone cannot establish that a probe has stopped.
 - When a sign-in hint is pasted into a fresh shell, use an absolute path if the probe ran with an overridden HOME.
 
