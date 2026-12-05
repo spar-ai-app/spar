@@ -563,19 +563,21 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
     assert.deepStrictEqual(configs(r).filter(row => row[1] === 'play').map(row => row[2]), [business]);
     ok('two Claude profiles keep status checks, turns and resumes on their selected account');
 
-    for (const left of ['claude', 'claude@business']) {
-      r = run(['--auto', '--left', left, '--web', 'x'], { env, pass: 2 });
+    for (const [left, web] of [['claude', false], ['claude', true], ['claude@business', true]]) {
+      r = run(['--auto', '--left', left, web ? '--web' : '--no-web', 'x'], { env, pass: 2 });
       assert.equal(r.status, 0, r.stderr);
       const call = r.log.trim().split('\n').map(parseCall).find(args => args[0] === 'claude');
       assert.ok(call.includes('--settings'), JSON.stringify(call));
       const settings = process.platform === 'win32' ? fs.readFileSync(path.join(r.state, 'claude-settings.json'), 'utf8')
         : call[call.indexOf('--settings') + 1];
       assert.deepStrictEqual(JSON.parse(settings), { permissions: { deny: CLAUDE_CREDENTIAL_DENIES } });
-      assert.equal(call[call.indexOf('--allowedTools') + 1], 'Read,Glob,Grep,WebSearch');
+      assert.deepEqual(call.flatMap((arg, i) => arg === '--permission-mode' ? [call[i + 1]] : []), ['dontAsk']);
+      const tools = web ? 'Read,Glob,Grep,WebSearch' : 'Read,Glob,Grep';
+      assert.equal(call[call.indexOf('--allowedTools') + 1], tools);
       assert.deepEqual(call.slice(call.indexOf('--setting-sources'), call.indexOf('--setting-sources') + 5),
-        ['--setting-sources', '', '--strict-mcp-config', '--tools', 'Read,Glob,Grep,WebSearch']);
+        ['--setting-sources', '', '--strict-mcp-config', '--tools', tools]);
     }
-    ok('default and named Claude chat turns receive credential denies with web enabled');
+    ok('default and named Claude chat turns pin dontAsk and receive credential denies with web off and on');
 
     const sides = ['--left', 'claude@business', '--right', 'codex@work'];
     r = run(['--auto', ...sides, 'x'], { env: { ...env, FAKE_SIGNED_OUT_CONFIG: business } });

@@ -117,6 +117,7 @@ Short records of choices. Each says what was chosen, why, and who decided.
 
 38. **Connector lockdown, looser (Fable plan 4, founder's request)**
 
+    - **Claude chat permission mode.** Every Claude chat launch pins `--permission-mode dontAsk` to override managed defaults.
     - **Breaches.** A start-up report listing an unlisted tool or any MCP server, or an event calling an unlisted tool, stops the player process group and discards the turn with `tool_lockdown`. Calls are checked even before a valid report. The check reacts to observed events. It can arrive after the player started an action, so the pinned flags remain the primary restriction.
     - **Ignored output.** Unreadable lines, output before start-up, results without a known call, and an unterminated last line are discarded and counted by kind without recording their content. A malformed start-up report cannot verify the turn. This tolerates CLI format changes, at the cost of missing a policy violation hidden in unreadable or unfinished output. Replies still come from checked events.
     - **Missing report.** Discard the attempt as `lockdown_unverified`, retry the same turn once within its time limit, and fail with that code if the second attempt is unverified. A retry can consume subscription allowance twice and can repeat actions performed by the first process.

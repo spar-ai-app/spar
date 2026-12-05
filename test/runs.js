@@ -23,7 +23,7 @@ module.exports = async function testRuns(ok) {
   fs.chmodSync(path.join(root, '.spar', 'profiles', 'claude-second'), 0o700);
   const { PERSONA, AGENTS } = require('../lib/agents');
   const connectorArgs = web => ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-prompts', 'none',
-    '--system-prompt', PERSONA.claude, '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--tools', web ? 'WebSearch' : '',
+    '--system-prompt', PERSONA.claude, '--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'dontAsk', '--disable-slash-commands', '--tools', web ? 'WebSearch' : '',
     '--disallowedTools', 'Bash,Read,Glob,Grep,Edit,Write,NotebookEdit,WebFetch,mcp__*', ...(web ? ['--allowedTools', 'WebSearch'] : [])];
   const launches = () => fs.readFileSync(path.join(root, 'args.log'), 'utf8').trim().split('\n').map(line => {
     const space = line.indexOf(' ');
