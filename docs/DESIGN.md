@@ -1,3 +1,11 @@
+## 2026-12-04 Connector lockdown follow-up
+
+- Put launcher recipes and versioned probe evidence behind the same availability check used for planning and launch. Missing recipes stay unavailable.
+- Check policy violations before accepting output. Record only counts for ignored events and retry a turn once if no valid report arrived.
+- Run owner-initiated probes with isolated synthetic fixtures and save evidence locally. No hub schema migration.
+- Apply private activation scope and run grants together. Preserve the existing runs-only endpoint.
+- Cover checked replies, retry accounting, version policy, probe controls, private grants and exact Claude chat arguments with fixtures. Record live verification gaps and the risks of tolerating malformed output in decision 38.
+
 ## 2026-12-04 Windows history autocapture
 
 - Register a per-user, per-hub Task Scheduler task through the system schtasks executable. Use the current account SID, a limited interactive token and one five-minute time trigger. Run the first tick in the CLI process after confirming the task is enabled.

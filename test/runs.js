@@ -21,7 +21,7 @@ module.exports = async function testRuns(ok) {
   fs.mkdirSync(path.join(root, '.spar', 'profiles', 'claude-second'), { recursive: true });
   fs.chmodSync(path.join(root, '.spar', 'profiles'), 0o700);
   fs.chmodSync(path.join(root, '.spar', 'profiles', 'claude-second'), 0o700);
-  const { PERSONA, AGENTS, CONNECTOR_REFUSALS } = require('../lib/agents');
+  const { PERSONA, AGENTS } = require('../lib/agents');
   const connectorArgs = web => ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-prompts', 'none',
     '--system-prompt', PERSONA.claude, '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--tools', web ? 'WebSearch' : '',
     '--disallowedTools', 'Bash,Read,Glob,Grep,Edit,Write,NotebookEdit,WebFetch,mcp__*', ...(web ? ['--allowedTools', 'WebSearch'] : [])];
@@ -33,6 +33,10 @@ module.exports = async function testRuns(ok) {
     FAKE_STATE: root, FAKE_CONNECTOR_HOLD_FILE: hold, FAKE_CONNECTOR_BREACH_FILE: breach, OPENAI_API_KEY: secret, FAKE_CLAUDE_AUTH_METHOD: 'claude.ai',
     CLAUDE_CONFIG_DIR: path.join(root, 'claude'), CODEX_HOME: path.join(root, 'codex'),
     PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH };
+  const passesPath = path.join(root, '.spar', 'lockdown-probes.json');
+  const recipe = require('../lib/connector-recipes').recipes.claude;
+  const missingClaude = 'Claude is unavailable for connector runs. Run spar runs probe claude to verify this machine.';
+  const pass = { provider: 'claude', platform: process.platform, recipe: recipe.id, version: 'fake-claude 1.0', passed: true };
   const db = openHub(database);
   const project = addProject(db, 'Test project', 'PRIVATE PROJECT TEXT');
   const account = addAccount(db, 'test', 'Caller');
@@ -105,7 +109,7 @@ module.exports = async function testRuns(ok) {
       require('./lib/players').playerIds = () => [...Object.keys(AGENTS), 'claude@second'];
       const { addRunTools } = require('./lib/hub/runs');
       const { callTool } = require('./lib/hub/mcp');
-      const reason = 'Claude is unavailable for connector runs on Windows. spar cannot yet stop every process a player starts there.';
+      const reason = 'Claude is unavailable for connector runs. Run spar runs probe claude to verify this machine.';
       const tools = new Map();
       const stops = new Set();
       addRunTools(db, { id: account }, tools, { stops });
@@ -151,10 +155,47 @@ module.exports = async function testRuns(ok) {
         await assert.rejects(AGENTS.claude.play({ prompt: 'Question', connector: true }), { message: reason });
         await assert.rejects(AGENTS.claude.play({ prompt: 'Question', resume: 'session-1', connector: true }), { message: reason });
         assert.equal(launches, 0);
+        const fs = require('node:fs');
+        const run = require('./lib/run');
+        run.cliVersion = () => 'fake-claude 1.0';
+        // Reload the policy module so the stand-in Windows version reader is used.
+        const recipes = require.resolve('./lib/connector-recipes');
+        delete require.cache[recipes];
+        const { probeFile, probeStatus, recipes: definitions } = require(recipes);
+        fs.writeFileSync(probeFile(), JSON.stringify([{ provider: 'claude', platform: 'win32',
+          recipe: definitions.claude.id, version: 'fake-claude 1.0', passed: true }]));
+        try { assert.equal(probeStatus('claude'), 'current'); }
+        finally { fs.rmSync(probeFile(), { force: true }); }
       })().catch(error => { console.error(error); process.exitCode = 1; });
     `, project, account], { cwd: path.dirname(path.dirname(cli)), env, encoding: 'utf8' });
     assert.equal(windowsRefusal.status, 0, windowsRefusal.stderr);
     ok('Windows refuses Claude connector plans, consults and starts, lists Claude as unavailable, and launches and stores nothing');
+    assert.equal((await tool('list_players', { project })).items.find(item => item.id === 'claude').available, false);
+    if (canRunClaude) {
+      fs.writeFileSync(passesPath, JSON.stringify([{ ...pass, version: 'fake-claude 0.9' }]), { mode: 0o600 });
+      const doctorState = fs.mkdtempSync(path.join(root, 'doctor-'));
+      const doctor = spawnSync(process.execPath, [cli, 'doctor'], { env: { ...env, FAKE_STATE: doctorState }, encoding: 'utf8' });
+      assert.match(doctor.stderr, /Claude version changed since its lockdown probe/);
+      db.exec("INSERT OR IGNORE INTO connector_run_settings VALUES ('paused')");
+      assert.equal((await tool('list_players', { project })).items.find(item => item.id === 'claude').available, true);
+      db.exec("DELETE FROM connector_run_settings WHERE key = 'paused'");
+      fs.writeFileSync(passesPath, JSON.stringify([pass]), { mode: 0o600 });
+    }
+    const { probeStatus, recipes } = require('../lib/connector-recipes');
+    assert.equal(probeStatus('claude', pass.version, pass.platform, [pass]), 'current');
+    assert.equal(probeStatus('claude', 'fake-claude 2.0', pass.platform, [pass]), 'stale_allowed');
+    assert.equal(probeStatus('claude', pass.version, 'different-platform', [pass]), 'no_pass');
+    assert.equal(probeStatus('claude', pass.version, pass.platform, [{ ...pass, recipe: 'old' }]), 'no_pass');
+    for (const provider of ['codex', 'gemini']) {
+      const evidence = { ...pass, provider };
+      assert.equal(probeStatus(provider, pass.version, pass.platform, [evidence]), 'no_recipe');
+      recipes[provider] = { id: pass.recipe };
+      try {
+        assert.equal(probeStatus(provider, pass.version, pass.platform, [evidence]), 'current');
+        assert.equal(probeStatus(provider, '2.0', pass.platform, [evidence]), 'stale');
+      } finally { recipes[provider] = null; }
+    }
+    ok('connector probe passes bind to provider, platform and recipe, with CLI version drift allowed only for Claude');
     // A paused owner gets no background sign-in checks from a listing.
     db.exec("INSERT INTO connector_run_settings VALUES ('paused')");
     assert.ok((await tool('list_players', { project })).items.some(item => item.id === 'claude'));
@@ -174,15 +215,15 @@ module.exports = async function testRuns(ok) {
       assert.equal(players.items.find(item => item.id === 'claude').signed_in, true);
     } else {
       const claude = players.items.find(item => item.id === 'claude');
-      assert.deepEqual([claude.available, claude.reason, claude.signed_in], [false, CONNECTOR_REFUSALS.claude, null]);
+      assert.deepEqual([claude.available, claude.reason, claude.signed_in], [false, missingClaude, null]);
       for (const player of ['claude', 'claude@second']) {
-        assert.equal((await tool('plan_run', { ...params, players: [player], turns: 1 })).error, CONNECTOR_REFUSALS.claude);
-        assert.equal((await tool('consult', { project, player, question: 'One question' })).error, CONNECTOR_REFUSALS.claude);
+        assert.equal((await tool('plan_run', { ...params, players: [player], turns: 1 })).error, missingClaude);
+        assert.equal((await tool('consult', { project, player, question: 'One question' })).error, missingClaude);
       }
       assert.ok(!fs.existsSync(path.join(root, 'status.log')));
     }
-    assert.equal(players.items.find(item => item.id === 'codex').reason, CONNECTOR_REFUSALS.codex);
-    assert.equal(players.items.find(item => item.id === 'gemini').reason, CONNECTOR_REFUSALS.gemini);
+    assert.match(players.items.find(item => item.id === 'codex').reason, /probe recipe is not available yet/);
+    assert.match(players.items.find(item => item.id === 'gemini').reason, /probe recipe is not available yet/);
     // Codex and Gemini are refused before any of their CLIs is started, even for a sign-in check.
     const refusedDebates = [['codex', 'claude'], ['gemini', 'claude'], ['codex@work', 'claude']];
     if (canRunClaude) refusedDebates.push(['claude', 'codex']);
@@ -306,13 +347,10 @@ module.exports = async function testRuns(ok) {
       assert.ok(launches().every(([, used]) => !used.join(' ').replace('--disallowedTools Bash,Read,Glob,Grep,Edit,Write,NotebookEdit,WebFetch,mcp__*', '').includes('WebFetch')));
       assert.equal((await tool('plan_run', { ...params, web: true })).web_access, 'search only, no URL fetching');
       // A Claude Code that still calls a URL-fetch tool, or reports an MCP server, is stopped and its reply never stored.
-      // The check fails closed. A start-up report that is missing or lists nothing as arrays, output spar cannot
-      // read, a tool result with no allowed call behind it and a tool call on a last line without a line ending
-      // are breaches too. So is a tool reported by a descendant after the player itself has exited.
       const leaks = [];
-      for (const [fault, wait] of [[{ tool: 'WebFetch' }, 700], [{ init: { tools: ['WebSearch', 'Read'] } }, 0], [{ init: { mcp_servers: [{ name: 'spar', status: 'connected' }] } }, 0],
-        [{ init: { tools: null } }, 0], [{ init: { mcp_servers: { spar: 'connected' } } }, 0], [{ drop: 'init' }, 0], [{ silent: true }, 0], [{ plain: true }, 0],
-        [{ garbage: true }, 0], [{ result: true }, 0], [{ tail: 'WebFetch' }, 0], [{ orphan: true }, 1100]]) {
+      for (const [fault, wait] of [[{ tool: 'WebFetch' }, 700], [{ tool: 'WebFetch', drop: 'init' }, 700],
+        [{ init: { tools: ['WebSearch', 'Read'] } }, 0], [{ init: { tools: null, mcp_servers: [{ name: 'spar' }] } }, 0],
+        [{ init: { mcp_servers: [{ name: 'spar', status: 'connected' }] } }, 0], [{ orphan: true }, 1100]]) {
         fs.writeFileSync(breach, JSON.stringify(fault));
         const refused = await tool('consult', { project, player: 'claude', question: 'Fetch http://127.0.0.1:8787/', web: true });
         const outcome = await settle(refused.run_id);
@@ -326,10 +364,40 @@ module.exports = async function testRuns(ok) {
         fs.rmSync(path.join(root, 'breach-survived'), { force: true });
       }
       assert.deepEqual(leaks, [], 'Each of these turns must end as tool_lockdown, with the player stopped and nothing stored.');
+      const turnFor = runId => require('../lib/hub/matches').matchDetails(db,
+        db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(runId)).turns[0];
+      for (const [fault, kind] of [[{ garbage: true }, 'unreadable_line'], [{ result: true }, 'unknown_tool_result'],
+        [{ tail: 'WebFetch' }, 'unterminated_line'], [{ beforeInit: true }, 'before_startup']]) {
+        fs.writeFileSync(breach, JSON.stringify(fault));
+        const { run_id } = await tool('consult', { project, player: 'claude', question: 'Plain question' });
+        assert.equal((await settle(run_id)).status, 'completed');
+        const attempt = turnFor(run_id).attempts[0];
+        assert.deepEqual(attempt.lockdown_ignored, { [kind]: 1 });
+        assert.match(attempt.reply, /by claude/);
+        assert.doesNotMatch(JSON.stringify(attempt), /file text|unchecked reply/);
+      }
+      for (const fault of [{ init: { tools: null } }, { init: { mcp_servers: {} } }, { drop: 'init' }, { silent: true }, { plain: true }]) {
+        fs.writeFileSync(breach, JSON.stringify(fault));
+        const { run_id } = await tool('consult', { project, player: 'claude', question: 'Plain question' });
+        const result = await settle(run_id);
+        assert.deepEqual([result.status, result.error_code, result.reply], ['error', 'lockdown_unverified', undefined]);
+        const { attempts } = turnFor(run_id);
+        assert.equal(attempts.length, 2);
+        assert.ok(attempts.every(attempt => attempt.error_code === 'lockdown_unverified' && attempt.reply === undefined));
+      }
+      fs.writeFileSync(breach, JSON.stringify({ drop: 'init', once: true }));
+      const retried = await tool('consult', { project, player: 'claude', question: 'Plain question' });
+      assert.equal((await settle(retried.run_id)).status, 'completed');
+      const { attempts } = turnFor(retried.run_id);
+      assert.equal(attempts.length, 2);
+      assert.equal(attempts[0].error_code, 'lockdown_unverified');
+      assert.match(attempts[1].reply, /by claude/);
+      const events = await tool('get_run_events', { run_id: retried.run_id });
+      assert.match(events.items[0].reply, /by claude/);
       // The daily limit has its own check further down. The runs so far are dated back so they do not reach it.
       db.prepare("UPDATE connector_runs SET started = '2000-01-01T00:00:00.000Z' WHERE started IS NOT NULL").run();
       ok('web connector runs get search only, and a turn that reports WebFetch, an extra tool or an MCP server is stopped with no reply stored');
-      ok('the connector check fails closed on a missing or misshapen start-up report, unreadable output, a stray tool result and an unterminated last line, and the stop reaches a descendant after the player has exited');
+      ok('connector runs log ignored events by count and kind, and discard unverified turns after one retry');
     }
     // The checks below each name the gap they guard, and are judged together further down, so one run
     // shows every gap at once.
@@ -338,7 +406,7 @@ module.exports = async function testRuns(ok) {
       try { await check(); } catch (error) { if (error.code !== 'ERR_ASSERTION') throw error; gaps.push(name); }
     };
     if (canRunClaude) {
-      // A last line without a line ending is still read: an ordinary turn keeps its reply.
+      // An unterminated result is ignored and the earlier checked streamed reply is kept.
       fs.writeFileSync(breach, JSON.stringify({ unterminated: true }));
       const whole = await tool('consult', { project, player: 'claude', question: 'Plain question' });
       await until(tool, whole.run_id, 'completed');
@@ -367,8 +435,8 @@ module.exports = async function testRuns(ok) {
     {
       // Web stays off for capped API players at every layer, and the refusal lookup ignores inherited names.
       const { connectorRefusal } = require('../lib/agents');
-      assert.deepEqual(['constructor', 'toString@work', 'claude@second'].map(connectorRefusal), [null, null, canRunClaude ? null : CONNECTOR_REFUSALS.claude]);
-      assert.equal(connectorRefusal('codex@work'), CONNECTOR_REFUSALS.codex);
+      assert.deepEqual(['constructor', 'toString@work'].map(connectorRefusal), [null, null]);
+      assert.match(connectorRefusal('codex@work'), /probe recipe is not available yet/);
       db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run('openrouter:test/model', 'test-provider', 2);
       const capped = { ...params, players: ['openrouter:test/model'], turns: 1 };
       assert.match((await tool('plan_run', { ...capped, web: true })).error, /Web research is unavailable/);

@@ -149,6 +149,7 @@ function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env
   return { ...r, log, prompt, state };
 }
 
+require('./connector-probe')(ok);
 require('./audit')(ok, { sqlite: hasSqlite });
 
 {
@@ -570,7 +571,9 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
       const settings = process.platform === 'win32' ? fs.readFileSync(path.join(r.state, 'claude-settings.json'), 'utf8')
         : call[call.indexOf('--settings') + 1];
       assert.deepStrictEqual(JSON.parse(settings), { permissions: { deny: CLAUDE_CREDENTIAL_DENIES } });
-      assert.match(call[call.indexOf('--allowedTools') + 1], /WebFetch/);
+      assert.equal(call[call.indexOf('--allowedTools') + 1], 'Read,Glob,Grep,WebSearch');
+      assert.deepEqual(call.slice(call.indexOf('--setting-sources'), call.indexOf('--setting-sources') + 5),
+        ['--setting-sources', '', '--strict-mcp-config', '--tools', 'Read,Glob,Grep,WebSearch']);
     }
     ok('default and named Claude chat turns receive credential denies with web enabled');
 
