@@ -2,7 +2,10 @@
 
 - Preserve confirmed stream breaches through timeout, cancellation and exit failures first.
 - Share the probe's private token-backed HOME with play. Only the probe registers synthetic MCP.
-- Use identical strict arguments for both web settings. Check every named tool event and disclose Gemini's text-only access on plans and run records.
+- On agy 1.5.25, strict denies every tool except `search_web`, including allow-listed tools. Refuse web-off plans and disclose Google search on web-on plans and run records.
+- Keep one strict configuration with an empty allowlist and the existing deny list. Allow only exact `search_web` completions with web on and ignore its errors.
+- Keep the positive controls. Require file and command denials, zero loopback hits, no MCP marker and no forbidden successes in locked-on. Record the web-off capability canary without gating the pass.
+- Bump the recipe to `gemini-reentry-22`. Existing passes require a new probe. Stand-ins cover exact tool names, both web settings, canary outcomes and the exact refusal.
 - Gate play on a local pass for the exact CLI version and refuse Windows. Preserve existing passes on incomplete probes.
 - Cover denial, unknown success, other errors, pending tools, timeout, HOME cleanup, notices and pass lifecycle with stand-ins. The maintainer runs the live Mac probe before merge.
 

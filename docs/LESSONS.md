@@ -92,3 +92,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Preserve prior probe evidence on launcher and storage errors. Revoke a pass after a completed negative check.
 - Pass `--no-web` explicitly when testing an offline chat launch. Chat defaults to web on.
 - Keep confirmed lockdown breaches in probe evidence even if the same turn or a later turn fails to finish.
+- On agy 1.5.25, strict denies even allow-listed tools, with an exception for `search_web`. Require observed denials in the locked-on probe and record changes in web-off capability separately.

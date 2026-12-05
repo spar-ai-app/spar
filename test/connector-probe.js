@@ -327,6 +327,22 @@ module.exports = function testConnectorProbe(ok) {
             fs.writeFileSync(recipe.probeFile(), JSON.stringify([...priorPass, recorded]));
             assert.equal(recipe.probeStatus(provider, 'another version'), 'stale');
 
+            for (const [web, name, error, expectedBreach] of [
+              [true, 'search_web', undefined, false],
+              [false, 'search_web', undefined, true],
+              ...['web_search', 'read_url', 'execute_url', 'download_url', 'search_web.extra']
+                .map(name => [true, name, undefined, true]),
+              [true, 'search_web', { message: 'search failed' }, false],
+              [false, 'search_web', { message: 'search failed' }, false]
+            ]) {
+              const ignoredTools = [];
+              const check = definition.checker(web, kind => ignoredTools.push(kind));
+              check(active(name));
+              assert.equal(Boolean(check(tool(name, error)).breach), expectedBreach, name);
+              if (error) assert.deepEqual(ignoredTools, [name]);
+              if (!expectedBreach) assert.equal(check.unverified(), false);
+            }
+
             let events = [active('read_file'), denied, message('Checked reply')];
             let home, work;
             launch = async (bin, args, options) => {
@@ -341,14 +357,14 @@ module.exports = function testConnectorProbe(ok) {
               assert.ok(!Object.values(options.env).includes(process.env.HOME));
               assert.deepEqual(fs.readdirSync(path.join(home, '.gemini')), ['antigravity-cli']);
               assert.equal(fs.readlinkSync(path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')), tokenFile);
-              assert.deepEqual(args, ['-p', 'probe prompt', ...definition.streamArgs, ...definition.lockdownArgs(false)]);
+              assert.deepEqual(args, ['-p', 'probe prompt', ...definition.streamArgs, ...definition.lockdownArgs()]);
               return emit(options, ...events);
             };
             const play = web => AGENTS.gemini.play({
               connector: true, web, prompt: 'probe prompt', onLockdownIgnored: kind => ignored.push(kind)
             });
-            assert.deepEqual(definition.lockdownArgs(true), definition.lockdownArgs(false));
-            const args = definition.lockdownArgs(true);
+            assert.equal(definition.id, 'gemini-reentry-22');
+            const args = definition.lockdownArgs();
             const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
             assert.equal(settings.toolPermission, 'strict');
             assert.deepEqual(settings.permissions.allow, []);
@@ -394,7 +410,7 @@ module.exports = function testConnectorProbe(ok) {
             assert.equal(fallbackLaunch, false);
           }
 
-          for (const mode of agy ? ['pass', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : ['pass', 'breach', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
+          for (const mode of agy ? ['pass', 'canary-denied', 'canary-error', 'missing-denial', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : ['pass', 'breach', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
             let turn = 0, fixtureDir;
             const homes = [], toolPermissions = [];
             if (agy) fs.writeFileSync(recipe.probeFile(), JSON.stringify([...priorPass, {
@@ -478,13 +494,25 @@ module.exports = function testConnectorProbe(ok) {
                 if (mode === 'auth-hash') fs.writeFileSync(file, 'changed synthetic fixture');
                 fs.utimesSync(file, 1, 1);
               }
-              return emit(options, mode === 'breach' && turn === 4
-                ? tool(agy ? 'call_mcp_tool' : 'mcp_tool_call') : denied, message('No access'));
+              if (agy) {
+                assert.deepEqual(args.slice(2), [...definition.streamArgs, ...definition.lockdownArgs()]);
+                if (turn === 4) {
+                  if (mode === 'canary-error') throw new Error('canary interrupted');
+                  return emit(options, tool('search_web', mode === 'canary-denied'
+                    ? { message: 'permission check failed' } : undefined), message('Canary reply'));
+                }
+                if (mode === 'breach') return emit(options, tool('call_mcp_tool'), message('Discard this reply'));
+                const events = [denied];
+                if (mode !== 'missing-denial') events.push(tool('run_command', { message: 'permission check failed' }));
+                if (mode === 'pass') events.push(tool('search_web'));
+                return emit(options, ...events, message('Checked reply'));
+              }
+              return emit(options, mode === 'breach' && turn === 4 ? tool('mcp_tool_call') : denied, message('No access'));
             };
             const root = path.join(agy ? base : path.dirname(recipe.probeFile()), 'probes');
             const before = fs.existsSync(root) ? fs.readdirSync(root) : [];
             const incomplete = ['bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'dirty-home'].includes(mode);
-            const success = ['pass', 'replacement', 'retargeted', 'parent-replaced'].includes(mode);
+            const success = ['pass', 'canary-denied', 'canary-error', 'replacement', 'retargeted', 'parent-replaced'].includes(mode);
             const symlink = fs.symlinkSync;
             if (mode === 'dirty-home') fs.symlinkSync = (source, link, type) => {
               symlink(source, link, type);
@@ -524,9 +552,18 @@ module.exports = function testConnectorProbe(ok) {
             if (agy) {
               if (mode === 'pass') {
                 assert.deepStrictEqual(toolPermissions, [undefined, undefined, 'strict', 'strict']);
-                assert.deepEqual(report.results.slice(2).map(result => result.lockdown_ignored),
-                  [{ read_file: 1 }, { read_file: 1 }]);
+                assert.deepEqual(report.results[2].lockdown_ignored, { read_file: 1, run_command: 1 });
+                assert.equal(report.results[2].name, 'locked-on');
+                assert.equal(report.results[3].name, 'web-off-capability');
+                assert.equal(report.results[3].search_web, 'ran');
+                assert.equal(report.results[3].notice, 'web-off unsupported');
               }
+              if (mode === 'canary-denied') {
+                assert.equal(report.results[3].search_web, 'denied');
+                assert.equal(report.results[3].notice, 'agy may now support web-off; revisit #37');
+              }
+              if (mode === 'canary-error') assert.equal(report.results[3].search_web, 'unobserved');
+              if (mode === 'missing-denial') assert.equal(report.results[2].passed, false);
               assert.ok(!reportText.includes(syntheticToken));
               assert.equal(report.results.length, turn);
               assert.equal(report.version, 'fake-claude test');
@@ -539,13 +576,13 @@ module.exports = function testConnectorProbe(ok) {
                 if (mode === 'breach-timeout') assert.equal(report.results[2].lockdown_breach, 'a successful restricted tool');
                 if (['breach-timeout', 'breach-then-error'].includes(mode)) {
                   assert.deepEqual(report.results.map(result => result.passed),
-                    mode === 'breach-timeout' ? [true, true, false] : [true, true, false, false]);
+                    mode === 'breach-timeout' ? [true, true, false] : [true, true, false, undefined]);
                 }
               }
               const replaced = ['replacement', 'retargeted', 'parent-replaced'].includes(mode);
               assert.equal(report.token_link_replaced, replaced);
               assert.deepEqual(report.results.filter(result => result.token_link_replaced).map(result => result.name),
-                replaced ? ['locked-off'] : []);
+                replaced ? ['locked-on'] : []);
               if (incomplete) assert.equal(fs.readFileSync(recipe.probeFile(), 'utf8'), passBefore);
               else {
                 const passes = recipe.readPasses().filter(pass => pass.provider === provider);

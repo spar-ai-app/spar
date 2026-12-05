@@ -2,7 +2,7 @@
 
 ## 0.1.4 (unreleased)
 
-- Gemini can review connector runs with text only after a passing probe for the exact Antigravity CLI version. Both web settings use the same strict recipe and a temporary HOME linked to spar's file token. Windows remains unavailable. (#37)
+- Gemini can review connector runs with web search enabled after a passing probe for the exact Antigravity CLI version. Plans disclose that model-written queries go to Google and may include prompt text. Gemini uses a strict recipe and a temporary HOME linked to spar's file token. Windows remains unavailable. (#37)
 - Connector turns and probes preserve a detected tool lockdown breach even if the player times out, is cancelled or exits with an error. (#57)
 
 - The Gemini lockdown probe lets its control turns use their allowed tools so the probe can verify the locked turns.

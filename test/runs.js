@@ -237,11 +237,11 @@ module.exports = async function testRuns(ok) {
     if (canRunClaude) refusedDebates.push(['claude', 'codex']);
     for (const refused of refusedDebates) {
       const provider = refused.find(player => player !== 'claude').split('@')[0];
-      const { error } = await tool('plan_run', { ...params, players: refused });
+      const { error } = await tool('plan_run', { ...params, players: refused, web: true });
       if (provider === 'gemini') assert.equal(error, geminiReason);
       else assert.match(error, /Run spar runs probe codex/);
     }
-    assert.match((await tool('consult', { project, player: 'gemini', question: 'One question' })).error, /Gemini is unavailable for connector runs/);
+    assert.match((await tool('consult', { project, player: 'gemini', question: 'One question', web: true })).error, /Gemini is unavailable for connector runs/);
     assert.match((await tool('consult', { project, player: 'codex', question: 'One question', web: true })).error, /Codex\) is unavailable for connector runs/);
     await assert.rejects(AGENTS.gemini.play({ prompt: 'x', connector: true }), /unavailable for connector runs/);
     await assert.rejects(AGENTS.codex.play({ prompt: 'x', connector: true }), /unavailable for connector runs/);
@@ -356,23 +356,31 @@ module.exports = async function testRuns(ok) {
       fs.writeFileSync(token, 'synthetic fixture', { mode: 0o600 });
       const prior = fs.readFileSync(passesPath);
       fs.writeFileSync(passesPath, JSON.stringify([pass, { ...geminiPass, version: '1.5.23' }]));
-      const notice = 'Gemini has no web access in connector runs. It works only from the text it is given.';
-      for (const web of [true, false]) {
-        const plan = await tool('plan_run', { project, task: 'Review this', players: ['gemini'], turns: 1, web });
-        assert.deepEqual(plan.notices, [notice]);
-        assert.equal(plan.web_access, 'none');
-        assert.equal((await tool('start_run', { plan_id: plan.plan_id })).status, 'running');
-        await until(tool, plan.plan_id, 'completed');
-        const record = require('../lib/hub/matches').matchDetails(db,
-          db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id));
-        assert.deepEqual(record.notices, [notice]);
-        assert.equal(record.players[0].cli_version, '1.5.23');
-        assert.equal(record.turns[0].attempts[0].reply, 'Gemini connector answer');
-        assert.deepEqual(record.turns[0].attempts[0].lockdown_ignored, { search_web: 1 });
-        db.prepare("UPDATE connector_runs SET started = '2000-01-01' WHERE id = ?").run(plan.plan_id);
+      const notice = 'Gemini runs with web search on; agy cannot disable it. Search queries are written by the model and sent to Google, and may include text from your prompt. File, command, URL-fetch and MCP tools remain blocked.';
+      const geminiArgs = { project, task: 'Review this', players: ['gemini'], turns: 1 };
+      for (const web of [undefined, false]) {
+        const refused = await tool('plan_run', { ...geminiArgs, web });
+        assert.equal(refused.error, 'Gemini cannot turn web search off. Plan with web: true.');
       }
+      const plan = await tool('plan_run', { ...geminiArgs, web: true });
+      assert.deepEqual(plan.notices, [notice]);
+      assert.equal(plan.web_access, 'search only, no URL fetching');
+      const updateWeb = db.prepare("UPDATE connector_runs SET plan = json_set(plan, '$.web', json(?)) WHERE id = ?");
+      updateWeb.run('false', plan.plan_id);
+      assert.equal((await tool('start_run', { plan_id: plan.plan_id })).error,
+        'Gemini cannot turn web search off. Plan with web: true.');
+      updateWeb.run('true', plan.plan_id);
+      assert.equal((await tool('start_run', { plan_id: plan.plan_id })).status, 'running');
+      await until(tool, plan.plan_id, 'completed');
+      const record = require('../lib/hub/matches').matchDetails(db,
+        db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id));
+      assert.deepEqual(record.notices, [notice]);
+      assert.equal(record.players[0].cli_version, '1.5.23');
+      assert.equal(record.turns[0].attempts[0].reply, 'Gemini connector answer');
+      assert.deepEqual(record.turns[0].attempts[0].lockdown_ignored, { search_web: 1 });
+      db.prepare("UPDATE connector_runs SET started = '2000-01-01' WHERE id = ?").run(plan.plan_id);
       fs.writeFileSync(passesPath, prior);
-      ok('Gemini connector plans and saved runs disclose text-only access with either web setting');
+      ok('Gemini refuses web-off plans and discloses search on web-on plans and saved runs');
     }
     const settle = async id => {
       for (let tries = 0; tries < 300; tries++) {
