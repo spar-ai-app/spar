@@ -1,3 +1,21 @@
+## 2026-12-04 Redaction re-review
+
+- Keep recognizable password code and credential identifiers while preserving literal credential coverage.
+- Keep descriptive environment metadata out of hub-wide matching while retaining exact matching for credential values.
+- Scan MySQL, mysqldump and mariadb command words in one forward pass for attached short password options. Keep the separate sshpass rule.
+- Save the complete-line cursor for current and older capture readers without a schema change.
+- Verify with synthetic code, credential, metadata, large-text and capture tests. Confirm MCP and remote match reachability by tracing the tool registry.
+- Restore public scope and verification disclosures and append the review decision.
+
+## Hub-wide credential redaction
+
+- Import and capture redact recognized credentials before storage and indexing. Capture reads unfinished lines again from the session file and saves the cursor without the unfinished text.
+- Hub cleanup saves a private backup before the first change, then replaces credentials and rebuilds the indexes in one transaction. It compacts after the commit. A failure before the commit removes the new copy. The command warns about backups that may hold the original text.
+- JSON is rewritten one string at a time to preserve numbers and layout. IDs, project names, account labels and checkpoint file references keep their original values.
+- Redaction recognizes explicit password names, common credential headers and password options used by MySQL clients and sshpass. It keeps recognized environment metadata in ordinary text and JSON keys.
+- Import and cleanup scan byte-order-marked UTF-16 attachments in their original encoding, including PowerShell environment tables. Cleanup counts unscanned attachments separately from redaction matches.
+- Regression tests use synthetic data and cover storage, indexing, long inputs, repeat runs, attachment encoding and backup warnings.
+
 ## 2026-12-04 Claude connector refusal on Windows
 
 - Use the shared connector refusal for default and named Claude players on Windows. Planning, starting and listing use the same reason before a sign-in check or turn can start.
