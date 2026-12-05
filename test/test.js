@@ -271,9 +271,14 @@ ok('turn limit stops the match and keeps the latest version');
 
 r = run(['--auto', '--swap', '--left-model', 'gpt-x', '--left-effort', 'high', '--right-model', 'sonnet', '--right-effort', 'max', '--no-web', 'x'], { pass: 2 });
 const [first, second] = r.log.trim().split('\n');
-assert.ok(first.startsWith('codex') && first.includes('"-m","gpt-x"') && first.includes('"model_reasoning_effort=high"') && !first.includes('--search'));
+assert.ok(first.startsWith('codex') && first.includes('"-m","gpt-x"') && first.includes('"model_reasoning_effort=high"') && !first.includes('--search') && first.includes('"-c","web_search=disabled"') && first.includes('"-c","features.code_mode_host=false"') && ['apps', 'plugins', 'remote_plugin', 'in_app_browser', 'computer_use', 'browser_use', 'browser_use_external', 'browser_use_full_cdp_access'].every(f => first.includes(`"-c","features.${f}=false"`)));
 assert.ok(second.startsWith('claude') && second.includes('"--model","sonnet"') && second.includes('"--effort","max"') && !second.includes('WebSearch'));
 ok('--swap, models, effort and --no-web reach the right CLI');
+r = run(['--auto', '--swap', '--web', 'x'], { pass: 2 });
+const webOn = r.log.trim().split('\n')[0];
+assert.ok(webOn.startsWith('codex') && webOn.includes('"--search"') && !webOn.includes('web_search=disabled') && !webOn.includes('code_mode_host') &&
+  ['apps', 'plugins', 'remote_plugin', 'in_app_browser', 'computer_use', 'browser_use', 'browser_use_external', 'browser_use_full_cdp_access'].every(f => webOn.includes(`"-c","features.${f}=false"`)));
+ok('Codex chat matches keep apps, plugins, browsers and computer use off; code mode only with web on');
 
 r = run(['--auto', 'summarise this'], { input: 'SECRET MATERIAL 123', pass: 2 });
 assert.ok(r.prompt(1).includes('SECRET MATERIAL 123'));
