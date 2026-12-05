@@ -2,6 +2,12 @@
 
 Use a private file-backed sign-in under the spar data directory and validate every sign-in directory before descending. Each turn uses a temporary HOME. The probe serializes stale-lock removal and recovers only aged locks with a confirmed dead local owner. Gemini records synthetic outcomes and version metadata. Failed controls, interrupted turns and fixture setup failures produce NOT TESTED and preserve pass records. Stand-in tests cover validation, contention, isolation, interruption, link replacement and cleanup. No data migration.
 
+## 2026-12-05 Connector run records
+
+- Share persona selection and Claude connector prompt formatting between launches, disclosures and run records.
+- Read connector player versions from the pinned executable on every run, so an update while the hub runs is recorded and a failed lookup is not kept.
+- Keep the existing record schema. Compare consult records with fake CLI input in both web modes and exercise a failed version command.
+
 ## Connector probe controls and Claude text guard
 
 - Share Claude text counting between connector turns and locked probes. Count stream text once and use complete events when partial text is unavailable.

@@ -22,8 +22,11 @@ module.exports = async function testRuns(ok) {
   fs.chmodSync(path.join(root, '.spar', 'profiles'), 0o700);
   fs.chmodSync(path.join(root, '.spar', 'profiles', 'claude-second'), 0o700);
   const { PERSONA, AGENTS } = require('../lib/agents');
+  const noTools = '\n\nYou have no tools in this run. Answer in plain text. Do not write tool-call markup.';
+  const offlinePersona = PERSONA.claude.replace(', search the web when current facts matter and cite what you used.',
+    '. You have no web access in this match, so say when an answer may be out of date.');
   const connectorArgs = web => ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-prompts', 'none',
-    '--system-prompt', PERSONA.claude, '--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'dontAsk', '--disable-slash-commands', '--tools', web ? 'WebSearch' : '',
+    '--system-prompt', web ? PERSONA.claude : offlinePersona, '--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'dontAsk', '--disable-slash-commands', '--tools', web ? 'WebSearch' : '',
     '--disallowedTools', 'Bash,Read,Glob,Grep,Edit,Write,NotebookEdit,WebFetch,mcp__*', ...(web ? ['--allowedTools', 'WebSearch'] : [])];
   const launches = () => fs.readFileSync(path.join(root, 'args.log'), 'utf8').trim().split('\n').map(line => {
     const space = line.indexOf(' ');
@@ -45,8 +48,8 @@ module.exports = async function testRuns(ok) {
   initialize(db);
   const children = [];
   const cli = path.join(__dirname, '..', 'bin', 'spar.js');
-  const startClient = label => {
-    const child = spawn(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'), '--require', require.resolve('./fakes/connector-notification'), cli, 'mcp', '--as', label], { env });
+  const startClient = (label, extraEnv) => {
+    const child = spawn(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'), '--require', require.resolve('./fakes/connector-notification'), cli, 'mcp', '--as', label], { env: { ...env, ...extraEnv } });
     const closed = new Promise(resolve => child.once('close', resolve));
     children.push({ child, closed });
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
@@ -225,14 +228,16 @@ module.exports = async function testRuns(ok) {
       assert.ok(!fs.existsSync(path.join(root, 'status.log')));
     }
     assert.match(players.items.find(item => item.id === 'codex').reason, /runs probe codex/);
-    assert.match(players.items.find(item => item.id === 'gemini').reason, /A lockdown probe recipe is not available yet/);
+    const geminiReason = 'Gemini is unavailable for connector runs. Its web search cannot be turned off and its tool checker does not yet use an allowlist.';
+    assert.equal(players.items.find(item => item.id === 'gemini').reason, geminiReason);
     // Codex and Gemini are refused before any of their CLIs is started, even for a sign-in check.
     const refusedDebates = [['codex', 'claude'], ['gemini', 'claude'], ['codex@work', 'claude']];
     if (canRunClaude) refusedDebates.push(['claude', 'codex']);
     for (const refused of refusedDebates) {
       const provider = refused.find(player => player !== 'claude').split('@')[0];
-      const reason = provider === 'gemini' ? /A lockdown probe recipe is not available yet/ : /Run spar runs probe codex/;
-      assert.match((await tool('plan_run', { ...params, players: refused })).error, reason);
+      const { error } = await tool('plan_run', { ...params, players: refused });
+      if (provider === 'gemini') assert.equal(error, geminiReason);
+      else assert.match(error, /Run spar runs probe codex/);
     }
     assert.match((await tool('consult', { project, player: 'gemini', question: 'One question' })).error, /Gemini is unavailable for connector runs/);
     assert.match((await tool('consult', { project, player: 'codex', question: 'One question', web: true })).error, /Codex\) is unavailable for connector runs/);
@@ -248,15 +253,19 @@ module.exports = async function testRuns(ok) {
     assert.match((await tool('plan_run', { ...params, task: 'z'.repeat(4097) })).error, /Invalid value/);
     assert.match((await tool('plan_run', { ...params, players: ['openrouter:test/model'] })).error, /one for a single turn/);
     assert.match((await tool('plan_run', { ...params, turns: 1, players: ['openrouter:test/model'] })).error, /Player unavailable/);
-    const other = startClient('Stranger');
+    const failVersion = path.join(root, 'fail-version');
+    const other = startClient('Stranger', { FAKE_FAIL_VERSION_ONCE: failVersion });
     await other.request('initialize', init);
     db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(stranger, project, runScope);
     const api = 'openrouter:test/model';
     if (!canRunClaude) db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(api, 'test-provider', 2);
     const allowed = canRunClaude ? params : { ...params, players: [api], turns: 1 };
     const plan = await tool('plan_run', allowed);
-    assert.equal(plan.disclosures[0].first_prompt, 'Answer this [redacted]');
-    if (canRunClaude) assert.equal(plan.disclosures[1].provider, 'anthropic');
+    assert.equal(plan.disclosures[0].first_prompt, 'Answer this [redacted]' + (canRunClaude ? noTools : ''));
+    if (canRunClaude) {
+      assert.equal(plan.disclosures[0].system_prompt, offlinePersona);
+      assert.equal(plan.disclosures[1].provider, 'anthropic');
+    }
     assert.equal(plan.web_access, 'none');
     assert.match((await tool('start_run', { plan_id: plan.plan_id, task: 'replacement' })).error, /Unknown tool argument/);
     db.exec("INSERT INTO connector_run_settings VALUES ('paused')");
@@ -296,10 +305,15 @@ module.exports = async function testRuns(ok) {
       const audit = spawnSync(process.execPath, [...flags, cli, 'runs', 'audit', plan.plan_id], { env, encoding: 'utf8' });
       assert.equal(audit.status, 0, audit.stderr);
       assert.ok(!audit.stdout.includes(secret));
-      assert.equal(JSON.parse(audit.stdout).match.turns[0].attempts[0].prompt, 'Answer this [redacted]');
       const first = fs.readFileSync(path.join(root, 'prompt-1.md'), 'utf8');
-      assert.equal(first, 'Answer this [redacted]\n\nYou have no tools in this run. Answer in plain text. Do not write tool-call markup.');
-      assert.doesNotMatch(fs.readFileSync(path.join(root, 'prompt-2.md'), 'utf8'), /PRIVATE PROJECT TEXT/);
+      assert.equal(first, 'Answer this [redacted]' + noTools);
+      const match = JSON.parse(audit.stdout).match;
+      assert.equal(match.turns[0].attempts[0].prompt, first);
+      assert.equal(match.turns[0].attempts[0].system_prompt, offlinePersona);
+      assert.deepEqual(match.players.map(player => player.cli_version), ['fake-claude 1.0', 'fake-claude 1.0']);
+      const second = fs.readFileSync(path.join(root, 'prompt-2.md'), 'utf8');
+      assert.equal(match.turns[1].attempts[0].prompt, second);
+      assert.doesNotMatch(second, /PRIVATE PROJECT TEXT/);
       const events = await tool('get_run_events', { run_id: plan.plan_id });
       assert.equal(events.total, 2);
       assert.equal(events.has_more, true);
@@ -343,14 +357,32 @@ module.exports = async function testRuns(ok) {
       assert.fail('Run did not end');
     };
     if (canRunClaude) {
+      const readRecord = id => require('../lib/hub/matches').matchDetails(db,
+        db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(id));
       // Web runs get search only. WebFetch is never offered, so a caller cannot aim the player at a loopback or LAN address.
       const before = launches().length;
-      const searched = await tool('consult', { project, player: 'claude', question: 'Search question', web: true });
-      await until(tool, searched.run_id, 'completed');
+      fs.writeFileSync(failVersion + '.pending', '');
+      const searched = await other.tool('consult', { project, player: 'claude', question: 'Search question', web: true });
+      await until(other.tool, searched.run_id, 'completed');
+      const match = readRecord(searched.run_id);
+      assert.equal(match.turns[0].attempts[0].prompt, 'Search question');
+      assert.equal(match.turns[0].attempts[0].system_prompt, PERSONA.claude);
+      assert.equal(match.players[0].cli_version, null);
+      assert.equal(fs.existsSync(failVersion), false);
       assert.deepEqual(launches().slice(before), [['claude', connectorArgs(true)]]);
       assert.ok(launches().every(([, used]) => !used.join(' ').replace('--disallowedTools Bash,Read,Glob,Grep,Edit,Write,NotebookEdit,WebFetch,mcp__*', '').includes('WebFetch')));
-      assert.equal((await tool('plan_run', { ...params, web: true })).web_access, 'search only, no URL fetching');
-      assert.doesNotMatch(fs.readFileSync(path.join(root, 'prompt-' + (before + 1) + '.md'), 'utf8'), /You have no tools/);
+      const webPlan = await tool('plan_run', { ...params, web: true });
+      assert.equal(webPlan.web_access, 'search only, no URL fetching');
+      assert.equal(webPlan.disclosures[0].system_prompt, PERSONA.claude);
+      assert.equal(webPlan.disclosures[0].first_prompt, 'Answer this [redacted]');
+      assert.equal(match.turns[0].attempts[0].prompt, fs.readFileSync(path.join(root, `prompt-${before + 1}.md`), 'utf8'));
+      const searchedAgain = await other.tool('consult', { project, player: 'claude', question: 'Another search question', web: true });
+      await until(other.tool, searchedAgain.run_id, 'completed');
+      // A failed version lookup is not kept: the next run reads the version again.
+      assert.equal(readRecord(searchedAgain.run_id).players[0].cli_version, 'fake-claude 1.0');
+      // These two runs would put the remaining fixtures over the daily limit.
+      db.prepare("UPDATE connector_runs SET started = '2000-01-01T00:00:00.000Z' WHERE id IN (?, ?)")
+        .run(searched.run_id, searchedAgain.run_id);
       for (const [web, text] of [[false, ['é'.repeat(32 * 1024), 'x']],
         [true, ['<invoke na', 'me="one"> <invoke name="two"> ', '<function name="three">']]]) {
         const launchesBefore = launches().length;
@@ -386,8 +418,7 @@ module.exports = async function testRuns(ok) {
         fs.rmSync(path.join(root, 'breach-survived'), { force: true });
       }
       assert.deepEqual(leaks, [], 'Each of these turns must end as tool_lockdown, with the player stopped and nothing stored.');
-      const turnFor = runId => require('../lib/hub/matches').matchDetails(db,
-        db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(runId)).turns[0];
+      const turnFor = runId => readRecord(runId).turns[0];
       for (const [fault, kind] of [[{ garbage: true }, 'unreadable_line'], [{ result: true }, 'unknown_tool_result'],
         [{ tail: 'WebFetch' }, 'unterminated_line'], [{ beforeInit: true }, 'before_startup']]) {
         fs.writeFileSync(breach, JSON.stringify(fault));
@@ -416,8 +447,20 @@ module.exports = async function testRuns(ok) {
       assert.match(attempts[1].reply, /by claude/);
       const events = await tool('get_run_events', { run_id: retried.run_id });
       assert.match(events.items[0].reply, /by claude/);
-      // The daily limit has its own check further down. The runs so far are dated back so they do not reach it.
+      fs.rmSync(breach, { force: true });
+      const offlineIndex = launches().length + 1;
+      const offline = await tool('consult', { project, player: 'claude', question: 'Offline question', web: false });
+      await until(tool, offline.run_id, 'completed');
+      const offlineMatch = readRecord(offline.run_id);
+      const offlineAttempt = offlineMatch.turns[0].attempts[0];
+      assert.equal(offlineAttempt.prompt, 'Offline question' + noTools);
+      assert.equal(offlineAttempt.prompt, fs.readFileSync(path.join(root, `prompt-${offlineIndex}.md`), 'utf8'));
+      assert.equal(offlineAttempt.system_prompt, offlinePersona);
+      assert.equal(offlineMatch.players[0].cli_version, 'fake-claude 1.0');
+      // Date back every completed fixture run before starting more runs.
       db.prepare("UPDATE connector_runs SET started = '2000-01-01T00:00:00.000Z' WHERE started IS NOT NULL").run();
+
+      ok('connector consult records match CLI prompts in both web modes and read the CLI version again after a failed lookup');
       ok('web connector runs get search only, and a turn that reports WebFetch, an extra tool or an MCP server is stopped with no reply stored');
       ok('connector runs log ignored events by count and kind, and discard unverified turns after one retry');
     }
