@@ -6,6 +6,8 @@
 
 - Fixed the issue #51 review findings. Private approval checks the configured project and registration age. Denial, replacement and registration expiry clear pre-approval run and history grants. The focused private remote suite passed 11 checks, and a synthetic bridge stand-in refused both grant flags. The new denial and registration expiry regressions each failed on the starting code. `npm test` reached 117 passing checks before the two OpenRouter audit fixtures failed on both the starting commit and the fix. A direct loopback bind returned EPERM. Claude review and live web connector verification are pending. Git staging failed because the sandbox denied the index lock.
 
+- Updated Gemini's connector refusal to match the documented web search and tool checker limitations. Issue #49. The focused connector suite passed. `npm test` stopped at the same two OpenRouter audit failures reproduced on the starting commit. This sandbox denied the loopback bind.
+
 - Mac probes on this branch: Claude 2.1.334 PASS, Codex 0.173.0-alpha.4.1 PASS with auth unchanged, Gemini agy 1.5.24 INCONCLUSIVE, no run exited normally (controls included), stays refused. Full suite: 246 pass after merging main.
 
 - Implemented Fable’s probe control and Claude runaway-text guard. The focused connector and probe suites passed, including both text limits, no retry, ordinary replies, invalid controls and the auth file checks. The guarded probe regression fails on the starting code.
