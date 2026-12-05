@@ -105,7 +105,7 @@ async function privateSession(write, runsOnly) {
       assert.equal(failure.content[0].text, 'Tool request invalid, unavailable or access denied.');
       // Refusals written for the calling app still arrive in full.
       assert.match((await tool('start_run', { plan_id: 'missing' })).content[0].text, /^Run access denied\.$/);
-      assert.match((await tool('plan_run', { ...direct, players: ['codex'] })).content[0].text, /Codex\) is unavailable for connector runs\. spar could not verify/);
+      assert.match((await tool('plan_run', { ...direct, players: ['codex'] })).content[0].text, /Codex\) is unavailable for connector runs\. Run spar runs probe codex to verify this machine\./);
       assert.match((await tool('consult', { project: 'chosen', player: 'gemini', question: 'Question', web: true })).content[0].text, /Gemini is unavailable for connector runs/);
       assert.equal((await tool('get_project', { project: 'chosen' })).isError, true);
       assert.equal((await tool('list_conversations', {})).isError, true);
