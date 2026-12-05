@@ -23,7 +23,8 @@ fs.appendFileSync(path.join(state, 'configs.log'), JSON.stringify([who, checking
 const out_ = process.env.FAKE_SIGNED_OUT === who || (config && process.env.FAKE_SIGNED_OUT_CONFIG === config);
 if (checkingStatus) {
   fs.appendFileSync(path.join(state, 'status.log'), `${who} ${process.cwd()}\n`);
-  if (failVersion) fs.writeFileSync(failVersion, '');
+  // Arm after preflight checks have read the CLI version.
+  if (failVersion && fs.existsSync(failVersion + '.pending')) fs.renameSync(failVersion + '.pending', failVersion);
 }
 if (who === 'claude' && args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: !out_, authMethod: process.env.FAKE_CLAUDE_AUTH_METHOD || 'claude.ai' })); process.exit(out_ ? 1 : 0); }
 if (who === 'codex' && checkingStatus) { console.log(out_ ? 'Not logged in' : 'Logged in using ChatGPT'); process.exit(out_ ? 1 : 0); }
