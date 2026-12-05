@@ -33,7 +33,7 @@ jobs:
           node test/npm-shim-ci.js check $prefix
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $realPrefix = Join-Path $env:RUNNER_TEMP 'spar-real-cli-prefix'
-          npm i -g --prefix $realPrefix '@anthropic-ai/claude-code' '@openai/codex'
+          npm i -g --ignore-scripts --prefix $realPrefix '@anthropic-ai/claude-code' '@openai/codex'
           if ($LASTEXITCODE -ne 0) { exit 1 }
           node test/npm-shim-ci.js check-real $realPrefix
           if ($LASTEXITCODE -ne 0) { exit 1 }

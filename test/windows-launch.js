@@ -131,7 +131,7 @@ module.exports = function windowsLaunchTests({ ok, run }) {
       }
     }
   }
-  // runCli itself, loaded as if on Windows, with a spy in place of child_process.spawn.
+  // Exercise runCli and cliVersion as if on Windows, with spies in place of child process launches.
   const probe = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-winrun-'));
   try {
     fs.writeFileSync(path.join(probe, 'claude.cmd'), shim('current.cmd'));
@@ -139,6 +139,7 @@ module.exports = function windowsLaunchTests({ ok, run }) {
     fs.writeFileSync(path.join(probe, 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js'), '');
     fs.writeFileSync(path.join(probe, 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe'), '');
     fs.writeFileSync(path.join(probe, 'claude-exe.cmd'), shim('claude-exe.cmd'));
+    fs.writeFileSync(path.join(probe, 'direct.exe'), '');
     fs.writeFileSync(path.join(probe, 'odd.cmd'), shim('hand-written.cmd'));
     const r = spawnSync(process.execPath, ['-e', `
       Object.defineProperty(process, 'platform', { value: 'win32' });
@@ -146,6 +147,11 @@ module.exports = function windowsLaunchTests({ ok, run }) {
       const assert = require('assert/strict');
       const cp = require('child_process'), { EventEmitter } = require('events'), { PassThrough } = require('stream');
       const calls = [];
+      const versionCalls = [];
+      cp.spawnSync = (command, args, options) => {
+        versionCalls.push({ command, args, shell: options.shell });
+        return { status: 0, stdout: '1.2.3\\n' };
+      };
       cp.spawn = (command, args, options) => {
         calls.push({ command, args, options });
         const child = new EventEmitter();
@@ -183,12 +189,33 @@ module.exports = function windowsLaunchTests({ ok, run }) {
         assert.throws(() => run.pinCli('odd'), /won't run it/);
         await assert.rejects(run.runCli('odd', ['x']), /won't run it/);
         assert.equal(calls.length, 2, 'nothing started for a refused shim');
+
+        for (const [bin, command] of [['direct', process.argv[7]], ['claude-exe', process.argv[5]]]) {
+          const before = calls.length;
+          await run.runCli(bin, ['x'], { nativeWindows: true, env: {} });
+          assert.equal(calls.length, before + 1);
+          const nativeCall = calls.at(-1);
+          assert.equal(nativeCall.options.shell, false);
+          assert.equal(nativeCall.command, command);
+          assert.deepEqual(nativeCall.args, ['x']);
+        }
+        await assert.rejects(run.runCli('claude', ['x'], { nativeWindows: true }), /requires a native executable/);
+        assert.equal(calls.length, 4, 'nothing started for a Node shim in native mode');
+
+        assert.equal(run.cliVersion('claude'), '1.2.3');
+        assert.equal(run.cliVersion('claude-exe'), '1.2.3');
+        assert.equal(run.cliVersion('odd'), null);
+        assert.deepEqual(versionCalls, [
+          { command: process.execPath, args: [process.argv[3], '--version'], shell: false },
+          { command: process.argv[5], args: ['--version'], shell: false }
+        ]);
       })().catch(e => { console.error(e); process.exitCode = 1; });
     `, probe, TASK,
       path.join(probe, 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js'),
       path.join(probe, 'claude.cmd'),
       path.join(probe, 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe'),
-      path.join(probe, 'claude-exe.cmd')], { cwd: ROOT, encoding: 'utf8' });
+      path.join(probe, 'claude-exe.cmd'),
+      path.join(probe, 'direct.exe')], { cwd: ROOT, encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
   } finally { fs.rmSync(probe, { recursive: true, force: true }); }
   ok('Windows launches never set shell: true; argv and stdin reach the spawn exactly as built');
