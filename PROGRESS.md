@@ -3,7 +3,7 @@
 ## Done
 
 - On 2026-12-05, the maintainer's Mac probe with agy 1.5.25 reported NOT TESTED because strict permissions denied the control tools. Removing strict permissions from the controls produced PASS. Both controls exited normally. The network control had one loopback hit and an MCP marker. Both locked turns had zero loopback hits and no MCP marker. The token link stayed intact and no Gemini pass was recorded.
-  The new stand-in check failed before the fix and passed afterward. This session's `npm test` reached 117 passing checks and stopped at the two OpenRouter audit failures. A direct loopback bind returned `EPERM`, so the live Gemini probe was not repeated here.
+  The new stand-in check failed before the fix and passed afterward. `npm test` passed 249 checks on the Mac.
 
 - Addressed the third Gemini probe review. Confirmed breaches stay failed through turn errors, replaced token-link parents are reported, and stale-lock recovery verifies the opened file beneath a validated spar data directory. The focused stand-in suite passed, with Windows refusal checked through a platform override. The breach-plus-timeout regression failed on the starting code. The full suite reached 117 passing checks and stopped on the two existing OpenRouter audit failures. A direct loopback bind returned EPERM.
 
