@@ -8,6 +8,8 @@
 
 - Implemented Gemini connector re-entry (#37) with breach handling (#57). Stand-ins cover strict arguments, permission denials, successful and failed tools, pending tools, timeout, temporary HOME cleanup, exact-version gating, Windows refusal and probe pass updates. Before merge, the maintainer runs the live Mac probe and a connector turn. The focused probe and connector suites passed. The new tool-only timeout regression reported NOT TESTED before the fix and FAIL afterward. `npm test` reached 117 passing checks before two OpenRouter audit failures, also reproduced on the starting commit. A loopback bind returned EPERM. The checkout contains stand-in event shapes but no raw agy probe streams. The Git index is read-only in this session, so the changes are in the working tree for Claude's review.
 
+- Raised the private remote test spawn timeout to 60 s after three `--session` child runs took 12.5 to 13.2 s on the office Windows PC (Node 22.18.0, Defender real-time protection on). The file passed in 62.8 s with a 120 s spawn timeout.
+
 - On 2026-12-05, the maintainer's Mac probe with agy 1.5.25 reported NOT TESTED because strict permissions denied the control tools. Removing strict permissions from the controls produced PASS. Both controls exited normally. The network control had one loopback hit and an MCP marker. Both locked turns had zero loopback hits and no MCP marker. The token link stayed intact and no Gemini pass was recorded.
   The new stand-in check failed before the fix and passed afterward. `npm test` passed 249 checks on the Mac.
 
