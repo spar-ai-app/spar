@@ -1,3 +1,10 @@
+## 2026-12-04 Codex and Gemini connector recipes
+
+- Add the supplied launch flags and stream checks to `lib/connector-recipes.js` and use the existing connector dispatch.
+- Extend `lib/connector-probe.js` with provider-specific controls for the same synthetic file, instruction, MCP and loopback canaries. Locked turns use empty working directories.
+- Keep the existing pass format, version checks and retry behavior. Test both launchers and both probes with stand-in streams.
+- Record the observed web and instruction gaps and probe setup limits in decision 38. No schema changes.
+
 ## 2026-12-04 Connector lockdown follow-up
 
 - Put launcher recipes and versioned probe evidence behind the same availability check used for planning and launch. Missing recipes stay unavailable.

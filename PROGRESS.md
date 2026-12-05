@@ -2,6 +2,10 @@
 
 ## Done
 
+- Added Codex and Gemini connector recipes, checked replies and synthetic file, instruction, MCP and loopback probes. Decision 38 records the observed web, instruction and MCP limits and the use of a temporary Gemini probe home.
+- The focused connector and probe checks passed, including the supplied locked and control samples. Two-turn chat and code smoke tests passed with stand-ins. A clean copy of the starting commit reproduced the two OpenRouter audit failures seen in `npm test`. This sandbox blocked both live probes at the loopback bind.
+- Claude's independent review, live probe turns, Windows and Node 18 checks are pending for the new recipes. The sandbox denied creation of `.git/index.lock`, leaving the changes in the working tree.
+
 - Implemented connector lockdown decision 38. The checker logs discarded events by kind, retries an unverified turn once and still stops the process group on a breach. Claude has a local probe and version warning, with recipe slots for Codex and Gemini. Private runs use project-scoped run grants. Plain Claude chat launches use a restricted tool list and skip user settings and MCP servers.
 - The focused connector, probe and private remote fixtures passed 31 checks. Two-turn chat and code smoke tests passed with stand-ins. `npm test` reached 117 passing checks and then reported the same two OpenRouter fixture failures as a clean copy of the starting commit. A direct loopback bind returned `EPERM`.
 - Claude fixed the plain-chat argument expectation in the recall suite and preserved prior passes when evidence writing fails. The follow-up also preserves prior passes on launcher errors and reports an incomplete probe. Its new regression failed before the fix and passed after it. The probe, recall hardening, connector runs and private remote suites passed 41 checks in total.
