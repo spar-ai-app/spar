@@ -9,7 +9,8 @@ const { spawnSync } = require('node:child_process');
 module.exports = function testConnectorProbe(ok) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "spar-probe's-test-"));
   try {
-    const fixture = spawnSync(process.execPath, ['-e', `
+    // The script goes on stdin: on Windows it is longer than a command line may be.
+    const fixture = spawnSync(process.execPath, ['-'], { input: `
       const assert = require('node:assert/strict');
       const fs = require('node:fs');
       const path = require('node:path');
@@ -638,7 +639,7 @@ module.exports = function testConnectorProbe(ok) {
           }
         }
       })().catch(error => { console.error(error); process.exitCode = 1; });
-    `], { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', timeout: 10000 });
+    `, env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', timeout: 10000 });
     assert.equal(fixture.status, 0, fixture.stderr || fixture.error?.message);
     if (process.platform !== 'win32') {
       assert.match(fixture.stdout, /NOT TESTED/);
