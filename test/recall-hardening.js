@@ -183,7 +183,7 @@ module.exports = function testRecallHardening({ run, ok, parseCall }) {
     });
 
     // Finding 3.
-    check('on Windows no recalled value reaches the cmd.exe command line of either CLI', () => {
+    check('on Windows no recalled value reaches the command line of either CLI, and no launch uses a shell', () => {
       const script = `
         process.env.TEMP = require('os').tmpdir();
         Object.defineProperty(process, 'platform', { value: 'win32' });
@@ -195,8 +195,10 @@ module.exports = function testRecallHardening({ run, ok, parseCall }) {
         const stale = path.join(scratch, 'claude-recall-left.json');
         fs.writeFileSync(stale, JSON.stringify({ mcpServers: { spar_recall: { args: ['--recall=other'] } } }));
         fs.mkdtempSync = () => scratch;
-        require('child_process').spawn = command => {
-          lines.push(command);
+        const launches = [];
+        require('child_process').spawn = (command, args, options) => {
+          launches.push({ command, args, options });
+          lines.push([command, ...args].join(' '));
           const child = new EventEmitter();
           child.stdout = Object.assign(new EventEmitter(), { setEncoding() {} });
           child.stderr = Object.assign(new EventEmitter(), { setEncoding() {} });
@@ -217,12 +219,14 @@ module.exports = function testRecallHardening({ run, ok, parseCall }) {
           for (const line of lines) {
             for (const value of ['%PATH%', '%USERNAME%', 'left.jsonl', '--recall=', '--hub=', '--redact-file=', 'mcp_servers']) assert.ok(!line.includes(value), value + ' in ' + line);
           }
-          assert.ok(lines[0].includes('--setting-sources "" --mcp-config'), lines[0]);
-          assert.ok(lines[0].includes('--tools "" --disallowedTools'), lines[0]);
-          const configs = [lines[0], lines[2]].map(line => {
-            const file = /--mcp-config (?:"([^"]+)"|(\\S+))/.exec(line);
-            assert.ok(file, line);
-            return file[1] || file[2];
+          for (const launch of launches) assert.strictEqual(launch.options.shell, false);
+          const after = (args, flag) => args.slice(args.indexOf(flag), args.indexOf(flag) + 3);
+          assert.deepStrictEqual(after(launches[0].args, '--setting-sources'), ['--setting-sources', '', '--mcp-config'], lines[0]);
+          assert.deepStrictEqual(after(launches[0].args, '--tools'), ['--tools', '', '--disallowedTools'], lines[0]);
+          const configs = [launches[0], launches[2]].map(({ args }) => {
+            const file = args[args.indexOf('--mcp-config') + 1];
+            assert.ok(args.includes('--mcp-config') && file, args.join(' '));
+            return file;
           });
           for (const file of configs) {
             assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers.spar_recall.args, recall.args);

@@ -339,6 +339,7 @@ const { CODE_PLATFORMS, configKeyAllowed } = require('../lib/run');
   assert.equal(windows.status, 0, windows.stderr);
   ok('Windows agent environments strip selected credentials regardless of case');
 }
+require('./windows-launch')({ ok, run });
 const { TEST_COMMANDS, claudeCodeSettings } = require('../lib/agents');
 const CODE_OK = CODE_PLATFORMS.includes(process.platform);
 if (hasSqlite) require('./recall')({ run, ok, parseCall, claudeCodeArgs, codexCodeArgs, CODE_OK });

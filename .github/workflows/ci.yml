@@ -13,3 +13,27 @@ jobs:
         with: { node-version: '${{ matrix.node }}' }
       - run: git config --global user.email ci@example.com && git config --global user.name ci
       - run: npm test
+      # Windows: install tiny local packages and the real @anthropic-ai/claude-code and @openai/codex
+      # packages with the real npm, print the .cmd shims it writes, and run windowsLaunch on them
+      # (test/npm-shim-ci.js). Local packages are packed first so npm copies them rather than linking.
+      - name: npm-generated .cmd shims
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $src = Join-Path $env:RUNNER_TEMP 'spar-shim-src'
+          $prefix = Join-Path $env:RUNNER_TEMP 'spar-shim-prefix'
+          node test/npm-shim-ci.js make $src
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          foreach ($name in 'spar-shim-plain', 'spar-shim-flags', 'spar-shim-exe') {
+            npm pack (Join-Path $src $name) --pack-destination $src
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            npm i -g --prefix $prefix (Join-Path $src "$name-1.0.0.tgz")
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          node test/npm-shim-ci.js check $prefix
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $realPrefix = Join-Path $env:RUNNER_TEMP 'spar-real-cli-prefix'
+          npm i -g --prefix $realPrefix '@anthropic-ai/claude-code' '@openai/codex'
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          node test/npm-shim-ci.js check-real $realPrefix
+          if ($LASTEXITCODE -ne 0) { exit 1 }
