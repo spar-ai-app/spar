@@ -2,6 +2,8 @@
 
 ## Done
 
+- Addressed the third Gemini probe review. Confirmed breaches stay failed through turn errors, replaced token-link parents are reported, and stale-lock recovery verifies the opened file beneath a validated spar data directory. The focused stand-in suite passed, with Windows refusal checked through a platform override. The breach-plus-timeout regression failed on the starting code. The full suite reached 117 passing checks and stopped on the two existing OpenRouter audit failures. A direct loopback bind returned EPERM.
+
 - Addressed the second Gemini probe review. The probe validates the full token directory chain, refuses Windows, isolates child settings, and reports interrupted turns as NOT TESTED. Stale-lock recovery is serialized and requires a dead local owner. Stand-in regressions pass, and the Windows refusal regression failed against the starting code. Live agy verification is pending. The full suite hits the same two OpenRouter audit failures reproduced on the starting commit, and a direct loopback bind returns EPERM. The sandbox denied creation of the Git index lock.
 
 - Gemini's record-only lockdown probe uses a spar-owned file sign-in under spar's data directory (`~/.spar`). Stand-in checks passed for token validation, locking, fixture isolation, rejected controls, link replacement and cleanup. The missing-token regression fails on the starting code. A separate regression verifies that an overridden `HOME` prints a quoted absolute sign-in path. A signed-in live probe is pending because this sandbox denies loopback binds. The full suite hit the two OpenRouter audit failures already noted below.

@@ -2,7 +2,7 @@
 
 ## 0.1.4 (unreleased)
 
-- The Gemini lockdown probe verifies its private sign-in folders and reports NOT TESTED when a positive control fails or a turn is interrupted. Busy errors show the lock path.
+- The Gemini lockdown probe verifies its private sign-in folders and reports NOT TESTED when a positive control fails or a turn is interrupted. Confirmed breaches still report FAIL if a turn is interrupted. The probe also reports replaced token-link parents and checks that the spar data directory is owned by the current user and writable only by its owner. Busy errors show the lock path.
 
 - Codex in chat matches no longer gets the owner's ChatGPT apps, plugins, browsers or computer use. With web off, web search and code mode are off too. Before, `--no-web` did not hold for Codex: it reached a web tool through the ChatGPT apps connector. With web off Codex may still try a code-mode call, which is refused.
 - Claude connector turns stop without retrying if the player produces more than 64 KiB of text or repeats tool-call markup three times. The phone shows “player produced no answer”.

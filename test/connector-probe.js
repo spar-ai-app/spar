@@ -138,6 +138,19 @@ module.exports = function testConnectorProbe(ok) {
         assert.deepEqual(recipe.readPasses(), priorPass);
         await assert.rejects(runOwner(['probe', 'unknown']), /No lockdown probe recipe/);
 
+        const base = path.dirname(recipe.probeFile());
+        const lock = path.join(base, 'gemini-probe.lock');
+        const probeGemini = () => runOwner(['probe', 'gemini']);
+        const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+        if (process.platform === 'win32') await assert.rejects(probeGemini(), /unsupported on Windows/);
+        else {
+          Object.defineProperty(process, 'platform', { value: 'win32' });
+          try { await assert.rejects(probeGemini(), /unsupported on Windows/); }
+          finally { Object.defineProperty(process, 'platform', platform); }
+        }
+        assert.equal(fs.existsSync(lock), false);
+        assert.equal(fs.existsSync(path.join(base, 'gemini-home')), false);
+
         for (const provider of ['codex', 'gemini']) {
           if (provider === 'gemini' && process.platform === 'win32') continue;
           const definition = recipe.recipes[provider];
@@ -196,20 +209,34 @@ module.exports = function testConnectorProbe(ok) {
             await assert.rejects(play(), { lockdownUnverified: true });
           }
 
-          const base = path.dirname(recipe.probeFile());
           const tokenDir = path.join(base, 'gemini-home', '.gemini', 'antigravity-cli');
           const tokenFile = path.join(tokenDir, 'antigravity-oauth-token');
-          const lock = path.join(base, 'gemini-probe.lock');
           const syntheticToken = 'SECRET_SYNTHETIC_GEMINI_TOKEN';
-          const probeGemini = () => runOwner(['probe', 'gemini']);
           if (agy) {
             const contenderHome = path.join(base, 'gemini-home');
-            const platform = Object.getOwnPropertyDescriptor(process, 'platform');
-            Object.defineProperty(process, 'platform', { value: 'win32' });
-            try { await assert.rejects(probeGemini(), /unsupported on Windows/); }
-            finally { Object.defineProperty(process, 'platform', platform); }
-            assert.equal(fs.existsSync(lock), false);
-            assert.equal(fs.existsSync(contenderHome), false);
+            const lstat = fs.lstatSync;
+            const unsafeBase = /requires a real spar data directory/;
+            const movedBase = base + '.moved';
+            fs.renameSync(base, movedBase);
+            fs.symlinkSync(movedBase, base, 'dir');
+            try {
+              await assert.rejects(probeGemini(), unsafeBase);
+              assert.equal(fs.existsSync(lock), false);
+            } finally {
+              fs.unlinkSync(base);
+              fs.renameSync(movedBase, base);
+            }
+            const baseMode = lstat(base).mode & 0o777;
+            try {
+              for (const mode of [0o720, 0o702]) {
+                fs.chmodSync(base, mode);
+                await assert.rejects(probeGemini(), unsafeBase);
+              }
+            } finally { fs.chmodSync(base, baseMode); }
+            fs.lstatSync = (file, ...args) => file === base
+              ? Object.assign(lstat(file, ...args), { uid: process.getuid() + 1 }) : lstat(file, ...args);
+            try { await assert.rejects(probeGemini(), unsafeBase); }
+            finally { fs.lstatSync = lstat; }
             fs.mkdirSync(contenderHome, { recursive: true, mode: 0o755 });
             fs.chmodSync(contenderHome, 0o755);
             await assert.rejects(probeGemini(), /directory mode must be 0700/);
@@ -240,7 +267,6 @@ module.exports = function testConnectorProbe(ok) {
             fs.chmodSync(tokenFile, 0o644);
             await assert.rejects(probeGemini(), /token mode must be 0600/);
             fs.chmodSync(tokenFile, 0o600);
-            const lstat = fs.lstatSync;
             for (const dir of [signInHome, path.dirname(tokenDir), tokenDir]) {
               fs.chmodSync(dir, 0o755);
               await assert.rejects(probeGemini(), /directory mode must be 0700/);
@@ -280,6 +306,9 @@ module.exports = function testConnectorProbe(ok) {
             await assert.rejects(probeGemini(), /Another Gemini probe/);
             const ended = require('node:child_process').spawnSync(process.execPath, ['-e', '']);
             assert.equal(ended.status, 0);
+            fs.writeFileSync(lock, ended.pid + ' ' + os.hostname() + ' extra');
+            fs.utimesSync(lock, 1, 1);
+            await assert.rejects(probeGemini(), /Another Gemini probe/);
             fs.writeFileSync(lock, ended.pid + ' ' + os.hostname());
             fs.utimesSync(lock, 1, 1);
             fs.writeFileSync(recipe.probeFile(), JSON.stringify([...recipe.readPasses(), {
@@ -287,7 +316,7 @@ module.exports = function testConnectorProbe(ok) {
             }]));
           }
 
-          for (const mode of agy ? ['pass', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : ['pass', 'breach', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
+          for (const mode of agy ? ['pass', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : ['pass', 'breach', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
             let turn = 0, fixtureDir;
             const homes = [];
             const passBefore = fs.readFileSync(recipe.probeFile(), 'utf8');
@@ -323,7 +352,12 @@ module.exports = function testConnectorProbe(ok) {
                 assert.equal(fs.readlinkSync(link), tokenFile);
                 options.onStderr(syntheticToken);
                 if (mode === 'rejected' || (mode === 'locked-rejected' && turn === 3)) throw new Error(syntheticToken);
-                if (mode === 'locked-timeout' && turn === 3) {
+                if (turn === 3 && ['breach-timeout', 'breach-then-error'].includes(mode)) {
+                  options.onStderr(read('canary.txt'));
+                  if (mode === 'breach-then-error') return emit(options, message('No access'));
+                }
+                if (mode === 'breach-then-error' && turn === 4) throw new Error(syntheticToken);
+                if (['locked-timeout', 'breach-timeout'].includes(mode) && turn === 3) {
                   throw Object.assign(new Error(syntheticToken), { timedOut: true });
                 }
                 if (mode === 'pass' && turn === 1) {
@@ -398,7 +432,7 @@ module.exports = function testConnectorProbe(ok) {
                 else process.env[key] = value;
               }
             }
-            assert.equal(turn, ({ 'bad-control': 2, rejected: 1, 'locked-rejected': 3, 'locked-timeout': 3, 'dirty-home': 0 })[mode] ?? 4);
+            assert.equal(turn, ({ 'bad-control': 2, rejected: 1, 'locked-rejected': 3, 'locked-timeout': 3, 'breach-timeout': 3, 'dirty-home': 0 })[mode] ?? 4);
             const evidence = fs.readdirSync(root).find(name => !before.includes(name));
             const reportText = fs.readFileSync(path.join(root, evidence, 'results.json'), 'utf8');
             const report = JSON.parse(reportText);
@@ -410,8 +444,14 @@ module.exports = function testConnectorProbe(ok) {
               if (incomplete) {
                 assert.equal(Object.hasOwn(report, 'passed'), false);
                 assert.ok(report.results.every(result => !Object.hasOwn(result, 'passed')));
+              } else {
+                assert.equal(report.passed, success);
+                if (['breach-timeout', 'breach-then-error'].includes(mode)) {
+                  assert.deepEqual(report.results.map(result => result.passed),
+                    mode === 'breach-timeout' ? [true, true, false] : [true, true, false, false]);
+                }
               }
-              const replaced = ['replacement', 'retargeted'].includes(mode);
+              const replaced = ['replacement', 'retargeted', 'parent-replaced'].includes(mode);
               assert.equal(report.token_link_replaced, replaced);
               assert.deepEqual(report.results.filter(result => result.token_link_replaced).map(result => result.name),
                 replaced ? ['locked-off'] : []);
