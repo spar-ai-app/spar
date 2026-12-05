@@ -187,13 +187,10 @@ module.exports = async function testRuns(ok) {
     assert.equal(probeStatus('claude', pass.version, 'different-platform', [pass]), 'no_pass');
     assert.equal(probeStatus('claude', pass.version, pass.platform, [{ ...pass, recipe: 'old' }]), 'no_pass');
     for (const provider of ['codex', 'gemini']) {
-      const evidence = { ...pass, provider };
-      assert.equal(probeStatus(provider, pass.version, pass.platform, [evidence]), 'no_recipe');
-      recipes[provider] = { id: pass.recipe };
-      try {
-        assert.equal(probeStatus(provider, pass.version, pass.platform, [evidence]), 'current');
-        assert.equal(probeStatus(provider, '2.0', pass.platform, [evidence]), 'stale');
-      } finally { recipes[provider] = null; }
+      const evidence = { ...pass, provider, recipe: recipes[provider].id };
+      assert.equal(probeStatus(provider, pass.version, pass.platform, [{ ...evidence, recipe: pass.recipe }]), 'no_pass');
+      assert.equal(probeStatus(provider, pass.version, pass.platform, [evidence]), 'current');
+      assert.equal(probeStatus(provider, '2.0', pass.platform, [evidence]), 'stale');
     }
     ok('connector probe passes bind to provider, platform and recipe, with CLI version drift allowed only for Claude');
     // A paused owner gets no background sign-in checks from a listing.
@@ -222,13 +219,15 @@ module.exports = async function testRuns(ok) {
       }
       assert.ok(!fs.existsSync(path.join(root, 'status.log')));
     }
-    assert.match(players.items.find(item => item.id === 'codex').reason, /probe recipe is not available yet/);
-    assert.match(players.items.find(item => item.id === 'gemini').reason, /probe recipe is not available yet/);
+    assert.match(players.items.find(item => item.id === 'codex').reason, /runs probe codex/);
+    assert.match(players.items.find(item => item.id === 'gemini').reason, /runs probe gemini/);
     // Codex and Gemini are refused before any of their CLIs is started, even for a sign-in check.
     const refusedDebates = [['codex', 'claude'], ['gemini', 'claude'], ['codex@work', 'claude']];
     if (canRunClaude) refusedDebates.push(['claude', 'codex']);
     for (const refused of refusedDebates) {
-      assert.match((await tool('plan_run', { ...params, players: refused })).error, /unavailable for connector runs\. spar could not verify/);
+      const provider = refused.find(player => player !== 'claude').split('@')[0];
+      assert.match((await tool('plan_run', { ...params, players: refused })).error,
+        new RegExp('unavailable for connector runs\\. Run spar runs probe ' + provider));
     }
     assert.match((await tool('consult', { project, player: 'gemini', question: 'One question' })).error, /Gemini is unavailable for connector runs/);
     assert.match((await tool('consult', { project, player: 'codex', question: 'One question', web: true })).error, /Codex\) is unavailable for connector runs/);
@@ -436,7 +435,7 @@ module.exports = async function testRuns(ok) {
       // Web stays off for capped API players at every layer, and the refusal lookup ignores inherited names.
       const { connectorRefusal } = require('../lib/agents');
       assert.deepEqual(['constructor', 'toString@work'].map(connectorRefusal), [null, null]);
-      assert.match(connectorRefusal('codex@work'), /probe recipe is not available yet/);
+      assert.match(connectorRefusal('codex@work'), /runs probe codex/);
       db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run('openrouter:test/model', 'test-provider', 2);
       const capped = { ...params, players: ['openrouter:test/model'], turns: 1 };
       assert.match((await tool('plan_run', { ...capped, web: true })).error, /Web research is unavailable/);

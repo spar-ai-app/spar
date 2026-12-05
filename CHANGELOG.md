@@ -5,7 +5,7 @@
 - Windows history autocapture registers a per-user task that captures Claude Code and Codex sessions every five minutes and attempts an immediate capture when the schedule is started. Windows status reports missing Node and spar paths. The schedule has not yet been run on a real Windows PC.
 
 - On macOS and Linux, stopping a quick tunnel also stops cloudflared when it was started through a launcher or shim.
-- CLI connector players require a local lockdown probe pass. Run `spar runs probe claude` to verify Claude Code on this machine. A Claude CLI upgrade prompts a warning in `spar doctor`. Codex and Gemini recipes are pending.
+- CLI connector players require a local lockdown probe pass. Run `spar runs probe claude`, `spar runs probe codex` or `spar runs probe gemini`. Claude CLI upgrades prompt a warning in `spar doctor`. Codex and Gemini upgrades require a fresh pass. Gemini web search may still run with web off.
 - Private remote clients can list players, start runs and poll results with the selected project's `continuity:run` grant.
 - Plain Claude chat matches start with a restricted set of read tools and optional WebSearch. They skip user settings and MCP configuration.
 - spar clears a remote lock only when its record names a process on this computer that has ended. A lock it cannot be sure about stays, and the message names the folder and says to delete it by hand if no `spar remote` command is running. This includes a lock left by an earlier version. A lock taken on another computer or in a container is never cleared from here.
