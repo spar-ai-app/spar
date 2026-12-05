@@ -83,6 +83,15 @@ module.exports = function testConnectorProbe(ok) {
             }
           } else assert.deepEqual(passes, []);
         }
+        // A probe that crashes part way keeps the pass it had.
+        mode = 'pass'; calls = [];
+        assert.equal(await runOwner(['probe', 'claude']), 0);
+        mode = 'crash'; calls = [];
+        const append = fs.appendFileSync;
+        fs.appendFileSync = () => { throw new Error('disk full'); };
+        await assert.rejects(runOwner(['probe', 'claude']), /disk full/);
+        fs.appendFileSync = append;
+        assert.equal(recipe.readPasses().length, 1);
         await assert.rejects(runOwner(['probe', 'codex']), /No lockdown probe recipe/);
       })().catch(error => { console.error(error); process.exitCode = 1; });
     `], { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', timeout: 10000 });
