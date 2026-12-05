@@ -1,3 +1,9 @@
+## 2026-12-05 Connector run records
+
+- Share persona selection and Claude connector prompt formatting between launches, disclosures and run records.
+- Read connector player versions from the pinned executable on every run, so an update while the hub runs is recorded and a failed lookup is not kept.
+- Keep the existing record schema. Compare consult records with fake CLI input in both web modes and exercise a failed version command.
+
 ## Connector probe controls and Claude text guard
 
 - Share Claude text counting between connector turns and locked probes. Count stream text once and use complete events when partial text is unavailable.

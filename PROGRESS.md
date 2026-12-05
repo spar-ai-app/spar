@@ -2,6 +2,10 @@
 
 ## Done
 
+- Issue #48 review follow-up: connector fixtures backdate completed runs before later limit checks, assert both web-mode disclosures, compare the saved second prompt to the CLI input and verify that the version is read again after a one-time failure (Fable review removed the cache). The connector fixture suite and both web-on chat persona checks passed with stand-in CLIs. Disabling failed-version caching in a temporary copy made the second consult report a version and fail the new assertion. The sandbox still refuses loopback binds needed by the two OpenRouter audit checks. Claude's review is pending.
+
+- Issues #48 and #47: connector run records and previews use the prompt sent by spar, including Claude’s offline plain-text instruction. Claude and Codex chat personas describe the lack of web access when it is off. Connector player versions are read from the pinned executable on every run. The connector fixtures and offline chat smoke test passed with stand-in CLIs. This sandbox refused loopback binds needed by two OpenRouter audit checks and denied writing the Git index. Live provider turns and Claude’s independent review are pending.
+
 - Updated Gemini's connector refusal to match the documented web search and tool checker limitations. Issue #49. The focused connector suite passed. `npm test` stopped at the same two OpenRouter audit failures reproduced on the starting commit. This sandbox denied the loopback bind.
 
 - Mac probes on this branch: Claude 2.1.334 PASS, Codex 0.173.0-alpha.4.1 PASS with auth unchanged, Gemini agy 1.5.24 INCONCLUSIVE, no run exited normally (controls included), stays refused. Full suite: 246 pass after merging main.
