@@ -12,7 +12,8 @@ const TASK = 'Fix 100% of %PATH% & "quoted" | piped ^ caret  two  spaces, %USERN
 
 module.exports = function windowsLaunchTests({ ok, run }) {
   const { parseCmdShim, windowsLaunch, spawnPlan, agentEnv, stripLoaders } = require('../lib/run');
-  const shim = name => fs.readFileSync(path.join(SHIMS, name), 'utf8');
+  // Git may check fixtures out with Windows line endings; tests add \r\n themselves where it matters.
+  const shim = name => fs.readFileSync(path.join(SHIMS, name), 'utf8').replace(/\r\n/g, '\n');
 
   // The parser on its own: classic, intermediate and current npm layouts, package .exe shims,
   // Windows line endings, and every shape it must refuse.
