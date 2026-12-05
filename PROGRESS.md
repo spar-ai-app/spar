@@ -2,6 +2,8 @@
 
 ## Done
 
+- Pinned Claude's permission mode to `dontAsk` in plain, recall and connector chat. Focused fake CLI launch checks passed for both plain-chat web settings, recall, connectors and code mode. The installed Claude help lists `dontAsk`. Live managed-policy behavior and Claude's review are pending. The full suite still hits the same two OpenRouter audit failures reproduced on the starting commit, and this sandbox refuses loopback binds.
+
 - Added Codex and Gemini connector recipes, checked replies and synthetic file, instruction, MCP and loopback probes. Decision 38 records the observed web, instruction and MCP limits and the use of a temporary Gemini probe home.
 - The focused connector and probe checks passed, including the supplied locked and control samples. Two-turn chat and code smoke tests passed with stand-ins. A clean copy of the starting commit reproduced the two OpenRouter audit failures seen in `npm test`. This sandbox blocked both live probes at the loopback bind.
 - Claude's independent review, live probe turns, Windows and Node 18 checks are pending for the new recipes. The sandbox denied creation of `.git/index.lock`, leaving the changes in the working tree.

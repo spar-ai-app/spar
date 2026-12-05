@@ -2,6 +2,8 @@
 
 ## 0.1.4 (unreleased)
 
+- Claude chat launches pin `dontAsk` so managed defaults cannot select a different permission mode.
+
 - Windows history autocapture registers a per-user task that captures Claude Code and Codex sessions every five minutes and attempts an immediate capture when the schedule is started. Windows status reports missing Node and spar paths. The schedule has not yet been run on a real Windows PC.
 
 - On macOS and Linux, stopping a quick tunnel also stops cloudflared when it was started through a launcher or shim.
