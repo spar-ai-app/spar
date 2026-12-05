@@ -359,11 +359,14 @@ module.exports = function testHub(ok) {
       assert.equal(replies[0].result.protocolVersion, '2025-06-18');
       assert.deepEqual(replies[1].result, {});
       const tools = replies[2].result.tools;
+      // No account here has the history write grant, so spar_save_conversation is not listed
+      // (test/runs.js checks that the grant adds it).
       assert.deepEqual(tools.map(tool => tool.name).sort(), [
-        'append_segment', 'create_checkpoint', 'get_checkpoint', 'get_conversation', 'get_memory', 'get_messages',
-        'get_project', 'get_working_state', 'list_conversations', 'list_project_files', 'list_projects', 'propose_memory', 'read_project_file',
-        'resume_context', 'search_history', 'search_memory', 'search_project_files'
-      ].map(name => 'spar_' + name));
+        'append_segment', 'cancel_run', 'consult', 'create_checkpoint', 'get_checkpoint', 'get_conversation', 'get_memory', 'get_messages',
+        'get_run', 'get_run_events', 'get_run_result',
+        'get_project', 'get_working_state', 'list_conversations', 'list_players', 'list_project_files', 'list_projects', 'plan_run', 'propose_memory', 'read_project_file',
+        'resume_context', 'search_history', 'search_memory', 'search_project_files', 'start_run'
+      ].map(name => 'spar_' + name).sort());
       assert.ok(tools.every(tool => tool.description && tool.inputSchema.type === 'object'));
       return replies.slice(3).map(({ result: { isError, content: [item] } }) => {
         assert.equal(item.type, 'text');
@@ -447,7 +450,7 @@ module.exports = function testHub(ok) {
       ['get_working_state', { project: 'Y' }],
       ['get_project', { project: 'Y', as: 'Author' }]
     ]);
-    assert.deepEqual(projects.map(p => p.name), ['X']);
+    assert.deepEqual(projects.items.map(p => p.name), ['X']);
     assert.deepEqual(visible.items.map(c => c.id), [target.conversation]);
     assert.deepEqual(visibleHistory.items.map(item => item.message_id), [hit.message_id]);
     assert.ok(visibleMemory.items.length > 0);
@@ -472,6 +475,10 @@ module.exports = function testHub(ok) {
       ['get_conversation', { conversation: target.conversation, limit: 1, offset: 1 }]
     ]);
     assert.equal(pageFirst.items.length, 20);
+    assert.equal(pageFirst.total, 102);
+    assert.equal(pageFirst.has_more, true);
+    assert.equal(pageLast.has_more, false);
+    assert.equal(nextSearch.total, 101);
     assert.equal(pageFirst.items[0].content, content);
     assert.equal(pageLast.items.length, 100);
     assert.equal(pageLast.items.at(-1).message_id, 'page-101');

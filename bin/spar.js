@@ -45,6 +45,9 @@ const HELP = `
         --right-model <m>
         --left-effort <e>      low · medium · high · xhigh · max
         --right-effort <e>
+        --recall               let both players read this folder's hub project: a short brief
+                               up front, and read-only search where the CLI allows it
+        --recall-project <p>   recall from the named hub project instead
     -s, --save                 print the local match history location
         --no-history           skip recording this match
         --allow-dirty          code match with uncommitted changes
@@ -84,6 +87,8 @@ function parseArgs(argv) {
       case '--right-model': o.models.right = val(); break;
       case '--left-effort': o.efforts.left = val(); break;
       case '--right-effort': o.efforts.right = val(); break;
+      case '--recall': o.recall = true; break;
+      case '--recall-project': { const v = val(); if (!v.trim()) throw new Error('--recall-project needs a project name'); o.recall = true; o.recallProject = v; break; }
       case '-s': case '--save': o.save = true; break;
       case '--no-history': o.noHistory = true; break;
       case '--allow-dirty': o.allowDirty = true; break;
@@ -103,6 +108,8 @@ function parseArgs(argv) {
 
 // How you ran spar, so hints show a command that works for you.
 const SPAR = /[\\/]_npx[\\/]/.test(__dirname) ? 'npx spar-ai' : 'spar';
+// What the prompts call you.
+const USER = 'the user';
 
 async function doctor() {
   ui.say();
@@ -136,6 +143,10 @@ async function main() {
   }
   if (argv[0] === 'remote') {
     try { return await require('../lib/remote/cli').runRemote(argv.slice(1)); }
+    catch (e) { console.error(e.message); return 2; }
+  }
+  if (argv[0] === 'runs') {
+    try { return require('../lib/hub/run-owner').runOwner(argv.slice(1)); }
     catch (e) { console.error(e.message); return 2; }
   }
   if (argv[0] === 'mcp') {
@@ -177,11 +188,24 @@ async function main() {
     }
     return saved;
   });
-  if (history) {
+  let repo = null;
+  if (history || o.recall) {
+    try { repo = findRepoTop(process.cwd()); } catch { /* The match preflight handles checkout errors. */ }
+  }
+  if (history && repo) history.git = { repo };
+  let recall = null;
+  if (o.recall) {
+    // Decided before anything else touches the hub: a refused recall starts nothing, records nothing
+    // and creates no hub. A match that does recall is filed under the project it read.
     try {
-      const repo = findRepoTop(process.cwd());
-      if (repo) history.git = { repo };
-    } catch { /* The match preflight handles checkout errors. */ }
+      recall = require('../lib/hub/recall').prepareRecall({
+        selector: o.recallProject, repo, folder: repo || fs.realpathSync(process.cwd()), task, matchId: history?.id, code: o.code,
+        players: (history || require('../lib/hub/matches').startMatch(o, task, piped)).players,
+      });
+    } catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
+    if (history) history.recall = { project: recall.project };
+  }
+  if (history) {
     const started = persistHistory();
     if (started.created) ui.say(c.dim(`  Created the local continuity hub at ${started.file}`));
   }
@@ -209,6 +233,8 @@ async function main() {
           attempt.duration_ms = Date.parse(history.ended_at) - Date.parse(attempt.started_at);
           turn.duration_ms = Date.parse(history.ended_at) - Date.parse(turn.started_at);
           attempt.error = 'Interrupted';
+          // What the turn's player looked up before the match was stopped still goes on the record.
+          if (attempt.recall?.search && recall?.lookups) require('../lib/hub/recall').noteLookups(attempt, recall.lookups(turn.side));
           ledger.attemptProvenance(attempt, history.players.find(player => player.side === turn.side));
         }
       }
@@ -229,13 +255,15 @@ async function main() {
   const sigint = () => interrupt(130);
   const sigterm = () => interrupt(143);
   const sighup = () => interrupt(129); // the terminal was closed
-  if (history) {
-    process.on('SIGINT', sigint);
-    process.on('SIGTERM', sigterm);
-    process.on('SIGHUP', sighup);
-  }
+  const sigquit = () => interrupt(131); // Ctrl-\
+  // Also with history off: the agent CLIs run in their own process group, so a signal from the
+  // terminal never reaches them, and only this exit stops them.
+  process.on('SIGINT', sigint);
+  process.on('SIGTERM', sigterm);
+  process.on('SIGHUP', sighup);
+  if (process.platform !== 'win32') process.on('SIGQUIT', sigquit);
   try {
-    exitCode = await runMatch(o, task, piped, history, persistHistory);
+    exitCode = await runMatch(o, task, piped, history, persistHistory, recall);
     return exitCode;
   } catch (error) {
     if (history) Object.assign(history.outcome ||= {}, { ended_reason: 'error', error: error.message });
@@ -244,12 +272,51 @@ async function main() {
     process.off('SIGINT', sigint);
     process.off('SIGTERM', sigterm);
     process.off('SIGHUP', sighup);
+    process.off('SIGQUIT', sigquit);
     finish();
     if (o.save && o.noHistory) ui.say(c.dim('  Match history skipped for this match.'));
   }
 }
 
-async function runMatch(o, task, piped, history, persistHistory) {
+// What a recall match hands to play(): the quoted brief for each side's first prompt, the search
+// server for the sides that can use one, and the record of both for the match ledger.
+function recallForMatch(o, recall, sides, history) {
+  const hub = require('../lib/hub/recall');
+  const { recalledContext, recallSearch } = require('../lib/prompts');
+  // Search goes only to a CLI spar can hold to this one project with flags its own --help lists. Today
+  // that is Claude Code, in a chat match. Codex keeps a shell that can read any file and loads your own
+  // Codex settings, so it gets the brief only, like Gemini and OpenRouter. In a code match the server
+  // would run outside the agents' sandboxes.
+  const canSearch = a => !o.code && !a.api && a.bin === 'claude';
+  const block = recall.body ? recalledContext({ project: recall.project.name, text: recall.body, user: USER }) : '';
+  const hint = recallSearch({ project: recall.project.name, user: USER, server: hub.SERVER });
+  const search = {}, text = {}, logs = {}, seen = {};
+  for (const side of ['left', 'right']) {
+    const able = canSearch(sides[side]);
+    logs[side] = able && history ? hub.callLog(side) : null;
+    seen[side] = { bytes: 0 };
+    search[side] = able ? recall.server(o[side], side, logs[side]) : null;
+    text[side] = [block, able && hint].filter(Boolean).join('\n');
+  }
+  const none = { checkpoint_id: null, memory_ids: [], message_ids: [] };
+  if (history) {
+    history.recall = {
+      project: recall.project,
+      brief: block ? { text: block, chars: block.length, truncated: recall.truncated, ...recall.items } : null,
+      search: { left: Boolean(search.left), right: Boolean(search.right) },
+    };
+  }
+  const named = able => ['left', 'right'].filter(side => Boolean(search[side]) === able).map(side => sides[side].name);
+  return {
+    block, text, search,
+    lookups: side => (logs[side] ? hub.readCalls(logs[side], seen[side]) : []),
+    // Codex is left out of search on purpose, so the line says why.
+    line: hub.recallLine({ project: recall.project.name, items: block ? recall.items : none, searching: named(true), briefOnly: named(false),
+      codex: ['left', 'right'].some(side => !search[side] && sides[side].bin === 'codex'), code: o.code }),
+  };
+}
+
+async function runMatch(o, task, piped, history, persistHistory, recall) {
   const refuse = (reason, code = 1) => {
     if (history) history.outcome = { ended_reason: 'preflight_refusal', refusal_reason: reason };
     return code;
@@ -275,7 +342,14 @@ async function runMatch(o, task, piped, history, persistHistory) {
 
   const materials = [];
   for (const f of o.files) {
-    try { materials.push({ name: path.basename(f), text: fs.readFileSync(f, 'utf8').slice(0, 200000) }); }
+    try {
+      const bytes = fs.readFileSync(f);
+      materials.push({ name: path.basename(f), text: bytes.toString('utf8').slice(0, 200000) });
+      if (history) {
+        const artifact = require('../lib/hub/artifacts').fileArtifact(f, bytes);
+        if (artifact) (history.artifacts ||= []).push(artifact);
+      }
+    }
     catch { ui.say(c.red(`  Can't read ${f}`)); return refuse(`Can't read attachment ${path.basename(f)}`, 2); }
   }
   if (piped) { const s = await readStdin(); if (s.trim()) materials.push({ name: 'piped input', text: s.slice(0, 200000) }); }
@@ -363,11 +437,15 @@ async function runMatch(o, task, piped, history, persistHistory) {
     if (est != null) ui.say(c.dim(`  ${a.name} via OpenRouter, your key: about $${est < 0.01 ? est.toFixed(4) : est.toFixed(2)} a turn.`));
   }
 
+  const live = recall && recallForMatch(o, recall, { left: L, right: R }, history);
+  // An interrupted match still drains the lookups of the turn that was running.
+  if (live) recall.lookups = live.lookups;
   const opts = {
     task, materials, left: o.left, right: o.right, leftAgent: L, rightAgent: R, code: o.code, web: o.web, webExplicit: o.webExplicit, turns: o.turns,
     interactive: !o.auto && !piped && ui.TTY && !!process.stdin.isTTY,
     models: o.models, efforts: o.efforts, keepKeys: o.keepKeys, allowDirty: o.allowDirty, allowManagedClaude: o.allowManagedClaude,
-    user: 'the user', cwd: process.cwd(), spar: SPAR, history, persistHistory,
+    user: USER, cwd: process.cwd(), spar: SPAR, history, persistHistory,
+    recall: live,
   };
   if (history) history.turn_limit = opts.turns || (opts.interactive ? null : 6);
   let res;

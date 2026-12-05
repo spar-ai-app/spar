@@ -13,7 +13,7 @@ const checkingStatus = (statusArgs[0] === 'auth' || statusArgs[0] === 'login') &
 fs.appendFileSync(path.join(state, 'configs.log'), JSON.stringify([who, checkingStatus ? 'status' : 'play', config]) + '\n');
 const out_ = process.env.FAKE_SIGNED_OUT === who || (config && process.env.FAKE_SIGNED_OUT_CONFIG === config);
 if (checkingStatus) fs.appendFileSync(path.join(state, 'status.log'), `${who} ${process.cwd()}\n`);
-if (who === 'claude' && args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: !out_ })); process.exit(out_ ? 1 : 0); }
+if (who === 'claude' && args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: !out_, authMethod: process.env.FAKE_CLAUDE_AUTH_METHOD || 'claude.ai' })); process.exit(out_ ? 1 : 0); }
 if (who === 'codex' && checkingStatus) { console.log(out_ ? 'Not logged in' : 'Logged in using ChatGPT'); process.exit(out_ ? 1 : 0); }
 if (args.includes('--version')) { console.log(`fake-${who} 1.0`); process.exit(0); }
 const settings = args[args.indexOf('--settings') + 1];
@@ -23,6 +23,8 @@ if (args.includes('--settings') && !settings.startsWith('{')) {
 fs.appendFileSync(path.join(state, 'args.log'), `${who} ${JSON.stringify(args)}\n`);
 fs.writeFileSync(path.join(state, `path-${who}`), process.env.PATH || '');
 fs.writeFileSync(path.join(state, `nodeopts-${who}`), process.env.NODE_OPTIONS || '');
+// A turn that never ends. It records its PID so a test can check that spar stopped it.
+if (process.env.FAKE_HANG === who) { fs.writeFileSync(path.join(state, 'agent.pid'), String(process.pid)); setInterval(() => {}, 1000); return; }
 if (process.env.FAKE_NET_DOWN === who && args.includes('--json')) {
   process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 't-down' }) + '\n');
   setInterval(() => process.stdout.write(JSON.stringify({ type: 'error', message: 'Reconnecting... waiting for network (Connection failed: error sending request)' }) + '\n'), 100);
@@ -33,7 +35,18 @@ process.stdin.setEncoding('utf8');
 process.stdin.on('data', d => { prompt += d; });
 process.stdin.on('end', () => {
   const cf = path.join(state, 'count'); const n = (fs.existsSync(cf) ? +fs.readFileSync(cf, 'utf8') : 0) + 1; fs.writeFileSync(cf, String(n));
+  const mcpAt = args.indexOf('--mcp-config');
+  const mcpArg = mcpAt >= 0 ? args[mcpAt + 1] : '';
+  if (process.platform === 'win32' && who === 'claude' && mcpArg && !mcpArg.startsWith('{')) {
+    // spar removes the original scratch file before the tests inspect the launch.
+    fs.copyFileSync(mcpArg, path.join(state, `claude-mcp-config-${n}.json`));
+  }
   fs.writeFileSync(path.join(state, `prompt-${n}.md`), prompt);
+  if (process.env.FAKE_CONNECTOR_HOLD_FILE && fs.existsSync(process.env.FAKE_CONNECTOR_HOLD_FILE)) {
+    fs.writeFileSync(process.env.FAKE_CONNECTOR_HOLD_FILE, String(process.pid));
+    setInterval(() => {}, 1000);
+    return;
+  }
   // A resumed session that's gone (and, for the policy test, a policy that appears meanwhile).
   if (process.env.FAKE_LOSE === who && (args.includes('--resume') || args.includes('resume'))) {
     if (process.env.FAKE_POLICY) fs.writeFileSync(process.env.FAKE_POLICY, '{"permissions":{"deny":[]}}');
@@ -83,10 +96,13 @@ process.stdin.on('end', () => {
     if (code && process.env.FAKE_TAMPER === who) fs.appendFileSync('.git/config', '[alias]\n\tst = status\n');
     out = `- issue one\n- issue two\n${code ? '' : `<answer>Version ${n} by ${who}</answer>\n`}VERDICT: REVISE: needs work`;
   }
+  const lookups = recallCalls(n);
+  // For the interrupted-turn test: the lookups are made, then the CLI never answers.
+  if (process.env.FAKE_HANG_AFTER_RECALL === who) { fs.writeFileSync(path.join(state, 'hung'), ''); setInterval(() => {}, 1000); return; }
   if (who === 'codex') {
     fs.writeFileSync(args[args.indexOf('-o') + 1], out);
     const ri = args.indexOf('resume'); const tid = ri >= 0 ? args[args.indexOf('-', ri) - 1] : `thread-${who}-${n}`;
-    if (args.includes('--json')) process.stdout.write(lines(codexStream(tid, out)));
+    if (args.includes('--json')) process.stdout.write(lines(codexStream(tid, out, lookups)));
     if (process.env.FAKE_HISTORY_ROLLOUT && config) {
       const now = new Date();
       const dir = path.join(config, 'sessions', ...now.toISOString().slice(0, 10).split('-'));
@@ -103,9 +119,91 @@ process.stdin.on('end', () => {
     }
   } else if (args.includes('stream-json')) {
     const sid = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : `sess-${who}-${n}`;
-    process.stdout.write(lines(claudeStream(sid, out)));
+    const events = claudeStream(sid, out, lookups);
+    // Like the real CLI, the start-up report lists the tools on offer and the MCP servers. The recorded
+    // fixture had both lists removed, so they are put back whenever spar names the tools.
+    if (args.includes('--tools')) Object.assign(events[0], { tools: args[args.indexOf('--tools') + 1].split(',').filter(Boolean), mcp_servers: [] });
+    // A Claude Code that ignores spar's connector lockdown: it lists a tool or MCP server at start-up,
+    // the model calls a tool spar never offered, or the output is not the stream spar can check.
+    const file = process.env.FAKE_CONNECTOR_BREACH_FILE;
+    const breach = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+    const node = (script, options) => require('child_process').spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'inherit', 'ignore'], ...options });
+    const call = name => {
+      const use = JSON.parse(JSON.stringify(events.find(e => e.type === 'assistant')));
+      use.message.content = [{ type: 'tool_use', id: 'toolu-breach', name, input: { url: 'http://127.0.0.1:8787/' } }];
+      return use;
+    };
+    const survived = path.join(state, 'breach-survived');
+    if (breach.init) Object.assign(events[0], breach.init);
+    if (breach.drop) events.splice(events.findIndex(e => e.subtype === breach.drop), 1);
+    if (breach.silent) return;
+    if (breach.plain) { process.stdout.write(out); return; }
+    const at = events.findIndex(e => e.type === 'stream_event');
+    if (breach.result) events.splice(at, 0, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu-unknown', content: 'file text' }] }, session_id: sid });
+    if (breach.orphan) {
+      // The CLI exits while something it started keeps the output pipe open and reports a tool later.
+      node(`setTimeout(() => { process.stdout.write(${JSON.stringify(JSON.stringify(call('WebFetch')) + '\n')}); setTimeout(() => require('fs').writeFileSync(${JSON.stringify(survived)}, ''), 600); }, 300)`);
+      process.stdout.write(lines(events.slice(0, 1)), () => process.exit(0));
+      return;
+    }
+    if (breach.tool) {
+      // With linger, something outside the process group keeps the output pipe open after spar stops the player.
+      if (breach.linger) node(`setTimeout(() => {}, ${Number(breach.linger)})`, { detached: true }).unref();
+      fs.writeFileSync(path.join(state, 'breach-emitted'), '');
+      process.stdout.write(lines([...events.slice(0, at), call(breach.tool)]));
+      // The real CLI would run the tool next. Leave a mark if spar has not stopped this process by then.
+      setTimeout(() => { fs.writeFileSync(survived, ''); process.stdout.write(lines(events.slice(at))); }, 500);
+      return;
+    }
+    let stream = lines(events);
+    if (breach.garbage) stream = stream.replace('\n', '\n{"type":"assistant","message":\n');
+    // The last line arrives without a line ending: a tool call, or just the result.
+    if (breach.tail) stream += JSON.stringify(call(breach.tail));
+    if (breach.unterminated) stream = stream.slice(0, -1);
+    process.stdout.write(stream);
   } else process.stdout.write(out);
 });
+
+// Recall. When this launch names an MCP server and FAKE_MCP_CALLS lists tool calls for this CLI, do
+// what the CLI would: start that server, list its tools and call them. The replies are saved for the test.
+function recallServer() {
+  if (who === 'claude') {
+    const at = args.indexOf('--mcp-config');
+    if (at < 0) return null;
+    const value = args[at + 1];
+    const first = Object.entries(JSON.parse(value.startsWith('{') ? value : fs.readFileSync(value, 'utf8')).mcpServers ?? {})[0];
+    if (!first) return null;
+    const [name, server] = first;
+    return { name, command: server.command, args: server.args, env: process.env };
+  }
+  const overrides = args.filter((a, i) => args[i - 1] === '-c' && a.startsWith('mcp_servers.'));
+  if (!overrides.length) return null;
+  const name = overrides[0].split('.')[1];
+  const strings = key => {
+    const text = overrides.find(a => a.startsWith(`mcp_servers.${name}.${key}=`)).slice(`mcp_servers.${name}.${key}=`.length);
+    // TOML strings: '''multi-line literal''', 'literal' or "basic".
+    return [...text.matchAll(/'''([\s\S]*?)'''(?!')|'([^']*)'|("(?:\\.|[^"\\])*")/g)].map(m => m[1] ?? m[2] ?? JSON.parse(m[3]));
+  };
+  // Codex starts servers with only a few variables from its own environment. (Windows needs more of
+  // them to run anything at all, so the stand-in passes everything there.)
+  const env = process.platform === 'win32' ? process.env : { PATH: process.env.PATH, HOME: process.env.HOME };
+  return { name, command: strings('command')[0], args: strings('args'), env };
+}
+function recallCalls(n) {
+  const server = process.env.FAKE_MCP_CALLS ? recallServer() : null;
+  if (!server) return [];
+  const calls = JSON.parse(process.env.FAKE_MCP_CALLS)[who] || [];
+  const requests = [
+    { jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: `fake-${who}`, version: '1' } } },
+    { jsonrpc: '2.0', method: 'notifications/initialized' },
+    { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+    ...calls.map(([name, input], i) => ({ jsonrpc: '2.0', id: i + 2, method: 'tools/call', params: { name, arguments: input } })),
+  ];
+  const r = require('child_process').spawnSync(server.command, server.args, { input: lines(requests), env: server.env, encoding: 'utf8' });
+  const replies = (r.stdout || '').trim() ? r.stdout.trim().split('\n').map(l => JSON.parse(l)) : [];
+  fs.writeFileSync(path.join(state, `mcp-${who}-${n}.json`), JSON.stringify({ server: server.name, command: server.command, args: server.args, status: r.status, stderr: r.stderr, replies }));
+  return calls.map(([tool, input]) => ({ server: server.name, tool, input }));
+}
 
 // The streams are the recorded real ones (test/fixtures) with our own ids and text put in,
 // plus one web-search step so the live-steps display has something to show.
@@ -113,7 +211,7 @@ function fixture(name) {
   return fs.readFileSync(path.join(__dirname, '..', 'fixtures', name), 'utf8').trim().split('\n').map(l => JSON.parse(l));
 }
 function lines(events) { return events.map(e => JSON.stringify(e)).join('\n') + '\n'; }
-function claudeStream(sid, text) {
+function claudeStream(sid, text, lookups = []) {
   const events = fixture('claude-chat.jsonl').map(e => {
     if (e.session_id) e.session_id = sid;
     if (e.type === 'stream_event' && e.event.type === 'content_block_delta') e.event.delta.text = text;
@@ -124,10 +222,19 @@ function claudeStream(sid, text) {
   // A tool step is an assistant event whose content is a tool_use block.
   const tool = JSON.parse(JSON.stringify(events.find(e => e.type === 'assistant')));
   tool.message.content = [{ type: 'tool_use', id: 'toolu-1', name: 'WebSearch', input: { query: 'dog names 2026' } }];
-  events.splice(events.findIndex(e => e.type === 'stream_event'), 0, tool);
+  // Like the real CLI, the stand-in searches only when --tools offers WebSearch (or the flag is absent).
+  const offered = args.includes('--tools') ? args[args.indexOf('--tools') + 1].split(',') : ['WebSearch'];
+  if (offered.includes('WebSearch')) events.splice(events.findIndex(e => e.type === 'stream_event'), 0, tool);
+  // An MCP tool call is a tool_use block named mcp__<server>__<tool>. This shape is from the Claude Code
+  // documentation, not from a recording.
+  lookups.forEach((call, i) => {
+    const used = JSON.parse(JSON.stringify(tool));
+    used.message.content = [{ type: 'tool_use', id: `toolu-recall-${i}`, name: `mcp__${call.server}__${call.tool}`, input: call.input }];
+    events.splice(events.findIndex(e => e.type === 'stream_event'), 0, used);
+  });
   return events;
 }
-function codexStream(tid, text) {
+function codexStream(tid, text, lookups = []) {
   const events = fixture('codex-chat.jsonl').map(e => {
     if (e.type === 'thread.started') e.thread_id = tid;
     if (e.type === 'item.completed') e.item.text = text;
@@ -135,6 +242,11 @@ function codexStream(tid, text) {
   });
   const search = { id: 'item-search', type: 'web_search', query: 'best dog names' };
   events.splice(events.findIndex(e => e.type === 'item.completed'), 0, { type: 'item.started', item: search }, { type: 'item.completed', item: search });
+  // An MCP tool call item, as the Codex documentation describes it. Not from a recording.
+  lookups.forEach((call, i) => {
+    const item = { id: `item-recall-${i}`, type: 'mcp_tool_call', server: call.server, tool: call.tool, arguments: call.input, status: 'completed' };
+    events.splice(events.findIndex(e => e.type === 'item.completed'), 0, { type: 'item.started', item: { ...item, status: 'in_progress' } }, { type: 'item.completed', item });
+  });
   if (process.env.FAKE_HISTORY_METADATA) events.push({ type: 'token_count', info: { total_token_usage: { input_tokens: 17 } }, rate_limits: { primary: { used_percent: 42 } } });
   return events;
 }

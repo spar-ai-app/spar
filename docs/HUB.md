@@ -106,6 +106,22 @@ Deleting removes rows from the hub. SQLite uses `secure_delete` to overwrite del
 
 The server uses stdio on this computer. It fixes the acting account at startup from `--as`, or from `SPAR_ACCOUNT` if you omit the flag. Register the account and grant it each project it should access before connecting.
 
+To enable connector runs for a local app, create a separate account label and grant its project:
+
+```sh
+spar account add local "My chat connector"
+spar runs grant "My chat connector" Garden continuity:run
+spar runs grant "My chat connector" Garden continuity:history:write
+```
+
+The second grant is optional and allows write-only app chat saves. For Claude Desktop, add a `spar` entry to `mcpServers` in the local app configuration. Use the absolute path to Node as `command` and `["/absolute/path/to/spar", "mcp", "--as", "My chat connector"]` as `args`. Claude Code and Codex use the same command below. Node 22.5 or later is required for these hub tools.
+
+The run tools return promptly. Call `spar_plan_run` with a project, task, players and turns, then `spar_start_run` with the plan ID. Use `spar_consult` for one player and one question, and use `spar_get_run`, `spar_get_run_events`, or `spar_get_run_result` to retrieve progress and untrusted quoted replies. Use `spar_cancel_run` to request cancellation. The first run limit is one concurrent run, six turns, 4,096 task characters and 20 starts per UTC day across connections in the hub. Use `spar runs approval on` and `spar runs approve <plan-id>` for optional per-plan approval. Use `spar runs pause` and `spar runs resume` for all connector runs.
+
+Connector runs start Claude Code only, with the default sign-in or a named profile such as `claude@work`, plus the API players described below. `spar_list_players` lists ChatGPT (Codex) and Gemini as unavailable with the reason: spar could not verify that their CLIs block local file reads, MCP servers and URL fetching when an app starts the turn. On Windows, Claude connector runs are also refused and marked unavailable in the listing because spar cannot yet stop every process Claude starts there. Claude Code runs with no built-in tools, no MCP servers, no skills and no settings files. `web: true` allows web search only and never fetches a URL. If Claude Code reports a tool or MCP server outside that list, spar stops it, discards the reply and ends the run with `error_code: tool_lockdown`. `spar_save_conversation` is listed only after the history write grant, and one connection can save up to 50 MB of chat text.
+
+API-key players are disabled by default. An owner can enable an explicit OpenRouter model and hosting provider with `spar runs enable-api openrouter:<organization>/<model> <provider-slug> <cap-usd>`. Set a dedicated `SPAR_CONNECTOR_OPENROUTER_API_KEY` in the MCP server's environment. Spar verifies that OpenRouter reports a non-resetting key limit at or below the owner cap, with BYOK usage included, and rechecks it before each turn. OpenRouter applies the key limit. The request goes through OpenRouter to the selected hosting provider with fallback disabled. Capped API turns do not use web search. Results identify API-key billing. Use `spar runs disable-api <player>` to disable it. See [OpenRouter key limits](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-key) and [provider routing](https://learn.openrouter.ai/courses/control-routing/provider-selection).
+
 For Claude Code, run:
 
 ```sh
@@ -122,11 +138,44 @@ args = ["mcp", "--as", "<label>"]
 
 The client needs `spar` on its PATH and a Node version that supports SQLite. Use the same `SPAR_HUB_DIR` as your hub commands if you use a custom database location.
 
-List and search tools accept `offset` and `limit`, as do message and segment reads. Start at offset 0 and advance by the number of items returned. The default limit is 20 and the maximum is 100. Text fields are capped at 8,192 characters outside resume. Resume budgets the entire JSON package with `budget_chars` (default 12,000, maximum 100,000). Search excerpts preserve source text and carry provenance. Archive results are labelled as reference material. Memory proposals start pending and stay out of resume. To continue under another granted account, use `spar_append_segment` to link its native conversation ID to the existing canonical conversation.
+List and search tools accept `offset` and `limit`, as do message and segment reads. Pages report `total` and `has_more`. Start at offset 0 and advance by the number of items returned. The default limit is 20 and the maximum is 100. Text fields are capped at 8,192 characters outside resume. Resume budgets the entire JSON package with `budget_chars` (default 12,000, maximum 100,000). Search excerpts preserve source text and carry provenance. Archive results are labelled as reference material. Memory proposals start pending and stay out of resume. To continue under another granted account, use `spar_append_segment` to link its native conversation ID to the existing canonical conversation.
 
 Copy this instruction into each connected AI account:
 
 > Use SPAR as the shared context layer for my work. When starting or resuming a project, retrieve its instructions, relevant memory and latest checkpoint. At meaningful milestones, save a checkpoint. Preserve source references. Do not invent missing history.
+
+## Recall during a match
+
+`spar --recall "<task>"` gives both players a brief from one project, and lets Claude Code search that project during its turns. `--recall-project <name-or-id>` names the project. Without it, spar uses the project this folder is filed under: a project folder or a capture mapping for the repository root, or for the current folder outside a repository. Recall is off unless you pass one of the flags.
+
+Each player needs an account whose label is its player ID, with a grant for the project:
+
+```sh
+spar account add anthropic claude
+spar account add openai codex
+spar grant claude "<project>"
+spar grant codex "<project>"
+```
+
+spar adds these accounts itself the first time it records a match with that player, so often only the grants are missing. Named profiles and OpenRouter players use their full player ID as the label, for example `claude@work`. When something is missing, spar stops before the match and prints the commands to run.
+
+What a player gets:
+
+- A brief in its first prompt. It holds the latest checkpoint (the objective and up to four each of open issues, next actions, decisions, facts and completed items), up to eight verified project memory entries that no later verified entry supersedes, and up to three history excerpts that share words with the task. Prompts spar wrote for earlier matches are left out of the excerpts. The brief is about 4,400 characters at most.
+- For Claude Code in chat matches, six read tools for the same project: `spar_search_history`, `spar_search_memory`, `spar_get_messages`, `spar_get_memory`, `spar_get_checkpoint` and `spar_list_conversations`. Memory search and reads return verified entries only.
+
+spar starts `spar mcp --recall <project> --as <label>` as `spar_recall` for that Claude Code launch. spar passes flags to exclude user, project and local settings, use only the recall MCP server, deny file, shell and agent tools, and enable WebSearch unless `--no-web` is set. Pass local files with `-f`. Stand-ins verify the launch arguments. Real Claude Code enforcement, including the empty settings list, tool permissions and MCP events, remains unverified. Managed Claude policy still applies in chat matches. Whether Claude Code passes `SystemRoot` to its MCP server on Windows remains unverified.
+
+The server opens the hub read-only and creates, upgrades and recovers nothing. On Node 22.5 to 22.11, which ignore the read-only option, SQLite's query-only switch still refuses every write. It serves one project: other projects, history without a project and global memory are refused, even for an account with wider grants. It has no write tools, no project list and no file tools. Every result is wrapped in a label that marks it as untrusted quoted data. spar redacts common credential formats and matches credential values known to the match before cutting excerpts. The server receives salted fingerprints in a private temporary file that spar removes when the match ends normally.
+
+One server answers up to 100 lookups for one launch. A page holds at most 20 items, a query at most 512 characters, and one answer about 64,000 characters. When items are left out, the answer says how many.
+
+Codex gets the brief only. In a chat match Codex loads your own Codex configuration and has a shell that can read any file you can, so spar cannot hold it to one project and starts no server for it. The terminal says so when the match starts. What Codex can reach by itself in a chat match is the same with recall on or off. With recall on, no player launch is told where the hub is: `SPAR_HUB_DIR` is removed from each player's environment.
+
+Code matches get the brief only, and recall stops before the match when the hub is inside the repository or a temp folder. Gemini and OpenRouter players get the brief only.
+
+`spar history match <id>` shows what was recalled. `recall` holds the project, the exact brief with the checkpoint, memory and message IDs it was built from, and which sides could search. Each attempt lists the lookups its player made, with their arguments and the IDs they returned. A match that recalls is filed under the project it read.
+
 ## Capture local CLI sessions
 
 ```sh
@@ -179,3 +228,10 @@ Optional `created_at` fields default to the import start. Projects, conversation
 ```
 
 `lib/hub/search.js` also exports `searchMemory` for grant-checked memory searches using the same filters. Source-account filters match memory with message provenance or agent ownership. The checkpoint and resume APIs are in `lib/hub/continuity.js`.
+
+
+### Automatic local capture and file records
+
+On macOS run `spar history autocapture on` to install a launchd agent in your login session. It runs both capture commands every five minutes using the `capture-claude-code` and `capture-codex` accounts. The hub location and CLI session directory overrides are recorded when the agent is installed. Existing capture mappings apply to those accounts. Run `spar history autocapture status` to check it or `spar history autocapture off` to unload and remove it.
+
+Match records preserve markdown replies and the provenance of supported local files. Explicit CLI attachments and eligible files added or modified by CLI code matches record the name, original path, size, SHA-256 and match ID. UTF-8 text up to 1 MB is searchable. Eligible code-match additions under 10 MB can have a local copy deduplicated by SHA-256. Credential filenames and common ignored directories are excluded, judged below the repo top for match files and along the whole path for attachments. File text is searchable for the owner locally and is left out of what remote connections read. Other originals stay in place and can be served through the existing project file grants after a project scan. Apps cannot upload files through the connector run tools. App artifacts are captured only when the app includes their text in messages it saves. `spar hub status` reports the database, WAL and SHM size. `spar hub compact` removes unused file copies and compacts SQLite.

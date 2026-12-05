@@ -398,14 +398,14 @@ async function testRemote(ok = console.log, { http = true } = {}) {
     }
     const init = await rpc(aToken, 'initialize', { protocolVersion: '2025-11-25', clientInfo: { name: b } });
     assert.equal((await init.json()).result.protocolVersion, '2025-11-25');
-    assert.deepEqual(parse(await tool(aToken, 'list_projects', {})), []);
+    assert.deepEqual(parse(await tool(aToken, 'list_projects', {})), { items: [], total: 0, has_more: false });
     assert.deepEqual(parse(await tool(aToken, 'list_conversations', {})).items, []);
     cli('grant', a, 'Fake Moon Orchard');
     assertRefused(remote('grant', b, 'fake-harbor', '--write'), /checkpoint-write/);
     cli('grant', b, 'fake-harbor', '--checkpoint-write');
     assert.deepEqual(parse(await tool(aToken, 'list_projects', {}, {
       'X-Forwarded-User': b, 'CF-Access-Authenticated-User-Email': b, 'User-Agent': b
-    })).map(p => p.id), ['fake-orchard']);
+    })).items.map(p => p.id), ['fake-orchard']);
     const listed = (await (await rpc(aToken, 'tools/list')).json()).result.tools.map(item => item.name);
     assert.ok(listed.includes('spar_get_project'));
     assert.ok(!listed.includes('spar_create_checkpoint'));
@@ -491,9 +491,9 @@ async function testRemote(ok = console.log, { http = true } = {}) {
     assert.equal(latest.created_by_account_id, b);
     assert.equal(latest.conversation_id, conversation);
     const versions = parse(await tool(bToken, 'get_checkpoint', { conversation, history: true }));
-    assert.deepEqual(versions.map(row => row.id), [second, first]);
-    assert.equal(versions[1].objective, marker);
-    assert.deepEqual(parse(await tool(bToken, 'get_checkpoint', { conversation, history: true, limit: 1, offset: 1 })), [versions[1]]);
+    assert.deepEqual(versions.items.map(row => row.id), [second, first]);
+    assert.equal(versions.items[1].objective, marker);
+    assert.deepEqual(parse(await tool(bToken, 'get_checkpoint', { conversation, history: true, limit: 1, offset: 1 })), { items: [versions.items[1]], total: 2, has_more: false });
     assert.deepEqual(parse(await tool(bToken, 'search_memory', { project, query: 'Unapprovedfiction' })).items, []);
     await denied(bToken, 'get_memory', { memory_id: 'unapproved-memory' });
     assert.equal(parse(await tool(bToken, 'search_memory', { project, query: 'Cloud' })).items.length, 1);
@@ -510,14 +510,14 @@ async function testRemote(ok = console.log, { http = true } = {}) {
     assert.deepEqual(permissions(JSON.parse(cli('clients')), b), ['continuity:read', 'continuity:checkpoint:write']);
     assert.deepEqual(permissions(status().clients, a), ['continuity:read']);
     cli('ungrant', b, project);
-    assert.deepEqual(parse(await tool(bToken, 'list_projects', {})), []);
+    assert.deepEqual(parse(await tool(bToken, 'list_projects', {})), { items: [], total: 0, has_more: false });
     await denied(bToken, 'create_checkpoint', { project, objective: 'denied after ungrant' });
     cli('grant', b, project);
     await denied(bToken, 'create_checkpoint', { project, objective: 'read only after regrant' });
     cli('grant', b, project, '--checkpoint-write');
     assert.ok(status().clients.find(client => client.id === a).last_used);
     cli('ungrant', a, 'fake-orchard');
-    assert.deepEqual(parse(await tool(aToken, 'list_projects', {})), []);
+    assert.deepEqual(parse(await tool(aToken, 'list_projects', {})), { items: [], total: 0, has_more: false });
     ok('remote tools use token identity and enforce current read and write grants across hub tools');
 
     const refreshB = refresh_token => request('/token', { form: {
