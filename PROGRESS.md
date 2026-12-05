@@ -2,6 +2,20 @@
 
 ## Done
 
+- Merged origin/main (in-chat connector runs, player recall) into the credential redaction branch. Match records, import and capture use `lib/hub/redact.js`, which now also keeps the recalled project ID, drops file copies whose text holds a credential and recognizes spar's connector tokens. Recall keeps its own redaction of the text it returns. An imported spar file copy whose text holds a credential is not stored, because its bytes must match their checksum. Neither side added a schema migration, so the schema stays at 5. `npm test` passed all 234 checks. The merge is unstaged.
+
+- History import and session capture redact recognized credentials before storage and indexing. The cleanup command backs up an existing hub, replaces credentials and rebuilds the indexes in one transaction, then compacts the database. Regression tests cover explicit passwords, credential headers, short password options, environment metadata, UTF-16 attachments, PowerShell environment tables and existing backup warnings. The re-review adds checks for bare password code, credential identifiers, environment metadata, quoted MySQL commands and older capture readers. The MySQL scanner handles quoted short password options, case-insensitive client basenames and trailing prose apostrophes. All five single-line 24 MiB timing checks passed under five seconds each. The nested fixture stayed within one quote table.
+
+The full suite ran to completion: `npm test` passed all 164 checks, the 159 from the previous round plus five added in this one. The new quoted `-p`, uppercase `MYSQL.EXE` and nested quote-table checks failed when their fixes were temporarily reverted, and passed once the fixes were restored.
+
+### Not verified
+
+- A real hub and real Claude Code and Codex session files.
+- Windows and Node 18. Local checks used Node 25.3.0.
+- Independent review of the final edits. Claude Code reported that it was signed out.
+
+## Earlier work
+
 - Resolved the recall and in-chat connector merge in the working tree. Claude connector launches retain the lockdown path and never configure recall MCP tools. Ordinary Claude recall chat launches retain the tool denies and a fresh private Windows MCP config per launch. A direct stand-in check passed with both connector and recall options set, with web off and on. The merge remains unstaged.
 
 - Applied Gemini round 3 to Windows history autocapture. `icacls` gets `/grant:r` before each of the three principals, and the test fake checks that exact argument list. A temporary XML folder that cannot be removed after a successful create no longer fails `on`: removal retries, and `on` reports the folder as `temp_dir_not_removed`. The task name and the action fingerprint both use lower-case paths. The failed-create rollback reads the Description with the same tolerant parse as status. Each fix has a fixture check, and `npm test` passed 161 checks. None of this has run on a real Windows PC.
@@ -94,6 +108,8 @@
 4. A real git-lfs check on a Mac that has git-lfs installed (the tests use a stand-in).
 
 ## Known issues
+
+- `spar hub redact` does not yet scan the `artifact_blobs` table that main added for match file copies. Copies saved by main's code were checked by its older match redactor, not by the stricter hub rules.
 
 - For the recall and connector merge, `npm test` passed 50 checks before two OpenRouter fixture checks failed on the sandbox loopback bind. A separate run of the remaining sections reached 167 distinct passing checks across both runs, including recall and all 18 connector checks, before the remote integration listener also hit `EPERM`. The independent Claude review could not run because Claude Code was signed out.
 

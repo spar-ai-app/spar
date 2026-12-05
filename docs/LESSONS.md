@@ -22,6 +22,17 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - A POSIX process group outlives its leader. A kill guarded by "the child has not exited" skips whatever the child started, which can also hold the output pipe open. Signal the group whenever the child was started.
 - A foreground Funnel leader can exit before its descendants or Serve registration. Signal the POSIX process group and check Serve status after teardown before reporting success.
 - A private Windows directory does not guarantee that an existing file inside it has a private DACL.
+- A regex alternation repeated with `*` across megabytes overflows the V8 regex stack. Give it a fixed limit or scan with `indexOf`.
+- An unbounded name scan such as `\b[\w-]+` in front of a separator is quadratic on long URL-safe base64. Limit the length and start only at the start of a run.
+- URL-safe base64 holds every short token prefix somewhere by chance. Anchor key prefixes to the start of a run, and use fixed test noise so a failure can be reproduced.
+- Write each redaction rule so a second pass finds nothing. Test that redacting twice equals redacting once and that the second pass counts zero.
+- A guard that throws away a redacted result (an ID changed, so keep the original) keeps the credentials too. Protect the one field and redact the rest.
+- Narrowing a character class to stop a false positive can leak part of a real value: without `@`, a URL password that holds `@` is cut short. Decide such cases in the replace callback.
+- A step that runs after the commit and outside error handling loses the report when it fails. Put it in the transaction or catch it and report it.
+- Keep past decisions and their review status. Append changes in scope and keep actionable details of unresolved weaknesses private.
+- Check that a performance fixture exercises the intended scanner before using its timing as evidence.
+- Exercise quoted commands in ordinary prose as well as quoted client names when changing command-line redaction.
+- Check for attached short password options after unwrapping a quoted shell argument. Measure quote-table allocations with a fixture that enters a nested scan.
 - When testing incremental persistence, check the saved turn count together with the reply after an abrupt exit.
 - Treat OS uptime as optional for process liveness checks. macOS can deny the underlying call in a sandbox.
 - Inspect the raw SQLite database bytes only after closing connections in that process. Closing a separate descriptor for the database can release SQLite locks and invalidate a concurrent writer test.
