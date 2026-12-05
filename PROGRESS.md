@@ -2,6 +2,8 @@
 
 ## Done
 
+- Addressed the second Gemini probe review. The probe validates the full token directory chain, refuses Windows, isolates child settings, and reports interrupted turns as NOT TESTED. Stale-lock recovery is serialized and requires a dead local owner. Stand-in regressions pass, and the Windows refusal regression failed against the starting code. Live agy verification is pending. The full suite hits the same two OpenRouter audit failures reproduced on the starting commit, and a direct loopback bind returns EPERM. The sandbox denied creation of the Git index lock.
+
 - Gemini's record-only lockdown probe uses a spar-owned file sign-in under spar's data directory (`~/.spar`). Stand-in checks passed for token validation, locking, fixture isolation, rejected controls, link replacement and cleanup. The missing-token regression fails on the starting code. A separate regression verifies that an overridden `HOME` prints a quoted absolute sign-in path. A signed-in live probe is pending because this sandbox denies loopback binds. The full suite hit the two OpenRouter audit failures already noted below.
 
 - Mac probes on this branch: Claude 2.1.334 PASS, Codex 0.173.0-alpha.4.1 PASS with auth unchanged, Gemini agy 1.5.24 INCONCLUSIVE, no run exited normally (controls included), stays refused. Full suite: 246 pass after merging main.

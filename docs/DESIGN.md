@@ -1,6 +1,6 @@
 ## 2026-12-05 Gemini probe sign-in
 
-Use a private file-backed sign-in under the spar data directory, with a temporary HOME per turn and a 30-minute probe lock. Gemini records only synthetic outcomes and version metadata. A failed positive control or unexpected fixture HOME produces NOT TESTED and preserves all pass records. Tests exercise sign-in validation, fixture isolation, control failure, replacement, cleanup and locking with stand-ins. Reverting the probe change requires no data migration.
+Use a private file-backed sign-in under the spar data directory and validate every sign-in directory before descending. Each turn uses a temporary HOME. The probe serializes stale-lock removal and recovers only aged locks with a confirmed dead local owner. Gemini records synthetic outcomes and version metadata. Failed controls, interrupted turns and fixture setup failures produce NOT TESTED and preserve pass records. Stand-in tests cover validation, contention, isolation, interruption, link replacement and cleanup. No data migration.
 
 ## Connector probe controls and Claude text guard
 
