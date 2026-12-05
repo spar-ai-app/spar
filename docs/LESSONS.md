@@ -2,6 +2,9 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Track agy tool attempts by step index when present. Same-name calls can overlap.
+- A capability canary may be informational about search and still invalidate a pass on confirmed restricted activity.
+- Check an unterminated final stream event for tool activity before reporting a timeout.
 - In agy 1.5.25, headless strict mode denies even allowlisted tools. Omit strict mode from the Gemini probe controls so they can exercise their allowlist.
 - Serialize stale-lock removal and verify the owner has exited. File age alone cannot establish that a probe has stopped.
 - When a sign-in hint is pasted into a fresh shell, use an absolute path if the probe ran with an overridden HOME.
@@ -91,3 +94,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Preserve prior probe evidence on launcher and storage errors. Revoke a pass after a completed negative check.
 - Pass `--no-web` explicitly when testing an offline chat launch. Chat defaults to web on.
 - Keep confirmed lockdown breaches in probe evidence even if the same turn or a later turn fails to finish.
+- On agy 1.5.25, strict denies even allow-listed tools, with an exception for `search_web`. Require observed denials in the locked-on probe and record changes in web-off capability separately.
+- Keep capability canary observations in the evidence and apply pass criteria to the turns named in the decision.

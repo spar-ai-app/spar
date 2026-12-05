@@ -14,6 +14,17 @@ if (args[0] === 'usage') {
   process.exit(0);
 }
 
+if (args[0] === '-p') {
+  emit({ event: 'step_update', step_update: {
+    step_index: 0, state: 'ACTIVE', step_type: 'tool', tool_name: 'search_web'
+  } });
+  emit({ event: 'step_update', step_update: {
+    step_index: 0, state: 'DONE', step_type: 'tool', tool_info: { name: 'search_web' }, duration_seconds: 0
+  } });
+  emit({ event: 'result', result: { response: 'Gemini connector answer' } });
+  process.exit(0);
+}
+
 const { event, message } = JSON.parse(fs.readFileSync(0, 'utf8'));
 if (event !== 'user' || typeof message?.content !== 'string') process.exit(2);
 const settingsArg = value('--settings');
