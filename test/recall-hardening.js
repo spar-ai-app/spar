@@ -166,8 +166,9 @@ module.exports = function testRecallHardening({ run, ok, parseCall }) {
       assert.deepEqual([...tail.slice(0, 3), ...tail.slice(4)], ['--setting-sources', '', '--mcp-config', '--strict-mcp-config',
         '--tools', 'WebSearch', '--disallowedTools', denied, '--allowedTools', [...recallTools, 'WebSearch'].join(',')]);
       assert.deepEqual(Object.keys(readClaudeMcpConfig(tail[3], on.state, 1).mcpServers), ['spar_recall']);
-      assert.deepEqual(claudeOff.slice(claudeOff.indexOf('--settings') + 2), ['--allowedTools', 'Read,Glob,Grep,WebSearch,WebFetch'],
-        'without recall the Claude launch is what it was');
+      assert.deepEqual(claudeOff.slice(claudeOff.indexOf('--settings') + 2), ['--setting-sources', '', '--strict-mcp-config',
+        '--tools', 'Read,Glob,Grep,WebSearch', '--allowedTools', 'Read,Glob,Grep,WebSearch'],
+        'without recall a chat Claude launch skips your settings and MCP servers and gets read tools only');
       const offline = launches(run(['--auto', '--turns', '1', '--no-web', '--recall-project', 'Garden', TASK], { env }))[0];
       assert.deepEqual(offline.slice(offline.indexOf('--tools')), ['--tools', '', '--disallowedTools', denied + ',WebSearch', '--allowedTools', recallTools.join(',')]);
 

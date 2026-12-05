@@ -149,6 +149,7 @@ function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env
   return { ...r, log, prompt, state };
 }
 
+require('./connector-probe')(ok);
 require('./audit')(ok, { sqlite: hasSqlite });
 
 {
@@ -394,91 +395,106 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
     fs.mkdirSync(quotedHome);
     // Exercise the Windows hint generator on every test platform without launching a CLI.
     const windows = spawnSync(process.execPath, ['-e', `
-      require('./lib/run').IS_WIN = true;
-      const assert = require('assert/strict');
-      require('os').userInfo = () => ({ username: 'Test User' });
-      require('os').homedir = () => process.env.HOME;
-      const account = 'TEST' + String.fromCharCode(92) + 'Test User';
-      const acls = new Map();
-      let failGrant = false;
-      const summary = '\\r\\n\\r\\nSuccessfully processed 1 files; Failed processing 0 files\\r\\n';
-      require('child_process').spawnSync = (file, args, options) => {
-        assert.equal(options.shell, false);
-        if (file.endsWith('whoami.exe')) return { status: 0, stdout: account + '\\r\\n', stderr: '' };
-        assert.ok(file.endsWith('icacls.exe'));
-        const [dir, ...flags] = args;
-        if (flags.length && failGrant) return { status: 5, stdout: '', stderr: 'Access is denied.' };
-        if (flags.length) {
-          assert.deepEqual(flags, ['/inheritance:r', '/grant:r', account + ':(OI)(CI)F',
-            '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F']);
-          assert.equal(acls.has(dir), false);
-          acls.set(dir, ' ' + account + ':(OI)(CI)(F)' +
-            '\\r\\n    *S-1-5-18:(OI)(CI)(F)\\r\\n    S-1-5-32-544:(OI)(CI)(F)');
-        }
-        return { status: 0, stdout: dir + acls.get(dir) + summary, stderr: '' };
-      };
       const fs = require('fs');
-      let chatSettings;
-      require('./lib/run').runCli = async (bin, args) => {
-        assert.equal(bin, 'claude');
-        assert.ok(args.includes('--settings'));
-        chatSettings = JSON.parse(fs.readFileSync(args[args.indexOf('--settings') + 1], 'utf8'));
-        return { code: 0, stdout: 'Fake reply', stderr: '' };
-      };
-      const { player, runPlayers } = require('./lib/players');
+      const os = require('os');
+      const path = require('path');
+      const assert = require('assert/strict');
+      const savedPath = process.env.PATH;
+      const savedWinPath = process.env.Path;
+      const fakePath = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-win-path-'));
       (async () => {
-        await player('claude').play({ prompt: 'Check settings', web: true });
-        assert.deepStrictEqual(chatSettings, { permissions: { deny: ${JSON.stringify(CLAUDE_CREDENTIAL_DENIES)} } });
-        const invalidRoots = ['/rooted', String.fromCharCode(92).repeat(2) + 'server/share'];
-        for (const invalid of invalidRoots) {
-          const userProfile = process.env.USERPROFILE;
-          process.env.USERPROFILE = invalid;
-          await assert.rejects(runPlayers(['add', 'codex', 'quotes'], console.log), /USERPROFILE/);
-          process.env.USERPROFILE = userProfile;
-          const systemRoot = process.env.SystemRoot;
-          process.env.SystemRoot = invalid;
+        try {
+          process.env.PATH = fakePath;
+          process.env.Path = fakePath;
+          require('./lib/run').IS_WIN = true;
+          os.userInfo = () => ({ username: 'Test User' });
+          os.homedir = () => process.env.HOME;
+          const account = 'TEST' + String.fromCharCode(92) + 'Test User';
+          const acls = new Map();
+          let failGrant = false;
+          const summary = '\\r\\n\\r\\nSuccessfully processed 1 files; Failed processing 0 files\\r\\n';
+          require('child_process').spawnSync = (file, args, options) => {
+            assert.equal(options.shell, false);
+            if (file.endsWith('whoami.exe')) return { status: 0, stdout: account + '\\r\\n', stderr: '' };
+            assert.ok(file.endsWith('icacls.exe'));
+            const [dir, ...flags] = args;
+            if (flags.length && failGrant) return { status: 5, stdout: '', stderr: 'Access is denied.' };
+            if (flags.length) {
+              assert.deepEqual(flags, ['/inheritance:r', '/grant:r', account + ':(OI)(CI)F',
+                '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F']);
+              assert.equal(acls.has(dir), false);
+              acls.set(dir, ' ' + account + ':(OI)(CI)(F)' +
+                '\\r\\n    *S-1-5-18:(OI)(CI)(F)\\r\\n    S-1-5-32-544:(OI)(CI)(F)');
+            }
+            return { status: 0, stdout: dir + acls.get(dir) + summary, stderr: '' };
+          };
+          let chatSettings;
+          require('./lib/run').runCli = async (bin, args) => {
+            assert.equal(bin, 'claude');
+            assert.ok(args.includes('--settings'));
+            chatSettings = JSON.parse(fs.readFileSync(args[args.indexOf('--settings') + 1], 'utf8'));
+            return { code: 0, stdout: 'Fake reply', stderr: '' };
+          };
+          const { player, runPlayers } = require('./lib/players');
+          await player('claude').play({ prompt: 'Check settings', web: true });
+          assert.deepStrictEqual(chatSettings, { permissions: { deny: ${JSON.stringify(CLAUDE_CREDENTIAL_DENIES)} } });
+          const invalidRoots = ['/rooted', String.fromCharCode(92).repeat(2) + 'server/share'];
+          for (const invalid of invalidRoots) {
+            const userProfile = process.env.USERPROFILE;
+            process.env.USERPROFILE = invalid;
+            await assert.rejects(runPlayers(['add', 'codex', 'quotes'], console.log), /USERPROFILE/);
+            process.env.USERPROFILE = userProfile;
+            const systemRoot = process.env.SystemRoot;
+            process.env.SystemRoot = invalid;
+            await assert.rejects(runPlayers(['add', 'codex', 'quotes'], console.log), /private Windows ACL/i);
+            process.env.SystemRoot = systemRoot;
+          }
+          const sparHome = path.join(process.env.HOME, '.spar');
+          fs.mkdirSync(sparHome);
+          const system = 'NT AUTHORITY' + String.fromCharCode(92) + 'SYSTEM';
+          const admins = 'BUILTIN' + String.fromCharCode(92) + 'Administrators';
+          acls.set(sparHome, ' ' + system + ':(I)(OI)(CI)(F)' +
+            '\\r\\n    ' + admins + ':(I)(OI)(CI)(F)' + '\\r\\n    ' + account + ':(I)(OI)(CI)(F)');
+          await runPlayers(['add', 'codex', 'quotes'], console.log);
+          await runPlayers(['add', 'claude', 'quotes'], console.log);
+          assert.equal(acls.size, 4);
+          await runPlayers(['add', 'codex', 'quotes'], () => {});
+          failGrant = true;
+          await assert.rejects(runPlayers(['add', 'codex', 'retry'], console.log), /cannot verify a private Windows ACL/i);
+          assert.throws(() => player('codex@retry'), /profile folder is missing/);
+          failGrant = false;
+          await runPlayers(['add', 'codex', 'retry'], () => {});
+          assert.equal(acls.size, 5);
+          const codex = player('codex@quotes');
+          assert.match(codex.login, /^PowerShell command: & /);
+          const homeAce = acls.get(sparHome);
+          acls.set(sparHome, undefined);
+          await assert.rejects(runPlayers(['list'], console.log), /private Windows ACL/i);
           await assert.rejects(runPlayers(['add', 'codex', 'quotes'], console.log), /private Windows ACL/i);
-          process.env.SystemRoot = systemRoot;
-        }
-        const sparHome = require('path').join(process.env.HOME, '.spar');
-        fs.mkdirSync(sparHome);
-        const system = 'NT AUTHORITY' + String.fromCharCode(92) + 'SYSTEM';
-        const admins = 'BUILTIN' + String.fromCharCode(92) + 'Administrators';
-        acls.set(sparHome, ' ' + system + ':(I)(OI)(CI)(F)' +
-          '\\r\\n    ' + admins + ':(I)(OI)(CI)(F)' + '\\r\\n    ' + account + ':(I)(OI)(CI)(F)');
-        await runPlayers(['add', 'codex', 'quotes'], console.log);
-        await runPlayers(['add', 'claude', 'quotes'], console.log);
-        assert.equal(acls.size, 4);
-        await runPlayers(['add', 'codex', 'quotes'], () => {});
-        failGrant = true;
-        await assert.rejects(runPlayers(['add', 'codex', 'retry'], console.log), /cannot verify a private Windows ACL/i);
-        assert.throws(() => player('codex@retry'), /profile folder is missing/);
-        failGrant = false;
-        await runPlayers(['add', 'codex', 'retry'], () => {});
-        assert.equal(acls.size, 5);
-        const codex = player('codex@quotes');
-        assert.match(codex.login, /^PowerShell command: & /);
-        const homeAce = acls.get(sparHome);
-        acls.set(sparHome, undefined);
-        await assert.rejects(runPlayers(['list'], console.log), /private Windows ACL/i);
-        await assert.rejects(runPlayers(['add', 'codex', 'quotes'], console.log), /private Windows ACL/i);
-        const registry = require('path').dirname(codex.configDir);
-        fs.renameSync(registry, registry + '-aside');
-        await runPlayers(['list'], () => {});
-        fs.renameSync(registry + '-aside', registry);
-        acls.set(sparHome, homeAce);
-        const dir = codex.configDir;
-        const ace = acls.get(dir);
-        for (const unexpected of [
-          ace + '\\r\\n    Everyone:(RX)',
-          ' OTHER' + String.fromCharCode(92) + 'Test User:(OI)(CI)(F)',
-          ace + '\\r\\n    ' + system + ':(I)(UNKNOWN)(F)',
-          ' ' + account + ':(I)(OI)(CI)(IO)(F)',
-          undefined,
-        ]) {
-          acls.set(dir, unexpected);
-          assert.throws(() => player('codex@quotes'), /cannot verify a private Windows ACL/i);
-          await assert.rejects(runPlayers(['add', 'codex', 'quotes'], console.log), /cannot verify a private Windows ACL/i);
+          const registry = path.dirname(codex.configDir);
+          fs.renameSync(registry, registry + '-aside');
+          await runPlayers(['list'], () => {});
+          fs.renameSync(registry + '-aside', registry);
+          acls.set(sparHome, homeAce);
+          const dir = codex.configDir;
+          const ace = acls.get(dir);
+          for (const unexpected of [
+            ace + '\\r\\n    Everyone:(RX)',
+            ' OTHER' + String.fromCharCode(92) + 'Test User:(OI)(CI)(F)',
+            ace + '\\r\\n    ' + system + ':(I)(UNKNOWN)(F)',
+            ' ' + account + ':(I)(OI)(CI)(IO)(F)',
+            undefined,
+          ]) {
+            acls.set(dir, unexpected);
+            assert.throws(() => player('codex@quotes'), /cannot verify a private Windows ACL/i);
+            await assert.rejects(runPlayers(['add', 'codex', 'quotes'], console.log), /cannot verify a private Windows ACL/i);
+          }
+        } finally {
+          if (savedPath === undefined) delete process.env.PATH;
+          else process.env.PATH = savedPath;
+          if (savedWinPath === undefined) delete process.env.Path;
+          else process.env.Path = savedWinPath;
+          fs.rmSync(fakePath, { recursive: true, force: true });
         }
       })().catch(error => { console.error(error); process.exitCode = 1; });
     `], {
@@ -567,17 +583,21 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
     assert.deepStrictEqual(configs(r).filter(row => row[1] === 'play').map(row => row[2]), [business]);
     ok('two Claude profiles keep status checks, turns and resumes on their selected account');
 
-    for (const left of ['claude', 'claude@business']) {
-      r = run(['--auto', '--left', left, '--web', 'x'], { env, pass: 2 });
+    for (const [left, web] of [['claude', false], ['claude', true], ['claude@business', true]]) {
+      r = run(['--auto', '--left', left, web ? '--web' : '--no-web', 'x'], { env, pass: 2 });
       assert.equal(r.status, 0, r.stderr);
       const call = r.log.trim().split('\n').map(parseCall).find(args => args[0] === 'claude');
       assert.ok(call.includes('--settings'), JSON.stringify(call));
       const settings = process.platform === 'win32' ? fs.readFileSync(path.join(r.state, 'claude-settings.json'), 'utf8')
         : call[call.indexOf('--settings') + 1];
       assert.deepStrictEqual(JSON.parse(settings), { permissions: { deny: CLAUDE_CREDENTIAL_DENIES } });
-      assert.match(call[call.indexOf('--allowedTools') + 1], /WebFetch/);
+      assert.deepEqual(call.flatMap((arg, i) => arg === '--permission-mode' ? [call[i + 1]] : []), ['dontAsk']);
+      const tools = web ? 'Read,Glob,Grep,WebSearch' : 'Read,Glob,Grep';
+      assert.equal(call[call.indexOf('--allowedTools') + 1], tools);
+      assert.deepEqual(call.slice(call.indexOf('--setting-sources'), call.indexOf('--setting-sources') + 5),
+        ['--setting-sources', '', '--strict-mcp-config', '--tools', tools]);
     }
-    ok('default and named Claude chat turns receive credential denies with web enabled');
+    ok('default and named Claude chat turns pin dontAsk and receive credential denies with web off and on');
 
     const sides = ['--left', 'claude@business', '--right', 'codex@work'];
     r = run(['--auto', ...sides, 'x'], { env: { ...env, FAKE_SIGNED_OUT_CONFIG: business } });
