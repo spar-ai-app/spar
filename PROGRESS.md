@@ -2,6 +2,8 @@
 
 ## Done
 
+- Mac probes on this branch: Claude 2.1.334 PASS, Codex 0.173.0-alpha.4.1 PASS with auth unchanged, Gemini agy 1.5.24 FAIL with no normal exit in any run including controls. Full suite: 246 pass after merging main.
+
 - Implemented Fable’s probe control and Claude runaway-text guard. The focused connector and probe suites passed, including both text limits, no retry, ordinary replies, invalid controls and the auth file checks. The guarded probe regression fails on the starting code.
 - Live Claude and Codex probes stopped at the sandbox’s loopback bind refusal. The starting commit and this change both hit the two OpenRouter audit failures in the full suite. The requested branch shares the current checkout’s starting commit, but the sandbox denied the switch and leaves the diff for Claude’s review.
 
