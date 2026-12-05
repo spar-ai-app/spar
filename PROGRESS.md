@@ -2,6 +2,8 @@
 
 ## Done
 
+- Raised the private remote test spawn timeout to 60 s after three `--session` child runs took 12.5 to 13.2 s on the office Windows PC (Node 22.18.0, Defender real-time protection on). The file passed in 62.8 s with a 120 s spawn timeout.
+
 - On 2026-12-05, the maintainer's Mac probe with agy 1.5.25 reported NOT TESTED because strict permissions denied the control tools. Removing strict permissions from the controls produced PASS. Both controls exited normally. The network control had one loopback hit and an MCP marker. Both locked turns had zero loopback hits and no MCP marker. The token link stayed intact and no Gemini pass was recorded.
   The new stand-in check failed before the fix and passed afterward. `npm test` passed 249 checks on the Mac.
 
