@@ -4,6 +4,8 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 
 - Serialize stale-lock removal and verify the owner has exited. File age alone cannot establish that a probe has stopped.
 - When a sign-in hint is pasted into a fresh shell, use an absolute path if the probe ran with an overridden HOME.
+
+- If approval writes account-level grants before OAuth completes, clear those grants on denial, request replacement and registration expiry.
 - Windows scheduler actions have one command-line string. Quote it for Windows argv parsing and keep status metadata out of lossy console encodings.
 - Escape regular expressions and newlines twice when embedding a child Node script in a template literal.
 - When shutdown verifies external state, assert that the stop happened before verification. A successful stop need not be the last event.

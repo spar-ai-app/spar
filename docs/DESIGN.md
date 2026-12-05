@@ -2,6 +2,13 @@
 
 Use a private file-backed sign-in under the spar data directory and validate every sign-in directory before descending. Each turn uses a temporary HOME. The probe serializes stale-lock removal and recovers only aged locks with a confirmed dead local owner. Gemini records synthetic outcomes and version metadata. Failed controls, interrupted turns and fixture setup failures produce NOT TESTED and preserve pass records. Stand-in tests cover validation, contention, isolation, interruption, link replacement and cleanup. No data migration.
 
+## 2026-12-05 Owner grants at remote approval
+
+- Let private connector owners add project run grants and global history alongside local request approval. Keep the client ID in the local pending record. An older pending record can still be approved without flags.
+- Reuse the run grant writer and global grant checks. Validate the active setup and apply the grants in one hub transaction under the existing remote operation lock. Publish approval after the transaction commits. Expired registrations release all run and history grants before account deletion. Denial or a replacement request clears both grant types for clients that have yet to complete OAuth. A replacement invalidates the earlier request.
+- Require a selected project or explicit all-project scope for run grant writes. Keep OAuth pending mutations inside the bridge’s existing operation lock, shared with CLI approval and denial. Check that lock contention leaves pending requests and grants intact. Exercise cleanup in both private scopes.
+- Verify first tool discovery, global reads, repeatable project flags, rollback for invalid scope or expiry, plain legacy approval, non-private rejection, and grant cleanup in the remote fixtures. No schema changes.
+
 ## 2026-12-05 Connector run records
 
 - Share persona selection and Claude connector prompt formatting between launches, disclosures and run records.
