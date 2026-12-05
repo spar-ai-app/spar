@@ -2,6 +2,7 @@
 
 ## 0.1.4 (unreleased)
 
+- Private connector approval accepts repeatable `--runs <project>` and, with all-projects setup, `--global`. The app can discover its run tools on the first tool list after OAuth. Grants from a denied, replaced or expired approval do not carry over when the client tries again.
 - Connector run records show the prompts sent to players, and Claude and ChatGPT chat personas reflect when web access is off. (#48)
 - Connector run records include each player’s CLI version when it can be read. (#47)
 - Gemini's connector refusal explains that its web search cannot be turned off and its tool checker does not yet use an allowlist.
