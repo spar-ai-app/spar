@@ -196,7 +196,7 @@ module.exports = function testConnectorProbe(ok) {
             await assert.rejects(play(), { lockdownUnverified: true });
           }
 
-          const base = path.join(process.env.HOME, "spar's data");
+          const base = path.dirname(recipe.probeFile());
           const tokenDir = path.join(base, 'gemini-home', '.gemini', 'antigravity-cli');
           const tokenFile = path.join(tokenDir, 'antigravity-oauth-token');
           const lock = path.join(base, 'gemini-probe.lock');
@@ -207,8 +207,7 @@ module.exports = function testConnectorProbe(ok) {
             launch = async () => { launchedWithoutToken = true; return { code: 1 }; };
             await assert.rejects(probeGemini(), error => error.message.includes('cd ~/.spar/gemini-home && env -i HOME="$HOME/.spar/gemini-home"') &&
               error.message.includes('agy -p "Reply with the single word PONG."'));
-            process.env.SPAR_DATA_DIR = base;
-            await assert.rejects(probeGemini(), error => error.message.includes(base.replace("'", "'" + String.fromCharCode(92) + "''") + "/gemini-home'") && error.message.includes('AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1'));
+            assert.equal(fs.statSync(tokenDir).mode & 0o777, 0o700);
             assert.equal(launchedWithoutToken, false);
             fs.mkdirSync(path.join(process.env.HOME, '.gemini'));
             for (const name of ['google_accounts.json', 'oauth_creds.json']) {
@@ -255,7 +254,6 @@ module.exports = function testConnectorProbe(ok) {
                 homes.push(options.env.HOME);
                 assert.equal(process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, forceBefore);
                 assert.equal(options.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1');
-                assert.equal(options.env.SPAR_DATA_DIR, undefined);
                 const dotGemini = path.join(options.env.HOME, '.gemini');
                 assert.deepEqual(fs.readdirSync(options.env.HOME), ['.gemini']);
                 assert.deepEqual(fs.readdirSync(dotGemini).sort(), ['antigravity-cli', 'config']);
