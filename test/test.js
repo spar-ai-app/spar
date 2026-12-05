@@ -273,6 +273,11 @@ r = run(['--auto', '--swap', '--left-model', 'gpt-x', '--left-effort', 'high', '
 const [first, second] = r.log.trim().split('\n');
 assert.ok(first.startsWith('codex') && first.includes('"-m","gpt-x"') && first.includes('"model_reasoning_effort=high"') && !first.includes('--search') && first.includes('"-c","web_search=disabled"') && first.includes('"-c","features.code_mode_host=false"') && ['apps', 'plugins', 'remote_plugin', 'in_app_browser', 'computer_use', 'browser_use', 'browser_use_external', 'browser_use_full_cdp_access'].every(f => first.includes(`"-c","features.${f}=false"`)));
 assert.ok(second.startsWith('claude') && second.includes('"--model","sonnet"') && second.includes('"--effort","max"') && !second.includes('WebSearch'));
+const codexOfflinePersona = fs.readFileSync(path.join(r.state, 'codex-persona.md'), 'utf8');
+assert.doesNotMatch(codexOfflinePersona, /search the web/);
+assert.match(codexOfflinePersona, /You have no web access in this match/);
+assert.match(second, /You have no web access in this match/);
+assert.doesNotMatch(second, /search the web/);
 ok('--swap, models, effort and --no-web reach the right CLI');
 r = run(['--auto', '--swap', '--web', 'x'], { pass: 2 });
 const webOn = r.log.trim().split('\n')[0];

@@ -2,6 +2,8 @@
 
 ## Done
 
+- Issues #48 and #47: connector run records and previews use the prompt sent by spar, including Claude’s offline plain-text instruction. Claude and Codex chat personas describe the lack of web access when it is off. Connector player versions are cached by executable and remain null after a failed lookup. The connector fixtures and offline chat smoke test passed with stand-in CLIs. This sandbox refused loopback binds needed by two OpenRouter audit checks and denied writing the Git index. Live provider turns and Claude’s independent review are pending.
+
 - Mac probes on this branch: Claude 2.1.334 PASS, Codex 0.173.0-alpha.4.1 PASS with auth unchanged, Gemini agy 1.5.24 INCONCLUSIVE, no run exited normally (controls included), stays refused. Full suite: 246 pass after merging main.
 
 - Implemented Fable’s probe control and Claude runaway-text guard. The focused connector and probe suites passed, including both text limits, no retry, ordinary replies, invalid controls and the auth file checks. The guarded probe regression fails on the starting code.
