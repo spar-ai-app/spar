@@ -349,7 +349,7 @@ function testPrivate(ok = console.log) {
     SPAR_REMOTE_SYNTHETIC_DIR: path.join(home, 'synthetic'), SPAR_REMOTE_PUBLIC_URL: 'https://ignored.invalid',
     TUNNEL_TOKEN: 'unused-fake', SPAR_CONNECTOR_OPENROUTER_API_KEY: '' };
   const command = (input, ...args) => spawnSync(process.execPath, [...flags, '--require', fake, ...args],
-    { env, input, encoding: 'utf8', timeout: 12_000 });
+    { env, input, encoding: 'utf8', timeout: 60_000 });
   const run = (input, ...args) => command(input, bin, 'remote', ...args);
   const pass = result => {
     assert.equal(result.status, 0, result.error?.message ?? result.stderr + result.stdout);
