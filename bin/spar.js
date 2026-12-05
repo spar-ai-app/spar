@@ -115,7 +115,10 @@ async function doctor() {
   ui.say();
   let ok = true;
   for (const a of Object.values(AGENTS)) {
-    if (!pinCli(a.bin)) { if (!a.optional) ok = false; ui.say(`  ${a.optional ? c.dim('·') : c.red('✗')} ${a.name}: not installed. ${c.dim(`Install: ${a.install}, then sign in: ${a.login}`)}`); continue; }
+    let found;
+    try { found = pinCli(a.bin); }
+    catch (e) { if (!a.optional) ok = false; ui.say(`  ${a.optional ? c.dim('·') : c.red('✗')} ${a.name}: ${e.message}`); continue; }
+    if (!found) { if (!a.optional) ok = false; ui.say(`  ${a.optional ? c.dim('·') : c.red('✗')} ${a.name}: not installed. ${c.dim(`Install: ${a.install}, then sign in: ${a.login}`)}`); continue; }
     const [v, signed] = await Promise.all([runCli(a.bin, ['--version'], { env: a.id === 'gemini' ? geminiEnv() : agentEnv(), timeoutMs: 30000 }).catch(() => null), a.signedIn()]);
     const ver = (v && v.stdout.trim().split('\n')[0]) || 'installed';
     if (signed === false) { if (!a.optional) ok = false; ui.say(`  ${a.optional ? c.dim('·') : c.red('✗')} ${a.name}: ${ver}, but not signed in. ${c.dim(`Run: ${a.login}`)}`); }
@@ -361,7 +364,15 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
       if (o.code) { ui.say(c.red(`  ${a.name} can't edit files.`) + c.dim(' Code matches need Claude Code or Codex on both sides.')); return refuse('unsupported_code_player'); }
       if (!(await openrouter.knownModel(a.model))) { ui.say(c.red(`  OpenRouter has no model called ${a.model}.`) + c.dim(' See https://openrouter.ai/models')); return refuse('openrouter_model_unknown'); }
     } else {
-      if (!installed.has(a.bin)) installed.set(a.bin, pinCli(a.bin));
+      if (!installed.has(a.bin)) {
+        // On Windows a CLI spar can't start without cmd.exe is refused here, before anything runs.
+        try { installed.set(a.bin, pinCli(a.bin)); }
+        catch (e) {
+          if (!e?.unresolvable) throw e;
+          ui.say(c.red(`  ${e.message}`));
+          return refuse(`unresolvable_cli:${a.id}`);
+        }
+      }
       if (history) {
         const side = history.players[a === L ? 0 : 1];
         side.cli_path = installed.get(a.bin);
