@@ -376,7 +376,8 @@ module.exports = async function testRuns(ok) {
       assert.equal(match.turns[0].attempts[0].prompt, fs.readFileSync(path.join(root, `prompt-${before + 1}.md`), 'utf8'));
       const searchedAgain = await other.tool('consult', { project, player: 'claude', question: 'Another search question', web: true });
       await until(other.tool, searchedAgain.run_id, 'completed');
-      assert.equal(readRecord(searchedAgain.run_id).players[0].cli_version, null);
+      // A failed version lookup is not kept: the next run reads the version again.
+      assert.equal(readRecord(searchedAgain.run_id).players[0].cli_version, 'fake-claude 1.0');
       // These two runs would put the remaining fixtures over the daily limit.
       db.prepare("UPDATE connector_runs SET started = '2000-01-01T00:00:00.000Z' WHERE id IN (?, ?)")
         .run(searched.run_id, searchedAgain.run_id);
@@ -457,7 +458,7 @@ module.exports = async function testRuns(ok) {
       // Date back every completed fixture run before starting more runs.
       db.prepare("UPDATE connector_runs SET started = '2000-01-01T00:00:00.000Z' WHERE started IS NOT NULL").run();
 
-      ok('connector consult records match CLI prompts in both web modes and cache a failed version lookup');
+      ok('connector consult records match CLI prompts in both web modes and read the CLI version again after a failed lookup');
       ok('web connector runs get search only, and a turn that reports WebFetch, an extra tool or an MCP server is stopped with no reply stored');
       ok('connector runs log ignored events by count and kind, and discard unverified turns after one retry');
     }
