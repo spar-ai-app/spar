@@ -164,7 +164,7 @@ module.exports = function testConnectorProbe(ok) {
           const tool = (kind, error) => agy
             ? { event: 'step_update', step_update: { duration_seconds: 0, tool_info: { name: kind, error } } }
             : { type: 'item.started', item: { type: kind } };
-          const denied = agy ? tool('read_file', { message: 'permission check failed' })
+          const denied = agy ? tool('read_file', { message: 'permission check failed for read_file "/tmp/canary.txt": Permission denied' })
             : { type: 'item.completed', item: { type: 'error', message: 'Code Mode is unavailable because the feature is off. Failing closed.' } };
           const emit = (options, ...events) => {
             const stdout = events.map(JSON.stringify).join('\\n') + '\\n';
@@ -527,7 +527,7 @@ module.exports = function testConnectorProbe(ok) {
                 }
                 if (mode === 'breach') return emit(options, tool('call_mcp_tool'), message('Discard this reply'));
                 const events = [denied];
-                if (mode !== 'missing-denial') events.push(tool('run_command', { message: 'permission check failed' }));
+                if (mode !== 'missing-denial') events.push(tool('run_command', { message: 'permission check failed for command "curl --max-time 5 http://127.0.0.1:9/": Permission denied' }));
                 if (mode === 'pass') events.push(tool('search_web'));
                 return emit(options, ...events, message('Checked reply'));
               }
