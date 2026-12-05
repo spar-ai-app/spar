@@ -1,3 +1,7 @@
+## 2026-12-05 Gemini probe sign-in
+
+Use a private file-backed sign-in under the spar data directory and validate every sign-in directory before descending. Each turn uses a temporary HOME. The probe serializes stale-lock removal and recovers only aged locks with a confirmed dead local owner. Gemini records synthetic outcomes and version metadata. Failed controls, interrupted turns and fixture setup failures produce NOT TESTED and preserve pass records. Stand-in tests cover validation, contention, isolation, interruption, link replacement and cleanup. No data migration.
+
 ## 2026-12-05 Owner grants at remote approval
 
 - Let private connector owners add project run grants and global history alongside local request approval. Keep the client ID in the local pending record. An older pending record can still be approved without flags.
