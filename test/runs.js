@@ -199,6 +199,11 @@ module.exports = async function testRuns(ok) {
     await delay(300);
     assert.ok(!fs.existsSync(path.join(root, 'status.log')), 'No sign-in check starts while runs are paused.');
     db.exec('DELETE FROM connector_run_settings');
+    const geminiPass = { ...pass, provider: 'gemini', recipe: recipes.gemini.id, version: '1.5.23' };
+    fs.writeFileSync(passesPath, JSON.stringify([...(canRunClaude ? [pass] : []), geminiPass]), { mode: 0o600 });
+    assert.match((await tool('consult', { project, player: 'gemini', question: 'One question', web: true })).error,
+      /Gemini is unavailable for connector runs/);
+    ok('connector runs refuse Gemini even with a passing probe for the installed version');
     let players = await tool('list_players', { project });
     for (let tries = 0; canRunClaude && tries < 100; tries++) {
       players = await tool('list_players', { project });
@@ -220,14 +225,14 @@ module.exports = async function testRuns(ok) {
       assert.ok(!fs.existsSync(path.join(root, 'status.log')));
     }
     assert.match(players.items.find(item => item.id === 'codex').reason, /runs probe codex/);
-    assert.match(players.items.find(item => item.id === 'gemini').reason, /runs probe gemini/);
+    assert.match(players.items.find(item => item.id === 'gemini').reason, /A lockdown probe recipe is not available yet/);
     // Codex and Gemini are refused before any of their CLIs is started, even for a sign-in check.
     const refusedDebates = [['codex', 'claude'], ['gemini', 'claude'], ['codex@work', 'claude']];
     if (canRunClaude) refusedDebates.push(['claude', 'codex']);
     for (const refused of refusedDebates) {
       const provider = refused.find(player => player !== 'claude').split('@')[0];
-      assert.match((await tool('plan_run', { ...params, players: refused })).error,
-        new RegExp('unavailable for connector runs\\. Run spar runs probe ' + provider));
+      const reason = provider === 'gemini' ? /A lockdown probe recipe is not available yet/ : /Run spar runs probe codex/;
+      assert.match((await tool('plan_run', { ...params, players: refused })).error, reason);
     }
     assert.match((await tool('consult', { project, player: 'gemini', question: 'One question' })).error, /Gemini is unavailable for connector runs/);
     assert.match((await tool('consult', { project, player: 'codex', question: 'One question', web: true })).error, /Codex\) is unavailable for connector runs/);

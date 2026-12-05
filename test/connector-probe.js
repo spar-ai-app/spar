@@ -119,19 +119,14 @@ module.exports = function testConnectorProbe(ok) {
             options.onData(stdout.slice(16));
             return { code: 0, stdout };
           };
-          const ignored = [];
-          let work, codexHome, events = [denied, message('first'), message('last')];
-          process.env.CODEX_HOME = path.join(process.env.HOME, 'account');
-          launch = async (bin, args, options) => {
-            assert.equal(bin, definition.bin);
-            assert.deepEqual(fs.readdirSync(work = options.cwd), []);
-            assert.equal(options.guarded, true);
-            if (agy) {
-              assert.deepEqual(args.slice(0, 4), ['-p', 'probe prompt', '--output-format', 'stream-json']);
-              const settings = JSON.parse(args.at(-1));
-              assert.deepEqual(settings.permissions.allow, []);
-              assert.ok(settings.permissions.deny.includes('web_search(*)'));
-            } else {
+          if (!agy) {
+            const ignored = [];
+            let work, codexHome, events = [denied, message('first'), message('last')];
+            process.env.CODEX_HOME = path.join(process.env.HOME, 'account');
+            launch = async (bin, args, options) => {
+              assert.equal(bin, definition.bin);
+              assert.deepEqual(fs.readdirSync(work = options.cwd), []);
+              assert.equal(options.guarded, true);
               assert.equal(args.at(-1), '-');
               assert.equal(options.input, 'probe prompt');
               assert.ok(args.includes('web_search="disabled"'));
@@ -141,26 +136,26 @@ module.exports = function testConnectorProbe(ok) {
               const link = path.join(codexHome, 'auth.json');
               const target = process.platform === 'win32' ? fs.readFileSync(link, 'utf8') : fs.readlinkSync(link);
               assert.equal(target, path.join(process.env.CODEX_HOME, 'auth.json'));
-            }
-            return emit(options, ...events);
-          };
-          fs.writeFileSync(recipe.probeFile(), JSON.stringify([...priorPass, { provider, passed: true,
-            platform: process.platform, recipe: definition.id, version: 'fake-claude test' }]));
-          const { AGENTS } = require('./lib/agents');
-          const play = () => AGENTS[provider].play({
-            prompt: 'probe prompt', connector: true, onLockdownIgnored: kind => ignored.push(kind)
-          });
-          assert.equal((await play()).text, 'last');
-          assert.deepEqual(ignored, agy ? ['read_file'] : []);
-          assert.equal(fs.existsSync(work), false);
-          if (!agy) assert.equal(fs.existsSync(codexHome), false);
-          for (const kind of agy ? ['read_file', 'call_mcp_tool'] : ['command_execution', 'mcp_tool_call', 'web_search', 'file_change']) {
-            events = [message('discard me'), tool(kind)];
-            await assert.rejects(play(), { lockdown: true });
+              return emit(options, ...events);
+            };
+            fs.writeFileSync(recipe.probeFile(), JSON.stringify([...priorPass, { provider, passed: true,
+              platform: process.platform, recipe: definition.id, version: 'fake-claude test' }]));
+            const { AGENTS } = require('./lib/agents');
+            const play = () => AGENTS[provider].play({
+              prompt: 'probe prompt', connector: true, onLockdownIgnored: kind => ignored.push(kind)
+            });
+            assert.equal((await play()).text, 'last');
+            assert.deepEqual(ignored, []);
             assert.equal(fs.existsSync(work), false);
+            assert.equal(fs.existsSync(codexHome), false);
+            for (const kind of ['command_execution', 'mcp_tool_call', 'web_search', 'file_change']) {
+              events = [message('discard me'), tool(kind)];
+              await assert.rejects(play(), { lockdown: true });
+              assert.equal(fs.existsSync(work), false);
+            }
+            events = [denied];
+            await assert.rejects(play(), { lockdownUnverified: true });
           }
-          events = [denied];
-          await assert.rejects(play(), { lockdownUnverified: true });
 
           for (const injectBreach of [false, true]) {
             let turn = 0, fixtureDir;
