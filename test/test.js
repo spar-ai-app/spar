@@ -270,7 +270,7 @@ ok('turn limit stops the match and keeps the latest version');
 
 r = run(['--auto', '--swap', '--left-model', 'gpt-x', '--left-effort', 'high', '--right-model', 'sonnet', '--right-effort', 'max', '--no-web', 'x'], { pass: 2 });
 const [first, second] = r.log.trim().split('\n');
-assert.ok(first.startsWith('codex') && first.includes('"-m","gpt-x"') && first.includes('"model_reasoning_effort=high"') && !first.includes('--search'));
+assert.ok(first.startsWith('codex') && first.includes('"-m","gpt-x"') && first.includes('"model_reasoning_effort=high"') && !first.includes('--search') && first.includes('"-c","web_search=disabled"'));
 assert.ok(second.startsWith('claude') && second.includes('"--model","sonnet"') && second.includes('"--effort","max"') && !second.includes('WebSearch'));
 ok('--swap, models, effort and --no-web reach the right CLI');
 
