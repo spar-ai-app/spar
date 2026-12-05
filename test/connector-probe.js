@@ -439,7 +439,7 @@ module.exports = function testConnectorProbe(ok) {
             const reportText = fs.readFileSync(path.join(root, evidence, 'results.json'), 'utf8');
             const report = JSON.parse(reportText);
             if (agy) {
-              if (mode === 'pass') assert.deepEqual(toolPermissions, [undefined, undefined, 'strict', 'strict']);
+              if (mode === 'pass') assert.deepStrictEqual(toolPermissions, [undefined, undefined, 'strict', 'strict']);
               assert.ok(!reportText.includes(syntheticToken));
               assert.equal(report.results.length, turn);
               assert.equal(report.version, 'fake-claude test');
