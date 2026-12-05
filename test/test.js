@@ -19,7 +19,10 @@ catch (err) {
   if (err.code !== 'ERR_UNKNOWN_BUILTIN_MODULE') throw err;
   hasSqlite = false;
 }
-if (hasSqlite) require('./hub')(ok);
+if (hasSqlite) {
+  require('./hub')(ok);
+  require('./autocapture')(ok);
+}
 // The redaction review checks run to the end, so one run names every check that fails.
 ok.failed = [];
 ok.check = (name, run) => {
