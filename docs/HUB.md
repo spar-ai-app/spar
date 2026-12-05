@@ -4,7 +4,7 @@ The hub keeps conversation history, project instructions, memory and checkpoints
 
 The default database is `~/.spar/hub/spar.db`. Set `SPAR_HUB_DIR` to use a separate database for a different trust boundary. On systems with POSIX permissions, spar creates the folder with mode 0700 and the file with mode 0600. Keep the database and its enclosing directory private. Each hub command opens and closes its own connection. A stdio MCP process keeps one connection for its lifetime. There is no daemon. SQLite uses WAL, synchronous NORMAL, foreign keys and a five-second busy timeout. Keep the database and its WAL and SHM files together while the hub is open. The hub makes no network requests.
 
-A provider account is a label for an AI account and its provider. The acting principal is the identity whose grants a request uses. For local stdio, the person who runs `spar mcp --as <label>` chooses that identity and is trusted because it is the owner’s machine. A future remote server must derive the acting principal from authenticated credentials. Model-supplied account IDs do not establish identity. Grants let a principal access one project or the global scope, which covers project-less history and global memory. Account labels carry no provider credentials. Keep passwords, API keys and other credentials out of import content, including raw exports and attachments, before importing.
+A provider account is a label for an AI account and its provider. The acting principal is the identity whose grants a request uses. For local stdio, the person who runs `spar mcp --as <label>` chooses that identity and is trusted because it is the owner’s machine. A future remote server must derive the acting principal from authenticated credentials. Model-supplied account IDs do not establish identity. Grants let a principal access one project or the global scope, which covers project-less history and global memory. Account labels carry no provider credentials. Import and capture replace the credentials they recognize with `[redacted]` before storing anything. That check is best effort, so still keep passwords, API keys and other credentials out of import content, including raw exports and attachments, where you can. See [Removing passwords and keys](#removing-passwords-and-keys).
 
 ## Commands
 
@@ -61,6 +61,8 @@ spar memory correct <id> "Updated fact"
 spar memory delete <id>
 spar hub rebuild-index
 spar hub compact
+spar hub redact --dry-run
+spar hub redact
 spar hub export exports/hub.jsonl
 SPAR_HUB_DIR=/path/to/empty-hub spar history import exports/hub.jsonl
 ```
@@ -72,6 +74,25 @@ History deletion removes the conversation, its segments, messages and attachment
 MCP clients can propose pending memory, save checkpoints and link segments. Owner maintenance is available through the local CLI.
 
 Before upgrading an existing hub, spar saves a consistent copy next to the database. The name includes the old schema version and a UTC timestamp, for example `spar.db.pre-v2-2026-12-03T12-30-00.000Z.bak`. The backup and the WAL and SHM files use mode 0600 on POSIX systems.
+
+### Removing passwords and keys
+
+History import and Claude Code and Codex capture replace recognized credentials with `[redacted]` before storage and indexing. This covers message text, the archived original event (`raw_json`), UTF-8 and byte-order-marked UTF-16 attachments, memory, checkpoints, titles, notes and project instructions. JSON is rewritten one string at a time, so numbers, spacing and unchanged strings keep their exact bytes. Capture reads an unfinished last line again from the session file and does not store its bytes.
+
+Redaction covers private key blocks, bearer tokens, JSON Web Tokens, common service keys, authorization and cookie headers, and credentials in URLs. It also recognizes credential fields in JSON, YAML, command options, query strings, connection strings and shell assignments. Explicit password fields can hold short or word-only values. Spar recognizes SMTP `pass` fields, `X-Auth` and subscription-key headers, `curl -u`, and the short password options for MySQL clients and sshpass. The values of secret-named environment variables are matched wherever they appear, with exceptions for recognized metadata such as service endpoints, header names, credential file paths, password prompts, scopes and provider names. Spar keeps variable references and member expressions. It checks string items in credential lists and gives redacted JSON keys distinct names if they would otherwise collide. Redaction is best effort.
+
+To clean a hub that already holds credentials:
+
+```sh
+spar hub redact --dry-run
+spar hub redact
+```
+
+The dry run changes nothing. It prints how many values each kind of pattern found and how many rows hold them, never the values. The pattern names are `assignment`, `api_key`, `aws_key_id`, `basic_auth`, `bearer`, `environment`, `field`, `github_token`, `google_api_key`, `header`, `jwt`, `option`, `parameter`, `private_key`, `service_token`, `slack_token`, `unfinished_line` and `url_credentials`. `unfinished_line` counts unfinished session lines that older versions stored next to a capture cursor. A large `environment` count can mean that a secret-named variable in your shell holds an ordinary word.
+
+Without `--dry-run`, spar first saves a private copy next to the database, named like `spar.db.pre-redact-2026-12-04T12-30-00.000Z.bak`, with mode 0600 on POSIX. It then replaces the values and rebuilds both search indexes in one transaction, and compacts the database and WAL afterwards. The copy still holds every original password and key. The command prints its path and says so on standard error. Check the result, then delete the copy yourself. A run that finds nothing makes no copy. If anything fails before the commit, nothing is changed and the copy is removed again. The command also lists existing hub backup and staging files that may hold the original text. Check them and delete any you no longer need once all hub sessions have closed. If another hub session is open, the redaction is saved but compaction is refused. The command still prints the report and the backup path, then exits with status 2. Close the other sessions and run `spar hub compact`. The run holds the write lock from its start to the commit, so a capture or an MCP write at the same time can fail as busy. Run it while nothing else uses the hub.
+
+Spar recognizes the table format from `Get-ChildItem env:`. The report counts attachments that could not be scanned separately from redaction matches. BOM-less non-UTF-8 and other binary attachments, project file indexes, the original provider files, old exports and system backups are not touched. Memory and checkpoints that an MCP client or `spar checkpoint save` writes are stored as given until the next `spar hub redact`. Record IDs, account labels, project names, checkpoint file paths and source references are never rewritten. A match keeps its own ID inside its record while the rest of the record is redacted. Unfinished session lines stored by older versions are dropped, and capture reads them again from the session file.
 
 ### What deleting means
 

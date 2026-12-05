@@ -580,7 +580,8 @@ module.exports = function testHub(ok) {
     const state = db.prepare('SELECT * FROM capture_state WHERE account_id = ? AND path = ?')
       .get(captureAccount, fs.realpathSync(session));
     assert.equal(state.offset, Buffer.byteLength(first + second + third));
-    assert.equal(state.size, state.offset + split);
+    assert.equal(state.size, state.offset);
+    assert.equal(fs.statSync(session).size, state.size + split);
     assert.equal(capture().counts.message, 0);
     fs.appendFileSync(session, fourth.subarray(split));
     assert.equal(capture().counts.message, 1);
