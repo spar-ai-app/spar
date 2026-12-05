@@ -121,6 +121,10 @@ async function doctor() {
     if (!found) { if (!a.optional) ok = false; ui.say(`  ${a.optional ? c.dim('·') : c.red('✗')} ${a.name}: not installed. ${c.dim(`Install: ${a.install}, then sign in: ${a.login}`)}`); continue; }
     const [v, signed] = await Promise.all([runCli(a.bin, ['--version'], { env: a.id === 'gemini' ? geminiEnv() : agentEnv(), timeoutMs: 30000 }).catch(() => null), a.signedIn()]);
     const ver = (v && v.stdout.trim().split('\n')[0]) || 'installed';
+    const probeVersion = v?.code === 0 ? v.stdout.trim().split(/\r?\n/)[0] : null;
+    if (a.id === 'claude' && require('../lib/connector-recipes').probeStatus(a.id, probeVersion) === 'stale_allowed') {
+      ui.say('  · Claude version changed since its lockdown probe. Run spar runs probe claude.');
+    }
     if (signed === false) { if (!a.optional) ok = false; ui.say(`  ${a.optional ? c.dim('·') : c.red('✗')} ${a.name}: ${ver}, but not signed in. ${c.dim(`Run: ${a.login}`)}`); }
     else ui.say(`  ${c.green('✓')} ${a.name}: ${ver}${signed ? c.dim(' · signed in') : c.dim(` · sign-in unknown (sign in: ${a.login})`)}`);
   }
@@ -160,7 +164,7 @@ async function main() {
     catch (e) { console.error(e.message); return 2; }
   }
   if (argv[0] === 'runs') {
-    try { return require('../lib/hub/run-owner').runOwner(argv.slice(1)); }
+    try { return await require('../lib/hub/run-owner').runOwner(argv.slice(1)); }
     catch (e) { console.error(e.message); return 2; }
   }
   if (argv[0] === 'mcp') {

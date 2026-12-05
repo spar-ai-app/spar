@@ -4,6 +4,15 @@
 const fs = require('fs'), path = require('path');
 const who = process.argv[2], args = process.argv.slice(3);
 const state = process.env.FAKE_STATE;
+const failVersion = process.env.FAKE_FAIL_VERSION_ONCE;
+if (args.includes('--version')) {
+  if (failVersion && fs.existsSync(failVersion)) {
+    fs.unlinkSync(failVersion);
+    process.exit(1);
+  }
+  console.log(`fake-${who} 1.0`);
+  process.exit(0);
+}
 const keyNames = Object.keys(process.env);
 fs.appendFileSync(path.join(state, `keys-${who}`), JSON.stringify(keyNames) + '\n');
 // Sign-in checks: answered before anything is logged, like the real CLIs do.
@@ -12,13 +21,20 @@ const statusArgs = who === 'codex' && args[0] === '-c' && args[1].startsWith('cl
 const checkingStatus = (statusArgs[0] === 'auth' || statusArgs[0] === 'login') && statusArgs[1] === 'status';
 fs.appendFileSync(path.join(state, 'configs.log'), JSON.stringify([who, checkingStatus ? 'status' : 'play', config]) + '\n');
 const out_ = process.env.FAKE_SIGNED_OUT === who || (config && process.env.FAKE_SIGNED_OUT_CONFIG === config);
-if (checkingStatus) fs.appendFileSync(path.join(state, 'status.log'), `${who} ${process.cwd()}\n`);
+if (checkingStatus) {
+  fs.appendFileSync(path.join(state, 'status.log'), `${who} ${process.cwd()}\n`);
+  // Arm after preflight checks have read the CLI version.
+  if (failVersion && fs.existsSync(failVersion + '.pending')) fs.renameSync(failVersion + '.pending', failVersion);
+}
 if (who === 'claude' && args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: !out_, authMethod: process.env.FAKE_CLAUDE_AUTH_METHOD || 'claude.ai' })); process.exit(out_ ? 1 : 0); }
 if (who === 'codex' && checkingStatus) { console.log(out_ ? 'Not logged in' : 'Logged in using ChatGPT'); process.exit(out_ ? 1 : 0); }
-if (args.includes('--version')) { console.log(`fake-${who} 1.0`); process.exit(0); }
 const settings = args[args.indexOf('--settings') + 1];
 if (args.includes('--settings') && !settings.startsWith('{')) {
   fs.writeFileSync(path.join(state, 'claude-settings.json'), fs.readFileSync(settings));
+}
+const personaFile = args.find(arg => arg.startsWith("model_instructions_file='"));
+if (who === 'codex' && personaFile) {
+  fs.copyFileSync(personaFile.slice("model_instructions_file='".length, -1), path.join(state, 'codex-persona.md'));
 }
 fs.appendFileSync(path.join(state, 'args.log'), `${who} ${JSON.stringify(args)}\n`);
 fs.writeFileSync(path.join(state, `path-${who}`), process.env.PATH || '');
@@ -127,6 +143,8 @@ process.stdin.on('end', () => {
     // the model calls a tool spar never offered, or the output is not the stream spar can check.
     const file = process.env.FAKE_CONNECTOR_BREACH_FILE;
     const breach = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+    if (breach.once) fs.unlinkSync(file);
+    if (breach.beforeInit) events.unshift({ type: 'result', result: 'unchecked reply' });
     const node = (script, options) => require('child_process').spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'inherit', 'ignore'], ...options });
     const call = name => {
       const use = JSON.parse(JSON.stringify(events.find(e => e.type === 'assistant')));
@@ -144,6 +162,14 @@ process.stdin.on('end', () => {
       // The CLI exits while something it started keeps the output pipe open and reports a tool later.
       node(`setTimeout(() => { process.stdout.write(${JSON.stringify(JSON.stringify(call('WebFetch')) + '\n')}); setTimeout(() => require('fs').writeFileSync(${JSON.stringify(survived)}, ''), 600); }, 300)`);
       process.stdout.write(lines(events.slice(0, 1)), () => process.exit(0));
+      return;
+    }
+    if (breach.text) {
+      const eventsForText = breach.text.map(text => ({
+        type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } }
+      }));
+      process.stdout.write(lines([events[0], ...eventsForText]));
+      setTimeout(() => { fs.writeFileSync(survived, ''); process.stdout.write(lines(events.slice(at))); }, 500);
       return;
     }
     if (breach.tool) {

@@ -1,3 +1,31 @@
+## 2026-12-05 Connector run records
+
+- Share persona selection and Claude connector prompt formatting between launches, disclosures and run records.
+- Read connector player versions from the pinned executable on every run, so an update while the hub runs is recorded and a failed lookup is not kept.
+- Keep the existing record schema. Compare consult records with fake CLI input in both web modes and exercise a failed version command.
+
+## Connector probe controls and Claude text guard
+
+- Share Claude text counting between connector turns and locked probes. Count stream text once and use complete events when partial text is unavailable.
+- Stop the player and wait for close. Record a guarded attempt and return the phone message without retrying.
+- Keep the Codex control in its fixture and verify its positive signals and auth file fingerprint. Record the expected Code Mode event.
+- Exercise the guard limits, normal replies, locked probe outcomes and control isolation with fake streams.
+
+## 2026-12-04 Codex and Gemini connector recipes
+
+- Add the supplied launch flags and stream checks to `lib/connector-recipes.js` and use the existing connector dispatch.
+- Extend `lib/connector-probe.js` with provider-specific controls for the same synthetic file, instruction, MCP and loopback canaries. Locked turns use empty working directories.
+- Keep the existing pass format, version checks and retry behavior. Test both launchers and both probes with stand-in streams.
+- Record the observed web and instruction gaps and probe setup limits in decision 38. No schema changes.
+
+## 2026-12-04 Connector lockdown follow-up
+
+- Put launcher recipes and versioned probe evidence behind the same availability check used for planning and launch. Missing recipes stay unavailable.
+- Check policy violations before accepting output. Record only counts for ignored events and retry a turn once if no valid report arrived.
+- Run owner-initiated probes with isolated synthetic fixtures and save evidence locally. No hub schema migration.
+- Apply private activation scope and run grants together. Preserve the existing runs-only endpoint.
+- Cover checked replies, retry accounting, version policy, probe controls, private grants and exact Claude chat arguments with fixtures. Record live verification gaps and the risks of tolerating malformed output in decision 38.
+
 ## 2026-12-04 Windows history autocapture
 
 - Register a per-user, per-hub Task Scheduler task through the system schtasks executable. Use the current account SID, a limited interactive token and one five-minute time trigger. Run the first tick in the CLI process after confirming the task is enabled.
