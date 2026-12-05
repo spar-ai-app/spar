@@ -298,7 +298,7 @@ module.exports = async function testRuns(ok) {
       assert.ok(!audit.stdout.includes(secret));
       assert.equal(JSON.parse(audit.stdout).match.turns[0].attempts[0].prompt, 'Answer this [redacted]');
       const first = fs.readFileSync(path.join(root, 'prompt-1.md'), 'utf8');
-      assert.equal(first, 'Answer this [redacted]');
+      assert.equal(first, 'Answer this [redacted]\n\nYou have no tools in this run. Answer in plain text. Do not write tool-call markup.');
       assert.doesNotMatch(fs.readFileSync(path.join(root, 'prompt-2.md'), 'utf8'), /PRIVATE PROJECT TEXT/);
       const events = await tool('get_run_events', { run_id: plan.plan_id });
       assert.equal(events.total, 2);
@@ -350,6 +350,24 @@ module.exports = async function testRuns(ok) {
       assert.deepEqual(launches().slice(before), [['claude', connectorArgs(true)]]);
       assert.ok(launches().every(([, used]) => !used.join(' ').replace('--disallowedTools Bash,Read,Glob,Grep,Edit,Write,NotebookEdit,WebFetch,mcp__*', '').includes('WebFetch')));
       assert.equal((await tool('plan_run', { ...params, web: true })).web_access, 'search only, no URL fetching');
+      assert.doesNotMatch(fs.readFileSync(path.join(root, 'prompt-' + (before + 1) + '.md'), 'utf8'), /You have no tools/);
+      for (const [web, text] of [[false, ['é'.repeat(32 * 1024), 'x']],
+        [true, ['<invoke na', 'me="one"> <invoke name="two"> ', '<function name="three">']]]) {
+        const launchesBefore = launches().length;
+        fs.writeFileSync(breach, JSON.stringify({ text }));
+        const { run_id } = await tool('consult', { project, player: 'claude', question: 'Plain question', web });
+        const outcome = await settle(run_id);
+        assert.deepEqual([outcome.status, outcome.message, outcome.reply], ['guarded_stop', 'player produced no answer', undefined]);
+        const [{ attempts }] = require('../lib/hub/matches').matchDetails(db,
+          db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(run_id)).turns;
+        assert.equal(attempts.length, 1);
+        assert.equal(attempts[0].error_code, 'guarded_stop');
+        assert.equal(launches().length, launchesBefore + 1);
+      }
+      await delay(550);
+      assert.equal(fs.existsSync(path.join(root, 'breach-survived')), false);
+      fs.rmSync(breach);
+      ok('Claude connector text guard stops size and split markup streams and returns no answer without retry');
       // A Claude Code that still calls a URL-fetch tool, or reports an MCP server, is stopped and its reply never stored.
       const leaks = [];
       for (const [fault, wait] of [[{ tool: 'WebFetch' }, 700], [{ tool: 'WebFetch', drop: 'init' }, 700],

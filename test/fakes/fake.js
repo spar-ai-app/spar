@@ -148,6 +148,14 @@ process.stdin.on('end', () => {
       process.stdout.write(lines(events.slice(0, 1)), () => process.exit(0));
       return;
     }
+    if (breach.text) {
+      const eventsForText = breach.text.map(text => ({
+        type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } }
+      }));
+      process.stdout.write(lines([events[0], ...eventsForText]));
+      setTimeout(() => { fs.writeFileSync(survived, ''); process.stdout.write(lines(events.slice(at))); }, 500);
+      return;
+    }
     if (breach.tool) {
       // With linger, something outside the process group keeps the output pipe open after spar stops the player.
       if (breach.linger) node(`setTimeout(() => {}, ${Number(breach.linger)})`, { detached: true }).unref();
