@@ -2,6 +2,9 @@
 
 ## Done
 
+- On 2026-12-05, the maintainer's Mac probe with agy 1.5.25 reported NOT TESTED because strict permissions denied the control tools. Removing strict permissions from the controls produced PASS. Both controls exited normally. The network control had one loopback hit and an MCP marker. Both locked turns had zero loopback hits and no MCP marker. The token link stayed intact and no Gemini pass was recorded.
+  The new stand-in check failed before the fix and passed afterward. This session's `npm test` reached 117 passing checks and stopped at the two OpenRouter audit failures. A direct loopback bind returned `EPERM`, so the live Gemini probe was not repeated here.
+
 - Addressed the third Gemini probe review. Confirmed breaches stay failed through turn errors, replaced token-link parents are reported, and stale-lock recovery verifies the opened file beneath a validated spar data directory. The focused stand-in suite passed, with Windows refusal checked through a platform override. The breach-plus-timeout regression failed on the starting code. The full suite reached 117 passing checks and stopped on the two existing OpenRouter audit failures. A direct loopback bind returned EPERM.
 
 - Addressed the second Gemini probe review. The probe validates the full token directory chain, refuses Windows, isolates child settings, and reports interrupted turns as NOT TESTED. Stale-lock recovery is serialized and requires a dead local owner. Stand-in regressions pass, and the Windows refusal regression failed against the starting code. Live agy verification is pending. The full suite hits the same two OpenRouter audit failures reproduced on the starting commit, and a direct loopback bind returns EPERM. The sandbox denied creation of the Git index lock.
