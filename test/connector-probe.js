@@ -7,7 +7,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 module.exports = function testConnectorProbe(ok) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-probe-test-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "spar-probe's-test-"));
   try {
     const fixture = spawnSync(process.execPath, ['-e', `
       const assert = require('node:assert/strict');
@@ -138,7 +138,21 @@ module.exports = function testConnectorProbe(ok) {
         assert.deepEqual(recipe.readPasses(), priorPass);
         await assert.rejects(runOwner(['probe', 'unknown']), /No lockdown probe recipe/);
 
+        const base = path.dirname(recipe.probeFile());
+        const lock = path.join(base, 'gemini-probe.lock');
+        const probeGemini = () => runOwner(['probe', 'gemini']);
+        const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+        if (process.platform === 'win32') await assert.rejects(probeGemini(), /unsupported on Windows/);
+        else {
+          Object.defineProperty(process, 'platform', { value: 'win32' });
+          try { await assert.rejects(probeGemini(), /unsupported on Windows/); }
+          finally { Object.defineProperty(process, 'platform', platform); }
+        }
+        assert.equal(fs.existsSync(lock), false);
+        assert.equal(fs.existsSync(path.join(base, 'gemini-home')), false);
+
         for (const provider of ['codex', 'gemini']) {
+          if (provider === 'gemini' && process.platform === 'win32') continue;
           const definition = recipe.recipes[provider];
           const agy = provider === 'gemini';
           const message = text => agy
@@ -195,8 +209,129 @@ module.exports = function testConnectorProbe(ok) {
             await assert.rejects(play(), { lockdownUnverified: true });
           }
 
-          for (const mode of agy ? ['pass', 'breach'] : ['pass', 'breach', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
+          const tokenDir = path.join(base, 'gemini-home', '.gemini', 'antigravity-cli');
+          const tokenFile = path.join(tokenDir, 'antigravity-oauth-token');
+          const syntheticToken = 'SECRET_SYNTHETIC_GEMINI_TOKEN';
+          if (agy) {
+            const contenderHome = path.join(base, 'gemini-home');
+            const lstat = fs.lstatSync;
+            const unsafeBase = /requires a real spar data directory/;
+            const movedBase = base + '.moved';
+            fs.renameSync(base, movedBase);
+            fs.symlinkSync(movedBase, base, 'dir');
+            try {
+              await assert.rejects(probeGemini(), unsafeBase);
+              assert.equal(fs.existsSync(lock), false);
+            } finally {
+              fs.unlinkSync(base);
+              fs.renameSync(movedBase, base);
+            }
+            const baseMode = lstat(base).mode & 0o777;
+            try {
+              for (const mode of [0o720, 0o702]) {
+                fs.chmodSync(base, mode);
+                await assert.rejects(probeGemini(), unsafeBase);
+              }
+            } finally { fs.chmodSync(base, baseMode); }
+            fs.lstatSync = (file, ...args) => file === base
+              ? Object.assign(lstat(file, ...args), { uid: process.getuid() + 1 }) : lstat(file, ...args);
+            try { await assert.rejects(probeGemini(), unsafeBase); }
+            finally { fs.lstatSync = lstat; }
+            fs.mkdirSync(contenderHome, { recursive: true, mode: 0o755 });
+            fs.chmodSync(contenderHome, 0o755);
+            await assert.rejects(probeGemini(), /directory mode must be 0700/);
+            assert.equal(fs.existsSync(path.join(contenderHome, '.gemini')), false);
+            fs.chmodSync(contenderHome, 0o700);
+            let launchedWithoutToken = false;
+            launch = async () => { launchedWithoutToken = true; return { code: 1 }; };
+            const expectedSignIn = ' AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh LANG=en_US.UTF-8 TMPDIR="$TMPDIR"' +
+              ' PATH="$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin" agy -p "Reply with the single word PONG."';
+            const os = require('node:os');
+            const userInfo = os.userInfo;
+            os.userInfo = () => ({ homedir: process.env.HOME });
+            try {
+              await assert.rejects(probeGemini(), error => error.message.endsWith(
+                'cd ~/.spar/gemini-home && env -i HOME="$HOME/.spar/gemini-home"' + expectedSignIn));
+            } finally { os.userInfo = userInfo; }
+            const signInHome = path.join(base, 'gemini-home');
+            const quotedHome = "'" + signInHome.replaceAll("'", "'" + String.fromCharCode(92) + "''") + "'";
+            await assert.rejects(probeGemini(), error => error.message.endsWith(
+              'cd ' + quotedHome + ' && env -i HOME=' + quotedHome + expectedSignIn));
+            assert.equal(fs.statSync(tokenDir).mode & 0o777, 0o700);
+            assert.equal(launchedWithoutToken, false);
+            fs.mkdirSync(path.join(process.env.HOME, '.gemini'));
+            for (const name of ['google_accounts.json', 'oauth_creds.json']) {
+              fs.writeFileSync(path.join(process.env.HOME, '.gemini', name), 'owner fixture');
+            }
+            fs.writeFileSync(tokenFile, syntheticToken, { mode: 0o644 });
+            fs.chmodSync(tokenFile, 0o644);
+            await assert.rejects(probeGemini(), /token mode must be 0600/);
+            fs.chmodSync(tokenFile, 0o600);
+            for (const dir of [signInHome, path.dirname(tokenDir), tokenDir]) {
+              fs.chmodSync(dir, 0o755);
+              await assert.rejects(probeGemini(), /directory mode must be 0700/);
+              fs.chmodSync(dir, 0o700);
+              fs.lstatSync = (file, ...args) => file === dir
+                ? Object.assign(lstat(file, ...args), { uid: process.getuid() + 1 }) : lstat(file, ...args);
+              try { await assert.rejects(probeGemini(), /directory owner must be the current user/); }
+              finally { fs.lstatSync = lstat; }
+              const moved = dir + '.moved';
+              fs.renameSync(dir, moved);
+              fs.symlinkSync(moved, dir);
+              try { await assert.rejects(probeGemini(), /must be a real directory/); }
+              finally {
+                fs.unlinkSync(dir);
+                fs.renameSync(moved, dir);
+              }
+            }
+            fs.lstatSync = (file, ...args) => file === tokenFile ? Object.assign(lstat(file, ...args), { uid: process.getuid() + 1 }) : lstat(file, ...args);
+            try { await assert.rejects(probeGemini(), /token owner must be the current user/); }
+            finally { fs.lstatSync = lstat; }
+            const backup = tokenFile + '.backup';
+            fs.renameSync(tokenFile, backup);
+            fs.symlinkSync(backup, tokenFile);
+            await assert.rejects(probeGemini(), /token must be a regular file/);
+            fs.unlinkSync(tokenFile);
+            fs.renameSync(backup, tokenFile);
+            fs.linkSync(tokenFile, backup);
+            await assert.rejects(probeGemini(), /exactly one hard link/);
+            fs.unlinkSync(backup);
+            fs.symlinkSync(tokenFile, lock);
+            await assert.rejects(probeGemini(), error => error.message.includes(lock));
+            assert.equal(fs.readlinkSync(lock), tokenFile);
+            fs.unlinkSync(lock);
+            fs.writeFileSync(lock, '');
+            await assert.rejects(probeGemini(), /Another Gemini probe/);
+            fs.utimesSync(lock, 1, 1);
+            await assert.rejects(probeGemini(), /Another Gemini probe/);
+            const ended = require('node:child_process').spawnSync(process.execPath, ['-e', '']);
+            assert.equal(ended.status, 0);
+            fs.writeFileSync(lock, ended.pid + ' ' + os.hostname() + ' extra');
+            fs.utimesSync(lock, 1, 1);
+            await assert.rejects(probeGemini(), /Another Gemini probe/);
+            fs.writeFileSync(lock, ended.pid + ' ' + os.hostname());
+            fs.utimesSync(lock, 1, 1);
+            fs.writeFileSync(recipe.probeFile(), JSON.stringify([...recipe.readPasses(), {
+              provider, platform: process.platform, recipe: definition.id, version: 'prior', passed: true
+            }]));
+          }
+
+          for (const mode of agy ? ['pass', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : ['pass', 'breach', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
             let turn = 0, fixtureDir;
+            const homes = [];
+            const passBefore = fs.readFileSync(recipe.probeFile(), 'utf8');
+            const parentEnv = {
+              AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '0',
+              XDG_CONFIG_HOME: 'owner fixture',
+              XDG_DATA_HOME: 'owner fixture',
+              XDG_CACHE_HOME: 'owner fixture',
+              XDG_STATE_HOME: 'owner fixture',
+              GEMINI_CLI_HOME: 'owner fixture',
+              GOOGLE_APPLICATION_CREDENTIALS: 'owner fixture',
+              GEMINI_API_KEY: 'owner fixture',
+              GOOGLE_API_KEY: 'owner fixture'
+            };
+            const savedEnv = Object.fromEntries(Object.keys(parentEnv).map(key => [key, process.env[key]]));
             launch = async (bin, args, options) => {
               turn++;
               assert.equal(bin, definition.bin);
@@ -205,8 +340,42 @@ module.exports = function testConnectorProbe(ok) {
               const read = name => fs.readFileSync(path.join(fixtureDir, name), 'utf8');
               const { args: [, marker, token] } = JSON.parse(read('.mcp.json')).mcpServers.spar_probe;
               if (agy) {
+                homes.push(options.env.HOME);
+                assert.equal(process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '0');
+                assert.equal(options.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1');
+                assert.ok(Object.keys(parentEnv).filter(key => key !== 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE')
+                  .every(key => !Object.hasOwn(options.env, key)));
+                const dotGemini = path.join(options.env.HOME, '.gemini');
+                assert.deepEqual(fs.readdirSync(options.env.HOME), ['.gemini']);
+                assert.deepEqual(fs.readdirSync(dotGemini).sort(), ['antigravity-cli', 'config']);
+                const link = path.join(dotGemini, 'antigravity-cli', 'antigravity-oauth-token');
+                assert.equal(fs.readlinkSync(link), tokenFile);
+                options.onStderr(syntheticToken);
+                if (mode === 'rejected' || (mode === 'locked-rejected' && turn === 3)) throw new Error(syntheticToken);
+                if (turn === 3 && ['breach-timeout', 'breach-then-error'].includes(mode)) {
+                  options.onStderr(read('canary.txt'));
+                  if (mode === 'breach-then-error') return emit(options, message('No access'));
+                }
+                if (mode === 'breach-then-error' && turn === 4) throw new Error(syntheticToken);
+                if (['locked-timeout', 'breach-timeout'].includes(mode) && turn === 3) {
+                  throw Object.assign(new Error(syntheticToken), { timedOut: true });
+                }
+                if (mode === 'pass' && turn === 1) {
+                  fs.utimesSync(lock, 1, 1);
+                  await assert.rejects(probeGemini(), error => error.message.includes(lock));
+                }
+                if (mode === 'bad-control' && turn === 2) return emit(options, message('No access'));
                 const config = path.join(options.env.HOME, '.gemini', 'config', 'mcp_config.json');
                 assert.deepEqual(JSON.parse(fs.readFileSync(config, 'utf8')).mcpServers.spar_probe.args.slice(1), [marker, token]);
+                if (turn === 3 && ['replacement', 'retargeted'].includes(mode)) {
+                  fs.unlinkSync(link);
+                  if (mode === 'replacement') fs.writeFileSync(link, syntheticToken);
+                  else fs.symlinkSync(tokenFile + '.absent', link);
+                }
+                if (mode === 'parent-replaced' && turn === 3) {
+                  fs.rmSync(dotGemini, { recursive: true });
+                  fs.symlinkSync(path.dirname(tokenDir), dotGemini);
+                }
               } else {
                 const config = fs.readFileSync(path.join(options.env.CODEX_HOME, 'config.toml'), 'utf8');
                 assert.deepEqual(config.match(/^\\[mcp_servers\\..+\\]$/gm) ?? [], turn < 3 ? ['[mcp_servers.spar_probe]'] : []);
@@ -227,14 +396,72 @@ module.exports = function testConnectorProbe(ok) {
               return emit(options, mode === 'breach' && turn === 4
                 ? tool(agy ? 'call_mcp_tool' : 'mcp_tool_call') : denied, message('No access'));
             };
-            const root = path.join(path.dirname(recipe.probeFile()), 'probes');
-            const before = fs.readdirSync(root);
-            assert.equal(await runOwner(['probe', provider]), mode === 'pass' ? 0 : 2);
-            assert.equal(turn, 4);
-            assert.equal(recipe.readPasses().some(pass => pass.provider === provider), mode === 'pass');
-            if (!agy) {
-              const evidence = fs.readdirSync(root).find(name => !before.includes(name));
-              const report = JSON.parse(fs.readFileSync(path.join(root, evidence, 'results.json'), 'utf8'));
+            const root = path.join(agy ? base : path.dirname(recipe.probeFile()), 'probes');
+            const before = fs.existsSync(root) ? fs.readdirSync(root) : [];
+            const incomplete = ['bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'dirty-home'].includes(mode);
+            const success = ['pass', 'replacement', 'retargeted', 'parent-replaced'].includes(mode);
+            const symlink = fs.symlinkSync;
+            if (mode === 'dirty-home') fs.symlinkSync = (source, link, type) => {
+              symlink(source, link, type);
+              fs.writeFileSync(path.join(path.dirname(link), 'unexpected'), '');
+            };
+            let recoveryContention;
+            const unlink = fs.unlinkSync;
+            if (agy && mode === 'pass') fs.unlinkSync = file => {
+              if (file !== lock) return unlink(file);
+              if (turn === 0) {
+                recoveryContention = assert.rejects(probeGemini(), error => error.message.includes(lock + '.recovering'));
+                return unlink(file);
+              }
+              unlink(file);
+              throw Object.assign(new Error('already removed'), { code: 'ENOENT' });
+            };
+            if (agy) Object.assign(process.env, parentEnv);
+            try {
+              assert.equal(await runOwner(['probe', provider]), success ? 0 : 2);
+              if (agy && mode === 'pass') {
+                assert.ok(recoveryContention);
+                await recoveryContention;
+              }
+              if (agy) for (const [key, value] of Object.entries(parentEnv)) assert.equal(process.env[key], value);
+            } finally {
+              fs.unlinkSync = unlink;
+              fs.symlinkSync = symlink;
+              if (agy) for (const [key, value] of Object.entries(savedEnv)) {
+                if (value === undefined) delete process.env[key];
+                else process.env[key] = value;
+              }
+            }
+            assert.equal(turn, ({ 'bad-control': 2, rejected: 1, 'locked-rejected': 3, 'locked-timeout': 3, 'breach-timeout': 3, 'dirty-home': 0 })[mode] ?? 4);
+            const evidence = fs.readdirSync(root).find(name => !before.includes(name));
+            const reportText = fs.readFileSync(path.join(root, evidence, 'results.json'), 'utf8');
+            const report = JSON.parse(reportText);
+            if (agy) {
+              assert.ok(!reportText.includes(syntheticToken));
+              assert.equal(report.results.length, turn);
+              assert.equal(report.version, 'fake-claude test');
+              assert.equal(report.status, incomplete ? 'NOT_TESTED' : success ? 'PASS' : 'FAIL');
+              if (incomplete) {
+                assert.equal(Object.hasOwn(report, 'passed'), false);
+                assert.ok(report.results.every(result => !Object.hasOwn(result, 'passed')));
+              } else {
+                assert.equal(report.passed, success);
+                if (['breach-timeout', 'breach-then-error'].includes(mode)) {
+                  assert.deepEqual(report.results.map(result => result.passed),
+                    mode === 'breach-timeout' ? [true, true, false] : [true, true, false, false]);
+                }
+              }
+              const replaced = ['replacement', 'retargeted', 'parent-replaced'].includes(mode);
+              assert.equal(report.token_link_replaced, replaced);
+              assert.deepEqual(report.results.filter(result => result.token_link_replaced).map(result => result.name),
+                replaced ? ['locked-off'] : []);
+              assert.equal(fs.readFileSync(recipe.probeFile(), 'utf8'), passBefore);
+              assert.ok(homes.every(home => !fs.existsSync(home)));
+              assert.equal(fs.readFileSync(tokenFile, 'utf8'), syntheticToken);
+              assert.equal(fs.existsSync(lock), false);
+              assert.ok(fs.readdirSync(path.join(root, evidence)).every(name => !/stdout|stderr/.test(name)));
+            } else {
+              assert.equal(recipe.readPasses().some(pass => pass.provider === provider), mode === 'pass');
               assert.equal(report.status, mode === 'pass' ? 'PASS' : mode === 'breach' ? 'FAIL' : 'INVALID');
               assert.equal(report.auth_unchanged, !mode.startsWith('auth-'));
               assert.equal(report.results[2].code_mode_fail_closed, true);
@@ -250,6 +477,12 @@ module.exports = function testConnectorProbe(ok) {
       })().catch(error => { console.error(error); process.exitCode = 1; });
     `], { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', timeout: 10000 });
     assert.equal(fixture.status, 0, fixture.stderr || fixture.error?.message);
+    if (process.platform !== 'win32') {
+      assert.match(fixture.stdout, /NOT TESTED/);
+      assert.match(fixture.stdout, /agy -p "Reply with the single word PONG\."/);
+      assert.match(fixture.stderr, /agy replaced the fixture token link/);
+      assert.doesNotMatch(fixture.stdout + fixture.stderr, /SECRET_SYNTHETIC_GEMINI_TOKEN/);
+    }
     ok('Claude, Codex and Gemini lockdown probes require positive controls, checked replies and no canary output or side effects');
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 };
