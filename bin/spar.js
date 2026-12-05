@@ -125,6 +125,17 @@ async function doctor() {
     else ui.say(`  ${c.green('✓')} ${a.name}: ${ver}${signed ? c.dim(' · signed in') : c.dim(` · sign-in unknown (sign in: ${a.login})`)}`);
   }
   ui.say(process.env.OPENROUTER_API_KEY ? `  ${c.green('✓')} OpenRouter: key found ${c.dim('(use --right openrouter:<model>)')}` : `  ${c.dim('·')} OpenRouter: optional. ${c.dim('Set OPENROUTER_API_KEY to play any model: https://openrouter.ai/settings/keys')}`);
+  if (process.platform === 'win32') {
+    try {
+      const status = require('../lib/hub/autocapture').autocapture('status');
+      if (status.missing_paths.length) {
+        const missing = status.missing_paths.map(file => file.kind === 'node' ? 'Node' : 'spar').join(' and ');
+        ui.say(`  · Orphaned history capture task (missing ${missing}). Run spar history autocapture off, then on to recreate it.`);
+      }
+    } catch (error) {
+      ui.say(`  · Could not check the history capture task. ${error.message}`);
+    }
+  }
   ui.say();
   ui.say(ok ? `  Ready. Try: ${SPAR} "what should I name my dog?"` : '  Fix the line marked ✗, then play.');
   ui.say();
