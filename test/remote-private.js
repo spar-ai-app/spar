@@ -54,17 +54,40 @@ async function privateSession(write, runsOnly) {
     assert.equal(store.config().clients.length, 0);
     const redirect = 'https://client.invalid/callback';
     const verifier = 'z'.repeat(48);
-    const consent = await request('/authorize?' + new URLSearchParams({
-      client_id: client, redirect_uri: redirect, response_type: 'code', code_challenge_method: 'S256',
+    const authorize = id => request('/authorize?' + new URLSearchParams({
+      client_id: id, redirect_uri: redirect, response_type: 'code', code_challenge_method: 'S256',
       code_challenge: createHash('sha256').update(verifier).digest('base64url')
     }));
-    const html = await consent.text();
+    const html = await (await authorize(client)).text();
     const approval = html.match(/name="request_id" value="([^"]+)"/)[1];
     const csrf = html.match(/name="csrf" value="([^"]+)"/)[1];
     await delay(25);
     assert.equal(output.filter(line => line.includes('approval needed: spar remote approve ' + approval)).length, 1);
     assert.equal((await post('/authorize', { request_id: approval, csrf }, true)).status, 403);
-    await runRemote(['approve', approval]);
+    if (!runsOnly) {
+      const flags = ['approve', approval, '--runs', 'chosen'];
+      const reject = async (args, message) => {
+        await assert.rejects(runRemote(args), message);
+        assert.equal((await post('/authorize', { request_id: approval, csrf }, true)).status, 403);
+        const db = openHub(store.realLocation());
+        try {
+          assert.equal(db.prepare('SELECT 1 FROM connector_permissions WHERE account_id = ?').get(client), undefined);
+          assert.equal(db.prepare('SELECT 1 FROM access_grants WHERE provider_account_id = ?').get(client), undefined);
+        } finally { db.close(); }
+      };
+      await reject(flags.concat('--runs', 'missing', ...(allProjects ? ['--global'] : [])), /Unknown project/);
+      if (!allProjects) {
+        await reject(flags.concat('--runs', 'other'), /not selected/);
+        await reject(flags.concat('--global'), /requires --all-projects/);
+      }
+      const requests = store.pending(store.state().run, Date.now());
+      store.savePending(store.state().run, requests.map(record => ({ ...record, expires: Date.now() - 1 })));
+      await reject(flags, /expired approval request/);
+      store.savePending(store.state().run, requests);
+    }
+    await runRemote(allProjects
+      ? ['approve', approval, '--runs', 'chosen', '--runs', 'other', '--global']
+      : ['approve', approval]);
     const approved = await post('/authorize', { request_id: approval, csrf }, true);
     const code = new URL(approved.headers.get('location')).searchParams.get('code');
     const tokenResponse = await post('/token', {
@@ -128,8 +151,25 @@ async function privateSession(write, runsOnly) {
     const { runOwner } = require('../lib/hub/run-owner');
     const runToolNames = async () => (await (await post('/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/list' }, false, token))
       .json()).result.tools.map(item => item.name);
-    assert.ok(!(await runToolNames()).includes('spar_list_players'));
-    assert.equal((await tool('list_players', { project: 'chosen' })).isError, true);
+    const firstTools = await runToolNames();
+    const { runTools } = require('../lib/hub/runs');
+    assert.deepEqual(new Set(firstTools.filter(name => runTools.has(name))), allProjects ? runTools : new Set());
+    assert.equal((await tool('list_players', { project: 'chosen' })).isError ?? false, !allProjects);
+    if (allProjects) {
+      assert.equal((await tool('list_players', { project: 'other' })).isError ?? false, false);
+      assert.match((await tool('get_conversation', { conversation: 'global-chat' })).content[0].text, /global title/);
+      await runRemote(['ungrant', client, 'global']);
+      const register = () => post('/register', { redirect_uris: [redirect] });
+      const { client_id: abandoned } = await (await register()).json();
+      const abandonedHtml = await (await authorize(abandoned)).text();
+      const abandonedRequest = abandonedHtml.match(/name="request_id" value="([^"]+)"/)[1];
+      await runRemote(['approve', abandonedRequest, '--global']);
+      const config = store.config({ mode: 'PRIVATE' });
+      config.clients.find(record => record.id === abandoned).created = new Date(Date.now() - 11 * 60_000).toISOString();
+      store.saveConfig(config, 'PRIVATE');
+      assert.equal((await register()).status, 201);
+      assert.ok(!store.config({ mode: 'PRIVATE' }).clients.some(record => record.id === abandoned));
+    }
     runOwner(['grant', client, 'other', 'continuity:run']);
     assert.equal((await tool('list_players', { project: 'other' })).isError ?? false, !allProjects);
     runOwner(['grant', client, 'chosen', 'continuity:run']);

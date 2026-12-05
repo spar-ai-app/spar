@@ -1,3 +1,9 @@
+## 2026-12-05 Owner grants at remote approval
+
+- Let private connector owners add project run grants and global history alongside local request approval. Keep the client ID in the local pending record. An older pending record can still be approved without flags.
+- Reuse the run grant writer and global grant checks. Validate the active setup and apply the grants in one hub transaction under the existing remote operation lock. Publish approval after the transaction commits. Expired registrations release any global grant before account deletion.
+- Verify first tool discovery, global reads, repeatable project flags, rollback for invalid scope or expiry, and plain approval in the private remote fixtures. No schema changes.
+
 ## Connector probe controls and Claude text guard
 
 - Share Claude text counting between connector turns and locked probes. Count stream text once and use complete events when partial text is unavailable.

@@ -2,6 +2,8 @@
 
 ## Done
 
+- Implemented issue #51. Private remote approval can grant runs for multiple eligible projects and read-only global history with all-projects setup before OAuth completes. Focused fixtures cover first tool discovery, plain approval, rejection without grants, and abandoned registration cleanup. Claude review and live web connector verification are pending. The full suite encounters the OpenRouter audit failures in this sandbox, where a direct loopback bind returns EPERM. Git staging is blocked by the read-only .git directory.
+
 - Mac probes on this branch: Claude 2.1.334 PASS, Codex 0.173.0-alpha.4.1 PASS with auth unchanged, Gemini agy 1.5.24 INCONCLUSIVE, no run exited normally (controls included), stays refused. Full suite: 246 pass after merging main.
 
 - Implemented Fable’s probe control and Claude runaway-text guard. The focused connector and probe suites passed, including both text limits, no retry, ordinary replies, invalid controls and the auth file checks. The guarded probe regression fails on the starting code.
