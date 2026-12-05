@@ -280,10 +280,13 @@ assert.match(second, /You have no web access in this match/);
 assert.doesNotMatch(second, /search the web/);
 ok('--swap, models, effort and --no-web reach the right CLI');
 r = run(['--auto', '--swap', '--web', 'x'], { pass: 2 });
-const webOn = r.log.trim().split('\n')[0];
+const [webOn, claudeWebOn] = r.log.trim().split('\n');
 assert.ok(webOn.startsWith('codex') && webOn.includes('"--search"') && !webOn.includes('web_search=disabled') && !webOn.includes('code_mode_host') &&
   ['apps', 'plugins', 'remote_plugin', 'in_app_browser', 'computer_use', 'browser_use', 'browser_use_external', 'browser_use_full_cdp_access'].every(f => webOn.includes(`"-c","features.${f}=false"`)));
-ok('Codex chat matches keep apps, plugins, browsers and computer use off; code mode only with web on');
+assert.match(fs.readFileSync(path.join(r.state, 'codex-persona.md'), 'utf8'), /search the web/);
+const claudeWebArgs = JSON.parse(claudeWebOn.slice('claude '.length));
+assert.match(claudeWebArgs[claudeWebArgs.indexOf('--system-prompt') + 1], /search the web/);
+ok('Web-on chat keeps the web-search instruction and Codex keeps unrelated tools off');
 
 r = run(['--auto', 'summarise this'], { input: 'SECRET MATERIAL 123', pass: 2 });
 assert.ok(r.prompt(1).includes('SECRET MATERIAL 123'));
