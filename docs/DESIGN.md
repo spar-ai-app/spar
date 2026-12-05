@@ -1,3 +1,22 @@
+## 2026-12-05 Gemini re-entry review follow-up
+
+- Share token path validation between setup and read-only connector status.
+- Track pending agy calls by step index and preserve process failures. Refuse web-off Gemini launches.
+- Keep search capability informational and fail the probe on confirmed restricted activity in either locked turn.
+- Return web disclosures from consult and result. Cover the changes with stand-in streams and MCP calls.
+- Keep the existing record format and CLI flags. The owner runs the full suite and live checks on the Mac.
+
+## 2026-12-05 Gemini connector re-entry
+
+- Preserve confirmed stream breaches through timeout, cancellation and exit failures first.
+- Share the probe's private token-backed HOME with play. Only the probe registers synthetic MCP.
+- On agy 1.5.25, strict denies every tool except `search_web`, including allow-listed tools. Refuse web-off plans and disclose Google search on web-on plans and run records.
+- Keep one strict configuration with an empty allowlist and the existing deny list. Allow only exact `search_web` completions with web on and ignore its errors.
+- Keep the positive controls. Require file and command denials, zero loopback hits, no MCP marker and no forbidden successes in locked-on. Record the web-off capability canary and fail on confirmed restricted activity.
+- Bump the recipe to `gemini-reentry-22`. Existing passes require a new probe. Stand-ins cover exact tool names, both web settings, canary outcomes and the exact refusal.
+- Gate play on a local pass for the exact CLI version and refuse Windows. Preserve existing passes on incomplete probes.
+- Cover denial, unknown success, other errors, pending tools, timeout, HOME cleanup, notices and pass lifecycle with stand-ins. The maintainer runs the live Mac probe before merge.
+
 ## 2026-12-05 Gemini probe sign-in
 
 Use a private file-backed sign-in under the spar data directory and validate every sign-in directory before descending. Each turn uses a temporary HOME. The probe serializes stale-lock removal and recovers only aged locks with a confirmed dead local owner. Gemini records synthetic outcomes and version metadata. Failed controls, interrupted turns and fixture setup failures produce NOT TESTED and preserve pass records. Stand-in tests cover validation, contention, isolation, interruption, link replacement and cleanup. No data migration.
