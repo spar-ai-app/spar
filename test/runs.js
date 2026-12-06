@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { createInterface } = require('node:readline');
+const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { openHub, addAccount, addProject, grant, transaction } = require('../lib/hub/store');
 const { initialize, runScope, historyScope } = require('../lib/hub/runs');
@@ -165,6 +166,7 @@ module.exports = async function testRuns(ok) {
       const { AGENTS } = require('./lib/agents');
       // Supply the registry result without launching Windows ACL helpers.
       require('./lib/players').playerIds = () => [...Object.keys(AGENTS), 'claude@second'];
+      require('./lib/active').activeMatches = () => [];
       const { addRunTools } = require('./lib/hub/runs');
       const { callTool } = require('./lib/hub/mcp');
       const reason = 'Claude is unavailable for connector runs. Run spar runs probe claude to verify this machine.';
@@ -179,6 +181,8 @@ module.exports = async function testRuns(ok) {
         assert.deepEqual([item.available, item.reason, item.signed_in], [false, reason, null]);
       }
       assert.equal(stops.size, 0, 'Listing schedules no sign-in checks.');
+      assert.equal(listed.active_matches, 0);
+      assert.equal(launches, 0, 'Listing launches no processes.');
       const refused = result => {
         assert.equal(result.isError, true);
         assert.equal(result.content[0].text, reason);
@@ -228,6 +232,75 @@ module.exports = async function testRuns(ok) {
     `, project, account], { cwd: path.dirname(path.dirname(cli)), env, encoding: 'utf8' });
     assert.equal(windowsRefusal.status, 0, windowsRefusal.stderr);
     ok('Windows refuses Claude connector plans, consults and starts, lists Claude as unavailable, and launches and stores nothing');
+    const brokenRegistry = spawnSync(process.execPath, [...flags, '-e', `
+      const assert = require('node:assert/strict');
+      const { DatabaseSync } = require('node:sqlite');
+      const path = require('node:path');
+      const [project, account] = process.argv.slice(1);
+      const db = new DatabaseSync(path.join(process.env.SPAR_HUB_DIR, 'spar.db'));
+      db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+      const active = require('./lib/active');
+      active.activeMatches = () => { throw new Error('registry unreadable'); };
+      active.activeSummary = () => { throw new Error('registry unreadable'); };
+      require('./lib/players').playerIds = () => ['claude', 'codex', 'gemini'];
+      const { addRunTools } = require('./lib/hub/runs');
+      const { callTool } = require('./lib/hub/mcp');
+      const tools = new Map();
+      addRunTools(db, { id: account }, tools, { stops: new Set() });
+      // Pause so listing schedules no sign-in checks, then restore the shared fixture.
+      db.prepare("INSERT OR IGNORE INTO connector_run_settings VALUES ('paused')").run();
+      let result;
+      try { result = callTool(tools, { name: 'spar_list_players', arguments: { project } }, 'masked'); }
+      finally { db.prepare("DELETE FROM connector_run_settings WHERE key = 'paused'").run(); }
+      assert.notEqual(result.isError, true, result.content[0].text);
+      const listed = JSON.parse(result.content[0].text);
+      assert.deepEqual(listed.items.slice(0, 3).map(item => item.id), ['claude', 'codex', 'gemini']);
+      assert.equal('active_matches' in listed, false);
+      db.close();
+    `, project, account], { cwd: path.dirname(path.dirname(cli)), env, encoding: 'utf8' });
+    assert.equal(brokenRegistry.status, 0, brokenRegistry.stderr);
+    ok('list_players still lists players and omits active_matches when the active-match registry throws');
+    const preflight = spawnSync(process.execPath, [...flags, '-e', `
+      const assert = require('node:assert/strict');
+      const { DatabaseSync } = require('node:sqlite');
+      const path = require('node:path');
+      const [project, account] = process.argv.slice(1);
+      const db = new DatabaseSync(path.join(process.env.SPAR_HUB_DIR, 'spar.db'));
+      db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+      let registrations = 0;
+      // runs.js reads registerMatch when it loads, so stub it first.
+      require('./lib/active').registerMatch = () => { registrations++; throw new Error('registerMatch must not run'); };
+      const { addRunTools } = require('./lib/hub/runs');
+      const { callTool } = require('./lib/hub/mcp');
+      const tools = new Map();
+      addRunTools(db, { id: account }, tools, { stops: new Set() });
+      const start = id => callTool(tools, { name: 'spar_start_run', arguments: { plan_id: id } }, 'masked');
+      const saved = db.prepare('SELECT key FROM connector_run_settings').all().map(row => row.key);
+      const plan = (id, created) => db.prepare('INSERT INTO connector_runs (id, account_id, project_id, plan, created) VALUES (?, ?, ?, ?, ?)')
+        .run(id, account, project, JSON.stringify({ task: 'Question', players: ['claude'], turns: 1, web: false, routes: [null] }), created);
+      try {
+        plan('preflight', new Date().toISOString());
+        plan('preflight-expired', new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString());
+        db.exec("DELETE FROM connector_run_settings; INSERT INTO connector_run_settings VALUES ('paused')");
+        let result = start('preflight');
+        assert.equal(result.isError, true);
+        assert.equal(result.content[0].text, 'Connector runs are paused.');
+        db.exec("DELETE FROM connector_run_settings; INSERT INTO connector_run_settings VALUES ('approval')");
+        result = start('preflight');
+        assert.notEqual(result.isError, true, result.content[0].text);
+        assert.equal(JSON.parse(result.content[0].text).status, 'approval_required');
+        result = start('preflight-expired');
+        assert.equal(result.content[0].text, 'Plan expired.');
+        assert.equal(registrations, 0);
+        assert.equal(db.prepare("SELECT started FROM connector_runs WHERE id = 'preflight'").get().started, null);
+      } finally {
+        db.exec("DELETE FROM connector_runs WHERE id IN ('preflight', 'preflight-expired'); DELETE FROM connector_run_settings");
+        for (const key of saved) db.prepare('INSERT INTO connector_run_settings VALUES (?)').run(key);
+        db.close();
+      }
+    `, project, account], { cwd: path.dirname(path.dirname(cli)), env, encoding: 'utf8' });
+    assert.equal(preflight.status, 0, preflight.stderr);
+    ok('start_run refuses paused, unapproved and expired plans before registering an active match');
     assert.equal((await tool('list_players', { project })).items.find(item => item.id === 'claude').available, false);
     if (canRunClaude) {
       fs.writeFileSync(passesPath, JSON.stringify([{ ...pass, version: 'fake-claude 0.9' }]), { mode: 0o600 });
@@ -366,9 +439,20 @@ module.exports = async function testRuns(ok) {
     if (!canRunClaude) db.prepare('DELETE FROM connector_api_players').run();
     ok('connector plan previews redact prompts and enforce immutability, approval and project access');
     if (canRunClaude) {
-      assert.equal((await tool('start_run', { plan_id: plan.plan_id })).status, 'running');
+      const active = path.join(root, '.spar', 'active');
+      const peer = path.join(active, `${process.pid}-${randomUUID()}.json`);
+      const overlap = '1 other match is running and also uses Claude. They share Claude usage limits.';
+      fs.mkdirSync(active, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(peer, JSON.stringify({ pid: process.pid, mode: 'chat', players: ['claude'] }), { mode: 0o600 });
+      const started = await tool('start_run', { plan_id: plan.plan_id });
+      assert.equal(started.status, 'running');
+      assert.deepEqual(started.notices, [overlap]);
       assert.match((await tool('start_run', { plan_id: competing.plan_id })).error, /Another connector run is active/);
       await until(tool, plan.plan_id, 'completed');
+      assert.equal((await tool('list_players', { project })).active_matches, 1);
+      fs.unlinkSync(peer);
+      assert.deepEqual(fs.readdirSync(active), []);
+      ok('connector runs warn about shared usage and clean up');
       assert.equal((await tool('start_run', { plan_id: plan.plan_id })).already_started, true);
       if (process.platform === 'darwin') {
         const notices = fs.readFileSync(path.join(root, 'notice.log'), 'utf8').trim().split('\n');
@@ -385,6 +469,7 @@ module.exports = async function testRuns(ok) {
       ok('connector turns launch Claude Code with exactly the pinned no-tool, no-MCP, no-settings arguments');
       const result = await tool('get_run_result', { run_id: plan.plan_id });
       assert.equal(result.status, 'completed');
+      assert.deepEqual(result.notices, [overlap]);
       assert.match(result.label, /Untrusted quoted/);
       assert.equal(result.billing, 'subscription');
       const history = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id);
@@ -480,11 +565,16 @@ module.exports = async function testRuns(ok) {
       const refreshClient = startClient('Caller', { FAKE_AGY_REFRESH: '1' });
       await refreshClient.request('initialize', init);
       const refreshTool = refreshClient.tool;
+      const peer = path.join(root, '.spar', 'active', `${process.pid}-${randomUUID()}.json`);
+      const overlap = '1 other match is running and also uses Gemini. They share Gemini usage limits.';
+      fs.mkdirSync(path.dirname(peer), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(peer, JSON.stringify({ pid: process.pid, mode: 'chat', players: ['gemini'] }), { mode: 0o600 });
       const consult = await refreshTool('consult', { ...consultArgs, web: true });
-      assert.deepEqual(consult.notices, [notice]);
+      fs.unlinkSync(peer);
+      assert.deepEqual(consult.notices, [notice, overlap]);
       await until(refreshTool, consult.run_id, 'completed');
       const result = await refreshTool('get_run_result', { run_id: consult.run_id });
-      assert.deepEqual(result.notices, [notice]);
+      assert.deepEqual(result.notices, [notice, overlap]);
       assert.equal(result.reply, 'Gemini connector answer');
       const warning = 'Gemini refreshed its sign-in during this turn and spar could not keep the new copy.';
       assert.equal(result.warnings.length, 1);
@@ -739,8 +829,10 @@ module.exports = async function testRuns(ok) {
         if (!providerPid) await delay(20);
       }
       assert.ok(providerPid, 'The fake provider started before the server was killed.');
+      assert.equal((await tool('list_players', { project })).active_matches, 1);
       child.kill('SIGKILL');
       await closed;
+      assert.equal((await other.tool('list_players', { project })).active_matches, 0);
       if (providerPid) {
         let active;
         for (let tries = 0; tries < 100; tries++) {

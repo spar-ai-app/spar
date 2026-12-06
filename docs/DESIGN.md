@@ -1,3 +1,10 @@
+## 2026-12-05 Active matches (#42)
+
+- Publish a private per-match record with an atomic rename before checking for conflicts. A simultaneous same-folder start can be refused on both sides. Repo identity uses the resolved root and filesystem identity for aliases.
+- Hold the registration through CLI play or a connector run. Release it in cleanup and on process exit. Readers clear records for dead local PIDs.
+- Show the count and shared player IDs at startup, the count and players in doctor and players list, and the count in connector list responses. Send connector warnings through run notices.
+- Check lifecycle, stale records, Windows PID detection, warning text and same-folder contention with isolated homes and stand-ins. Existing data requires no migration.
+- Round 3 checks one-shot signal cleanup, Windows temp ownership, umask 0002 and invalid temp paths, chat alongside a code match, and deduplicated consult notices. Require an owner-writable-only home base and a private active directory. Use the existing Windows and Linux CI matrix for native verification.
 ## 2026-12-05 Hub sync round 3
 
 - Combine the main and sync conflict sides while retaining grant checks, paginated history and local-only filters. Keep sync off by default.

@@ -2,6 +2,8 @@
 
 ## 0.1.4 (unreleased)
 
+- spar shows active matches and warns about shared player usage limits. Code matches in the same folder are refused while another is active. Matches with `--no-history` warn about overlap without creating `~/.spar`. (#42)
+- Active-match tracking lets existing Ctrl-C cleanup finish and still reads the home registry when the temp path is invalid. On Windows, elevated Administrators can use an Administrators-owned temp registry if its ACL is private. Connector consults combine notices without repeating them. (#42)
 - Hub sync publishes large snapshots across batches, preserves local originals and keeps match file copies local. Recovery can use an intact snapshot when another journal is damaged.
 - spar reports Claude and Codex usage in players list, doctor and connector player discovery. Matches flag windows at 90% or more.
 - spar stops for Claude paid extra usage unless you enable it for that player with `spar players overage <claude player> on`. Usage observations stay in memory in no-history matches.
