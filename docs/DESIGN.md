@@ -1,3 +1,10 @@
+## 2026-12-05 Hub sync round 3
+
+- Combine the main and sync conflict sides while retaining grant checks, paginated history and local-only filters. Keep sync off by default.
+- Exercise deduped originals, chained snapshots above the file limit, capture writes between receive batches and recovery through damaged journals.
+- Keep identity lookup outside the write transaction and validate the database version before applying. Keep peer progress and row changes atomic.
+- Preserve schema 7 and the existing wire format. Resume staged batches after interruption and report journals awaiting dependencies.
+
 ## 2026-12-05 Claude API review follow-up
 
 - Preserve non-null stream usage and require a final output count before settling. Use integer nanodollar rates for cache usage.

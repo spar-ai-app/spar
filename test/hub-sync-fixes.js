@@ -97,6 +97,23 @@ module.exports = function testSyncFixes(ok) {
       } finally { g.close(); }
     }],
 
+    ['match artifacts created before sync stay on the source hub', () => {
+      const g = group();
+      try {
+        const a = g.hub('a');
+        const b = g.hub('b');
+        const { segment } = history(a);
+        a.prepare("UPDATE conversation_segments SET imported_from = 'spar-match' WHERE id = ?").run(segment);
+        a.prepare("UPDATE messages SET native_id = 'artifact:legacy', content = 'Private file copy' WHERE segment_id = ?").run(segment);
+        g.init(a);
+        tick(a);
+        g.join(b, a);
+        tick(b);
+        assert.deepEqual(column(a, 'SELECT content FROM messages'), ['Private file copy']);
+        assert.deepEqual(column(b, 'SELECT content FROM messages'), []);
+      } finally { g.close(); }
+    }],
+
     ['a hub larger than the file limit publishes its snapshot as several batches, and compact keeps publishing', () => {
       const g = group();
       try {
@@ -158,6 +175,8 @@ module.exports = function testSyncFixes(ok) {
         tick(b);
         assert.equal(column(b, 'SELECT count(*) FROM messages')[0], 400);
         assert.equal(peerOf(sync.status(b), a).failures, 0);
+        // Only the sender under test should consume this tick's budget.
+        fs.renameSync(path.join(g.root, sync.config(b).device), path.join(g.root, '.other-peer'));
         g.join(c, a);
         const early = tick(c, { deadline: 0 });
         assert.equal(peerOf(early, a).seq, 1);
@@ -168,6 +187,47 @@ module.exports = function testSyncFixes(ok) {
         data.apply = apply;
         g.close();
       }
+    }],
+
+    ['capture writes during the identity lookup for a large incoming snapshot', () => {
+      const g = group();
+      try {
+        sync.limits.changes = 50;
+        const a = g.hub('a');
+        const b = g.hub('b');
+        const writer = openHub(sync.dbFolder(b));
+        try {
+          const account = addAccount(writer, 'claude-code', 'Capture');
+          require('../lib/hub/store').grant(writer, account, null);
+          const source = path.join(temp, 'capture-source');
+          const projects = path.join(source, 'projects', 'fixture');
+          fs.mkdirSync(projects, { recursive: true });
+          fs.writeFileSync(path.join(projects, 'chat.jsonl'), JSON.stringify({
+            sessionId: 'local-session', uuid: 'local-message', message: { role: 'user', content: 'Captured locally' }
+          }) + '\n');
+          history(a, { count: 400 });
+          g.init(a);
+          tick(a);
+          g.join(b, a);
+          writer.exec('PRAGMA busy_timeout = 0');
+          const prepare = b.prepare.bind(b);
+          let capture;
+          let captureError;
+          b.prepare = sql => {
+            if (!capture && !captureError && sql.includes('FROM sync_identity_messages')) {
+              try {
+                capture = require('../lib/hub/capture').captureClaudeCode(writer, { id: account, provider: 'claude-code' }, { 'config-dir': source });
+              } catch (error) { captureError = error; }
+            }
+            return prepare(sql);
+          };
+          try { tick(b); } finally { b.prepare = prepare; }
+          assert.ifError(captureError);
+          assert.equal(capture?.counts.message, 1);
+          tick(b);
+          assert.equal(column(b, 'SELECT count(*) FROM messages')[0], 401);
+        } finally { writer.close(); }
+      } finally { g.close(); }
     }],
 
     ['restore skips damaged device folders, explains a wrong code and refuses newer-schema snapshots clearly', () => {

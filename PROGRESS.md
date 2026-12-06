@@ -2,6 +2,8 @@
 
 ## Done
 
+- Hub sync round 3 resolves the main conflicts and keeps connector grants, pagination, match artifacts and autocapture behavior. Sync stays opt-in. Chained snapshots, preserved local originals, recovery, dependency waits and concurrent capture passed the focused fixtures. The full suite reached 144 passing checks before two OpenRouter audit fixtures failed. A direct loopback bind returned EPERM. Separate connector, private bridge and Claude API reservation fixtures passed.
+
 - Applied the Claude API round 3 billing brief. Reservations use UTF-8 bytes and request framing to pick the price tier. Overruns record actual spend, disable the budget and warn. Calls require 120 seconds of runway and the test endpoint requires an injected key reader. Focused regressions passed and rates match Anthropic's pricing documentation. The endpoint regression failed on the starting code. Both revisions reached 117 passing checks in `npm test` before the same two OpenRouter audit failures. The real loopback suite was blocked by EPERM. Claude's review is pending.
 
 - Applied the Claude API round 2 review. Nullable usage merges preserve known token counts, cache costs use integer nanodollars, and requests respect both caller cancellation and a deadline. Failed replies cancel the response body. The real loopback suite covers credential and transport failures and zero-turn reporting. Local parser, cancellation, reporting and private-file checks passed. This sandbox denies loopback binds, and the full suite stops at the two OpenRouter audit fixtures. The live Keychain lookup with an empty environment exited 44. Claude review and a successful release run are pending.
@@ -182,7 +184,7 @@ The full suite ran to completion: `npm test` passed all 164 checks, the 159 from
 - Windows autocapture still needs a real PC check for standard-user registration, recurrence after reboot and sign-in, literal paths through Task Scheduler, and console flash with Windows Terminal. `npm test` reached 57 passing checks before two OpenRouter checks failed because the sandbox denied the fixture loopback bind with EPERM. Separate connector, private-remote and non-HTTP remote runs passed 18, 11 and 3 checks. The independent Claude Code review was incomplete because the CLI was signed out.
 
 - In the merge checkout, `npm test` reported 50 passing checks and stopped on two OpenRouter fixture checks because the sandbox denied the loopback bind with EPERM. A separate run of the remaining test sections brought the total to 144 distinct passing checks before the remote integration listener hit the same restriction. The sandbox also denied the Git index write. The independent shutdown review was incomplete because Claude Code was signed out.
-- Hub sync live Dropbox, Keychain, DPAPI and Windows scheduled-task window behavior still need a two-device check. This checkout has no autocapture scheduler, artifact message producer or Decision 27. A bounded background entry point and a local-only message marker are available for those integrations. Claude review was incomplete because Claude is signed out.
+- Hub sync live Dropbox, Keychain, DPAPI and Windows scheduled-task window behavior still need a two-device check. The autocapture scheduler captures locally. Background sync is available through its separate worker, and match artifact copies are excluded from sync. Claude review follows the authoring turn.
 
 - A remote lock left by an earlier version is no longer cleared on its own. The refusal names the folder to delete by hand.
 

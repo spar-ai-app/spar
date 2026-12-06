@@ -2,6 +2,8 @@
 
 ## 0.1.4 (unreleased)
 
+- Hub sync publishes large snapshots across batches, preserves local originals and keeps match file copies local. Recovery can use an intact snapshot when another journal is damaged.
+
 - Added the chat-only Claude API promo player with a local budget, expiry, spend log and match cost report.
 - Claude API handles nullable streaming usage, keeps its request deadline during caller cancellation, and gives a repair command for unsafe budget directory permissions.
 - Claude API reserves against UTF-8 prompt bytes, refuses calls with less than two minutes left, and switches off the budget with a warning if actual spend exceeds the reservation.

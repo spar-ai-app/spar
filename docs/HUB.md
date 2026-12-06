@@ -286,7 +286,7 @@ The wire allowlist covers conversations, messages, project instructions,
 memory and checkpoints. Grants, credentials, raw provider records, device
 private keys, OAuth and remote state, connector run ledgers, cursors, source
 paths, attachments, checkpoint file references, project indexes and
-file-copied messages marked local-only stay local. The outbox holds row
+file-copied messages and match artifacts stay local. The outbox holds row
 coordinates and hashed deletion identities. spar scrubs recognized credentials
 before serializing outgoing data, keeps path columns local and never overwrites
 an existing local message with a scrubbed wire copy. Arbitrary prose can still
@@ -317,13 +317,14 @@ the newest batches cannot be detected. Dropbox sees the file names, batch
 counts, padded sizes and timing, which can reveal working hours. The reader
 ignores conflicted-copy and temporary names. An unavailable file or an
 authenticated batch from a newer schema waits without raising the failure
-count. `spar hub sync status` shows the last publish, peer progress, gaps
+count. A batch waiting on history from another journal also leaves the failure
+count unchanged. `spar hub sync status` shows the last publish, peer progress, gaps
 and wait states.
 
 For a missing batch or to compact a journal, run `spar hub sync compact` on
 the device whose journal has the gap. It publishes that device's current
-state in a new epoch. Wait for peers to show that epoch before removing its
-older epoch folders. Large snapshots span multiple chained batches, each staged
+state in a new epoch. Keep the older folders until peers have received all
+batches of the new snapshot. Large snapshots span multiple chained batches, each staged
 and applied in its own bounded transaction, so a large hub can keep publishing
 and syncing across ticks. A single row larger than 64 MiB is still refused. Pairing
 also publishes a new owner snapshot. If the original sender is unavailable,
@@ -352,8 +353,8 @@ publications may remain recoverable.
 
 `spar hub sync off` pauses Dropbox I/O and leaves the identity, key, local
 history, queued edits, and shared files in place. `sync on` resumes the same
-identity. This checkout has no autocapture scheduler. The background sync entry
-point runs in a separate process, has a deadline, and reuses a hidden worker
-and its in-memory DPAPI cache when called from a long-running scheduler.
+identity. Use `spar hub sync now` to sync on demand. The history autocapture
+scheduler continues to capture locally. The background sync entry point runs
+in a separate process with a deadline and an in-memory DPAPI cache.
 Verify first-run DPAPI, Task Scheduler window behavior, and Dropbox hydration
 and publication on a real PC.

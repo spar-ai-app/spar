@@ -135,3 +135,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - When a migration adds triggers that reference newer columns, remove those triggers in fixtures that intentionally roll a populated schema backwards.
 
 - Pairing proves both public keys in a terminal. An owner-carried group key is a recovery secret, and a shared-folder rename can overwrite a racing publisher.
+
+- Run natural-identity scans on a read transaction and recheck SQLite data_version before applying a sync batch. A read scan inside BEGIN IMMEDIATE can block capture.
