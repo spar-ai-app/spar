@@ -114,6 +114,10 @@ const USER = 'the user';
 async function doctor() {
   ui.say();
   const win = process.platform === 'win32';
+  const nodePath = file => {
+    try { return fs.realpathSync(file).toLowerCase(); }
+    catch { return path.resolve(file).toLowerCase(); }
+  };
   if (win) ui.say(c.dim(`  Node for npm shims: ${process.version} (${process.execPath})`));
   let ok = true;
   for (const a of Object.values(AGENTS)) {
@@ -125,7 +129,9 @@ async function doctor() {
       const sibling = path.join(path.dirname(found), 'node.exe');
       let isFile = false;
       try { isFile = fs.statSync(sibling).isFile(); } catch { /* missing or unreadable */ }
-      if (isFile) ui.say(`  ${c.yellow('!')} ${a.name}: npm shim would use ${sibling}. spar uses ${process.execPath} instead.`);
+      if (isFile && nodePath(sibling) !== nodePath(process.execPath)) {
+        ui.say(`  ${c.yellow('!')} ${a.name}: npm shim would use ${sibling}. spar uses ${process.execPath} instead.`);
+      }
     }
     const [v, signed] = await Promise.all([runCli(a.bin, ['--version'], { env: a.id === 'gemini' ? geminiEnv() : agentEnv(), timeoutMs: 30000 }).catch(() => null), a.signedIn()]);
     const ver = (v && v.stdout.trim().split('\n')[0]) || 'installed';

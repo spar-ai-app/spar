@@ -220,24 +220,33 @@ module.exports = function windowsLaunchTests({ ok, run }) {
     const siblingNode = path.join(probe, 'node.exe');
     fs.writeFileSync(siblingNode, '');
     fs.copyFileSync(path.join(probe, 'claude-exe.cmd'), path.join(probe, 'codex.cmd'));
-    const doc = spawnSync(process.execPath, ['-e', `
-      Object.defineProperty(process, 'platform', { value: 'win32' });
-      process.env.PATH = process.argv[1]; process.env.PATHEXT = '.EXE;.CMD';
-      const { AGENTS } = require('./lib/agents');
-      for (const agent of Object.values(AGENTS)) agent.signedIn = async () => true;
-      require('./lib/run').runCli = async () => ({ code: 0, stdout: '1.2.3', stderr: '' });
-      require('./lib/hub/autocapture').autocapture = () => ({ missing_paths: [] });
-      process.argv = [process.execPath, require('path').resolve('bin/spar.js'), 'doctor'];
-      require('./bin/spar.js');
-    `, probe], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
-    assert.equal(doc.status, 0, doc.stderr);
-    const lines = doc.stderr.split(/\r?\n/);
-    assert.deepEqual(lines.filter(line => line.includes('Node for npm shims')), [
-      `  Node for npm shims: ${process.version} (${process.execPath})`
-    ], doc.stderr);
-    assert.deepEqual(lines.filter(line => line.includes('npm shim would use')), [
+    const doctorLines = (platform, execPath = process.execPath) => {
+      const doc = spawnSync(process.execPath, ['-e', `
+        Object.defineProperty(process, 'platform', { value: process.argv[2] });
+        Object.defineProperty(process, 'execPath', { value: process.argv[3] });
+        process.env.PATH = process.argv[1]; process.env.PATHEXT = '.EXE;.CMD';
+        const path = require('path');
+        const { AGENTS } = require('./lib/agents');
+        for (const agent of Object.values(AGENTS)) agent.signedIn = async () => true;
+        const run = require('./lib/run');
+        if (process.platform !== 'win32') run.pinCli = bin => path.join(process.env.PATH, bin + '.cmd');
+        run.runCli = async () => ({ code: 0, stdout: '1.2.3', stderr: '' });
+        require('./lib/hub/autocapture').autocapture = () => ({ missing_paths: [] });
+        process.argv = [process.execPath, path.resolve('bin/spar.js'), 'doctor'];
+        require('./bin/spar.js');
+      `, probe, platform, execPath], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+      assert.equal(doc.status, 0, doc.stderr);
+      return doc.stderr.split(/\r?\n/).filter(line => /Node for npm shims|npm shim would use/.test(line));
+    };
+    const nodeLine = execPath => `  Node for npm shims: ${process.version} (${execPath})`;
+    assert.deepEqual(doctorLines('win32'), [
+      nodeLine(process.execPath),
       `  ! Claude: npm shim would use ${siblingNode}. spar uses ${process.execPath} instead.`
-    ], doc.stderr);
+    ]);
+    assert.deepEqual(doctorLines('win32', siblingNode), [nodeLine(siblingNode)], 'same Node');
+    assert.deepEqual(doctorLines('linux'), [], 'non-Windows');
+    fs.unlinkSync(siblingNode);
+    assert.deepEqual(doctorLines('win32'), [nodeLine(process.execPath)], 'no sibling Node');
   } finally { fs.rmSync(probe, { recursive: true, force: true }); }
   ok('Windows launches never set shell: true; argv and stdin reach the spawn exactly as built');
   ok('Windows doctor reports its Node and warns only for the Node-script shim');
