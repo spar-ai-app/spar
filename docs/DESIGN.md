@@ -1,3 +1,10 @@
+## 2026-12-05 Gemini connector follow-ups (#63)
+
+- Detect live token-link replacement before cleanup and carry its warning through stored runs and phone results. Use the existing sign-in command for failed turns with authentication diagnostics.
+- Retry only a normal, otherwise clean Gemini locked-on check missing required denials. Record both attempts and keep confirmed breaches decisive.
+- Show exact-version probe guidance in doctor and connector refusals. Existing run records can omit warnings.
+- Verify with stand-in token replacement, authentication diagnostics, retry outcomes, MCP results and doctor output.
+
 ## 2026-12-05 Gemini re-entry review follow-up
 
 - Share token path validation between setup and read-only connector status.
