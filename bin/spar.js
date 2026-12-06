@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { AGENTS, GEMINI_CODE_REFUSAL } = require('../lib/agents');
-const { validPlayer, isNamedPlayer, player, runPlayers } = require('../lib/players');
+const { validPlayer, isNamedPlayer, player, playerIds, playerUsageFallback, runPlayers } = require('../lib/players');
 const openrouter = require('../lib/openrouter');
 const anthropic = require('../lib/anthropic');
 const anthropicBudget = require('../lib/anthropic-budget');
@@ -24,6 +24,7 @@ const HELP = `
     spar --right openrouter:google/gemini-2.5-pro "..."   any model, your OpenRouter key
     spar doctor                             check both players are ready
     spar players budget anthropic           show the Claude API promo budget
+    spar players overage <claude player> on|off   control paid extra usage
     spar players list                       show player IDs, sign-in status and usage
     spar players add <claude|codex> <profile>   set up a separate sign-in
     spar remote setup [--tailscale] [--all-projects]
@@ -149,6 +150,14 @@ async function doctor() {
     }
     if (signed === false) { if (!a.optional) ok = false; ui.say(`  ${a.optional ? c.dim('·') : c.red('✗')} ${a.name}: ${ver}, but not signed in. ${c.dim(`Run: ${a.login}`)}`); }
     else ui.say(`  ${c.green('✓')} ${a.name}: ${ver}${signed ? c.dim(' · signed in') : c.dim(` · sign-in unknown (sign in: ${a.login})`)}`);
+  }
+  const usage = require('../lib/usage').createUsage();
+  let ids;
+  try { ids = playerIds(); } catch { ids = Object.keys(AGENTS); }
+  for (const id of ids) {
+    let fallback;
+    try { fallback = await playerUsageFallback(player(id)); } catch { /* Profile unavailable. */ }
+    ui.say(`  · ${id} usage: ${usage.describe(id, fallback)}`);
   }
   ui.say(`  ${anthropicBudget.status({ doctor: true })}`);
   ui.say(process.env.OPENROUTER_API_KEY ? `  ${c.green('✓')} OpenRouter: key found ${c.dim('(use --right openrouter:<model>)')}` : `  ${c.dim('·')} OpenRouter: optional. ${c.dim('Set OPENROUTER_API_KEY to play any model: https://openrouter.ai/settings/keys')}`);
@@ -442,6 +451,11 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     }
     const badDirs = writableConfigDirs(top);
     if (badDirs.length) { ui.say(c.red(`  ${badDirs.join(', ')} points into this repo or a temp folder, where the agents could change your settings. Point it elsewhere for code matches.`)); return refuse('config_in_writable_location'); }
+    const usageDir = path.join(fs.realpathSync(os.homedir()), '.spar');
+    if (inWritable(path.join(usageDir, 'usage.json'), top)) {
+      ui.say(c.red('  spar usage settings are in this repo or a temp folder. Move your home outside those folders for code matches.'));
+      return refuse('usage_in_writable_location');
+    }
     for (const a of [L, R]) {
       if (!a.configDir) continue;
       const real = fs.realpathSync(a.configDir);
@@ -498,7 +512,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     task, materials, left: o.left, right: o.right, leftAgent: L, rightAgent: R, code: o.code, web: o.web, webExplicit: o.webExplicit, turns: o.turns,
     interactive: !o.auto && !piped && ui.TTY && !!process.stdin.isTTY,
     models: o.models, efforts: o.efforts, keepKeys: o.keepKeys, allowDirty: o.allowDirty, allowManagedClaude: o.allowManagedClaude,
-    user: USER, cwd: process.cwd(), spar: SPAR, history, persistHistory,
+    user: USER, cwd: process.cwd(), spar: SPAR, history, persistHistory, noHistory: o.noHistory,
     recall: live,
   };
   if (history) history.turn_limit = opts.turns || (opts.interactive ? null : 6);

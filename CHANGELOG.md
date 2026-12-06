@@ -2,6 +2,9 @@
 
 ## 0.1.4 (unreleased)
 
+- spar reports Claude and Codex usage in players list, doctor and connector player discovery. Matches flag windows at 90% or more.
+- spar stops for Claude paid extra usage unless you enable it for that player with `spar players overage <claude player> on`. Usage observations stay in memory in no-history matches.
+
 - Added the chat-only Claude API promo player with a local budget, expiry, spend log and match cost report.
 - Claude API handles nullable streaming usage, keeps its request deadline during caller cancellation, and gives a repair command for unsafe budget directory permissions.
 - Claude API reserves against UTF-8 prompt bytes, refuses calls with less than two minutes left, and switches off the budget with a warning if actual spend exceeds the reservation.
