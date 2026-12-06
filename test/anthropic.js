@@ -34,7 +34,7 @@ module.exports = async ok => {
   };
   const until = new Date(Date.now() + 3600000).toISOString();
   const prompt = 'fixture prompt';
-  const reservation = (Math.ceil((SYSTEM.length + prompt.length) / 3) * 100 + 2048 * 500) / 1e9;
+  const reservation = ((Buffer.byteLength(SYSTEM + prompt, 'utf8') + 80) * 100 + 2048 * 500) / 1e9;
   const cost = 0.00002025;
   let calls = 0, keyReads = 0, seen, pending, reservedAtRequest;
   let mode = 'ok';
@@ -198,7 +198,7 @@ module.exports = async ok => {
     ok('Claude API records one private line per request, retains failed reservations and preserves spend through off and re-enable');
     mode = 'long';
     const longPrompt = 'x'.repeat(300001);
-    const longReservation = (Math.ceil((SYSTEM.length + longPrompt.length) / 3) * 500 + 2048 * 2500) / 1e9;
+    const longReservation = ((Buffer.byteLength(SYSTEM + longPrompt, 'utf8') + 80) * 500 + 2048 * 2500) / 1e9;
     const prior = readBudget().spent_usd;
     const long = await player.play({ prompt: longPrompt });
     assert.equal(Math.round(reservedAtRequest * 1e9), Math.round(prior * 1e9) + Math.round(longReservation * 1e9));
@@ -206,7 +206,7 @@ module.exports = async ok => {
     ok('Claude API applies the higher rate to long prompts and actual long-context usage');
 
     mode = 'full-usage';
-    assert.equal((await player.play({ prompt })).cost, 0.0077162);
+    assert.equal((await player.play({ prompt: longPrompt })).cost, 0.0077162);
     mode = 'null-cache';
     assert.equal((await player.play({ prompt })).cost, 0.000018);
     ok('Claude API settles full final usage and treats absent cache counts as zero');

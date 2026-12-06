@@ -160,3 +160,9 @@ Uncertain outcomes keep the reservation. Budget changes preserve spend and call
 counts. The lock stays in place if spar is killed, and the reservation remains
 charged. Provider usage can differ from the estimate, so the local cap controls
 admission based on reservations.
+
+In the round 3 billing brief, the maintainer specified a UTF-8 byte bound with
+16 tokens per message and 64 tokens for request framing. The bound selects the
+price tier. Calls require at least 120 seconds before expiry. If settled usage
+exceeds the reservation, spar records the actual cost, switches off the budget
+and warns on stderr. Only an injected test key reader can use a test endpoint.
