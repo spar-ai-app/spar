@@ -10,8 +10,60 @@ if (args.includes('--version')) { console.log('1.5.23'); process.exit(0); }
 fs.appendFileSync(path.join(state, 'keys-agy'), JSON.stringify(Object.keys(process.env)) + '\n');
 if (args[0] === 'usage') {
   if (process.env.FAKE_SIGNED_OUT === 'agy') { console.error('authentication required'); process.exit(1); }
-  emit({ models: [] });
+  if (args.includes('--json')) { emit({ models: [] }); process.exit(0); }
+  // Plain `agy usage`, in the tab-separated shape agy 1.5.25 prints.
+  fs.appendFileSync(path.join(state, 'agy-usage.log'), 'usage\n');
+  if (process.env.FAKE_AGY_USAGE !== undefined) { process.stdout.write(process.env.FAKE_AGY_USAGE); process.exit(0); }
+  const later = hours => new Date(Date.now() + hours * 3600000).toISOString().replace(/\.\d+Z$/, 'Z');
+  console.log(['Gemini Models', 'Weekly Limit Remaining', '87%', later(100)].join('\t'));
+  console.log(['Gemini Models', 'Five Hour Limit Remaining', process.env.FAKE_AGY_FIVE_HOUR || '69%', later(2)].join('\t'));
+  console.log(['Claude and GPT models', 'Weekly Limit Remaining', '100%', '1970-01-01T00:00:00Z'].join('\t'));
   process.exit(0);
+}
+
+if (args[0] === 'acp') {
+  // agy's ACP server in the shape agy 1.5.25 answers: initialize, session/list in pages of one, and
+  // session/load replaying the chat as session/update notifications before its result.
+  const acpLog = path.join(state, 'agy-acp.log');
+  const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+  const text = (sessionUpdate, value) => ({ sessionUpdate, content: { type: 'text', text: value } });
+  const sessions = process.env.FAKE_ACP_SESSIONS ? JSON.parse(fs.readFileSync(process.env.FAKE_ACP_SESSIONS, 'utf8')) : [
+    { sessionId: 'gemini-session-1', cwd: state, title: 'Fixture chat', updatedAt: '2026-12-06T08:00:00Z', updates: [
+      text('user_message_chunk', 'Hello '), text('user_message_chunk', 'Gemini'),
+      text('agent_thought_chunk', 'private thought'), text('agent_message_chunk', 'Hi '),
+      text('agent_message_chunk', 'there'), { sessionUpdate: 'usage_update', used: 10 }] }];
+  let buffer = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', data => {
+    buffer += data;
+    for (let newline; (newline = buffer.indexOf('\n')) !== -1;) {
+      const request = JSON.parse(buffer.slice(0, newline));
+      buffer = buffer.slice(newline + 1);
+      fs.appendFileSync(acpLog, JSON.stringify({ method: request.method, params: request.params }) + '\n');
+      const { id, method, params } = request;
+      if (method === 'initialize') {
+        send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: process.env.FAKE_ACP_OLD !== '1',
+          sessionCapabilities: { list: {}, load: {} } } } });
+      } else if (method === 'session/list') {
+        if (process.env.FAKE_SIGNED_OUT === 'agy') { send({ id, error: { code: -32000, message: 'authentication required' } }); continue; }
+        const start = Number(params?.cursor ?? 0);
+        const page = sessions.slice(start, start + 1).map(({ updates, ...session }) => session);
+        send({ id, result: { sessions: page, ...(start + 1 < sessions.length ? { nextCursor: String(start + 1) } : {}) } });
+      } else if (method === 'session/load') {
+        if (process.env.FAKE_ACP_HANG === 'load') continue;
+        const session = sessions.find(item => item.sessionId === params?.sessionId);
+        if (!session) { send({ id, error: { code: -32602, message: 'session not found' } }); continue; }
+        send({ method: 'session/update', params: { sessionId: session.sessionId,
+          update: { sessionUpdate: 'available_commands_update', availableCommands: [] } } });
+        for (const update of session.updates) send({ method: 'session/update', params: { sessionId: session.sessionId, update } });
+        send({ id, result: {} });
+      } else {
+        send({ id, error: { code: -32601, message: 'unexpected ' + method } });
+      }
+    }
+  });
+  process.stdin.on('end', () => process.exit(0));
+  return;
 }
 
 if (args[0] === '-p') {

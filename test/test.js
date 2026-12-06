@@ -680,6 +680,8 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
     assert.match(r.stderr, /^codex \| codex \| subscription sign-in \| signed in \| usage unknown$/m);
     assert.match(r.stderr, /^openrouter:<provider>\/<model> \| openrouter \| API key reference \(OPENROUTER_API_KEY\)/m);
     assert.doesNotMatch(r.stderr, /99%|30%|claude@work/);
+    // Earlier lists saved Gemini usage. Without that file the next fd opened is the rollout's, as this check expects.
+    fs.rmSync(path.join(profileHome, '.spar', 'usage.json'), { force: true });
     for (const failAt of ['fstatSync', 'createReadStream']) {
       const fdCheck = spawnSync(process.execPath, ['-e', `
         const assert = require('assert/strict');
@@ -1607,6 +1609,7 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
     if (hasSqlite) {
       await require('./runs')(ok);
       require('./remote-private')(ok);
+      await require('./hub-gemini')(ok);
     }
     await require('./anthropic-reservation')(ok);
     await require('./anthropic')(ok);

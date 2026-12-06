@@ -2,6 +2,7 @@
 
 ## Done
 
+- Gemini usage (`agy usage`, 5-minute cache) and Gemini CLI capture through `agy acp` (initialize, session/list, session/load only). The new Gemini, autocapture, usage, hub and runs fixtures passed. In the sandbox the full suite still stops at the two known OpenRouter audit fixtures (loopback EPERM), and after them at a denied `.gitconfig` write.
 - Hub sync round 3 resolves the main conflicts and keeps connector grants, pagination, match artifacts and autocapture behavior. Sync stays opt-in. Chained snapshots, preserved local originals, recovery, dependency waits and concurrent capture passed the focused fixtures. The full suite reached 144 passing checks before two OpenRouter audit fixtures failed. A direct loopback bind returned EPERM. Separate connector, private bridge and Claude API reservation fixtures passed.
 - Applied the usage round 2 review. Connector runs retain lockdown outcomes alongside usage warnings. Match errors and close-time telemetry failures propagate, Claude blocks survive distinct windows, and doctor reports usage storage errors inline. All focused stand-in checks passed, including code-mode storage refusal and recovery after a lock owner exits. The full suite reached 131 passing checks before the same two OpenRouter fixtures failed on both revisions. Loopback binds returned EPERM, and the sandbox denied Git staging. Live player turns and Claude review are pending.
 

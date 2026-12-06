@@ -23,6 +23,8 @@ module.exports = function testAutocapture(ok) {
   const claude = path.join(root, process.platform === 'win32' ? "hüb 100% & 'config'" : `hüb 100% & 'config' "quoted"`);
   const codex = path.join(root, 'codex config');
   const previous = { ...process.env };
+  // No agy on PATH here, so the Gemini step of every tick skips instead of starting a real agy.
+  process.env.PATH = path.dirname(process.execPath);
   const sid = 'S-1-5-21-100-200-300-1001';
   const systemRoot = process.platform === 'win32' ? process.env.SystemRoot : 'C:\\Windows';
   const system = path.win32.join(systemRoot, 'System32') + '\\';
@@ -139,7 +141,7 @@ module.exports = function testAutocapture(ok) {
     const db = openHub();
     try {
       assert.deepEqual(db.prepare('SELECT label FROM provider_accounts ORDER BY label').all().map(row => row.label),
-        ['capture-claude-code', 'capture-codex']);
+        ['capture-claude-code', 'capture-codex', 'capture-gemini']);
     } finally { db.close(); }
     ok('Windows task XML uses a headless Node action, private UTF-16 XML, and one repeating trigger');
 
@@ -248,7 +250,7 @@ module.exports = function testAutocapture(ok) {
       commands.push(args);
       return args[2] === 'claude-code' ? 1 : 0;
     }, flags), 1);
-    assert.deepEqual(commands.map(args => args[2]), ['claude-code', 'codex']);
+    assert.deepEqual(commands.map(args => args[2]), ['claude-code', 'codex', 'gemini']);
     assert.equal(process.env.SPAR_HUB_DIR, path.join(root, 'unused'));
     assert.throws(() => captureTick(assert.fail, ['--hub-dir', 'relative']), /existing absolute directory/);
     assert.throws(() => captureTick(assert.fail, ['--codex-home', path.join(root, 'missing')]), /existing absolute directory/);
@@ -291,7 +293,9 @@ module.exports = function testAutocapture(ok) {
       'history', 'autocapture', 'tick', ...flags], { encoding: 'utf8' });
     assert.equal(tick.status, 0, tick.stderr);
     const reports = tick.stdout.trim().split(/\r?\n/).map(JSON.parse);
-    assert.equal(reports.length, 2);
+    assert.equal(reports.length, 3);
+    assert.equal(reports[2].status, 'skipped');
+    assert.match(tick.stderr, /Gemini capture skipped: agy is not installed/);
     const captured = openHub(hub);
     try { assert.equal(captured.prepare('SELECT count(*) AS total FROM messages').get().total, 2); }
     finally { captured.close(); }
@@ -299,7 +303,7 @@ module.exports = function testAutocapture(ok) {
     assert.throws(() => autocapture('on', { platform: 'linux', run: assert.fail }), /requires macOS or Windows/);
     ok('hidden tick validates and applies directory flags before capture opens the hub');
   } finally {
-    for (const key of ['SystemRoot', 'SPAR_HUB_DIR', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME']) {
+    for (const key of ['SystemRoot', 'SPAR_HUB_DIR', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PATH']) {
       if (previous[key] === undefined) delete process.env[key];
       else process.env[key] = previous[key];
     }
