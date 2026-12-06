@@ -5,6 +5,12 @@
 - Show the count and shared player IDs at startup, the count and players in doctor and players list, and the count in connector list responses. Send connector warnings through run notices.
 - Check lifecycle, stale records, Windows PID detection, warning text and same-folder contention with isolated homes and stand-ins. Existing data requires no migration.
 - Round 3 checks one-shot signal cleanup, Windows temp ownership, umask 0002 and invalid temp paths, chat alongside a code match, and deduplicated consult notices. Require an owner-writable-only home base and a private active directory. Use the existing Windows and Linux CI matrix for native verification.
+## 2026-12-05 Hub sync round 3
+
+- Combine the main and sync conflict sides while retaining grant checks, paginated history and local-only filters. Keep sync off by default.
+- Exercise deduped originals, chained snapshots above the file limit, capture writes between receive batches and recovery through damaged journals.
+- Keep identity lookup outside the write transaction and validate the database version before applying. Keep peer progress and row changes atomic.
+- Preserve schema 7 and the existing wire format. Resume staged batches after interruption and report journals awaiting dependencies.
 ## 2026-12-05 Player usage follow-up
 
 - Preserve lockdown outcomes in connector runs and print the turn error before a simultaneous usage warning in matches.
@@ -210,6 +216,13 @@ Put your complete answer inside <answer></answer>. Before it you may add up to 3
 ```
 
 The last line of the block appears only for a side that can search. Text quoted into the block cannot close it: `<recalled_context` and `<peer_output` openers inside quoted text are written as `&lt;`.
+## 2026-12-04 Hub history sync, round 2
+
+- Pair in a terminal using a fingerprint of both ephemeral X25519 public keys. Store the group key locally, with a paper recovery option.
+- Authenticate group, device, epoch, schema, sequence and previous batch hash. Stage once and publish with an exclusive final name. A snapshot starts a new epoch and carries live rows, versions and tombstones.
+- Retain the local path map. Use per-row revision counters, delete-wins tombstones and provenance. Journal only allowlisted data and redact before serializing outgoing rows.
+- Support fresh-identity restores, folder and key rotation, Dropbox waiting states and a bounded background sync entry point. Preserve local history on pause and rotation.
+- Exercise pairing mismatch and TTY refusal, clock skew, restore collisions, snapshots, chain checks, retry bytes and Dropbox placeholder and filename handling. Verify native key storage and Dropbox interoperability separately.
 
 ## 2026-12-03 Tailscale Funnel
 

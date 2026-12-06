@@ -4,6 +4,7 @@
 
 - spar shows active matches and warns about shared player usage limits. Code matches in the same folder are refused while another is active. Matches with `--no-history` warn about overlap without creating `~/.spar`. (#42)
 - Active-match tracking lets existing Ctrl-C cleanup finish and still reads the home registry when the temp path is invalid. On Windows, elevated Administrators can use an Administrators-owned temp registry if its ACL is private. Connector consults combine notices without repeating them. (#42)
+- Hub sync publishes large snapshots across batches, preserves local originals and keeps match file copies local. Recovery can use an intact snapshot when another journal is damaged.
 - spar reports Claude and Codex usage in players list, doctor and connector player discovery. Matches flag windows at 90% or more.
 - spar stops for Claude paid extra usage unless you enable it for that player with `spar players overage <claude player> on`. Usage observations stay in memory in no-history matches.
 - Claude paid usage blocks stay active across rate-limit windows. Matches and connector runs preserve the turn failure when a usage warning also applies. Doctor reports usage file errors inline.
@@ -49,6 +50,11 @@
 - CLI connector players require a local lockdown probe pass. Run `spar runs probe claude`, `spar runs probe codex` or `spar runs probe gemini`. Claude CLI upgrades prompt a warning in `spar doctor`. Codex and Gemini upgrades require a fresh pass.
 - Private remote clients can list players, start runs and poll results with the selected project's `continuity:run` grant.
 - Plain Claude chat matches start with a restricted set of read tools and optional WebSearch. They skip user settings and MCP configuration.
+- Opt in to encrypted hub history sync with `spar hub sync init`. Pair devices in a terminal by comparing fingerprints. Use `spar hub sync now` to exchange encrypted history through Dropbox. Snapshots recover missing batches, and an optional paper recovery code can restore access. Each hub database stays local.
+
+- On macOS and Linux, private remote mode now stops the whole tunnel, including a Tailscale or cloudflared client started through a launcher script or shim. This applies when setup finishes, when you stop the bridge, when the terminal closes, on Ctrl-\ and when spar exits unexpectedly. Before, a Funnel could stay up after setup.
+- A remote lock left by a process that died no longer blocks `spar remote` commands, and a stale bridge record whose PID now belongs to another account no longer breaks them. The remote connector sees the file name of an imported source, not the folder it sits in.
+- Matches run with `--no-history` stop the agent CLIs on Ctrl-C, SIGTERM and a closed terminal, and every match stops them on Ctrl-\. A prompt that reaches the end of input counts as "done" instead of ending spar silently. An OpenRouter reply cut off by a provider error is reported as an error.
 - spar clears a remote lock only when its record names a process on this computer that has ended. A lock it cannot be sure about stays, and the message names the folder and says to delete it by hand if no `spar remote` command is running. This includes a lock left by an earlier version. A lock taken on another computer or in a container is never cleared from here.
 - Stopping private mode gives a tunnel client started through a launcher the full 1.5 seconds to shut down before it is killed, and sends no signal once the tunnel is gone. If the terminal closes, the bridge shuts down cleanly, also when it was started with `nohup`. Use `tmux`, `setsid`, launchd or systemd to keep it running.
 - OpenRouter replies cut off by an error are also caught when the error has no error object, is plain text or arrives on a last line with no line break. The remote connector names a source recorded with a separator at its end.
