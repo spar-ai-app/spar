@@ -112,8 +112,11 @@ module.exports = function checkActive(ok, run) {
       fs.chmodSync(registry, 0o755);
       assert.match(attempt().stderr, /needs a private directory owned by the current user/);
       assert.equal(fs.statSync(registry).mode & 0o777, 0o755);
+      // A planted temp folder must not block matches that keep their registry in ~/.spar.
+      const homeMatch = child(`require(${JSON.stringify(require.resolve('../lib/active'))}).registerMatch(['codex'])`, { TMPDIR: temp });
+      assert.equal(homeMatch.status, 0, homeMatch.stderr);
     } finally { fs.rmSync(temp, { recursive: true, force: true }); }
-    ok('the temp registry refuses symlinks and directories accessible to other users');
+    ok('the temp registry refuses symlinks and directories accessible to other users, without blocking ~/.spar matches');
   }
 
   const repos = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-active-'));
