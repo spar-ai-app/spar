@@ -166,6 +166,7 @@ module.exports = async function testRuns(ok) {
       const { AGENTS } = require('./lib/agents');
       // Supply the registry result without launching Windows ACL helpers.
       require('./lib/players').playerIds = () => [...Object.keys(AGENTS), 'claude@second'];
+      require('./lib/active').activeMatches = () => [];
       const { addRunTools } = require('./lib/hub/runs');
       const { callTool } = require('./lib/hub/mcp');
       const reason = 'Claude is unavailable for connector runs. Run spar runs probe claude to verify this machine.';
@@ -180,6 +181,8 @@ module.exports = async function testRuns(ok) {
         assert.deepEqual([item.available, item.reason, item.signed_in], [false, reason, null]);
       }
       assert.equal(stops.size, 0, 'Listing schedules no sign-in checks.');
+      assert.equal(listed.active_matches, 0);
+      assert.equal(launches, 0, 'Listing launches no processes.');
       const refused = result => {
         assert.equal(result.isError, true);
         assert.equal(result.content[0].text, reason);
@@ -229,6 +232,34 @@ module.exports = async function testRuns(ok) {
     `, project, account], { cwd: path.dirname(path.dirname(cli)), env, encoding: 'utf8' });
     assert.equal(windowsRefusal.status, 0, windowsRefusal.stderr);
     ok('Windows refuses Claude connector plans, consults and starts, lists Claude as unavailable, and launches and stores nothing');
+    const brokenRegistry = spawnSync(process.execPath, [...flags, '-e', `
+      const assert = require('node:assert/strict');
+      const { DatabaseSync } = require('node:sqlite');
+      const path = require('node:path');
+      const [project, account] = process.argv.slice(1);
+      const db = new DatabaseSync(path.join(process.env.SPAR_HUB_DIR, 'spar.db'));
+      db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+      const active = require('./lib/active');
+      active.activeMatches = () => { throw new Error('registry unreadable'); };
+      active.activeSummary = () => { throw new Error('registry unreadable'); };
+      require('./lib/players').playerIds = () => ['claude', 'codex', 'gemini'];
+      const { addRunTools } = require('./lib/hub/runs');
+      const { callTool } = require('./lib/hub/mcp');
+      const tools = new Map();
+      addRunTools(db, { id: account }, tools, { stops: new Set() });
+      // Pause so listing schedules no sign-in checks, then restore the shared fixture.
+      db.prepare("INSERT OR IGNORE INTO connector_run_settings VALUES ('paused')").run();
+      let result;
+      try { result = callTool(tools, { name: 'spar_list_players', arguments: { project } }, 'masked'); }
+      finally { db.prepare("DELETE FROM connector_run_settings WHERE key = 'paused'").run(); }
+      assert.notEqual(result.isError, true, result.content[0].text);
+      const listed = JSON.parse(result.content[0].text);
+      assert.deepEqual(listed.items.slice(0, 3).map(item => item.id), ['claude', 'codex', 'gemini']);
+      assert.equal('active_matches' in listed, false);
+      db.close();
+    `, project, account], { cwd: path.dirname(path.dirname(cli)), env, encoding: 'utf8' });
+    assert.equal(brokenRegistry.status, 0, brokenRegistry.stderr);
+    ok('list_players still lists players and omits active_matches when the active-match registry throws');
     assert.equal((await tool('list_players', { project })).items.find(item => item.id === 'claude').available, false);
     if (canRunClaude) {
       fs.writeFileSync(passesPath, JSON.stringify([{ ...pass, version: 'fake-claude 0.9' }]), { mode: 0o600 });
