@@ -369,8 +369,8 @@ module.exports = function windowsLaunchTests({ ok, run }) {
           await runPlayers(['add', 'claude', 'work'], () => {});
           const lines = [];
           await runPlayers(['list'], line => lines.push(line));
-          assert.ok(lines.includes('claude | claude | subscription sign-in | sign-in unknown | usage not available | refused claude shim'), lines.join('\\n'));
-          assert.ok(lines.includes('claude@work | claude | subscription sign-in | sign-in unknown | usage not available | refused claude shim'), lines.join('\\n'));
+          assert.ok(lines.includes('claude | claude | subscription sign-in | sign-in unknown | usage unknown | refused claude shim'), lines.join('\\n'));
+          assert.ok(lines.includes('claude@work | claude | subscription sign-in | sign-in unknown | usage unknown | refused claude shim'), lines.join('\\n'));
         })().catch(e => { console.error(e); process.exitCode = 1; });
       `], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, HOME: phome, USERPROFILE: phome } });
       assert.equal(pl.status, 0, pl.stderr);

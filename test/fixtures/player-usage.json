@@ -1,0 +1,27 @@
+{
+  "claude": {
+    "type": "rate_limit_event",
+    "rate_limit_info": {
+      "status": "rejected",
+      "resetsAt": 1900000000,
+      "rateLimitType": "seven_day",
+      "overageStatus": "allowed",
+      "isUsingOverage": true,
+      "overageInUse": false,
+      "unifiedWindows": {
+        "seven_day": {"utilization": 1, "resetsAt": 1900000000, "status": "rejected"}
+      }
+    }
+  },
+  "codex": {
+    "type": "event_msg",
+    "timestamp": "2026-12-05T12:00:00.000Z",
+    "payload": {
+      "type": "token_count",
+      "rate_limits": {
+        "primary": {"used_percent": 90, "window_minutes": 300, "resets_at": 1900000000},
+        "secondary": {"used_percent": 22, "window_minutes": 10080, "resets_at": 1900000000}
+      }
+    }
+  }
+}

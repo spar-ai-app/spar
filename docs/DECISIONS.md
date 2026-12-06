@@ -167,3 +167,8 @@ price tier. Calls require at least 120 seconds before expiry. If settled usage
 exceeds the reservation, spar records the actual cost, switches off the budget
 and warns on stderr. Only an injected test key reader can use a test endpoint.
 41. **Connector project selectors (maintainer, round 2 brief).** An exact ID wins within the tool's project grants. Names match case-insensitively, and multiple matching granted names require an ID.
+
+
+## Player usage and paid overage (maintainer's usage brief)
+
+Store observations per subscription player ID in private local JSON. A no-history match can use saved settings and limits, and its new observations stay in memory. Claude paid overage stops further play unless the owner enabled it for that player. An elapsed provider reset clears the block. Codex utilization informs notices and ranking. API billing retains its own controls.
