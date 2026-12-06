@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Optional coordination state must respect `--no-history`. Check that a fresh home stays untouched while the overlap warning still appears.
 - Track agy tool attempts by step index when present. Same-name calls can overlap.
 - A capability canary may be informational about search and still invalidate a pass on confirmed restricted activity.
 - Check an unterminated final stream event for tool activity before reporting a timeout.

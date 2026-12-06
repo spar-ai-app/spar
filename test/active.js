@@ -11,9 +11,12 @@ const { activeMatches, registerMatch, pidAlive } = require('../lib/active');
 
 module.exports = function checkActive(ok, run) {
   const dir = path.join(os.homedir(), '.spar', 'active');
+  fs.mkdirSync(path.dirname(dir), { recursive: true, mode: 0o700 });
   const node = process.execPath;
   const registration = `require(${JSON.stringify(require.resolve('../lib/active'))}).registerMatch(['codex'])`;
-  const child = code => spawnSync(node, ['-e', code], { encoding: 'utf8', timeout: 10_000 });
+  const child = (code, env) => spawnSync(node, ['-e', code], {
+    encoding: 'utf8', timeout: 10_000, env: { ...process.env, ...env },
+  });
   for (const [ending, status] of [['', 0], ["throw new Error('fixture error')", 1]]) {
     const result = child(`void ${registration}; ${ending}`);
     assert.equal(result.status, status, result.stderr);
@@ -76,13 +79,50 @@ module.exports = function checkActive(ok, run) {
   }
   ok('chat continues after an overlap warning, and doctor and players list show active matches');
 
+  const freshHome = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-active-home-'));
+  const home = os.homedir;
+  let holder;
+  try {
+    try {
+      os.homedir = () => freshHome;
+      holder = registerMatch(['codex']);
+    } finally { os.homedir = home; }
+    const env = { HOME: freshHome, USERPROFILE: freshHome };
+    const skipped = run(['--no-history', '--auto', '--turns', '1', 'Check coordination'], { history: true, env });
+    assert.equal(skipped.status, 0, skipped.stderr);
+    assert.match(skipped.stderr, /^1 other match is running and also uses Codex\. They share Codex usage limits\.$/m);
+    assert.equal(fs.existsSync(path.join(freshHome, '.spar')), false);
+    assert.deepEqual(activeMatches().map(record => record.players), [['codex']]);
+  } finally {
+    holder?.release();
+    fs.rmSync(freshHome, { recursive: true, force: true });
+  }
+  ok('--no-history warns about a running match and leaves .spar absent');
+
+  if (process.getuid) {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-active-permissions-'));
+    const registry = path.join(temp, 'spar-active-' + process.getuid());
+    const attempt = () => child(`require(${JSON.stringify(require.resolve('../lib/active'))}).registerMatch(['codex'], undefined, { noHistory: true })`,
+      { TMPDIR: temp });
+    try {
+      fs.symlinkSync(temp, registry);
+      assert.match(attempt().stderr, /needs a private directory owned by the current user/);
+      fs.unlinkSync(registry);
+      fs.mkdirSync(registry);
+      fs.chmodSync(registry, 0o755);
+      assert.match(attempt().stderr, /needs a private directory owned by the current user/);
+      assert.equal(fs.statSync(registry).mode & 0o777, 0o755);
+    } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+    ok('the temp registry refuses symlinks and directories accessible to other users');
+  }
+
   const repos = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-active-'));
   const first = path.join(repos, 'first');
   const second = path.join(repos, 'second');
   for (const repo of [first, second]) fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
   const code = registerMatch(['codex'], first);
   try {
-    const refusal = child(`require(${JSON.stringify(require.resolve('../lib/active'))}).registerMatch(['claude'], ${JSON.stringify(first)})`);
+    const refusal = child(`require(${JSON.stringify(require.resolve('../lib/active'))}).registerMatch(['claude'], ${JSON.stringify(first)}, { noHistory: true })`);
     assert.equal(refusal.status, 1);
     const message = 'Another code match is already working in this folder. Wait for it or use a separate clone.';
     assert.ok(refusal.stderr.includes(message), refusal.stderr);
