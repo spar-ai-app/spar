@@ -2,6 +2,8 @@
 
 ## Done
 
+- Connector project discovery lists grants for history read and runs on one paged row per project. The stdio regression reproduced the missing run-only project before the fix. The isolated stdio suite and both private bridge modes passed. The full suite reached 117 passing checks before two OpenRouter audit failures reproduced on the starting revision. Loopback binds returned EPERM, and Git staging was denied. Claude review follows the authoring turn.
+
 - Issue #63 round 3 tests Gemini auth diagnostics and reply text in the final stdout fragment, restores stderr auth coverage alongside confirmed breaches, and checks the exact private connector refusal for each platform. The existing final-fragment handling passed the new tests. Disabling its auth watcher in a temporary copy reproduced the missing sign-in error. The focused probe and private remote suites passed with stand-ins. The full suite hit two OpenRouter audit failures reproduced on the starting revision. Loopback binds and Git staging were denied. Claude's review and live agy verification are pending.
 
 - Issue #63 round 2 keeps separate Gemini retry evidence summaries, preserves lockdown and timeout errors, and reports deduplicated refresh warnings with run notices. The focused probe and MCP suites passed with stand-ins, and the new timeout flag assertion failed on the starting code. Doctor output was checked with stand-ins. Both revisions reached 117 passing checks in `npm test` before the same two OpenRouter fixture failures. The sandbox denied loopback binds and the Git index lock. Live agy and Claude's independent review are pending.
