@@ -2,6 +2,8 @@
 
 ## Done
 
+- Issue #42 round 4 accepts an Administrators-owned Windows temp registry only for an elevated administrator with a private ACL. Checking the registry no longer rewrites its owner. The simulated regression failed on the starting code and all ten active-match checks passed after the fix. `npm test` reached 127 passing checks before two OpenRouter fixture failures. This sandbox denies loopback binds and Git staging. Native Windows CI and Claude's review are pending.
+
 - Issue #42 round 3 preserves one-shot signal cleanup, repairs Windows temp registry ownership, deduplicates consult notices, and keeps chat eligible in repos with an active code match. The home registry still works with an invalid temp path. On Unix, `~/.spar` may only be writable by its owner and the active directory must be private. The SIGINT and relative temp path failures reproduced on the starting code. All nine active-match checks and 24 isolated connector checks passed. The updated `npm test` reached 126 passing checks before two OpenRouter fixture failures. Loopback returns EPERM in this sandbox. Native Windows and Linux verification and Claude's independent review remain pending. The sandbox denied Git staging.
 
 - Issue #42 round 2 uses a private per-user temp registry when `~/.spar` is absent or history is disabled. Matches check both locations for overlap and same-folder conflicts. The new no-history regression failed on the starting code, and all 22 focused active-match and history checks passed after the fix. The sandbox denies the loopback bind required by two OpenRouter audit checks. Native Windows ACL checks and Claude’s review are pending.

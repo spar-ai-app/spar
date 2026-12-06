@@ -100,6 +100,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Keep capability canary observations in the evidence and apply pass criteria to the turns named in the decision.
 - Run direct connector refusal fixtures under their fixture HOME so a real probe pass cannot change the result.
 - A one-shot signal listener removes itself before its callback runs. Check for other cleanup listeners before that callback can run.
+- An elevated Windows process can create a directory owned by BUILTIN\Administrators. Validate the token and ACL without relying on an ownership rewrite.
 - Preserve known Anthropic token counts across null streaming fields. Require a non-null final output count before settling a reservation.
 - Use UTF-8 byte counts with framing overhead for Anthropic budget reservations. Require an injected test key reader before honoring the test endpoint override.
 

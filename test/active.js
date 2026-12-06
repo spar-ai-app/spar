@@ -17,6 +17,51 @@ module.exports = function checkActive(ok, run) {
   const child = (code, env) => spawnSync(node, ['-e', code], {
     encoding: 'utf8', timeout: 10_000, env: { ...process.env, ...env },
   });
+  const windowsOwners = child(`
+    const assert = require('node:assert/strict');
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-active-owner-'));
+    os.tmpdir = () => temp;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    delete process.getuid;
+    const registry = path.join(temp, 'spar-active-' + os.userInfo().username);
+    fs.mkdirSync(registry);
+    process.env.SystemRoot = 'C:/Windows';
+    const user = 'S-1-5-21-1-2-3-1001';
+    const administrators = 'S-1-5-32-544';
+    const rules = [user, 'S-1-5-18', administrators];
+    let acl = { owner: administrators, user, administrator: true, elevated: true, rules };
+    require('node:child_process').spawnSync = (_shell, args) => {
+      const script = args.includes('-EncodedCommand') ? Buffer.from(args.at(-1), 'base64').toString('utf16le') : args.at(-1);
+      assert.doesNotMatch(script, /SetAccessControl/, 'checking the ACL must not rewrite the owner');
+      return { status: 0, stdout: JSON.stringify(acl) };
+    };
+    const { registerMatch } = require(${JSON.stringify(require.resolve('../lib/active'))});
+    const register = () => registerMatch(['codex'], undefined, { noHistory: true });
+    try {
+      register().release();
+      const allowed = acl;
+      for (const change of [
+        { owner: 'S-1-5-21-1-2-3-1002' },
+        { elevated: false },
+        { administrator: false },
+        ...['S-1-1-0', 'S-1-5-32-545', 'S-1-5-11'].map(sid => ({ rules: [...rules, sid] })),
+      ]) {
+        acl = { ...allowed, ...change };
+        assert.throws(register, { code: 'ESPARPRIVATE' });
+        assert.deepEqual(fs.readdirSync(registry), []);
+      }
+      acl = { ...allowed, owner: user, administrator: false, elevated: false };
+      register().release();
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
+  `);
+  assert.equal(windowsOwners.status, 0, windowsOwners.stderr);
+  ok('Windows temp registry requires a trusted owner, elevated administrator token for group ownership, and a private ACL');
+
   for (const [ending, status] of [['', 0], ["throw new Error('fixture error')", 1]]) {
     const result = child(`void ${registration}; ${ending}`);
     assert.equal(result.status, status, result.stderr);
