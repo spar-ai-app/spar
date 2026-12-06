@@ -14,7 +14,7 @@ async function privateSession(write, runsOnly) {
   const { watch } = require('../lib/remote/monitor');
   const { probe } = require('../lib/remote/tunnel');
   const { storage } = require('../lib/remote/state');
-  const { openHub, grant } = require('../lib/hub/store');
+  const { openHub, addProject, grant } = require('../lib/hub/store');
   const store = storage();
   const { hostname, provider, allProjects } = runsOnly ? { hostname: quickHost } : store.setup();
   const issuer = 'https://' + hostname;
@@ -188,10 +188,23 @@ async function privateSession(write, runsOnly) {
       runOwner(['grant', client, 'chosen', 'continuity:history:write']);
       assert.match(await greet(), /spar_save_conversation/);
       assert.ok((await tools()).includes('spar_save_conversation'));
-      const saved = await tool('save_conversation', { project: 'chosen', chat_id: 'session', messages: [
+      const saved = await tool('save_conversation', { project: 'cHoSeN', chat_id: 'session', messages: [
         { id: '001', role: 'user', content: 'Write-only app save' }
       ] });
       assert.deepEqual(JSON.parse(saved.content[0].text), { saved: 1 });
+      const projects = openHub(store.realLocation());
+      try {
+        const duplicate = addProject(projects, 'CHOSEN');
+        projects.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(client, duplicate, 'continuity:run');
+        try {
+          const ambiguous = await tool('plan_run', { ...direct, project: 'cHoSeN' });
+          assert.equal(ambiguous.isError, true);
+          assert.equal(ambiguous.content[0].text, 'Several projects match; use the project id.');
+          assert.match((await tool('plan_run', direct)).content[0].text, /plan_id/);
+        } finally {
+          projects.prepare('DELETE FROM projects WHERE id = ?').run(duplicate);
+        }
+      } finally { projects.close(); }
       await runRemote(['revoke', client]);
       const revoked = await post('/mcp', { jsonrpc: '2.0', id: 3, method: 'tools/list' }, false, token);
       assert.equal(revoked.status, 401);
@@ -326,10 +339,10 @@ async function privateSession(write, runsOnly) {
     assert.deepEqual(await projectAccess(), [{ id: 'chosen', history: true, runs: false }]);
     assert.equal((await tool('get_conversation', { conversation: 'other-chat' })).isError, true);
     assert.equal((await tool('get_project', { project: 'other' })).isError, true);
-    const saved = await tool('create_checkpoint', { project: 'chosen', objective: 'checkpoint marker' });
+    const saved = await tool('create_checkpoint', { project: 'cHoSeN', objective: 'checkpoint marker' });
     if (write) assert.ok(JSON.parse(saved.content[0].text).id);
     else assert.equal(saved.isError, true);
-    assert.match((await tool('get_project', { project: 'chosen' })).content[0].text, /chosen instructions/);
+    assert.match((await tool('get_project', { project: 'cHoSeN' })).content[0].text, /chosen instructions/);
     store.audit({ client_id: client, tool: 'spar_get_project', project: 'spar_access_' + 'a'.repeat(48), result: 'error', bytes: 0 });
     await delay(25);
     assert.ok(output.some(line => line.includes('project [redacted]')));

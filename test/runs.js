@@ -118,6 +118,35 @@ module.exports = async function testRuns(ok) {
     assert.ok((await tool('get_project', { project: runOnly })).error);
     db.prepare('DELETE FROM connector_permissions WHERE project_id = ?').run(runOnly);
     ok('MCP project discovery pages run-only and combined grants and excludes projects granted to another account');
+    const phone = addProject(db, 'PhoneTest');
+    const sameName = addProject(db, 'PHONETEST');
+    const idMatch = addProject(db, 'Exact ID project', '', undefined, undefined, 'phonetest');
+    const ambiguous = 'Several projects match; use the project id.';
+    const readPhone = selector => tool('get_project', { project: selector });
+    const planPhone = selector => tool('plan_run', { ...params, project: selector, players: [] });
+    const invalidPlayers = 'Choose two distinct players for debate, or one for a single turn.';
+    db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(stranger, sameName, runScope);
+    grant(db, stranger, sameName);
+    const grantLookup = id => {
+      grant(db, account, id);
+      db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, id, runScope);
+    };
+    grantLookup(phone);
+    assert.equal((await readPhone('phonetest')).id, phone);
+    assert.equal((await planPhone('phonetest')).error, invalidPlayers);
+    grantLookup(sameName);
+    assert.equal((await readPhone('PhoneTest')).error, ambiguous);
+    assert.equal((await planPhone('PhoneTest')).error, ambiguous);
+    grantLookup(idMatch);
+    assert.equal((await readPhone('phonetest')).id, idMatch);
+    assert.equal((await planPhone('phonetest')).error, invalidPlayers);
+    assert.equal((await readPhone(phone)).id, phone);
+    assert.equal((await planPhone(phone)).error, invalidPlayers);
+    for (const id of [phone, sameName, idMatch]) {
+      db.prepare('DELETE FROM access_grants WHERE project_id = ?').run(id);
+      db.prepare('DELETE FROM projects WHERE id = ?').run(id);
+    }
+    ok('MCP history and run lookups fold granted names, refuse ambiguity and prefer exact IDs');
     const flags = process.execArgv.filter(arg => arg === '--experimental-sqlite');
     const windowsRefusal = spawnSync(process.execPath, [...flags, '-e', `
       const assert = require('node:assert/strict');

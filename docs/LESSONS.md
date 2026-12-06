@@ -99,3 +99,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Run direct connector refusal fixtures under their fixture HOME so a real probe pass cannot change the result.
 
 - Connector project discovery must account for history read and run grants independently. Use the bridge’s scoped grant views when listing projects.
+- Share connector project resolution with the bridge so permission checks and audit records follow the same name and ID matching rules.

@@ -3,6 +3,7 @@
 ## 0.1.4 (unreleased)
 
 - Connector project discovery includes run-only projects and reports history read and run permissions.
+- Connector tools match granted project names case-insensitively and ask for an ID when several names match. Exact IDs take priority.
 
 - Gemini connector replies warn when a refreshed sign-in could not be kept. The phone shows the same warning.
 - Failed Gemini turns with authentication diagnostics show the one-time sign-in command.
