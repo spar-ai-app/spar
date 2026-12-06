@@ -32,7 +32,9 @@ module.exports = function testGemini(ok) {
 
     const home = path.join(root, 'home');
     fs.mkdirSync(home);
-    let clock = Date.now(), reads = 0;
+    // A fixed clock before the fixture's five-hour reset, so the test does not expire.
+    const start = Date.parse('2026-12-06T06:00:00Z');
+    let clock = start, reads = 0;
     const read = async () => { reads++; return { type: 'agy_usage', text: good.replace('69%', '5%') }; };
     const store = createUsage({ home, now: () => clock });
     return Promise.resolve().then(async () => {
@@ -64,7 +66,7 @@ module.exports = function testGemini(ok) {
       fs.writeFileSync(path.join(stale, '.spar', 'usage.json'), JSON.stringify({ gemini: { checkedAt: clock } }), { mode: 0o600 });
       assert.equal((await createUsage({ home: stale, now: () => clock }).refresh('gemini', read)).windows[1].used, 95);
       assert.equal(reads, 7, 'a checkedAt without usage blocked the read');
-      clock = Date.now();
+      clock = start;
       assert.match(store.notice('gemini'), /^gemini usage: five_hour 95% used/);
       assert.deepEqual(store.rank(['gemini', 'codex']), ['codex', 'gemini']);
       const memory = createUsage({ home: path.join(root, 'memory-home'), memoryOnly: true, now: () => clock });
