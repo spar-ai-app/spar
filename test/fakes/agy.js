@@ -9,10 +9,17 @@ const emit = event => console.log(JSON.stringify(event));
 if (args.includes('--version')) { console.log('1.5.23'); process.exit(0); }
 fs.appendFileSync(path.join(state, 'keys-agy'), JSON.stringify(Object.keys(process.env)) + '\n');
 if (args[0] === 'usage') {
+  // Plain `agy usage` runs are logged, signed in or not.
+  if (!args.includes('--json')) fs.appendFileSync(path.join(state, 'agy-usage.log'), 'usage\n');
   if (process.env.FAKE_SIGNED_OUT === 'agy') { console.error('authentication required'); process.exit(1); }
   if (args.includes('--json')) { emit({ models: [] }); process.exit(0); }
   // Plain `agy usage`, in the tab-separated shape agy 1.5.25 prints.
-  fs.appendFileSync(path.join(state, 'agy-usage.log'), 'usage\n');
+  // FAKE_AGY_USAGE_FAILS=n: the first n plain `agy usage` runs fail with no output.
+  if (process.env.FAKE_AGY_USAGE_FAILS) {
+    const counter = path.join(state, 'agy-usage-fails');
+    const failed = fs.existsSync(counter) ? Number(fs.readFileSync(counter, 'utf8')) : 0;
+    if (failed < Number(process.env.FAKE_AGY_USAGE_FAILS)) { fs.writeFileSync(counter, String(failed + 1)); process.exit(1); }
+  }
   if (process.env.FAKE_AGY_USAGE !== undefined) { process.stdout.write(process.env.FAKE_AGY_USAGE); process.exit(0); }
   const later = hours => new Date(Date.now() + hours * 3600000).toISOString().replace(/\.\d+Z$/, 'Z');
   console.log(['Gemini Models', 'Weekly Limit Remaining', '87%', later(100)].join('\t'));
@@ -32,15 +39,23 @@ if (args[0] === 'acp') {
       text('user_message_chunk', 'Hello '), text('user_message_chunk', 'Gemini'),
       text('agent_thought_chunk', 'private thought'), text('agent_message_chunk', 'Hi '),
       text('agent_message_chunk', 'there'), { sessionUpdate: 'usage_update', used: 10 }] }];
-  let buffer = '';
+  fs.writeFileSync(path.join(state, 'agy-acp.pid'), String(process.pid));
+  // FAKE_ACP_IGNORE_TERM: ignore SIGTERM (and SIGINT), so only SIGKILL ends this server.
+  if (process.env.FAKE_ACP_IGNORE_TERM) {
+    process.on('SIGTERM', () => {}); process.on('SIGINT', () => {});
+    setInterval(() => {}, 1000);
+  }
+  let buffer = '', waiting = null;
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', data => {
     buffer += data;
     for (let newline; (newline = buffer.indexOf('\n')) !== -1;) {
       const request = JSON.parse(buffer.slice(0, newline));
       buffer = buffer.slice(newline + 1);
-      fs.appendFileSync(acpLog, JSON.stringify({ method: request.method, params: request.params }) + '\n');
+      fs.appendFileSync(acpLog, JSON.stringify(request.method ? { method: request.method, params: request.params }
+        : { reply: request.id, error: request.error, result: request.result }) + '\n');
       const { id, method, params } = request;
+      if (!method && waiting && id === 'agent-1') { waiting(); waiting = null; continue; }
       if (method === 'initialize') {
         send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: process.env.FAKE_ACP_OLD !== '1',
           sessionCapabilities: { list: {}, load: {} } } } });
@@ -48,21 +63,33 @@ if (args[0] === 'acp') {
         if (process.env.FAKE_SIGNED_OUT === 'agy') { send({ id, error: { code: -32000, message: 'authentication required' } }); continue; }
         const start = Number(params?.cursor ?? 0);
         const page = sessions.slice(start, start + 1).map(({ updates, ...session }) => session);
+        // FAKE_ACP_CURSOR_LOOP: every page names the same next cursor.
+        if (process.env.FAKE_ACP_CURSOR_LOOP) { send({ id, result: { sessions: page, nextCursor: '0' } }); continue; }
         send({ id, result: { sessions: page, ...(start + 1 < sessions.length ? { nextCursor: String(start + 1) } : {}) } });
       } else if (method === 'session/load') {
         if (process.env.FAKE_ACP_HANG === 'load') continue;
         const session = sessions.find(item => item.sessionId === params?.sessionId);
         if (!session) { send({ id, error: { code: -32602, message: 'session not found' } }); continue; }
-        send({ method: 'session/update', params: { sessionId: session.sessionId,
-          update: { sessionUpdate: 'available_commands_update', availableCommands: [] } } });
-        for (const update of session.updates) send({ method: 'session/update', params: { sessionId: session.sessionId, update } });
-        send({ id, result: {} });
+        const replay = () => {
+          send({ method: 'session/update', params: { sessionId: session.sessionId,
+            update: { sessionUpdate: 'available_commands_update', availableCommands: [] } } });
+          // An update for another session in the middle of the replay must not join this chat.
+          send({ method: 'session/update', params: { sessionId: 'another-session',
+            update: text('agent_message_chunk', 'stray text') } });
+          for (const update of session.updates) send({ method: 'session/update', params: { sessionId: session.sessionId, update } });
+          send({ id, result: {} });
+        };
+        if (process.env.FAKE_ACP_REQUEST) {
+          // Ask the client for permission first and replay only after it answers.
+          waiting = replay;
+          send({ id: 'agent-1', method: 'session/request_permission', params: { sessionId: session.sessionId } });
+        } else replay();
       } else {
         send({ id, error: { code: -32601, message: 'unexpected ' + method } });
       }
     }
   });
-  process.stdin.on('end', () => process.exit(0));
+  process.stdin.on('end', () => { if (!process.env.FAKE_ACP_IGNORE_TERM) process.exit(0); });
   return;
 }
 

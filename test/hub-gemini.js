@@ -16,7 +16,7 @@ module.exports = function testGemini(ok) {
   const later = hours => new Date(Date.now() + hours * 3600000).toISOString();
   try {
     // Part 1: usage.
-    const { geminiUsage, createUsage, observation, GEMINI_USAGE_TTL } = require('../lib/usage');
+    const { geminiUsage, createUsage, observation, GEMINI_USAGE_TTL, GEMINI_USAGE_RETRY } = require('../lib/usage');
     const good = ['Gemini Models\tWeekly Limit Remaining\t87%\t2026-12-12T22:19:35Z',
       'Gemini Models\tFive Hour Limit Remaining\t69%\t2026-12-06T08:19:35Z',
       'Claude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z'].join('\n') + '\n';
@@ -27,6 +27,7 @@ module.exports = function testGemini(ok) {
     for (const garbage of ['', '\n', 'not usage', '{"models":[]}', 'Gemini Models\tWeekly\tlots\tsoon', null])
       assert.equal(geminiUsage(garbage), undefined, String(garbage));
     assert.equal(observation('gemini', { type: 'agy_usage', text: 'garbage' }), undefined);
+    assert.equal(geminiUsage('Gemini Models\tWeekly Limit Remaining\t66.7%\t2026-12-12T22:19:35Z\n').windows[0].used, 33.3);
     ok('Gemini usage parser reads Gemini rows, ignores epoch-zero rows and treats garbage or empty output as unknown');
 
     const home = path.join(root, 'home');
@@ -44,18 +45,33 @@ module.exports = function testGemini(ok) {
       await store.refresh('gemini', read);
       assert.equal(reads, 2);
       clock += GEMINI_USAGE_TTL;
+      const goodCheck = store.entry('gemini').checkedAt;
       await store.refresh('gemini', async () => { reads++; throw new Error('agy broke'); });
       assert.equal(reads, 3);
+      assert.equal(store.entry('gemini').checkedAt, goodCheck, 'a failed read was recorded');
       await store.refresh('gemini', read);
-      assert.equal(reads, 3, 'a failed read still waits 5 minutes');
+      assert.equal(reads, 3, 'a failed read is retried at once in the same process');
+      clock += GEMINI_USAGE_RETRY;
+      await store.refresh('gemini', read);
+      assert.equal(reads, 4, 'a failed read was not retried after 30 s');
+      clock += GEMINI_USAGE_TTL;
+      await store.refresh('gemini', async () => { reads++; return null; });
+      await createUsage({ home, now: () => clock }).refresh('gemini', read);
+      assert.equal(reads, 6, 'another process did not retry after a failed read');
+      // A usage file written by an older spar after a failed read: checkedAt and no usage.
+      const stale = path.join(root, 'stale-home');
+      fs.mkdirSync(path.join(stale, '.spar'), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(stale, '.spar', 'usage.json'), JSON.stringify({ gemini: { checkedAt: clock } }), { mode: 0o600 });
+      assert.equal((await createUsage({ home: stale, now: () => clock }).refresh('gemini', read)).windows[1].used, 95);
+      assert.equal(reads, 7, 'a checkedAt without usage blocked the read');
       clock = Date.now();
       assert.match(store.notice('gemini'), /^gemini usage: five_hour 95% used/);
       assert.deepEqual(store.rank(['gemini', 'codex']), ['codex', 'gemini']);
       const memory = createUsage({ home: path.join(root, 'memory-home'), memoryOnly: true, now: () => clock });
       await memory.refresh('gemini', read);
       await memory.refresh('gemini', read);
-      assert.equal(reads, 4);
-      ok('Gemini usage is read at most once every 5 minutes, and ranking and the 90% notice use it');
+      assert.equal(reads, 8);
+      ok('Gemini usage is read at most once every 5 minutes after a good read, a failed read is not saved and is retried after 30 s');
 
       const usageEnv = { ...process.env, HOME: home, USERPROFILE: home, FAKE_STATE: state, NO_COLOR: '1',
         PATH: fakes + path.delimiter + process.env.PATH };
@@ -69,6 +85,42 @@ module.exports = function testGemini(ok) {
       assert.match(listed.stderr, /gemini \|.* usage weekly 13% used/);
       assert.equal(fs.readFileSync(path.join(state, 'agy-usage.log'), 'utf8'), 'usage\n', 'agy usage ran twice within 5 minutes');
       ok('players list reads usage from the fake agy usage once and reuses it');
+
+      const usageLog = path.join(state, 'agy-usage.log');
+      const usageRuns = () => fs.readFileSync(usageLog, 'utf8').split('\n').length - 1;
+      const reset = () => {
+        fs.rmSync(path.join(home, '.spar'), { recursive: true, force: true });
+        fs.rmSync(usageLog, { force: true });
+        fs.rmSync(path.join(state, 'agy-usage-fails'), { force: true });
+      };
+      const savedFile = () => JSON.parse(fs.readFileSync(path.join(home, '.spar', 'usage.json'), 'utf8')).gemini;
+      // The live failure: agy usage failing once right after the sign-in check.
+      reset();
+      usageEnv.FAKE_AGY_USAGE_FAILS = '1';
+      listed = list();
+      assert.equal(listed.status, 0, listed.stderr);
+      assert.match(listed.stderr, /gemini \|.* usage weekly 13% used/);
+      assert.equal(usageRuns(), 2);
+      assert.ok(savedFile().latest && savedFile().checkedAt);
+      // agy usage failing every time: nothing saved, and the next players list tries again.
+      reset();
+      usageEnv.FAKE_AGY_USAGE_FAILS = '99';
+      listed = list();
+      assert.match(listed.stderr, /gemini \|.* usage unknown/);
+      assert.equal(fs.existsSync(path.join(home, '.spar', 'usage.json')) ? savedFile() : undefined, undefined,
+        'a failed usage read wrote checkedAt');
+      list();
+      assert.equal(usageRuns(), 4, 'the next players list did not retry agy usage');
+      delete usageEnv.FAKE_AGY_USAGE_FAILS;
+      // Signed out: no agy usage at all.
+      reset();
+      fs.writeFileSync(usageLog, '');
+      usageEnv.FAKE_SIGNED_OUT = 'agy';
+      listed = list();
+      assert.match(listed.stderr, /gemini \|.* signed out \| usage unknown/);
+      assert.equal(usageRuns(), 0, 'agy usage ran for a signed-out agy');
+      delete usageEnv.FAKE_SIGNED_OUT;
+      ok('players list retries a failed agy usage read, never saves a failed read, and skips usage when signed out');
 
       // Part 2: capture.
       process.env.PATH = fakes + path.delimiter + saved.PATH;
@@ -135,13 +187,130 @@ module.exports = function testGemini(ok) {
         const startedAt = Date.now();
         result = captureGemini(db, account, { callMs: 300, overallMs: 5000 });
         assert.ok(Date.now() - startedAt < 4000, 'the per-call timeout did not end the capture');
-        assert.notEqual(result.status, 'completed');
+        assert.equal(result.status, 'failed', 'a load timeout with no session loaded is a failure');
         assert.ok(result.problems.some(problem => problem.code === 'timeout'), JSON.stringify(result));
         result = captureGemini(db, account, { callMs: 5000, overallMs: 600 });
         assert.ok(result.problems.some(problem => problem.code === 'timeout'), JSON.stringify(result));
         delete process.env.FAKE_ACP_HANG;
         assert.equal(messages().length, 6);
         ok('Gemini capture stops at the per-call and overall timeouts and never sends session/prompt');
+
+        // agy ignoring SIGTERM and hanging in session/load is still gone when capture returns.
+        const pidFile = path.join(state, 'agy-acp.pid');
+        const gone = async pid => {
+          for (let i = 0; i < 40; i++) {
+            try { process.kill(pid, 0); } catch (error) { if (error.code === 'ESRCH') return true; }
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
+          return false;
+        };
+        process.env.FAKE_ACP_HANG = 'load';
+        process.env.FAKE_ACP_IGNORE_TERM = '1';
+        fs.rmSync(pidFile, { force: true });
+        result = captureGemini(db, account, { callMs: 300, overallMs: 5000 });
+        assert.equal(result.status, 'failed');
+        assert.ok(await gone(Number(fs.readFileSync(pidFile, 'utf8'))), 'a hung agy acp outlived the capture');
+        // SIGTERM to the helper (what capture-gemini.js sends at its backstop timeout) kills agy too.
+        fs.rmSync(pidFile, { force: true });
+        const { spawn } = require('node:child_process');
+        const { cliLaunch, geminiEnv } = require('../lib/run');
+        const helper = spawn(process.execPath, [path.join(__dirname, '..', 'lib', 'hub', 'acp-gemini.js')],
+          { env: geminiEnv(), stdio: ['pipe', 'pipe', 'ignore'] });
+        const helperExit = new Promise(resolve => helper.on('close', resolve));
+        helper.stdin.end(JSON.stringify({ launch: cliLaunch('agy'), known: {}, callMs: 60000, overallMs: 60000 }));
+        for (let i = 0; i < 100 && !fs.existsSync(pidFile); i++) await new Promise(resolve => setTimeout(resolve, 50));
+        await new Promise(resolve => setTimeout(resolve, 200));
+        helper.kill('SIGTERM');
+        await helperExit;
+        assert.ok(await gone(Number(fs.readFileSync(pidFile, 'utf8'))), 'agy acp outlived a SIGTERMed helper');
+        delete process.env.FAKE_ACP_HANG;
+        delete process.env.FAKE_ACP_IGNORE_TERM;
+        ok('a hung agy acp that ignores SIGTERM is killed when capture ends or its helper gets SIGTERM');
+
+        // Agent-to-client requests are refused, and a looping nextCursor stops.
+        write([{ sessionId: 'gemini-session-3', cwd: state, updatedAt: '2026-12-06T11:00:00Z', updates: [
+          text('user_message_chunk', 'Third'), text('agent_message_chunk', 'Reply three')] }]);
+        process.env.FAKE_ACP_REQUEST = '1';
+        process.env.FAKE_ACP_CURSOR_LOOP = '1';
+        fs.rmSync(acpLog);
+        result = captureGemini(db, account, { callMs: 3000 });
+        assert.equal(result.status, 'completed', JSON.stringify(result));
+        assert.equal(result.counts.message, 2);
+        const log = fs.readFileSync(acpLog, 'utf8').trim().split('\n').map(JSON.parse);
+        assert.deepEqual(log.find(entry => entry.reply === 'agent-1').error, { code: -32601, message: 'Not supported.' });
+        assert.equal(log.filter(entry => entry.method === 'session/list').length, 2);
+        delete process.env.FAKE_ACP_REQUEST;
+        delete process.env.FAKE_ACP_CURSOR_LOOP;
+        write([{ sessionId: '..', cwd: state, updatedAt: '2026-12-06T11:00:00Z', updates: [text('user_message_chunk', 'x')] }]);
+        result = captureGemini(db, account, {});
+        assert.ok(result.problems.some(problem => problem.code === 'invalid_session'), JSON.stringify(result));
+        ok('Gemini capture refuses agent requests, stops a looping cursor and rejects . and .. session names');
+
+        // A second hub with sync on, for mid-turn updates, --exclude, --map with grants and tombstones.
+        const sync = require('../lib/hub/sync');
+        const { addProject } = require('../lib/hub/store');
+        const { deleteConversation } = require('../lib/hub/owner');
+        const other = openHub(path.join(root, 'hub-2'));
+        try {
+          const keys = new Map();
+          const shared = path.join(root, 'shared');
+          fs.mkdirSync(shared);
+          sync.init(other, shared, { keystore: { put: ({ device }, key) => keys.set(device, key), get: ({ device }) => keys.get(device) }, recovery: true });
+          const mapped = path.join(root, 'mapped');
+          fs.mkdirSync(mapped);
+          const project = addProject(other, 'Orchard');
+          const scoped = { id: addAccount(other, 'gemini', 'gemini-scoped'), provider: 'gemini', label: 'gemini-scoped' };
+          grant(other, scoped.id, project);
+          const rows = () => other.prepare(`SELECT m.content, m.native_id, s.native_id AS session, c.project_id FROM messages m
+            JOIN conversation_segments s ON s.id = m.segment_id JOIN conversations c ON c.id = s.conversation_id
+            ORDER BY s.native_id, m.position`).all().map(row => ({ ...row }));
+          const midTurn = [text('user_message_chunk', 'Find it'), text('agent_message_chunk', 'Looking'),
+            { sessionUpdate: 'tool_call', title: 'search' }];
+          write([
+            { sessionId: 'mid-turn', cwd: mapped, updatedAt: '2026-12-06T12:00:00Z', updates: midTurn },
+            { sessionId: 'unmapped', cwd: state, updatedAt: '2026-12-06T12:00:00Z', updates: [text('user_message_chunk', 'No grant')] },
+            { sessionId: 'secret-chat', cwd: mapped, updatedAt: '2026-12-06T12:00:00Z', updates: [text('user_message_chunk', 'Private')] }]);
+          assert.throws(() => captureGemini(other, scoped, { 'config-dir': state }), /--config-dir does not apply/);
+          fs.rmSync(acpLog);
+          result = captureGemini(other, scoped, { map: [`${mapped}=Orchard`], exclude: ['secret-*'] });
+          assert.equal(result.status, 'partial', JSON.stringify(result));
+          assert.ok(result.problems.some(problem => problem.path === 'gemini:unmapped' && /global grant/.test(problem.message)));
+          assert.deepEqual(calls().filter(call => call.method === 'session/load').map(call => call.params.sessionId), ['mid-turn', 'unmapped']);
+          assert.deepEqual(rows(), [
+            { content: 'Find it', native_id: 'mid-turn:0', session: 'mid-turn', project_id: project },
+            { content: 'Looking', native_id: 'mid-turn:1', session: 'mid-turn', project_id: project }]);
+          ok('Gemini capture honours --exclude before session/load, --map with project grants, and rejects --config-dir');
+
+          write([{ sessionId: 'mid-turn', cwd: mapped, updatedAt: '2026-12-06T12:05:00Z', updates: [...midTurn,
+            { sessionUpdate: 'tool_call_update', status: 'completed' }, text('agent_message_chunk', 'Found it'),
+            text('user_message_chunk', 'Thanks'), text('agent_message_chunk', 'Welcome')] }]);
+          result = captureGemini(other, scoped, {});
+          assert.equal(result.status, 'completed', JSON.stringify(result));
+          assert.deepEqual(rows().map(row => [row.native_id, row.content]), [['mid-turn:0', 'Find it'],
+            ['mid-turn:1~1', 'Looking\n\nFound it'], ['mid-turn:2', 'Thanks'], ['mid-turn:3', 'Welcome']]);
+          const searchable = other.prepare("SELECT count(*) AS n FROM messages_fts WHERE messages_fts MATCH 'Found'").get().n;
+          assert.equal(searchable, 1);
+          other.exec("DELETE FROM capture_state WHERE path LIKE 'gemini:%'");
+          assert.equal(captureGemini(other, scoped, {}).counts.message, 0, 'a replayed grown message was stored twice');
+          assert.equal(rows().length, 4);
+          ok('a Gemini turn captured mid-tool-call is completed by the next capture, as one message version');
+
+          other.prepare("DELETE FROM messages WHERE native_id = 'mid-turn:2'").run();
+          other.prepare("DELETE FROM messages WHERE native_id = 'mid-turn:1~1'").run();
+          write([{ sessionId: 'mid-turn', cwd: mapped, updatedAt: '2026-12-06T12:10:00Z', updates: [...midTurn,
+            text('agent_message_chunk', 'Found it'), text('user_message_chunk', 'Thanks'), text('agent_message_chunk', 'Welcome')] },
+          { sessionId: 'second', cwd: mapped, updatedAt: '2026-12-06T12:10:00Z', updates: [text('user_message_chunk', 'Gone soon')] }]);
+          other.exec("DELETE FROM capture_state WHERE path LIKE 'gemini:%'");
+          captureGemini(other, scoped, {});
+          assert.deepEqual(rows().map(row => row.native_id), ['mid-turn:0', 'mid-turn:3', 'second:0']);
+          deleteConversation(other, other.prepare("SELECT conversation_id FROM conversation_segments WHERE native_id = 'second'").get().conversation_id);
+          other.exec("DELETE FROM capture_state WHERE path LIKE 'gemini:%'");
+          captureGemini(other, scoped, {});
+          assert.deepEqual(rows().map(row => row.native_id), ['mid-turn:0', 'mid-turn:3']);
+          ok('Gemini capture does not bring back deleted messages, versions or conversations');
+        } finally {
+          other.close();
+        }
 
         process.env.FAKE_ACP_OLD = '1';
         assert.match(captureGemini(db, account, {}).reason, /too old/);
@@ -159,7 +328,8 @@ module.exports = function testGemini(ok) {
         db.close();
       }
     }).finally(() => {
-      for (const key of ['FAKE_ACP_SESSIONS', 'FAKE_ACP_HANG', 'FAKE_ACP_OLD', 'FAKE_SIGNED_OUT']) delete process.env[key];
+      for (const key of ['FAKE_ACP_SESSIONS', 'FAKE_ACP_HANG', 'FAKE_ACP_OLD', 'FAKE_SIGNED_OUT', 'FAKE_ACP_IGNORE_TERM',
+        'FAKE_ACP_REQUEST', 'FAKE_ACP_CURSOR_LOOP']) delete process.env[key];
       for (const [key, value] of Object.entries(saved)) {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;

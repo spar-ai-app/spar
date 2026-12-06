@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { autocapture, captureTick, windowsArgument, windowsSqliteFlag } = require('../lib/hub/autocapture');
+const { autocapture, captureTick, windowsArgument, windowsSqliteFlag, agentPath } = require('../lib/hub/autocapture');
 const { openHub, accountByLabel, grant } = require('../lib/hub/store');
 
 module.exports = function testAutocapture(ok) {
@@ -302,6 +302,64 @@ module.exports = function testAutocapture(ok) {
     assert.equal(fs.existsSync(process.env.SPAR_HUB_DIR), false);
     assert.throws(() => autocapture('on', { platform: 'linux', run: assert.fail }), /requires macOS or Windows/);
     ok('hidden tick validates and applies directory flags before capture opens the hub');
+
+    // An upgrade that adds Gemini: the next tick creates capture-gemini with the grants the other
+    // capture accounts have.
+    const dropGemini = () => {
+      const db = openHub(hub);
+      try {
+        const id = accountByLabel(db, 'capture-gemini').id;
+        for (const table of ['access_grants', 'capture_state', 'capture_mappings']) {
+          db.prepare(`DELETE FROM ${table} WHERE ${table === 'access_grants' ? 'provider_account_id' : 'account_id'} = ?`).run(id);
+        }
+        db.prepare('DELETE FROM provider_accounts WHERE id = ?').run(id);
+      } finally { db.close(); }
+    };
+    const geminiGrants = () => {
+      const db = openHub(hub);
+      try {
+        const account = db.prepare("SELECT id FROM provider_accounts WHERE label = 'capture-gemini'").get();
+        return account ? db.prepare('SELECT project_id FROM access_grants WHERE provider_account_id = ?').all(account.id).map(row => row.project_id) : null;
+      } finally { db.close(); }
+    };
+    dropGemini();
+    assert.equal(captureTick(() => 0, flags), 0);
+    assert.deepEqual(geminiGrants(), [null]);
+    ok('an autocapture tick after an upgrade creates the capture-gemini account with the existing capture grants');
+
+    const fakeBin = path.join(__dirname, 'fakes', 'bin');
+    assert.equal(agentPath(), null);
+    process.env.PATH = [fakeBin, path.dirname(process.execPath)].join(path.delimiter);
+    if (process.platform !== 'win32') {
+      assert.equal(agentPath(), [...new Set(['/usr/bin', '/bin', '/usr/sbin', '/sbin', fakeBin, path.dirname(process.execPath)])].join(':'));
+      // macOS: an agent already loaded from an older plist is reloaded from the new one, and its
+      // accounts are prepared even when nothing else changes.
+      process.env.SPAR_HUB_DIR = hub;
+      let agentLoaded = true;
+      const launchd = [];
+      const mac = (file, args) => {
+        assert.equal(file, '/bin/launchctl');
+        launchd.push(args[0]);
+        if (args[0] === 'print') return { status: agentLoaded ? 0 : 113 };
+        agentLoaded = args[0] === 'bootstrap';
+        return { status: 0 };
+      };
+      dropGemini();
+      assert.deepEqual(autocapture('on', { platform: 'darwin', run: mac }), { enabled: true, interval_seconds: 300 });
+      assert.deepEqual(launchd, ['print', 'bootout', 'bootstrap']);
+      const plist = fs.readFileSync(path.join(os.homedir(), 'Library', 'LaunchAgents', 'app.spar.history-autocapture.plist'), 'utf8');
+      assert.ok(plist.includes('<key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin:'), plist);
+      assert.deepEqual(geminiGrants(), [null]);
+      launchd.length = 0;
+      dropGemini();
+      autocapture('on', { platform: 'darwin', run: mac });
+      assert.deepEqual(launchd, ['print'], 'an unchanged loaded agent was reloaded');
+      assert.deepEqual(geminiGrants(), [null]);
+      autocapture('off', { platform: 'darwin', run: mac });
+      process.env.SPAR_HUB_DIR = path.join(root, 'unused');
+    }
+    process.env.PATH = path.dirname(process.execPath);
+    ok('macOS autocapture refreshes a stale loaded agent, prepares accounts when loaded, and keeps system folders first on PATH');
   } finally {
     for (const key of ['SystemRoot', 'SPAR_HUB_DIR', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PATH']) {
       if (previous[key] === undefined) delete process.env[key];
