@@ -2,6 +2,8 @@
 
 ## Done
 
+- Round 3 makes the remote bridge audit lookup best-effort and leaves error handling to the tool call. Private bridge fixtures cover ambiguous history names, exact IDs and ignored history grants in runs-only mode. The private suite passed. An injected audit lookup failure blocked resume on HEAD and allowed it after the fix. Both revisions reached 117 checks before the same two OpenRouter audit failures. Loopback binds returned EPERM, and the sandbox denied Git staging. Claude review follows this turn.
+
 - Connector project selectors match granted names case-insensitively, report ambiguity and prefer exact IDs. Both lookup bugs reproduced on the starting code. Hub, isolated stdio and private bridge fixtures passed. Both revisions reached 117 passing checks before the same two OpenRouter audit failures. Loopback binds returned EPERM, and the sandbox denied Git staging. Claude review follows the authoring turn.
 
 - Connector project discovery lists grants for history read and runs on one paged row per project. The stdio regression reproduced the missing run-only project before the fix. The isolated stdio suite and both private bridge modes passed. The full suite reached 117 passing checks before two OpenRouter audit failures reproduced on the starting revision. Loopback binds returned EPERM, and Git staging was denied. Claude review follows the authoring turn.

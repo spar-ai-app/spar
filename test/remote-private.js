@@ -157,8 +157,11 @@ async function privateSession(write, runsOnly) {
       assert.deepEqual(await projectAccess(), []);
       const player = 'openrouter:test/model';
       const setup = openHub(store.realLocation());
-      try { setup.prepare('INSERT OR IGNORE INTO connector_api_players VALUES (?, ?, ?)').run(player, 'test-provider', 2); }
-      finally { setup.close(); }
+      try {
+        setup.prepare('INSERT OR IGNORE INTO connector_api_players VALUES (?, ?, ?)').run(player, 'test-provider', 2);
+        grant(setup, client, 'chosen');
+        grant(setup, client, 'other');
+      } finally { setup.close(); }
       const direct = { project: 'chosen', task: 'Question', players: [player], turns: 1 };
       assert.equal((await tool('plan_run', direct)).isError, true);
       const { runOwner } = require('../lib/hub/run-owner');
@@ -343,6 +346,24 @@ async function privateSession(write, runsOnly) {
     if (write) assert.ok(JSON.parse(saved.content[0].text).id);
     else assert.equal(saved.isError, true);
     assert.match((await tool('get_project', { project: 'cHoSeN' })).content[0].text, /chosen instructions/);
+    if (allProjects) {
+      const projects = openHub(store.realLocation());
+      try {
+        const duplicate = addProject(projects, 'CHOSEN');
+        try {
+          grant(projects, client, duplicate);
+          const ambiguous = await tool('get_project', { project: 'cHoSeN' });
+          assert.equal(ambiguous.isError, true);
+          assert.equal(ambiguous.content[0].text, 'Several projects match; use the project id.');
+          const exact = await tool('get_project', { project: 'chosen' });
+          assert.equal(exact.isError ?? false, false);
+          assert.match(exact.content[0].text, /chosen instructions/);
+        } finally {
+          projects.prepare('DELETE FROM access_grants WHERE provider_account_id = ? AND project_id = ?').run(client, duplicate);
+          projects.prepare('DELETE FROM projects WHERE id = ?').run(duplicate);
+        }
+      } finally { projects.close(); }
+    }
     store.audit({ client_id: client, tool: 'spar_get_project', project: 'spar_access_' + 'a'.repeat(48), result: 'error', bytes: 0 });
     await delay(25);
     assert.ok(output.some(line => line.includes('project [redacted]')));

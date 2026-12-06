@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Keep remote audit lookups separate from tool execution. The tool must enforce its own grants and report its own errors.
 - Track agy tool attempts by step index when present. Same-name calls can overlap.
 - A capability canary may be informational about search and still invalidate a pass on confirmed restricted activity.
 - Check an unterminated final stream event for tool activity before reporting a timeout.
