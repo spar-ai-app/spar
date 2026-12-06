@@ -19,7 +19,7 @@ module.exports = function testSync(ok) {
   const keystore = { put: ({ device }, key) => keys.set(device, key), get: ({ device }) => keys.get(device) };
   const tick = db => sync.syncIfEnabled(db, keystore);
   const date = '2026-12-04T00:00:00.000Z';
-  const root = path.join(fs.realpathSync(shared), 'spar-sync', 'v2');
+  const root = path.join(fs.realpathSync.native(shared), 'spar-sync', 'v2');
   const all = (db, sql) => db.prepare(sql).all().map(row => Object.values(row));
   const edit = (db, text) => db.prepare('UPDATE projects SET instructions = ?').run(text);
   const aFolder = () => path.join(root, sync.status(a).device_id, String(sync.status(a).epoch));

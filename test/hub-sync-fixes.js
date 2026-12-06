@@ -28,7 +28,7 @@ module.exports = function testSyncFixes(ok) {
     const hubs = [];
     return {
       shared,
-      root: path.join(fs.realpathSync(shared), 'spar-sync', 'v2'),
+      root: path.join(fs.realpathSync.native(shared), 'spar-sync', 'v2'),
       hub(name) { const db = openHub(path.join(dir, name)); hubs.push(db); return db; },
       init: db => sync.init(db, shared, { keystore, recovery: true }),
       join: (db, owner) => sync.configure(db, shared, { group: sync.config(owner).group_id,
