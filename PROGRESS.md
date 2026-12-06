@@ -2,6 +2,8 @@
 
 ## Done
 
+- Applied the usage round 2 review. Connector runs retain lockdown outcomes alongside usage warnings. Match errors and close-time telemetry failures propagate, Claude blocks survive distinct windows, and doctor reports usage storage errors inline. All focused stand-in checks passed, including code-mode storage refusal and recovery after a lock owner exits. The full suite reached 131 passing checks before the same two OpenRouter fixtures failed on both revisions. Loopback binds returned EPERM, and the sandbox denied Git staging. Live player turns and Claude review are pending.
+
 - Added per-player Claude and Codex usage, paid-overage refusal and opt-in, match notices, diagnostics and headroom ordering. Stand-ins verified chat, code, connector runs and probe refusal. The new overage regression failed on the starting revision. The full suite reaches 124 passing checks and the same two OpenRouter audit failures as baseline. Loopback binds return EPERM. The isolated connector suite also reproduces a baseline Codex probe expectation failure. The sandbox denied Git staging. Live player turns and Claude's review are pending.
 
 - Applied the Claude API round 3 billing brief. Reservations use UTF-8 bytes and request framing to pick the price tier. Overruns record actual spend, disable the budget and warn. Calls require 120 seconds of runway and the test endpoint requires an injected key reader. Focused regressions passed and rates match Anthropic's pricing documentation. The endpoint regression failed on the starting code. Both revisions reached 117 passing checks in `npm test` before the same two OpenRouter audit failures. The real loopback suite was blocked by EPERM. Claude's review is pending.

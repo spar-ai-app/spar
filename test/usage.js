@@ -17,6 +17,8 @@ module.exports = function testUsage(ok) {
     CLAUDE_CONFIG_DIR: path.join(home, 'claude'), CODEX_HOME: path.join(home, 'codex') };
   const run = (args, extra) => spawnSync(process.execPath, [path.join(__dirname, '../bin/spar.js'), ...args],
     { env: { ...env, ...extra }, cwd: state, encoding: 'utf8', timeout: 20000 });
+  const script = (source, extra, args = []) => spawnSync(process.execPath, ['-e', source, '--', ...args],
+    { env: { ...env, ...extra }, cwd: path.join(__dirname, '..'), encoding: 'utf8', timeout: 20000 });
   const match = ['--auto', '--turns', '2', 'private task'];
   const reset = Math.floor(Date.now() / 1000) + 3600;
   const claude = structuredClone(fixture.claude);
@@ -27,7 +29,130 @@ module.exports = function testUsage(ok) {
   const message = /Claude's plan limit is used up until .+ and more turns would bill paid extra usage\. Say if you want to allow it\./;
 
   try {
-    let result = run(['--no-history', ...match], { FAKE_CLAUDE_USAGE: JSON.stringify(claude) });
+    const { createUsage, observation } = require('../lib/usage');
+    const allowed = { type: 'rate_limit_event', rate_limit_info: {
+      status: 'allowed', rateLimitType: 'five_hour', unifiedWindows: { five_hour: { utilization: 1.05 } }
+    } };
+    const observed = Date.now();
+    const stale = createUsage({ home, memoryOnly: true });
+    stale.observe('claude', allowed, observed);
+    stale.observe('claude', claude, observed - 1);
+    assert.equal(stale.stopped, undefined);
+    assert.equal(observation('claude', allowed).windows[0]?.used, 105);
+    ok('older observations cannot stop play and Claude utilization can exceed 100%');
+
+    const warning = structuredClone(claude);
+    Object.assign(warning.rate_limit_info, { status: 'rejected', isUsingOverage: false, overageStatus: 'allowed_warning' });
+    let clock = observed;
+    for (const memoryOnly of [true, false]) {
+      const store = createUsage({ home, memoryOnly, now: () => clock });
+      const id = memoryOnly ? 'claude@memory' : 'claude@disk';
+      store.observe(id, warning, observed);
+      store.observe(id, allowed, observed + 1);
+      const reader = memoryOnly ? store : createUsage({ home, now: () => clock });
+      assert.match(reader.refusal(id), /more turns would bill paid extra usage/);
+      clock = reset * 1000;
+      assert.equal(reader.refusal(id), undefined);
+      clock = observed;
+      store.observe(id, { ...allowed, rate_limit_info: { ...allowed.rate_limit_info, rateLimitType: 'seven_day' } }, observed + 2);
+      assert.equal(reader.refusal(id), undefined);
+    }
+    fs.writeFileSync(file, JSON.stringify({ claude: { latest: { observedAt: observed } } }), { mode: 0o600 });
+    assert.equal(createUsage({ home }).notice('claude'), undefined);
+    fs.unlinkSync(file);
+    ok('Claude blocks survive other windows and clear on reset or same-window recovery');
+
+    let result = script(`
+      const assert = require('node:assert/strict');
+      const { AGENTS } = require('./lib/agents');
+      const left = { ...AGENTS.claude, async play({ usage }) {
+        usage.observe('claude', JSON.parse(process.env.FAKE_CLAUDE_USAGE));
+        throw new Error('Turn failed after reporting usage');
+      } };
+      const history = { turns: [], players: [{}, {}] };
+      require('./lib/match').play({ task: 'Fixture', leftAgent: left, rightAgent: AGENTS.codex, models: {},
+        efforts: {}, noHistory: true, history, persistHistory() {} }).then(() => {
+        assert.equal(history.outcome.ended_reason, 'error');
+      }).catch(error => { console.error(error); process.exitCode = 1; });
+    `, { FAKE_CLAUDE_USAGE: JSON.stringify(claude) });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /Turn failed after reporting usage[^\n]*\n[^\n]*more turns would bill paid extra usage/);
+    ok('a failed match turn prints its error before the usage warning and keeps the error outcome');
+
+    result = script(`
+      const assert = require('node:assert/strict');
+      require('./lib/codex-telemetry').codexTelemetry = async () => { throw new Error('Telemetry close failed'); };
+      const { runCli } = require('./lib/run');
+      assert.rejects(runCli('codex', ['--version'], { playerId: 'codex', resume: 'thread-fixture' }),
+        { message: 'Telemetry close failed' }).then(() => console.log('rejected'))
+        .catch(error => { console.error(error); process.exitCode = 1; });
+    `);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), 'rejected');
+    ok('a close-time telemetry rejection settles the CLI turn promise');
+
+    if (process.platform === 'darwin') {
+      assert.equal(spawnSync('git', ['init', '-q', state], { env }).status, 0);
+      result = script(`
+        const os = require('node:os');
+        const home = os.homedir();
+        process.chdir(process.env.FAKE_STATE);
+        // Exercise the usage guard after the separate environment-based config preflight.
+        for (const key of ['HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME']) delete process.env[key];
+        os.homedir = () => home;
+        process.argv.splice(1, 0, require.resolve('./bin/spar'));
+        require('./bin/spar');
+      `, {}, ['--no-history', '--code', ...match]);
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /spar usage settings are in this repo or a temp folder/);
+      assert.equal(fs.existsSync(path.join(state, 'args.log')), false);
+      fs.rmSync(path.join(state, '.git'), { recursive: true, force: true });
+      ok('code matches refuse usage settings in an agent-writable location');
+    }
+
+    fs.writeFileSync(file, '{', { mode: 0o600 });
+    result = run(['doctor']);
+    assert.match(result.stderr, /claude usage unavailable: Invalid spar usage file/);
+    assert.match(result.stderr, /OpenRouter:/);
+    if (process.platform !== 'win32') {
+      fs.chmodSync(file, 0o644);
+      result = run(['doctor']);
+      assert.match(result.stderr, /claude usage unavailable: spar usage requires a private/);
+      assert.match(result.stderr, /OpenRouter:/);
+    }
+    fs.unlinkSync(file);
+    ok('doctor reports corrupt and unsafe usage files inline and continues');
+
+    result = script(`
+      const fs = require('node:fs');
+      const { spawnSync } = require('node:child_process');
+      const assert = require('node:assert/strict');
+      const file = require('node:path').join(process.env.HOME, '.spar', 'usage.json');
+      const child = spawnSync(process.execPath, ['-e', \`
+        const fs = require('node:fs');
+        const write = fs.writeFileSync;
+        fs.writeFileSync = function (file, ...args) {
+          write(file, ...args);
+          if (require('node:path').basename(file) === 'owner') process.exit(42);
+        };
+        require('./lib/usage').createUsage().allowOverage('claude', true);
+      \`]);
+      assert.equal(child.status, 42, String(child.stderr));
+      const store = require('./lib/usage').createUsage();
+      const owner = require('node:path').join(file + '.lock', 'owner');
+      const ended = JSON.parse(fs.readFileSync(owner, 'utf8'));
+      fs.writeFileSync(owner, JSON.stringify({ ...ended, pid: process.pid }));
+      assert.throws(() => store.allowOverage('claude', false), /still held/);
+      fs.writeFileSync(owner, JSON.stringify(ended));
+      store.allowOverage('claude', false);
+      assert.equal(JSON.parse(fs.readFileSync(file)).claude.allow_overage, false);
+      assert.equal(fs.existsSync(file + '.lock'), false);
+    `);
+    assert.equal(result.status, 0, result.stderr);
+    fs.unlinkSync(file);
+    ok('a usage writer recovers a lock left by an exited process');
+
+    result = run(['--no-history', ...match], { FAKE_CLAUDE_USAGE: JSON.stringify(claude) });
     assert.match(result.stderr, message);
     assert.match(result.stderr, /1 turn ·/);
     assert.equal(fs.existsSync(file), false);
@@ -66,7 +191,6 @@ module.exports = function testUsage(ok) {
     ok('Codex rollout-only usage is collected and no-history leaves an existing usage file untouched');
 
     assert.equal(run(['players', 'overage', 'claude', 'off']).status, 0);
-    const { createUsage, observation } = require('../lib/usage');
     const store = createUsage({ home });
     const expired = structuredClone(claude);
     expired.rate_limit_info.resetsAt = expired.rate_limit_info.unifiedWindows.seven_day.resetsAt = reset - 7200;
@@ -123,24 +247,46 @@ module.exports = function testUsage(ok) {
         addRunTools(db, { id: account }, tools);
         const tool = (name, params) => tools.get('spar_' + name).run(params);
         const params = { project, player: 'claude', question: 'Usage check' };
-        (async () => {
+        async function consult() {
           const { run_id } = tool('consult', params);
-          let result;
           for (let tries = 0; tries < 100; tries++) {
-            result = tool('get_run_result', { run_id });
-            if (result.status !== 'running') break;
+            const result = tool('get_run_result', { run_id });
+            if (result.status !== 'running') return result;
             await delay(30);
           }
+          throw new Error('Connector run did not finish');
+        }
+        (async () => {
+          const result = await consult();
           assert.equal(result.error_code, 'paid_overage');
           assert.ok(result.reply);
           assert.match(result.warnings[0], /more turns would bill paid extra usage/);
           assert.throws(() => tool('consult', params), /more turns would bill paid extra usage/);
+          const { AGENTS } = require('./lib/agents');
+          for (const [flag, status, code] of [
+            ['guardedStop', 'guarded_stop', undefined],
+            ['lockdownUnverified', 'error', 'lockdown_unverified'],
+            ['lockdown', 'error', 'tool_lockdown']
+          ]) {
+            fs.unlinkSync(path.join(process.env.HOME, '.spar', 'usage.json'));
+            let attempts = 0;
+            AGENTS.claude.play = async ({ usage }) => {
+              if (++attempts > 1) throw new Error(usage.stopped);
+              usage.observe('claude', JSON.parse(process.env.FAKE_CLAUDE_USAGE));
+              throw Object.assign(new Error('Lockdown failure'), { [flag]: true });
+            };
+            const failed = await consult();
+            assert.equal(failed.status, status, flag);
+            assert.equal(failed.error_code, code, flag);
+            assert.match(failed.warnings[0], /more turns would bill paid extra usage/);
+            assert.equal(attempts, 1);
+          }
         })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => db.close());
       `], { env: { ...env, FAKE_CLAUDE_USAGE: JSON.stringify(claude), FAKE_CLAUDE_AUTH_METHOD: 'claude.ai' },
         cwd: path.join(__dirname, '..'), encoding: 'utf8', timeout: 15000 });
       if (connector.status !== 77) {
         assert.equal(connector.status, 0, connector.stderr);
-        ok('connector runs retain the completed reply and refuse the next Claude turn after paid overage');
+        ok('connector runs retain completed replies and prioritize lockdown failures over paid overage warnings');
       }
     }
   } finally {

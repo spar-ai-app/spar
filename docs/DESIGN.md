@@ -1,3 +1,10 @@
+## 2026-12-05 Player usage follow-up
+
+- Preserve lockdown outcomes in connector runs and print the turn error before a simultaneous usage warning in matches.
+- Track active Claude blocks per window and carry forward the prior single-window record. Ignore out-of-order events before they can stop play.
+- Recover a usage write lock whose local owner has exited. Report usage file errors inline in doctor and cover the existing code-mode storage refusal.
+- Exercise the production entry points with stand-ins, including failed telemetry, concurrent usage and lockdown signals, expired blocks, and unreadable or corrupt storage.
+
 ## 2026-12-05 Player usage
 
 - Observe allowlisted usage fields at the shared headless launch boundary. Keep the latest observation per player and serialize private JSON updates. No-history matches read saved limits and permissions but keep new observations in memory.

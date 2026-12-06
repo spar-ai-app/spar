@@ -157,7 +157,8 @@ async function doctor() {
   for (const id of ids) {
     let fallback;
     try { fallback = await playerUsageFallback(player(id)); } catch { /* Profile unavailable. */ }
-    ui.say(`  · ${id} usage: ${usage.describe(id, fallback)}`);
+    try { ui.say(`  · ${id} usage: ${usage.describe(id, fallback)}`); }
+    catch (error) { ui.say(`  · ${id} usage unavailable: ${error.message}`); }
   }
   ui.say(`  ${anthropicBudget.status({ doctor: true })}`);
   ui.say(process.env.OPENROUTER_API_KEY ? `  ${c.green('✓')} OpenRouter: key found ${c.dim('(use --right openrouter:<model>)')}` : `  ${c.dim('·')} OpenRouter: optional. ${c.dim('Set OPENROUTER_API_KEY to play any model: https://openrouter.ai/settings/keys')}`);
