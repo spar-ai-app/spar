@@ -935,9 +935,10 @@ module.exports = async function testRuns(ok) {
               ...['CLAUDE_CONFIG_DIR', 'CODEX_HOME'].filter(key => process.env[key])
                 .map(key => [key, path.resolve(process.env[key])])
             ];
-            const agy = require('./lib/run').which('agy');
-            if (agy) entries.push(['PATH', [...new Set([path.dirname(agy), path.dirname(process.execPath),
-              '/usr/bin', '/bin', '/usr/sbin', '/sbin'])].join(':')]);
+            let agy = null;
+            try { agy = require('./lib/run').cliLaunch('agy')?.command ?? null; } catch {}
+            if (agy && path.isAbsolute(agy)) entries.push(['PATH', [...new Set(['/usr/bin', '/bin', '/usr/sbin', '/sbin',
+              path.dirname(agy), path.dirname(process.execPath)])].join(':')]);
             assert.equal(xml, '<?xml version="1.0" encoding="UTF-8"?>\\n<plist version="1.0"><dict>' +
               '<key>Label</key>' + string('app.spar.history-autocapture') +
               '<key>ProgramArguments</key><array>' + program.map(string).join('') + '</array>' +
