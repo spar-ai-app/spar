@@ -21,7 +21,7 @@ module.exports = async function testRuns(ok) {
   fs.mkdirSync(path.join(root, '.spar', 'profiles', 'claude-second'), { recursive: true });
   fs.chmodSync(path.join(root, '.spar', 'profiles'), 0o700);
   fs.chmodSync(path.join(root, '.spar', 'profiles', 'claude-second'), 0o700);
-  const { PERSONA, AGENTS } = require('../lib/agents');
+  const { PERSONA } = require('../lib/agents');
   const noTools = '\n\nYou have no tools in this run. Answer in plain text. Do not write tool-call markup.';
   const offlinePersona = PERSONA.claude.replace(', search the web when current facts matter and cite what you used.',
     '. You have no web access in this match, so say when an answer may be out of date.');
@@ -36,6 +36,7 @@ module.exports = async function testRuns(ok) {
     FAKE_STATE: root, FAKE_CONNECTOR_HOLD_FILE: hold, FAKE_CONNECTOR_BREACH_FILE: breach, OPENAI_API_KEY: secret, FAKE_CLAUDE_AUTH_METHOD: 'claude.ai',
     CLAUDE_CONFIG_DIR: path.join(root, 'claude'), CODEX_HOME: path.join(root, 'codex'),
     PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH };
+  delete env.FAKE_AGY_REFRESH;
   const passesPath = path.join(root, '.spar', 'lockdown-probes.json');
   const recipe = require('../lib/connector-recipes').recipes.claude;
   const missingClaude = 'Claude is unavailable for connector runs. Run spar runs probe claude to verify this machine.';
@@ -179,6 +180,13 @@ module.exports = async function testRuns(ok) {
       const doctorState = fs.mkdtempSync(path.join(root, 'doctor-'));
       const doctor = spawnSync(process.execPath, [cli, 'doctor'], { env: { ...env, FAKE_STATE: doctorState }, encoding: 'utf8' });
       assert.match(doctor.stderr, /Claude version changed since its lockdown probe/);
+      const geminiNotice = 'Gemini (agy 1.5.23) has no lockdown pass for this version, so phone runs refuse it. Run spar runs probe gemini on this Mac.';
+      assert.ok(doctor.stderr.includes(geminiNotice));
+      const staleGemini = { ...pass, provider: 'gemini',
+        recipe: require('../lib/connector-recipes').recipes.gemini.id, version: '1.5.22' };
+      fs.writeFileSync(passesPath, JSON.stringify([{ ...pass, version: 'fake-claude 0.9' }, staleGemini]));
+      const staleDoctor = spawnSync(process.execPath, [cli, 'doctor'], { env: { ...env, FAKE_STATE: doctorState }, encoding: 'utf8' });
+      assert.ok(staleDoctor.stderr.includes(geminiNotice));
       db.exec("INSERT OR IGNORE INTO connector_run_settings VALUES ('paused')");
       assert.equal((await tool('list_players', { project })).items.find(item => item.id === 'claude').available, true);
       db.exec("DELETE FROM connector_run_settings WHERE key = 'paused'");
@@ -198,14 +206,18 @@ module.exports = async function testRuns(ok) {
     ok('connector probe passes bind to provider, platform and recipe, with CLI version drift allowed only for Claude');
     // A paused owner gets no background sign-in checks from a listing.
     db.exec("INSERT INTO connector_run_settings VALUES ('paused')");
-    assert.ok((await tool('list_players', { project })).items.some(item => item.id === 'claude'));
+    const pausedPlayers = (await tool('list_players', { project })).items;
+    assert.ok(pausedPlayers.some(item => item.id === 'claude'));
+    assert.equal(pausedPlayers.find(item => item.id === 'gemini').reason, process.platform === 'win32'
+      ? 'Gemini is unavailable for connector runs on Windows.'
+      : require('../lib/connector-recipes').geminiProbeNotice());
     await delay(300);
     assert.ok(!fs.existsSync(path.join(root, 'status.log')), 'No sign-in check starts while runs are paused.');
     db.exec('DELETE FROM connector_run_settings');
     const geminiPass = { ...pass, provider: 'gemini', recipe: recipes.gemini.id, version: 'prior' };
     fs.writeFileSync(passesPath, JSON.stringify([...(canRunClaude ? [pass] : []), geminiPass]), { mode: 0o600 });
     assert.match((await tool('consult', { project, player: 'gemini', question: 'One question', web: true })).error,
-      /Gemini is unavailable for connector runs/);
+      /Gemini (?:has no lockdown pass|is unavailable for connector runs on Windows)/);
     ok('connector runs refuse Gemini with a stale pass');
     let players = await tool('list_players', { project });
     for (let tries = 0; canRunClaude && tries < 100; tries++) {
@@ -229,7 +241,7 @@ module.exports = async function testRuns(ok) {
     }
     assert.match(players.items.find(item => item.id === 'codex').reason, /runs probe codex/);
     const geminiReason = canRunClaude
-      ? 'Gemini is unavailable for connector runs. agy has updated. Run spar runs probe gemini.'
+      ? 'Gemini has no lockdown pass for this version, so phone runs refuse it. Run spar runs probe gemini on this Mac.'
       : 'Gemini is unavailable for connector runs on Windows.';
     assert.equal(players.items.find(item => item.id === 'gemini').reason, geminiReason);
     // Codex and Gemini are refused before any of their CLIs is started, even for a sign-in check.
@@ -245,8 +257,16 @@ module.exports = async function testRuns(ok) {
       assert.equal((await tool('consult', { project, player: 'gemini', question: 'One question', web })).error, geminiReason);
     }
     assert.match((await tool('consult', { project, player: 'codex', question: 'One question', web: true })).error, /Codex\) is unavailable for connector runs/);
-    await assert.rejects(AGENTS.gemini.play({ prompt: 'x', connector: true }), /unavailable for connector runs/);
-    await assert.rejects(AGENTS.codex.play({ prompt: 'x', connector: true }), /unavailable for connector runs/);
+    const directRefusal = spawnSync(process.execPath, ['-e', `
+      const assert = require('node:assert/strict');
+      const { AGENTS } = require('./lib/agents');
+      const options = { prompt: 'x', connector: true, web: true };
+      (async () => {
+        await assert.rejects(AGENTS.gemini.play(options), { message: process.argv[1] });
+        await assert.rejects(AGENTS.codex.play(options), /unavailable for connector runs/);
+      })().catch(error => { console.error(error); process.exitCode = 1; });
+    `, geminiReason], { cwd: path.dirname(path.dirname(cli)), env, encoding: 'utf8' });
+    assert.equal(directRefusal.status, 0, directRefusal.stderr);
     if (canRunClaude) assert.doesNotMatch(fs.readFileSync(path.join(root, 'status.log'), 'utf8'), /^codex /m);
     assert.ok(!fs.existsSync(path.join(root, 'keys-agy')) && !fs.existsSync(path.join(root, 'keys-codex')));
     if (!canRunClaude) assert.ok(!fs.existsSync(path.join(root, 'keys-claude')));
@@ -394,12 +414,31 @@ module.exports = async function testRuns(ok) {
       const consultArgs = { project, player: 'gemini', question: 'Review this' };
       assert.equal((await tool('consult', { ...consultArgs, web: false })).error,
         'Gemini cannot turn web search off. Plan with web: true.');
-      const consult = await tool('consult', { ...consultArgs, web: true });
+      const refreshClient = startClient('Caller', { FAKE_AGY_REFRESH: '1' });
+      await refreshClient.request('initialize', init);
+      const refreshTool = refreshClient.tool;
+      const consult = await refreshTool('consult', { ...consultArgs, web: true });
       assert.deepEqual(consult.notices, [notice]);
-      await until(tool, consult.run_id, 'completed');
-      const result = await tool('get_run_result', { run_id: consult.run_id });
+      await until(refreshTool, consult.run_id, 'completed');
+      const result = await refreshTool('get_run_result', { run_id: consult.run_id });
       assert.deepEqual(result.notices, [notice]);
       assert.equal(result.reply, 'Gemini connector answer');
+      const warning = 'Gemini refreshed its sign-in during this turn and spar could not keep the new copy.';
+      assert.equal(result.warnings.length, 1);
+      assert.ok(result.warnings[0].startsWith(warning));
+      assert.match(result.warnings[0], /agy -p "Reply with the single word PONG\."/);
+      const status = await tool('get_run', { run_id: consult.run_id });
+      assert.deepEqual(status.notices, result.notices);
+      assert.deepEqual(status.warnings, result.warnings);
+      const debate = await refreshTool('plan_run', { ...geminiArgs, players: ['gemini', 'claude'], turns: 3, web: true });
+      assert.equal((await refreshTool('start_run', { plan_id: debate.plan_id })).status, 'running');
+      await until(refreshTool, debate.plan_id, 'completed');
+      const repeated = await refreshTool('get_run_result', { run_id: debate.plan_id });
+      assert.deepEqual(repeated.warnings, result.warnings);
+      assert.equal((await refreshTool('get_run_events', { run_id: debate.plan_id })).total, 3);
+      db.prepare("UPDATE connector_runs SET started = '2000-01-01' WHERE id = ?").run(debate.plan_id);
+      refreshClient.child.stdin.end();
+      await refreshClient.closed;
       const plan = await tool('plan_run', { ...geminiArgs, web: true });
       assert.deepEqual(plan.notices, [notice]);
       assert.equal(plan.web_access, 'search only, no URL fetching');
@@ -413,6 +452,9 @@ module.exports = async function testRuns(ok) {
       const record = require('../lib/hub/matches').matchDetails(db,
         db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id));
       assert.deepEqual(record.notices, [notice]);
+      assert.equal(record.warnings, undefined);
+      assert.equal((await tool('get_run_result', { run_id: plan.plan_id })).warnings, undefined);
+      assert.equal(fs.readFileSync(token, 'utf8'), 'synthetic fixture');
       assert.equal(record.players[0].cli_version, '1.5.23');
       assert.equal(record.turns[0].attempts[0].reply, 'Gemini connector answer');
       assert.equal(record.turns[0].attempts[0].lockdown_ignored?.search_web, undefined);

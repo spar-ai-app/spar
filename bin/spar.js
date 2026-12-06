@@ -112,6 +112,7 @@ const SPAR = /[\\/]_npx[\\/]/.test(__dirname) ? 'npx spar-ai' : 'spar';
 const USER = 'the user';
 
 async function doctor() {
+  const { probeStatus, geminiProbeNotice } = require('../lib/connector-recipes');
   ui.say();
   const win = process.platform === 'win32';
   const nodePath = file => {
@@ -136,8 +137,12 @@ async function doctor() {
     const [v, signed] = await Promise.all([runCli(a.bin, ['--version'], { env: a.id === 'gemini' ? geminiEnv() : agentEnv(), timeoutMs: 30000 }).catch(() => null), a.signedIn()]);
     const ver = (v && v.stdout.trim().split('\n')[0]) || 'installed';
     const probeVersion = v?.code === 0 ? v.stdout.trim().split(/\r?\n/)[0] : null;
-    if (a.id === 'claude' && require('../lib/connector-recipes').probeStatus(a.id, probeVersion) === 'stale_allowed') {
+    const lockdown = ['claude', 'gemini'].includes(a.id) ? probeStatus(a.id, probeVersion) : null;
+    if (a.id === 'claude' && lockdown === 'stale_allowed') {
       ui.say('  · Claude version changed since its lockdown probe. Run spar runs probe claude.');
+    }
+    if (a.id === 'gemini' && process.platform !== 'win32' && probeVersion && ['stale', 'no_pass'].includes(lockdown)) {
+      ui.say('  · ' + geminiProbeNotice(probeVersion));
     }
     if (signed === false) { if (!a.optional) ok = false; ui.say(`  ${a.optional ? c.dim('·') : c.red('✗')} ${a.name}: ${ver}, but not signed in. ${c.dim(`Run: ${a.login}`)}`); }
     else ui.say(`  ${c.green('✓')} ${a.name}: ${ver}${signed ? c.dim(' · signed in') : c.dim(` · sign-in unknown (sign in: ${a.login})`)}`);
