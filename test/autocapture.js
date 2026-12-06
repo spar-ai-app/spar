@@ -22,7 +22,10 @@ module.exports = function testAutocapture(ok) {
   const hub = path.join(root, "hub & 'history'");
   const claude = path.join(root, process.platform === 'win32' ? "hüb 100% & 'config'" : `hüb 100% & 'config' "quoted"`);
   const codex = path.join(root, 'codex config');
-  const previous = { ...process.env };
+  // Read each key through process.env: on Windows a spread copy names PATH as Path, so a lookup by
+  // PATH would miss it and the cleanup below would delete the test runner's PATH.
+  const restored = ['SystemRoot', 'SPAR_HUB_DIR', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PATH'];
+  const previous = Object.fromEntries(restored.map(key => [key, process.env[key]]));
   // No agy on PATH here, so the Gemini step of every tick skips instead of starting a real agy.
   process.env.PATH = path.dirname(process.execPath);
   const sid = 'S-1-5-21-100-200-300-1001';
@@ -361,7 +364,7 @@ module.exports = function testAutocapture(ok) {
     process.env.PATH = path.dirname(process.execPath);
     ok('macOS autocapture refreshes a stale loaded agent, prepares accounts when loaded, and keeps system folders first on PATH');
   } finally {
-    for (const key of ['SystemRoot', 'SPAR_HUB_DIR', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PATH']) {
+    for (const key of restored) {
       if (previous[key] === undefined) delete process.env[key];
       else process.env[key] = previous[key];
     }
