@@ -10,6 +10,13 @@
 - Serialize budget commands and requests with an exclusive local lock. Atomically persist the reservation before sending and settle against complete streaming usage. Keep the reservation on an uncertain outcome or interruption.
 - Keep existing spend when changing the cap or turning the budget off. Report costs after matches, expose status in doctor and record token counts in a private spend log.
 - Test refusal without requests, actual settlement, uncertain failures, concurrent access, credential isolation and player routing with a local endpoint and injected key reader. Existing data needs no migration.
+## 2026-12-05: Connector project discovery
+
+- List projects with history read or run access, using the existing account and bridge grant filters.
+- Use one paged query with a row per project and boolean `history` and `runs` flags. Expose it in runs-only mode with history disabled.
+- Point both run tool descriptions to discovery. Keep existing tool authorization and database schema.
+- Exercise grant combinations, paging, account isolation and private bridge selection with existing MCP fixtures.
+- Match connector project names case-insensitively within the tool's existing grants. Share the resolver across run, history and bridge lookups. An exact ID wins, and multiple matching names require an ID. Check those cases over stdio and exercise mixed-case names in private bridge calls.
 
 ## 2026-12-05 Gemini connector round 2 (#63)
 

@@ -5,6 +5,9 @@
 - Added the chat-only Claude API promo player with a local budget, expiry, spend log and match cost report.
 - Claude API handles nullable streaming usage, keeps its request deadline during caller cancellation, and gives a repair command for unsafe budget directory permissions.
 - Claude API reserves against UTF-8 prompt bytes, refuses calls with less than two minutes left, and switches off the budget with a warning if actual spend exceeds the reservation.
+- Connector project discovery includes run-only projects and reports history read and run permissions.
+- Connector tools match granted project names case-insensitively and ask for an ID when several names match. Exact IDs take priority.
+- Remote connector tools continue when an audit project lookup fails and report errors from the tool itself.
 
 - Gemini connector replies warn when a refreshed sign-in could not be kept. The phone shows the same warning.
 - Failed Gemini turns with authentication diagnostics show the one-time sign-in command.

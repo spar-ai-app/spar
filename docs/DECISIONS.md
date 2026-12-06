@@ -166,3 +166,4 @@ In the round 3 billing brief, the maintainer specified a UTF-8 byte bound with
 price tier. Calls require at least 120 seconds before expiry. If settled usage
 exceeds the reservation, spar records the actual cost, switches off the budget
 and warns on stderr. Only an injected test key reader can use a test endpoint.
+41. **Connector project selectors (maintainer, round 2 brief).** An exact ID wins within the tool's project grants. Names match case-insensitively, and multiple matching granted names require an ID.

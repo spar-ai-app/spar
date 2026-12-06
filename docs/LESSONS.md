@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Keep remote audit lookups separate from tool execution. The tool must enforce its own grants and report its own errors.
 - Track agy tool attempts by step index when present. Same-name calls can overlap.
 - A capability canary may be informational about search and still invalidate a pass on confirmed restricted activity.
 - Check an unterminated final stream event for tool activity before reporting a timeout.
@@ -99,3 +100,6 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Run direct connector refusal fixtures under their fixture HOME so a real probe pass cannot change the result.
 - Preserve known Anthropic token counts across null streaming fields. Require a non-null final output count before settling a reservation.
 - Use UTF-8 byte counts with framing overhead for Anthropic budget reservations. Require an injected test key reader before honoring the test endpoint override.
+
+- Connector project discovery must account for history read and run grants independently. Use the bridge’s scoped grant views when listing projects.
+- Share connector project resolution with the bridge so permission checks and audit records follow the same name and ID matching rules.
