@@ -384,6 +384,125 @@ module.exports = function testSyncFixes(ok) {
         assert.equal(state.epoch, 1);
         assert.equal(column(b, 'SELECT count(*) FROM messages')[0], 1);
       } finally { g.close(); }
+    }],
+
+    ['a malformed or non-array checkpoint list does not wedge publishing or leak unredacted', () => {
+      const g = group();
+      try {
+        const a = g.hub('a');
+        const b = g.hub('b');
+        const { account, project, conversation } = history(a);
+        const secret = 'abcdefghijklmnopqrstuvwxyz0123456789ABCD';
+        a.prepare(`INSERT INTO checkpoints VALUES (?, ?, ?, 'Ship', ?, ?, ?, ?, '[]', '[]', '[]', ?, ?)`)
+          .run(randomUUID(), conversation, project, `not json Bearer ${secret}`, JSON.stringify({ token: `Bearer ${secret}` }),
+            JSON.stringify([`Bearer ${secret}`, 7, { token: `Bearer ${secret}` }]), 'null', account, date);
+        g.init(a);
+        tick(a);
+        assert.ok(data.queued(a) === false, 'the checkpoint was published');
+        g.join(b, a);
+        assert.equal(peerOf(tick(b), a).failures, 0);
+        const row = b.prepare('SELECT completed, decisions, facts, open_issues FROM checkpoints').get();
+        assert.ok(row, 'the checkpoint arrived');
+        assert.deepEqual(JSON.parse(row.completed), []);
+        assert.deepEqual(JSON.parse(row.decisions), []);
+        assert.deepEqual(JSON.parse(row.open_issues), []);
+        const facts = JSON.parse(row.facts);
+        assert.equal(facts.length, 1);
+        assert.match(facts[0], /redacted/);
+        assert.ok(!JSON.stringify(row).includes(secret));
+      } finally { g.close(); }
+    }],
+
+    ['a regular file named like an epoch in a device\'s own folder does not look like a clone', () => {
+      const g = group();
+      try {
+        const a = g.hub('a');
+        const b = g.hub('b');
+        history(a);
+        g.init(a);
+        tick(a);
+        fs.writeFileSync(path.join(g.root, sync.config(a).device, '999999'), 'not a folder');
+        a.exec("UPDATE projects SET instructions = 'After the stray file'");
+        const state = tick(a);
+        assert.equal(state.waiting ?? null, null);
+        assert.equal(data.queued(a), false);
+        g.join(b, a);
+        tick(b);
+        assert.deepEqual(column(b, 'SELECT instructions FROM projects'), ['After the stray file']);
+      } finally { g.close(); }
+    }],
+
+    ['unsynced conversations and messages can be deleted while sync is enabled', () => {
+      const g = group();
+      try {
+        const a = g.hub('a');
+        const b = g.hub('b');
+        g.init(a);
+        tick(a);
+        const first = history(a, { session: 'unsynced-1', count: 2 });
+        const second = history(a, { session: 'unsynced-2', count: 2 });
+        a.prepare('DELETE FROM messages WHERE segment_id = ? AND native_id = ?').run(first.segment, 'message-0');
+        require('../lib/hub/owner').deleteConversation(a, second.conversation);
+        // A message with no native id is identified by its position.
+        a.prepare('INSERT INTO messages VALUES (?, ?, NULL, 9, ?, ?, NULL, ?, NULL, NULL)')
+          .run(randomUUID(), first.segment, 'user', 'No id', date);
+        a.prepare('DELETE FROM messages WHERE segment_id = ? AND native_id IS NULL').run(first.segment);
+        // An orphaned message (its segment already gone) has no natural identity.
+        const third = history(a, { session: 'orphaned', count: 1 });
+        a.exec('PRAGMA foreign_keys = OFF');
+        try {
+          a.prepare('DELETE FROM conversation_segments WHERE id = ?').run(third.segment);
+          a.prepare('DELETE FROM messages WHERE segment_id = ?').run(third.segment);
+          a.prepare('DELETE FROM conversations WHERE id = ?').run(third.conversation);
+        } finally { a.exec('PRAGMA foreign_keys = ON'); }
+        assert.equal(tick(a).waiting ?? null, null);
+        g.join(b, a);
+        assert.equal(peerOf(tick(b), a).failures, 0);
+        assert.deepEqual(column(b, 'SELECT native_id FROM messages'), ['message-1']);
+        assert.deepEqual(column(b, 'SELECT native_id FROM conversation_segments'), ['unsynced-1']);
+      } finally { g.close(); }
+    }],
+
+    ['capture skips sessions and messages deleted from synced history', () => {
+      const g = group();
+      try {
+        const a = g.hub('a');
+        const store = require('../lib/hub/store');
+        const id = addAccount(a, 'claude-code', 'Capture', date);
+        store.grant(a, id, null);
+        const account = a.prepare('SELECT * FROM provider_accounts WHERE id = ?').get(id);
+        const source = path.join(temp, 'capture-deleted');
+        const projects = path.join(source, 'projects', 'fixture');
+        fs.mkdirSync(projects, { recursive: true });
+        const line = (sessionId, uuid) => JSON.stringify({ sessionId, uuid, message: { role: 'user', content: uuid } });
+        fs.writeFileSync(path.join(projects, 'chat.jsonl'),
+          [line('kept', 'keep-1'), line('kept', 'gone-1'), line('dropped', 'drop-1')].join('\n') + '\n');
+        const capture = () => require('../lib/hub/capture').captureClaudeCode(a, account, { 'config-dir': source });
+        g.init(a);
+        capture();
+        tick(a);
+        a.prepare("DELETE FROM messages WHERE native_id = 'gone-1'").run();
+        require('../lib/hub/owner').deleteConversation(a,
+          column(a, "SELECT conversation_id FROM conversation_segments WHERE native_id = 'dropped'")[0]);
+        for (const pass of ['queued', 'published']) {
+          a.exec('DELETE FROM capture_state');
+          capture();
+          assert.deepEqual(column(a, 'SELECT native_id FROM messages ORDER BY native_id'), ['keep-1'], pass);
+          assert.deepEqual(column(a, 'SELECT native_id FROM conversation_segments'), ['kept'], pass);
+          tick(a);
+        }
+        // Capture's identity for a message without a native id matches the synced one.
+        const { segment } = history(a, { session: 'no-native-id', count: 0 });
+        a.prepare('INSERT INTO messages VALUES (?, ?, NULL, 4, ?, ?, NULL, ?, NULL, NULL)')
+          .run(randomUUID(), segment, 'user', 'No id', date);
+        tick(a);
+        a.prepare('DELETE FROM messages WHERE segment_id = ?').run(segment);
+        const owner = a.prepare("SELECT provider, label FROM provider_accounts WHERE label = 'Owner'").get();
+        const identity = ['message', owner.provider, owner.label, 'no-native-id', null, 4];
+        assert.ok(data.deletedAtSource(a, 'messages', identity), 'queued tombstone');
+        tick(a);
+        assert.ok(data.deletedAtSource(a, 'messages', identity), 'published tombstone');
+      } finally { g.close(); }
     }]
   ];
 
