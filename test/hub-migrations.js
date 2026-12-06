@@ -85,7 +85,7 @@ module.exports = function testMigrations(dir, ok) {
       } else {
         const upgraded = openHub(folder);
         try {
-          assert.deepEqual(upgraded.prepare('SELECT version FROM migrations ORDER BY version').all().map(row => row.version), [1, 2, 3, 4, 5]);
+          assert.deepEqual(upgraded.prepare('SELECT version FROM migrations ORDER BY version').all().map(row => row.version), [1, 2, 3, 4, 5, 6, 7]);
           assert.deepEqual(snapshot(upgraded, columns), expected);
           for (const table of ['project_folders', 'project_files', 'project_files_fts']) {
             assert.equal(upgraded.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0);
@@ -157,7 +157,7 @@ module.exports = function testMigrations(dir, ok) {
     }
     const upgraded = new DatabaseSync(file, { readOnly: true });
     try {
-      assert.equal(upgraded.prepare('SELECT max(version) AS version FROM migrations').get().version, 5);
+      assert.equal(upgraded.prepare('SELECT max(version) AS version FROM migrations').get().version, 7);
       assert.equal(upgraded.prepare('SELECT count(*) AS n FROM provider_accounts').get().n, 1);
     } finally {
       upgraded.close();
@@ -165,3 +165,14 @@ module.exports = function testMigrations(dir, ok) {
     ok('two processes opening one legacy hub migrate once and leave exactly one complete backup');
   }
 };
+
+// Used by migration tests that rebuild an older schema from a populated hub.
+function dropSync(db) {
+  for (const table of Object.keys(require('../lib/hub/sync-data').tables)) {
+    for (const event of ['INSERT', 'UPDATE', 'DELETE']) db.exec(`DROP TRIGGER IF EXISTS sync_${table}_${event}`);
+    db.exec(`DROP VIEW sync_identity_${table}`);
+  }
+  db.exec('DROP TABLE sync_config; DROP TABLE sync_outbox; DROP TABLE sync_versions; DROP TABLE sync_peers; DROP TABLE sync_snapshot;');
+}
+
+module.exports.dropSync = dropSync;

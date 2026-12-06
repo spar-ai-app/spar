@@ -30,6 +30,10 @@ const HELP = `
     spar remote setup [--tailscale] [--all-projects]
                                             guide private remote connector setup
     spar remote watch                       watch remote connector activity
+    spar hub sync init|join <shared-folder>  set up encrypted history sync
+    spar hub sync pair <request-id>        approve a device in a terminal
+    spar hub sync now|status|off|on|compact
+    spar hub sync restore|rotate <shared-folder>
     spar hub init                           create the local continuity store
 
   ${c.bold('Options')}
@@ -205,7 +209,7 @@ async function main() {
     catch (e) { console.error(e.message); return 2; }
   }
   if (['hub', 'account', 'project', 'grant', 'history', 'memory', 'checkpoint', 'resume'].includes(argv[0])) {
-    try { return require('../lib/hub/cli').runHub(argv); }
+    try { return await require('../lib/hub/cli').runHub(argv); }
     catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
   }
   let o;

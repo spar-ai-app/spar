@@ -167,6 +167,7 @@ price tier. Calls require at least 120 seconds before expiry. If settled usage
 exceeds the reservation, spar records the actual cost, switches off the budget
 and warns on stderr. Only an injected test key reader can use a test endpoint.
 41. **Connector project selectors (maintainer, round 2 brief).** An exact ID wins within the tool's project grants. Names match case-insensitively, and multiple matching granted names require an ID.
+24. **Opt-in hub history sync (Maintainer, 4 Dec 2026, round 2).** Keep SQLite local. Pair in a real terminal with ephemeral X25519 keys and a fingerprint of both public keys. Store the group key in Keychain, DPAPI or a private Linux key file. Publish immutable, chained AES-256-GCM batches with HKDF and random nonces. Stage ciphertext once. Snapshots start a new publishing epoch and include tombstones and row provenance. Resolve memory and instruction versions by row counter and device ID, with permanent delete-wins markers. Project wire IDs come from the project name, with a local path map. Message wire IDs never include a local path. Artifact capture must derive native IDs from session and content or project-relative paths, not from a hash of the absolute path. Recover with a fresh device ID and a paper code. Removal starts a new group, key and folder. Pause retains local data, keys, and journals. WSL2 is unsupported.
 
 
 ## Player usage and paid overage (maintainer's usage brief)
