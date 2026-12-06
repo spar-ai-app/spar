@@ -168,3 +168,8 @@ exceeds the reservation, spar records the actual cost, switches off the budget
 and warns on stderr. Only an injected test key reader can use a test endpoint.
 41. **Connector project selectors (maintainer, round 2 brief).** An exact ID wins within the tool's project grants. Names match case-insensitively, and multiple matching granted names require an ID.
 24. **Opt-in hub history sync (Maintainer, 4 Dec 2026, round 2).** Keep SQLite local. Pair in a real terminal with ephemeral X25519 keys and a fingerprint of both public keys. Store the group key in Keychain, DPAPI or a private Linux key file. Publish immutable, chained AES-256-GCM batches with HKDF and random nonces. Stage ciphertext once. Snapshots start a new publishing epoch and include tombstones and row provenance. Resolve memory and instruction versions by row counter and device ID, with permanent delete-wins markers. Project wire IDs come from the project name, with a local path map. Message wire IDs never include a local path. Artifact capture must derive native IDs from session and content or project-relative paths, not from a hash of the absolute path. Recover with a fresh device ID and a paper code. Removal starts a new group, key and folder. Pause retains local data, keys, and journals. WSL2 is unsupported.
+
+
+## Player usage and paid overage (maintainer's usage brief)
+
+Store observations per subscription player ID in private local JSON. A no-history match can use saved settings and limits, and its new observations stay in memory. Claude paid overage stops further play unless the owner enabled it for that player. An elapsed provider reset clears the block. Codex utilization informs notices and ranking. API billing retains its own controls.

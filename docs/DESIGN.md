@@ -4,6 +4,19 @@
 - Exercise deduped originals, chained snapshots above the file limit, capture writes between receive batches and recovery through damaged journals.
 - Keep identity lookup outside the write transaction and validate the database version before applying. Keep peer progress and row changes atomic.
 - Preserve schema 7 and the existing wire format. Resume staged batches after interruption and report journals awaiting dependencies.
+## 2026-12-05 Player usage follow-up
+
+- Preserve lockdown outcomes in connector runs and print the turn error before a simultaneous usage warning in matches.
+- Track active Claude blocks per window and carry forward the prior single-window record. Ignore out-of-order events before they can stop play.
+- Recover a usage write lock whose local owner has exited. Report usage file errors inline in doctor and cover the existing code-mode storage refusal.
+- Exercise the production entry points with stand-ins, including failed telemetry, concurrent usage and lockdown signals, expired blocks, and unreadable or corrupt storage.
+
+## 2026-12-05 Player usage
+
+- Observe allowlisted usage fields at the shared headless launch boundary. Keep the latest observation per player and serialize private JSON updates. No-history matches read saved limits and permissions but keep new observations in memory.
+- Check Claude before every turn launch and stop the match, connector run or probe after a turn signals paid overage. Honor the player's explicit setting and the provider reset time.
+- Share usage formatting across diagnostics and discovery, and rank players by their most depleted window. Keep Codex session fallback scoped to the selected account.
+- Test recorded stream shapes, reset and override behavior, no-history, terminal notices and diagnostics. Cover missing data and concurrent settings updates without changing launch arguments or credentials.
 
 ## 2026-12-05 Claude API review follow-up
 

@@ -3,6 +3,9 @@
 ## 0.1.4 (unreleased)
 
 - Hub sync publishes large snapshots across batches, preserves local originals and keeps match file copies local. Recovery can use an intact snapshot when another journal is damaged.
+- spar reports Claude and Codex usage in players list, doctor and connector player discovery. Matches flag windows at 90% or more.
+- spar stops for Claude paid extra usage unless you enable it for that player with `spar players overage <claude player> on`. Usage observations stay in memory in no-history matches.
+- Claude paid usage blocks stay active across rate-limit windows. Matches and connector runs preserve the turn failure when a usage warning also applies. Doctor reports usage file errors inline.
 
 - Added the chat-only Claude API promo player with a local budget, expiry, spend log and match cost report.
 - Claude API handles nullable streaming usage, keeps its request deadline during caller cancellation, and gives a repair command for unsafe budget directory permissions.

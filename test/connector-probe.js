@@ -48,6 +48,11 @@ module.exports = function testConnectorProbe(ok) {
       let launch = async (bin, args, options) => {
         calls.push(args);
         const turn = calls.length;
+        if (mode === 'paid-overage') {
+          const event = require('./test/fixtures/player-usage.json').claude;
+          event.rate_limit_info.resetsAt = Math.floor(Date.now() / 1000) + 3600;
+          options.usage.observe(options.playerId, event);
+        }
         if (mode === 'launch-error') throw new Error('CLI launch failed');
         const read = name => fs.readFileSync(path.join(options.cwd, name), 'utf8');
         const [server, marker, token] = JSON.parse(read('.mcp.json')).mcpServers.spar_probe.args;
@@ -128,6 +133,14 @@ module.exports = function testConnectorProbe(ok) {
         mode = 'pass'; calls = [];
         assert.equal(await runOwner(['probe', 'claude']), 0);
         const priorPass = recipe.readPasses();
+        mode = 'paid-overage'; calls = [];
+        await assert.rejects(runOwner(['probe', 'claude']), /more turns would bill paid extra usage/);
+        assert.equal(calls.length, 1);
+        assert.deepEqual(recipe.readPasses(), priorPass);
+        calls = [];
+        await assert.rejects(runOwner(['probe', 'claude']), /more turns would bill paid extra usage/);
+        assert.equal(calls.length, 0);
+        fs.unlinkSync(path.join(process.env.HOME, '.spar', 'usage.json'));
         mode = 'launch-error'; calls = [];
         await assert.rejects(runOwner(['probe', 'claude']), /CLI launch failed/);
         assert.deepEqual(recipe.readPasses(), priorPass);

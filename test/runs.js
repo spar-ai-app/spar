@@ -261,7 +261,17 @@ module.exports = async function testRuns(ok) {
     // A paused owner gets no background sign-in checks from a listing.
     db.exec("INSERT INTO connector_run_settings VALUES ('paused')");
     const pausedPlayers = (await tool('list_players', { project })).items;
-    assert.ok(pausedPlayers.some(item => item.id === 'claude'));
+    assert.equal(pausedPlayers.find(item => item.id === 'claude').usage, 'unknown');
+    const usage = require('../lib/usage').createUsage({ home: root });
+    const usageEvent = structuredClone(require('./fixtures/player-usage.json').claude);
+    const reset = Math.floor(Date.now() / 1000) + 3600;
+    usageEvent.rate_limit_info.resetsAt = usageEvent.rate_limit_info.unifiedWindows.seven_day.resetsAt = reset;
+    usage.observe('claude', usageEvent);
+    const paid = (await tool('list_players', { project })).items.find(item => item.id === 'claude');
+    assert.equal(paid.available, false);
+    assert.match(paid.usage, /seven_day 100% used, resets .+, on paid overage/);
+    fs.unlinkSync(path.join(root, '.spar', 'usage.json'));
+    ok('hub player discovery reports usage for unavailable players and unknown when no usage was observed');
     assert.equal(pausedPlayers.find(item => item.id === 'gemini').reason, process.platform === 'win32'
       ? 'Gemini is unavailable for connector runs on Windows.'
       : require('../lib/connector-recipes').geminiProbeNotice());

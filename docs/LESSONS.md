@@ -137,3 +137,6 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Pairing proves both public keys in a terminal. An owner-carried group key is a recovery secret, and a shared-folder rename can overwrite a racing publisher.
 
 - Run natural-identity scans on a read transaction and recheck SQLite data_version before applying a sync batch. A read scan inside BEGIN IMMEDIATE can block capture.
+
+- Check usage at the shared turn launch boundary so session retries, connector runs and probe controls all honor the same billing refusal.
+- Keep the first lockdown verification error when a simultaneous usage stop prevents a retry. Record the usage warning alongside the lockdown outcome.
