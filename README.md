@@ -40,6 +40,10 @@ spar doctor
 
 No account with us. With your plans, your prompts go to the selected providers through their official tools. With an OpenRouter key, they go to OpenRouter and you pay them directly.
 
+### Windows
+
+On Windows, spar runs Node-script npm shims with its own Node (`process.execPath`) even when a `node.exe` sits beside the shim.
+
 ## Play
 
 ```bash
