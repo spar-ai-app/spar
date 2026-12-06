@@ -2,6 +2,11 @@
 
 ## 0.1.4 (unreleased)
 
+- Image makers use a private Codex home and check the installed CLI’s safety flags. Only terminal requests run a review. Remote previews require macOS and polling has its own rate limit.
+
+- Image generation uses one isolated Codex turn in the terminal, local MCP and remote MCP. spar checks tool events and validates the image in the Codex thread folder before saving it.
+- Remote image generation is off by default. Owners can enable it per connection with `spar remote allow-images <client-id>`. Each enabled connection can start 20 images per UTC day and poll for a preview. Remote image results and spar match history omit maker and reviewer replies.
+
 - `spar plan "<task>"` splits a task into pieces and picks a player for each from their strengths and usage. Code pieces only go to Claude Code or Codex. It prints the plan and runs nothing else. Options: `--planner`, `--players`, `--code`, `--json`, `--prefer type=player`, `--use-api-keys`.
 - `spar plan` safety and schema (round 3):
   - Paid API players are used only when listed in `--players` or when no subscription player can take a piece.

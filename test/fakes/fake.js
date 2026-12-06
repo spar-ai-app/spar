@@ -10,7 +10,20 @@ if (args.includes('--version')) {
     fs.unlinkSync(failVersion);
     process.exit(1);
   }
-  console.log(`fake-${who} 1.0`);
+  console.log(`fake-${who} ${who === 'codex' ? process.env.FAKE_CODEX_VERSION || '1.0' : '1.0'}`);
+  process.exit(0);
+}
+if (who === 'codex' && args[0] === 'features' && args[1] === 'list') {
+  fs.appendFileSync(path.join(state, 'features.log'), 'list\n');
+  const omitted = process.env.FAKE_IMAGE_OLD_CLI ? 'image_generation' : process.env.FAKE_IMAGE_MISSING_FEATURE;
+  for (const feature of ['apps', 'plugins', 'remote_plugin', 'in_app_browser', 'computer_use', 'browser_use',
+    'browser_use_external', 'browser_use_full_cdp_access', 'shell_tool', 'unified_exec', 'view_image', 'image_generation']) {
+    if (feature !== omitted) console.log(`${feature} stable true`);
+  }
+  process.exit(0);
+}
+if (who === 'codex' && args[0] === 'exec' && args[1] === '--help') {
+  console.log('--ignore-rules --ignore-user-config');
   process.exit(0);
 }
 const keyNames = Object.keys(process.env);
@@ -27,7 +40,10 @@ if (checkingStatus) {
   if (failVersion && fs.existsSync(failVersion + '.pending')) fs.renameSync(failVersion + '.pending', failVersion);
 }
 if (who === 'claude' && args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: !out_, authMethod: process.env.FAKE_CLAUDE_AUTH_METHOD || 'claude.ai' })); process.exit(out_ ? 1 : 0); }
-if (who === 'codex' && checkingStatus) { console.log(out_ ? 'Not logged in' : 'Logged in using ChatGPT'); process.exit(out_ ? 1 : 0); }
+if (who === 'codex' && checkingStatus) {
+  const unavailable = out_ || (process.env.FAKE_IMAGE_SIGN_OUT_AFTER_MAKING && fs.existsSync(path.join(state, 'image-cwd.json')));
+  console.log(unavailable ? 'Not logged in' : 'Logged in using ChatGPT'); process.exit(unavailable ? 1 : 0);
+}
 const settings = args[args.indexOf('--settings') + 1];
 if (args.includes('--settings') && !settings.startsWith('{')) {
   fs.writeFileSync(path.join(state, 'claude-settings.json'), fs.readFileSync(settings));
@@ -118,6 +134,61 @@ process.stdin.on('end', () => {
   // For the interrupted-turn test: the lookups are made, then the CLI never answers.
   if (process.env.FAKE_HANG_AFTER_RECALL === who) { fs.writeFileSync(path.join(state, 'hung'), ''); setInterval(() => {}, 1000); return; }
   if (who === 'codex') {
+    if (args.includes('image_generation')) {
+      const thread = require('node:crypto').randomUUID();
+      const folder = args.includes('--ignore-user-config') && args.includes('read-only')
+        ? path.join(config, 'generated_images', thread) : process.cwd();
+      const emit = event => console.log(JSON.stringify(event));
+      fs.mkdirSync(folder, { recursive: true });
+      emit({ type: 'thread.started', thread_id: thread });
+      emit({ type: 'turn.started' });
+      const auth = path.join(config, 'auth.json');
+      const authStat = fs.lstatSync(auth, { throwIfNoEntry: false });
+      fs.appendFileSync(path.join(state, 'image-homes.log'), JSON.stringify(config) + '\n');
+      fs.writeFileSync(path.join(state, 'image-cwd.json'), JSON.stringify({
+        cwd: process.cwd(), mode: fs.statSync('.').mode & 0o777, folder, home: config,
+        homeMode: fs.statSync(config).mode & 0o777, homeFiles: fs.readdirSync(config).sort(),
+        authMode: authStat?.mode & 0o777, regularAuth: authStat?.isFile(),
+        authMatches: authStat?.isFile() && fs.readFileSync(auth, 'utf8') === (process.env.FAKE_IMAGE_EXPECT_AUTH || 'fixture auth'),
+      }));
+      if (process.env.FAKE_IMAGE_REFRESH) fs.writeFileSync(auth, process.env.FAKE_IMAGE_REFRESH);
+      if (process.env.FAKE_IMAGE_HANG) { setInterval(() => {}, 1000); return; }
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC', 'base64');
+      const file = path.join(folder, 'exec-image.png');
+      if (process.env.FAKE_IMAGE === 'text') fs.writeFileSync(file, 'plain text');
+      else if (process.env.FAKE_IMAGE === 'symlink') {
+        const target = path.join(state, 'outside.png');
+        fs.writeFileSync(target, png);
+        fs.symlinkSync(target, file, 'file');
+      } else if (process.env.FAKE_IMAGE === 'large') {
+        fs.writeFileSync(file, png);
+        fs.truncateSync(file, 50 * 1024 * 1024 + 1);
+      } else if (process.env.FAKE_IMAGE === 'truncated') fs.writeFileSync(file, png.subarray(0, 20));
+      else if (process.env.FAKE_IMAGE === 'cwd-only') fs.writeFileSync('picture.png', png);
+      else if (process.env.FAKE_IMAGE) fs.writeFileSync(file, png);
+      if (process.env.FAKE_IMAGE_BAD_EVENT) emit(JSON.parse(process.env.FAKE_IMAGE_BAD_EVENT));
+      if (process.env.FAKE_IMAGE_EVENT) emit({ type: 'item.started', item: { type: process.env.FAKE_IMAGE_EVENT } });
+      for (const [flag, type, value] of [
+        ['features.shell_tool=false', 'command_execution', process.env.FAKE_IMAGE_HOME_CANARY],
+        ['features.view_image=false', 'image_view', process.env.FAKE_IMAGE_VIEW_CANARY],
+        ['features.apps=false', 'mcp_tool_call', process.env.FAKE_IMAGE_WEB_CANARY],
+      ]) {
+        if (value && !args.includes(flag)) emit({ type: 'item.completed', item: { type, text: value } });
+      }
+      if (process.env.FAKE_IMAGE_RACE) fs.writeFileSync(process.env.FAKE_IMAGE_RACE, 'occupied');
+      if (process.env.FAKE_IMAGE_RETRY) emit({ type: 'error', message: 'usage limit' });
+      if (process.env.FAKE_IMAGE_LIMIT_FIRST && n === 1) {
+        emit({ type: 'turn.failed', error: { message: 'usage limit', resets_at: '2026-12-07T12:00:00Z' } });
+        process.exit(1);
+      }
+      emit({ type: 'item.completed', item: { type: 'image_generation', saved_path: file } });
+      emit({ type: 'item.completed', item: { type: 'agent_message', text: 'picture.png' } });
+      emit({ type: 'turn.completed', usage: {} });
+      if (process.env.FAKE_CODEX_USAGE) console.log(process.env.FAKE_CODEX_USAGE);
+      // Support the starting implementation for regression checks.
+      if (args.includes('-o')) fs.writeFileSync(args[args.indexOf('-o') + 1], 'picture.png');
+      return;
+    }
     fs.writeFileSync(args[args.indexOf('-o') + 1], out);
     const ri = args.indexOf('resume'); const tid = ri >= 0 ? args[args.indexOf('-', ri) - 1] : `thread-${who}-${n}`;
     if (args.includes('--json')) {

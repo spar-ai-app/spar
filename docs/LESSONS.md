@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Keep own-property checks when adding a capability alias to the strengths table. Inherited keys are not capabilities.
 - Optional coordination state must respect `--no-history`. Check that a fresh home stays untouched while the overlap warning still appears.
 - Keep remote audit lookups separate from tool execution. The tool must enforce its own grants and report its own errors.
 - Track agy tool attempts by step index when present. Same-name calls can overlap.
@@ -144,3 +145,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 
 - Check usage at the shared turn launch boundary so session retries, connector runs and probe controls all honor the same billing refusal.
 - Keep the first lockdown verification error when a simultaneous usage stop prevents a retry. Record the usage warning alongside the lockdown outcome.
+
+- An image turn can need the code mode host while still disabling shell, apps and the local image viewer. Check the exact flags and gate the JSON items before collecting the artifact.
+
+- Codex can load its global AGENTS.md with user config disabled. Use a fresh Codex home for image makers, and check the current CLI’s feature names before relying on disable flags.

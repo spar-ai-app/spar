@@ -113,7 +113,16 @@ childProcess.execFile[require('node:util').promisify.custom] = (file, args, opti
   return running;
 };
 
-childProcess.spawn = (file, args) => {
+const spawn = childProcess.spawn;
+childProcess.spawn = (file, args, options) => {
+  const fakeBin = path.join(__dirname, 'bin');
+  const guarded = args[0] === path.join(__dirname, '..', '..', 'lib', 'connector-child.js');
+  const fakePlayers = ['codex', 'claude'].flatMap(name => [
+    path.join(fakeBin, name), path.join(__dirname, name + '-cli.js'),
+  ]);
+  if ([file, args[guarded ? 1 : 0]].some(arg => fakePlayers.includes(arg))) {
+    return spawn(file, args, options);
+  }
   if (file === '/usr/bin/osascript') {
     const notification = new EventEmitter();
     notification.unref = () => {};

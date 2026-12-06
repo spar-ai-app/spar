@@ -1,3 +1,26 @@
+## 2026-12-06 Image generation, round 4
+
+- Give each Codex maker a fresh private home with file-backed subscription sign-in. Collect the image before removing the temporary home. Write back changed sign-in bytes atomically.
+- Check all required feature names on the pinned CLI and cache the result by executable and version. Reject malformed JSON events and item types.
+- Keep reviews in the terminal. Refuse remote starts without preview resizing, give polling a separate rate limit, and reserve quota against fresh permissions.
+- Keep the current config and history formats. Test isolation, refresh, cleanup, feature changes, event rejection, platform refusal, polling and stale permissions.
+
+## 2026-12-06 Image generation, round 3
+
+- Run every maker with the maintainer's isolated Codex flags. Gate JSON items and collect validated files only from the announced thread's image folder. Remove that folder on success or failure.
+- Allow Claude's tool-free reviewer for connectors and keep remote maker and review replies out of the ledger. Keep the existing CLI reviewer selection.
+- Add owner-controlled remote image access per approved account, a persistent 20-start UTC daily cap, and account-scoped start and poll results. Keep preview bytes within the bridge response budget.
+- Use the existing client config and match format. Old clients start with image access off. Bound active work and expire results. Keep existing Codex homes for sign-in.
+- Test exact flags, stripped environment, tool-event rejection, thread cleanup, history readers with zero and one player, remote opt-in, ownership, previews and quota.
+
+## 2026-12-06 Image generation, round 2
+
+- Use the shared planner strength and usage scoring for image makers and reviewers. Probe subscription sign-in and retry another maker on a usage limit.
+- Validate destination before launching. Inspect candidate bytes and publish atomically, with a unique recovery path when publishing fails.
+- Record origin, selection, attempts, and artifact metadata within existing match JSON. Older history stays readable.
+- The terminal and local MCP call the same generation function. MCP sends a bounded inline image and reports progress. The remote bridge exposes the tool to run-enabled connections and refuses generation until a maker satisfies the connector lockdown. Signed preview URLs and hosted client rendering remain open.
+- Test fake CLI arguments and environment, recovered and terminal usage errors, malformed files, save races, cancellation, history, and MCP output.
+
 ## 2026-12-06 Orchestrator step 1: spar plan
 
 - `spar plan "<task>"` splits a task into pieces and picks a player for each. It prints the plan and runs no piece.

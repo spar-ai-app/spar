@@ -366,7 +366,7 @@ module.exports = function testHub(ok) {
         'get_run', 'get_run_events', 'get_run_result',
         'get_project', 'get_working_state', 'list_conversations', 'list_players', 'list_project_files', 'list_projects', 'plan_run', 'propose_memory', 'read_project_file',
         'resume_context', 'search_history', 'search_memory', 'search_project_files', 'start_run'
-      ].map(name => 'spar_' + name).sort());
+      ].map(name => 'spar_' + name).concat('generate_image').sort());
       assert.ok(tools.every(tool => tool.description && tool.inputSchema.type === 'object'));
       return replies.slice(3).map(({ result: { isError, content: [item] } }) => {
         assert.equal(item.type, 'text');

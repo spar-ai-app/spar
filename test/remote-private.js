@@ -146,6 +146,145 @@ async function privateSession(write, runsOnly) {
       ]);
       assert.equal((await tool('get_project', { project: 'chosen' })).isError, true);
     }
+    const imageRpc = async (name, args, bearer = token) => (await (await post('/mcp', {
+      jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name, arguments: args }
+    }, false, bearer)).json()).result;
+    const checkImages = async names => {
+      const start = () => imageRpc('generate_image', { prompt: 'Draw a circle' });
+      assert.ok(!(await names()).includes('generate_image'));
+      assert.match((await start()).content[0].text, /spar remote allow-images <client-id>/);
+      await runRemote(['allow-images', client]);
+      assert.ok((await names()).includes('generate_image'));
+      assert.ok((await names()).includes('spar_get_image'));
+      const fakeState = fs.mkdtempSync(path.join(os.homedir(), 'fake-image-'));
+      const settings = {
+        PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH,
+        FAKE_STATE: fakeState, FAKE_IMAGE: 'yes', CODEX_HOME: path.join(fakeState, 'codex'),
+        FAKE_SIGNED_OUT: '', FAKE_CODEX_VERSION: '1.0', FAKE_IMAGE_MISSING_FEATURE: '',
+      };
+      fs.mkdirSync(settings.CODEX_HOME, { mode: 0o700 });
+      fs.writeFileSync(path.join(settings.CODEX_HOME, 'auth.json'), 'fixture auth', { mode: 0o600 });
+      const previous = Object.fromEntries(Object.keys(settings).map(key => [key, process.env[key]]));
+      Object.assign(process.env, settings);
+      try {
+        const mode = runsOnly ? 'RUNS' : 'PRIVATE';
+        const configClient = () => store.config({ mode }).clients.find(item => item.id === client);
+        // Off macOS the real platform already counts. Faking 'linux' on Windows also turns on the POSIX
+        // file-mode checks in lib/remote/state.js, so the bridge refused its own config and answered 503.
+        const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+        if (process.platform === 'darwin') Object.defineProperty(process, 'platform', { value: 'linux' });
+        try {
+          assert.match((await start()).content[0].text, /need macOS to resize/);
+          assert.equal(configClient().image_usage, undefined);
+          assert.equal(fs.existsSync(path.join(fakeState, 'args.log')), false);
+        } finally { Object.defineProperty(process, 'platform', platform); }
+        if (process.platform !== 'darwin') return;
+
+        // Change the on-disk grant immediately after the bridge reads its request-scoped config.
+        const clientsFile = path.join(os.homedir(), '.spar', 'remote', runsOnly ? 'runs-clients.json' : 'private-clients.json');
+        for (const change of [{ images: false }, { revoked: true }]) {
+          const read = fs.readFileSync;
+          let reads = 0;
+          fs.readFileSync = (file, ...args) => {
+            const raw = read(file, ...args);
+            if (file === clientsFile && ++reads === 2) {
+              const clients = JSON.parse(raw);
+              Object.assign(clients.find(item => item.id === client), change);
+              store.saveConfig({ clients }, mode);
+            }
+            return raw;
+          };
+          try {
+            assert.match((await start()).content[0].text, /spar remote allow-images/);
+          } finally { fs.readFileSync = read; }
+          const config = store.config({ mode });
+          const record = config.clients.find(item => item.id === client);
+          for (const [key, value] of Object.entries(change)) assert.equal(record[key], value);
+          assert.equal(record.image_usage, undefined);
+          Object.assign(record, { images: true, revoked: false });
+          store.saveConfig(config, mode);
+        }
+        assert.equal(fs.existsSync(path.join(fakeState, 'args.log')), false);
+
+        const started = await start();
+        assert.equal(started.isError, undefined, JSON.stringify(started));
+        const { image_id, next_tool } = JSON.parse(started.content[0].text);
+        assert.equal(next_tool, 'spar_get_image');
+        const waitForImage = async id => {
+          for (let i = 0; i < 80; i++) {
+            const result = await imageRpc('spar_get_image', { image_id: id });
+            if (result.content[0].text !== 'Image generation is still running.') return result;
+            await delay(25);
+          }
+          assert.fail('Image request did not finish');
+        };
+        const result = await waitForImage(image_id);
+        assert.equal(result.content[0].type, 'image', JSON.stringify(result));
+        assert.deepEqual(result.content[1], { type: 'text', text: 'Image generated.' });
+        assert.equal(result.content.length, 2);
+        for (let i = 0; i < 65; i++) {
+          assert.equal((await imageRpc('spar_get_image', { image_id })).content[0].type, 'image');
+        }
+        if (runsOnly) {
+          const registration = await post('/register', { client_name: 'Other image client', redirect_uris: [redirect] });
+          const other = (await registration.json()).client_id;
+          const form = await (await authorize(other)).text();
+          const request_id = form.match(/name="request_id" value="([^"]+)"/)[1];
+          const csrf = form.match(/name="csrf" value="([^"]+)"/)[1];
+          await runRemote(['approve', request_id]);
+          const response = await post('/authorize', { request_id, csrf }, true);
+          const code = new URL(response.headers.get('location')).searchParams.get('code');
+          const exchange = await post('/token', {
+            grant_type: 'authorization_code', client_id: other, redirect_uri: redirect, code, code_verifier: verifier
+          }, true);
+          const { access_token } = await exchange.json();
+          await runRemote(['allow-images', other]);
+          assert.match((await imageRpc('spar_get_image', { image_id }, access_token)).content[0].text, /request unavailable/);
+        }
+        const ledger = openHub(store.realLocation());
+        try {
+          const row = ledger.prepare("SELECT raw_json FROM matches WHERE json_extract(raw_json, '$.origin') = 'connector/remote' ORDER BY rowid DESC LIMIT 1").get();
+          const match = require('../lib/hub/matches').matchDetails(ledger, row);
+          assert.ok(match.artifact);
+          assert.deepEqual(match.players.map(player => player.id), ['codex']);
+          assert.doesNotMatch(JSON.stringify(match.turns), /picture\.png|"reply"|assistant_messages/);
+          const messages = ledger.prepare(`SELECT role FROM messages m JOIN conversation_segments s
+            ON s.id = m.segment_id WHERE s.conversation_id = ?`).all(match.id);
+          assert.ok(messages.every(row => row.role !== 'assistant'));
+          const args = fs.readFileSync(path.join(fakeState, 'args.log'), 'utf8');
+          assert.match(args, /features\.shell_tool=false/);
+          assert.doesNotMatch(args, /^claude |--image/m);
+        } finally { ledger.close(); }
+        assert.equal(configClient().image_usage.count, 1);
+
+        // The bridge stays up while the player reports a new version with a required feature missing.
+        process.env.FAKE_CODEX_VERSION = '2.0';
+        process.env.FAKE_IMAGE_MISSING_FEATURE = 'apps';
+        const updated = await start();
+        const rejected = await waitForImage(JSON.parse(updated.content[0].text).image_id);
+        assert.equal(rejected.isError, true);
+        assert.match(rejected.content[0].text, /Image generation failed/);
+        assert.equal(fs.readFileSync(path.join(fakeState, 'features.log'), 'utf8'), 'list\nlist\n');
+        assert.equal(fs.readFileSync(path.join(fakeState, 'image-homes.log'), 'utf8').trim().split('\n').length, 1);
+
+        const config = store.config({ mode });
+        const record = config.clients.find(item => item.id === client);
+        assert.equal(record.image_usage.count, 2);
+        record.image_usage.count = 20;
+        store.saveConfig(config, mode);
+        assert.match((await start()).content[0].text, /daily image limit/);
+        await runRemote(['deny-images', client]);
+        assert.ok(!(await names()).includes('generate_image'));
+        assert.ok(!(await names()).includes('spar_get_image'));
+        assert.match((await imageRpc('spar_get_image', { image_id })).content[0].text, /allow-images/);
+      } finally {
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+        fs.rmSync(fakeState, { recursive: true, force: true });
+      }
+    };
     if (runsOnly) {
       const metadata = await (await request('/.well-known/oauth-authorization-server')).json();
       assert.deepEqual(metadata.scopes_supported, ['continuity:run']);
@@ -155,6 +294,7 @@ async function privateSession(write, runsOnly) {
       };
       assert.deepEqual(new Set(await tools()), new Set([...require('../lib/hub/runs').runTools, 'spar_list_projects']));
       assert.deepEqual(await projectAccess(), []);
+      await checkImages(tools);
       const player = 'openrouter:test/model';
       const setup = openHub(store.realLocation());
       try {
@@ -293,6 +433,8 @@ async function privateSession(write, runsOnly) {
     assert.equal((await tool('list_players', { project: 'other' })).isError ?? false, !allProjects);
     runOwner(['grant', client, 'chosen', 'continuity:run']);
     assert.ok((await runToolNames()).includes('spar_list_players'));
+    assert.ok(!firstTools.includes('generate_image'));
+    if (!write) await checkImages(runToolNames);
     assert.equal((await tool('list_players', { project: 'chosen' })).isError ?? false, false);
     const remoteLedger = openHub(store.realLocation());
     try { remoteLedger.prepare('INSERT OR IGNORE INTO connector_api_players VALUES (?, ?, ?)').run('openrouter:test/model', 'test-provider', 2); }
@@ -579,6 +721,7 @@ function testPrivate(ok = console.log) {
     const quick = pass(command('', __filename, '--runs-session'));
     assert.match(quick, /https:\/\/test-connector.trycloudflare.com\/mcp/);
     assert.match(quick, /Runs-only loopback bridge is ready\.\nQuick tunnel and OAuth discovery is ready\./);
+    ok('Remote images enforce opt-in, fresh quota permissions, preview platform, separate polling and CLI version checks');
     ok('Quick tunnel runs use local OAuth approval, explicit grants and no hub read tools');
     ok('Runs mode masks internal errors, keeps refusals written for the app, refuses Codex and Gemini, and passes the doctor');
     // Reset removes the approved runs-only connections, with a private setup and without one.

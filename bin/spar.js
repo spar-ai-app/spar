@@ -23,6 +23,7 @@ const HELP = `
     spar --code "fix the failing test"      they take turns editing this repo
     cat notes.md | spar "tighten this"      pipe in material
     spar --right openrouter:google/gemini-2.5-pro "..."   any model, your OpenRouter key
+    spar image "<prompt>" [--out <file>] [--player codex] [--force]
     spar doctor                             check both players are ready
     spar plan "<task>" [--code] [--planner <player>] [--players a,b,c]
               [--prefer type=player] [--use-api-keys] [--json]
@@ -343,6 +344,10 @@ function readStdin() {
 
 async function main() {
   const argv = process.argv.slice(2);
+  if (argv[0] === 'image') {
+    try { return await require('../lib/image').runImage(argv.slice(1)); }
+    catch (e) { console.error(e.message); return 1; }
+  }
   if (argv[0] === 'plan') {
     try { return await runPlan(argv.slice(1)); }
     catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }

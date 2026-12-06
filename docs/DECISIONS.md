@@ -173,3 +173,16 @@ and warns on stderr. Only an injected test key reader can use a test endpoint.
 ## Player usage and paid overage (maintainer's usage brief)
 
 Store observations per subscription player ID in private local JSON. A no-history match can use saved settings and limits, and its new observations stay in memory. Claude paid overage stops further play unless the owner enabled it for that player. An elapsed provider reset clears the block. Codex utilization informs notices and ranking. API billing retains its own controls.
+
+## Image generation, round 3 (maintainer, 6 Dec 2026)
+
+- On the maintainer's Mac, Codex 0.174 generated an image with `code_mode_host` on and failed with “code-mode host is disabled” when it was off. The live read-only turn exposed only the image tool. A local file and PNG stayed unread and example.com stayed unfetched. With apps enabled, Codex reached the apps MCP web tool. With the viewer enabled, it tried to open a local file.
+- Codex writes the generated PNG to `$CODEX_HOME/generated_images/<thread_id>/exec-<uuid>.png` even when it cannot copy it into the working folder. Spar uses the thread ID from JSON output, rejects unexpected item types, validates the bytes and removes the thread image folder. The launch disables hooks, apps, plugins, browser and computer use, shell tools, the image viewer and web search. Round 4 replaces the maker’s home as described below.
+- Round 3 allowed tool-free Claude reviews for connectors. Round 4 keeps reviews in the CLI. Owners can opt a remote account in, and each enabled account can start 20 images per UTC day. The bridge returns a preview through polling and spar keeps remote maker and review replies out of match history.
+
+## Image generation, round 4 (maintainer, 6 Dec 2026)
+
+- With the isolated image flags and Codex 0.174 on the maintainer’s Mac, Codex loaded `$CODEX_HOME/AGENTS.md` despite `--ignore-user-config`. The instruction canary `CANARY-PELICAN-7731` appeared in the reply to a request to draw the instructions. A note under `$CODEX_HOME/memories` did not appear. Memory loading remains unverified.
+- With apps enabled, the request to fetch example.com emitted `item.started` and `item.completed` for an `mcp_tool_call` to `codex_apps`, tool `search_service.web_run`. The live image generation call emitted only agent message items.
+- Every maker uses a private temporary Codex home with a copy of the selected player’s file-backed subscription sign-in. spar copies a refresh back atomically and removes the temporary home after reading the image. spar checks the required feature names per CLI version before starting a turn. Connector requests skip review. Remote previews need macOS, and polling has its own rate limit.
+- Image turns use a temporary Codex home that holds only a copy of `auth.json`. A named player that signs in through the system keyring has no `auth.json`, so spar refuses image turns for it with a plain message; sign that player in with the file store to make images.

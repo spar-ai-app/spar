@@ -16,6 +16,16 @@ npx spar-ai "should I lease or buy my next car?"
 
 New here? Run `npx spar-ai doctor` first: it checks that Claude Code and Codex are installed and signed in.
 
+## Generate an image
+
+```bash
+spar image "A red canoe on a quiet mountain lake" --out canoe.png
+```
+
+In any chat connected to spar, ask **“Generate an image using spar”** and describe what you want. For a remote connection, the owner first runs `spar remote clients` to find the client ID, then `spar remote allow-images <client-id>` on the computer running spar. Each enabled account can start 20 images per UTC day. The chat can poll for the preview while spar saves the full image under `~/.spar/images`. Use `spar remote deny-images <client-id>` to turn access off again. Large previews need the macOS system resizer if they exceed the connector's inline limit.
+
+spar chooses a signed-in player by image capability and usage. It tries the next maker after a usage limit and prefers a different signed-in player for the review. The optional `--player codex@work` flag selects a specific maker. With no `--out`, the terminal saves a unique file in the Git project or in `~/.spar/images`. spar adjusts an extension that differs from the detected format and saves a recovery copy if it cannot publish to the requested path. Files are saved with private permissions. `--force` replaces an existing file with a new private file. Match history records the source, players and saved artifact.
+
 ## Why
 
 You ask Claude. You paste its answer into ChatGPT: "what's wrong with this?" You paste that back into Claude. Again. And again.

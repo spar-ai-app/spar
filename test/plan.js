@@ -198,7 +198,7 @@ module.exports = function checkPlan(ok, run) {
       if (type === 'image') assert.equal(allowed, ['codex', 'codex@home'].includes(id), `${id} image`);
       if (['gemini', 'openrouter', 'anthropic'].includes(kind)) assert.notEqual(type === 'code' && allowed, true, `${id} must never get code`);
       if (['gemini@x', 'mystery', 'openrouter:nomodel'].includes(id)) assert.equal(allowed, false, `${id} is not a valid player`);
-      if (allowed) assert.ok(plan.STRENGTHS[kind][type] > 0);
+      if (allowed) assert.ok(plan.strength(id, type) > 0);
       // assign agrees with the filter, alone and among others.
       const [alone] = plan.assign([piece('x', type)], [id]);
       assert.equal(alone.player, allowed ? id : null, `${id} ${type} alone`);
@@ -411,8 +411,8 @@ module.exports = function checkPlan(ok, run) {
   // A directive that breaks the hard filter is refused, visibly, and the piece is not silently rerouted.
   const drawing = [{ ...piece('Draw it', 'image'), id: 'p1' }];
   const refusedDirective = plan.assign(drawing,['claude', 'codex', 'gemini'], quiet, { directives: [{ type: 'image', player: 'gemini', from: 'SPAR.md' }] })[0];
-  assert.deepEqual(refusedDirective.refused, [{ from: 'SPAR.md', player: 'gemini', reason: 'images go only to Codex' }]);
-  assert.match(refusedDirective.reason, /\(SPAR\.md asked for gemini, refused: images go only to Codex\)$/);
+  assert.deepEqual(refusedDirective.refused, [{ from: 'SPAR.md', player: 'gemini', reason: 'player cannot generate images' }]);
+  assert.match(refusedDirective.reason, /\(SPAR\.md asked for gemini, refused: player cannot generate images\)$/);
   assert.equal(refusedDirective.source, 'table');
   const codeDirective = plan.assign([{ ...piece('Change it', 'code'), id: 'p1' }], ['claude', { id: or, optIn: true }], quiet,
     { directives: [{ type: 'code', player: 'openrouter:*', from: '--prefer' }] })[0];
@@ -422,7 +422,7 @@ module.exports = function checkPlan(ok, run) {
   assert.equal(badLock.player, 'codex');
   assert.equal(badLock.refused[0].from, 'locked');
   const badProposal = plan.assign([{ ...drawing[0], proposed: 'gemini' }], ['codex', 'gemini'], quiet)[0];
-  assert.deepEqual([badProposal.player, badProposal.refused[0].reason], ['codex', 'images go only to Codex']);
+  assert.deepEqual([badProposal.player, badProposal.refused[0].reason], ['codex', 'player cannot generate images']);
   const paidProposal = plan.assign([{ ...research[0], proposed: or }], ['gemini', or], quiet)[0];
   assert.deepEqual([paidProposal.player, paidProposal.refused[0].reason], ['gemini', 'paid player, not opted in']);
   // N3: only --prefer opts in a paid player. A SPAR.md directive naming one is refused, visibly.
@@ -601,7 +601,7 @@ module.exports = function checkPlan(ok, run) {
     let steered = JSON.parse(r.stdout);
     assert.deepEqual([steered.pieces[2].player, steered.pieces[2].source], ['codex', 'directive']);
     assert.deepEqual([steered.pieces[1].player, steered.pieces[1].source], ['codex', 'table'], 'image: claude is refused, not rerouted silently');
-    assert.match(r.stderr, /Piece p2: SPAR\.md asked for claude, refused: images go only to Codex\./);
+    assert.match(r.stderr, /Piece p2: SPAR\.md asked for claude, refused: player cannot generate images\./);
     assert.match(r.stderr, /SPAR\.md: skipped "bogus line" is not "type: player"/);
     assert.match(r.prompt(1), /Notes from the project \(SPAR\.md\):\nPrefer short pieces\./);
     assert.match(r.prompt(1), /Players available/);
