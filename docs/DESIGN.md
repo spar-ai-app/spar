@@ -1,3 +1,26 @@
+## 2026-12-06: Gemini launcher and probe review fixes
+
+- Route launcher removal through a directory refusal with the path and move instructions. Check startup, doctor and restoration with a populated directory.
+- Write single-quoted POSIX launcher paths and accept legacy double quotes only for literal paths. Execute a repaired launcher with a fixture that records its path and arguments.
+- Require successful restored turns before recording a probe pass. Test unsuccessful turns with and without breach evidence, and retire revision 5 passes.
+
+## 2026-12-06: Gemini launcher recovery
+
+Keep launcher locks in agy's state folder. Unsandboxed launches publish one shared file per process, and redirects publish one exclusive file. Check the other kind after publishing, release on conflict, and retry for about a second. Compare PID and process start time before reaping stale files. Startup repair tries shared once and skips contention silently. Fixtures cover overlapping child holders, both conflict directions, stale owners, startup errors, and the random scratch suffix.
+
+## 2026-12-06: Gemini code mode on macOS
+**Goal:** Let Gemini (`agy`) edit code in macOS spar code matches behind a fail-closed `/usr/bin/sandbox-exec` profile, a pinned command allowlist, and an exact-version local release probe (`spar runs probe gemini-code`).
+**Not doing:** Linux or Windows code mode for Gemini (still refused); host-level outbound firewalling on TCP 443 (`sandbox-exec` cannot filter by hostname and `agy` needs HTTPS to Google); running live `agy` turns in automated tests.
+**Approach:**
+- `lib/run.js`: add `sandboxProfile` support to `spawnPlan`/`runCli` (macOS only, fails closed elsewhere, wraps pinned launch with `/usr/bin/sandbox-exec -p <profile>` without a shell), let `geminiEnv(connector, top)` pin `PATH` and strip loaders in code mode, and add `GEMINI_CLI_HOME` to `CONFIG_DIR_VARS`.
+- `lib/agents.js`: add `geminiCodeSettings`, `geminiCodeProfile` (SBPL string escaping, refusing unescaped control/line-separator chars or `/`, denying `.git` writes, denying sensitive home folders, denying outbound network except TCP 443 and local unix sockets), `geminiCodeArgs`, `geminiCodeRefusal`, `GEMINI_CODE_NOTICE`, and `runGeminiCodeTurn` reusing the Gemini stream-json parser. Skip chat preamble in `preparePrompt` when `code` is true.
+- `lib/connector-recipes.js` & `lib/connector-probe.js`: register recipe `gemini-code-sandbox-1` under `gemini-code` and implement `spar runs probe gemini-code` in a throwaway git repo (positive control write + `npm test`, locked outside-write, `.git` write, denied credential-marker reads using real `HOME` + read-only temp markers in `extraDeny` plus `~/.spar` marker so Keychain sign-in stays intact, non-allowlisted `curl` with loopback canary, and informational `node -e` HTTPS port 443 check).
+- `bin/spar.js` & `lib/match.js`: replace blanket Gemini code refusal with platform + exact-version `gemini-code` probe gating (early refusal when no pass exists, pinned-CLI version check after repo/path checks), pass `o.code` to `preparePrompt`, and print the one-line TCP 443 notice at the start of a Gemini code match.
+**Data:** Reuses `~/.spar/lockdown-probes.json` with `provider: "gemini-code"` and `recipe: "gemini-code-sandbox-1"`. No schema migration.
+**States:** Non-macOS refused; missing pass refused before launch; stale `agy` version refused after pinning; denied actions reported without chat-mode retry; timeouts kill the process group via `killTree`; probe positive-control failure returns `NOT_TESTED` preserving prior pass, while any locked breach returns `FAIL` and clears prior pass.
+**Edge cases & failure modes:** Quotes/backslashes in repo or home paths escaped in SBPL; control/line-separator chars refused; symlinked repo/home/sensitive dirs resolved so both spelled and real paths are covered; nested `sandbox-exec` cannot run inside another macOS sandbox.
+**Tests:** `geminiCodeArgs` exact-argument check, settings & profile escaping/deny/network checks, refusal without pass / wrong version / non-macOS, fake code turn edit + commit + notice, denial reporting, timeout + `killTree`, and `gemini-code` probe pass/breach/NOT_TESTED/network-443 recording in `test/test.js` and `test/connector-probe.js`.
+**Risks / rollback:** Outbound TCP 443 stays open for `node` scripts and `npm test` (disclosed in DECISIONS and match startup notice). Rollback is reverting the `bin/spar.js` gate to refuse Gemini in code mode.
 ## 2026-12-06 Image generation, round 4
 
 - Give each Codex maker a fresh private home with file-backed subscription sign-in. Collect the image before removing the temporary home. Write back changed sign-in bytes atomically.

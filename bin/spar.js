@@ -3,12 +3,13 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { AGENTS, GEMINI_CODE_REFUSAL } = require('../lib/agents');
+const { AGENTS, geminiCodeRefusal, geminiCodePreflight, geminiCodeExtraDeny, GEMINI_AGENTAPI, ensureAgentapi } = require('../lib/agents');
 const { validPlayer, isNamedPlayer, player, playerIds, playerUsageFallback, runPlayers } = require('../lib/players');
 const openrouter = require('../lib/openrouter');
 const anthropic = require('../lib/anthropic');
 const anthropicBudget = require('../lib/anthropic-budget');
-const { runCli, cliLaunch, agentEnv, geminiEnv, CODE_PLATFORMS, pinCli, pinnedFiles, inside, inWritable, writableConfigDirs, findRepoTop, managedClaudeSources } = require('../lib/run');
+const { runCli, cliLaunch, cliVersion, which, agentEnv, geminiEnv, CODE_PLATFORMS, pinCli, pinnedFiles, inside, inWritable, writableConfigDirs, findRepoTop, managedClaudeSources } = require('../lib/run');
+const { probeStatus } = require('../lib/connector-recipes');
 const { play, report } = require('../lib/match');
 const { registerMatch, activeSummary } = require('../lib/active');
 const ui = require('../lib/ui');
@@ -141,6 +142,16 @@ async function doctor() {
     try { found = pinCli(a.bin); }
     catch (e) { if (!a.optional) ok = false; ui.say(`  ${a.optional ? c.dim('·') : c.red('✗')} ${a.name}: ${e.message}`); continue; }
     if (!found) { if (!a.optional) ok = false; ui.say(`  ${a.optional ? c.dim('·') : c.red('✗')} ${a.name}: not installed. ${c.dim(`Install: ${a.install}, then sign in: ${a.login}`)}`); continue; }
+    // Gemini code turns can write agy's launcher, which agy runs outside the sandbox: repair it if wrong.
+    if (a.id === 'gemini' && process.platform === 'darwin') {
+      try {
+        const note = ensureAgentapi({ agy: found });
+        if (note) ui.say(`  ${c.yellow('!')} ${note}`);
+      } catch (e) {
+        ui.say(`  ${c.yellow('!')} Gemini: ${e.agyBusy ? e.message : `spar could not check agy's launcher: ${e.message}`}`);
+        continue;
+      }
+    }
     if (win && path.extname(found).toLowerCase() === '.cmd' && cliLaunch(a.bin).prefix.length) {
       const sibling = path.join(path.dirname(found), 'node.exe');
       let isFile = false;
@@ -158,6 +169,9 @@ async function doctor() {
     }
     if (a.id === 'gemini' && process.platform !== 'win32' && probeVersion && ['stale', 'no_pass'].includes(lockdown)) {
       ui.say('  · ' + geminiProbeNotice(probeVersion));
+    }
+    if (a.id === 'gemini' && process.platform === 'darwin' && probeVersion && ['stale', 'no_pass'].includes(probeStatus('gemini-code', probeVersion))) {
+      ui.say('  · ' + geminiCodeRefusal(probeVersion));
     }
     if (signed === false) { if (!a.optional) ok = false; ui.say(`  ${a.optional ? c.dim('·') : c.red('✗')} ${a.name}: ${ver}, but not signed in. ${c.dim(`Run: ${a.login}`)}`); }
     else ui.say(`  ${c.green('✓')} ${a.name}: ${ver}${signed ? c.dim(' · signed in') : c.dim(` · sign-in unknown (sign in: ${a.login})`)}`);
@@ -343,6 +357,18 @@ function readStdin() {
 }
 
 async function main() {
+  // A redirect left by a force-killed turn is repaired here. With no agy on PATH, a regular launcher file
+  // is left alone (it may start an agy this shell can't see). A folder always requires manual recovery.
+  try {
+    const startLauncher = process.platform === 'win32' ? null : fs.lstatSync(path.join(os.homedir(), GEMINI_AGENTAPI), { throwIfNoEntry: false });
+    const startAgy = startLauncher ? which('agy') : null;
+    if (startLauncher && (startAgy || !startLauncher.isFile())) {
+      const note = ensureAgentapi({ agy: startAgy, waitMs: 0 });
+      if (note) process.stderr.write(`  ${note}\n`);
+    }
+  } catch (error) {
+    if (!error.agyBusy) process.stderr.write(`  spar could not check agy's launcher: ${error.message}\n`);
+  }
   const argv = process.argv.slice(2);
   if (argv[0] === 'image') {
     try { return await require('../lib/image').runImage(argv.slice(1)); }
@@ -544,10 +570,6 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     ui.say(c.red(`  ${anthropic.codeRefusal}`));
     return refuse('unsupported_code_player');
   }
-  if (o.code && [o.left, o.right].includes('gemini')) {
-    ui.say(c.red(`  ${GEMINI_CODE_REFUSAL}`));
-    return refuse('gemini_code_unsupported');
-  }
   if (o.code && o.keepKeys) {
     ui.say(c.red("  API keys aren't allowed in code matches. Run code matches on your plans."));
     return refuse('code_api_keys', 2);
@@ -555,6 +577,10 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   // Code matches rely on each agent's OS sandbox; refuse where that hasn't been verified, before
   // checking players or running anything in the repo.
   if (o.code && !CODE_PLATFORMS.includes(process.platform)) { ui.say(c.red("  Code matches aren't supported on this platform yet.")); return refuse('unsupported_platform'); }
+  if (o.code && [o.left, o.right].includes('gemini') && probeStatus('gemini-code', null) === 'no_pass') {
+    ui.say(c.red(`  ${geminiCodeRefusal(null)}`));
+    return refuse('gemini_code_unverified');
+  }
   if (o.keepKeys && [o.left, o.right].some(isNamedPlayer)) {
     ui.say(c.red('  --use-api-keys cannot be used with named player profiles. Run named players on your plans.'));
     return refuse('named_profile_api_keys', 2);
@@ -582,7 +608,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     if (a.id === 'anthropic') continue;
     if (a.api) {
       if (!process.env.OPENROUTER_API_KEY) { ui.say(c.red('  No OpenRouter key.') + c.dim(' Get one at https://openrouter.ai/settings/keys and set OPENROUTER_API_KEY.')); return refuse('openrouter_key_missing'); }
-      if (o.code) { ui.say(c.red(`  ${a.name} can't edit files.`) + c.dim(' Code matches need Claude Code or Codex on both sides.')); return refuse('unsupported_code_player'); }
+      if (o.code) { ui.say(c.red(`  ${a.name} can't edit files.`) + c.dim(' Code matches need Claude Code, Codex or Gemini on both sides.')); return refuse('unsupported_code_player'); }
       if (!(await openrouter.knownModel(a.model))) { ui.say(c.red(`  OpenRouter has no model called ${a.model}.`) + c.dim(' See https://openrouter.ai/models')); return refuse('openrouter_model_unknown'); }
     } else {
       if (!installed.has(a.bin)) {
@@ -634,6 +660,19 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
       }
       a.configDir = real;
     }
+    if ([L, R].some(a => a.id === 'gemini')) {
+      let agyVersion;
+      try { agyVersion = cliVersion('agy', { throwIfBusy: true }); }
+      catch (error) { ui.say(c.red(`  ${error.message}`)); return refuse('agy_busy'); }
+      const refusal = geminiCodeRefusal(agyVersion);
+      if (refusal) {
+        ui.say(c.red(`  ${refusal}`));
+        return refuse(agyVersion ? 'gemini_code_stale_probe' : 'gemini_code_unverified');
+      }
+      // A repo inside a folder the Gemini sandbox denies, or an agy inside a folder a turn can write.
+      const where = geminiCodePreflight(top, { extraDeny: geminiCodeExtraDeny([L, R]) });
+      if (where) { ui.say(c.red(`  ${where}`)); return refuse('gemini_code_location'); }
+    }
     const managed = [...new Set([L, R].filter(a => a.bin === 'claude').flatMap(a => managedClaudeSources(a.configDir)))];
     if (managed.length && !o.allowManagedClaude) {
       ui.say(c.red("  Your organisation manages Claude Code on this computer, so spar can't confirm Claude's sandbox settings will be in force."));
@@ -652,7 +691,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
       if (agent.configDir) side.config_dir = agent.configDir;
       const config = agent.configDir ? { [agent.bin === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME']: agent.configDir } : undefined;
       const result = await runCli(agent.bin, ['--version'], {
-        cwd: o.code ? '/' : undefined, env: agent.id === 'gemini' ? geminiEnv() : agentEnv(false, top, config), timeoutMs: 3000,
+        cwd: o.code ? '/' : undefined, env: agent.id === 'gemini' ? geminiEnv(false, top) : agentEnv(false, top, config), timeoutMs: 3000,
       }).catch(() => null);
       if (result?.code === 0) side.cli_version = result.stdout.trim() || null;
     }));

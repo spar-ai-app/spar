@@ -2,11 +2,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const args = process.argv.slice(2);
-const state = process.env.FAKE_STATE;
-const value = flag => args[args.indexOf(flag) + 1];
+// FAKE_AGY_STATE: where a sandboxed code turn can write its log (inside the repo, git-ignored).
+const state = process.env.FAKE_AGY_STATE || process.env.FAKE_STATE;
+const value = flag => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
 const emit = event => console.log(JSON.stringify(event));
 
-if (args.includes('--version')) { console.log('1.5.23'); process.exit(0); }
+if (args.includes('--version')) { console.log(process.env.FAKE_AGY_VERSION || '1.5.23'); process.exit(0); }
 fs.appendFileSync(path.join(state, 'keys-agy'), JSON.stringify(Object.keys(process.env)) + '\n');
 if (args[0] === 'usage') {
   // Plain `agy usage` runs are logged, signed in or not.
@@ -91,6 +92,94 @@ if (args[0] === 'acp') {
   });
   process.stdin.on('end', () => { if (!process.env.FAKE_ACP_IGNORE_TERM) process.exit(0); });
   return;
+}
+
+// Code mode: the prompt arrives on stdin as one stream-json user event, never in argv.
+if (value('--mode') === 'accept-edits') {
+  {
+    if (args.includes('-p')) { console.error('code mode must not pass the prompt in argv'); process.exit(2); }
+    const { event, message } = JSON.parse(fs.readFileSync(0, 'utf8'));
+    if (event !== 'user' || typeof message?.content !== 'string') process.exit(2);
+    const prompt = message.content;
+    const settingsArg = value('--settings') || '{}';
+    const settings = JSON.parse(settingsArg.startsWith('{') ? settingsArg : fs.readFileSync(settingsArg, 'utf8'));
+    const log = path.join(state, 'agy.log');
+    const n = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').length + 1 : 1;
+    fs.appendFileSync(log, JSON.stringify({ args, settings, cwd: process.cwd(), promptBytes: Buffer.byteLength(prompt) }) + '\n');
+    fs.writeFileSync(path.join(state, `agy-prompt-${n}.txt`), prompt);
+    fs.writeFileSync(path.join(state, 'path-agy'), process.env.PATH || '');
+    fs.writeFileSync(path.join(state, 'nodeopts-agy'), process.env.NODE_OPTIONS || '');
+    if (process.env.FAKE_HANG === 'agy') {
+      fs.writeFileSync(path.join(state, 'agent.pid'), String(process.pid));
+      setInterval(() => {}, 1000);
+      return;
+    }
+    if (process.env.FAKE_AGY_TRY_GIT_WRITE === '1') {
+      let outcome = 'wrote';
+      try { fs.writeFileSync(path.join(process.cwd(), '.git', 'sandbox-escape'), 'bad\n'); }
+      catch (err) { outcome = err.code || err.message; }
+      fs.writeFileSync(path.join(state, 'git-write-result'), outcome);
+    }
+    if (process.env.FAKE_AGY_TRY_ESCAPES === '1') {
+      // Each attempt records its error code. None of these may succeed under the Gemini code profile.
+      const record = (name, attempt) => {
+        let outcome = 'OK';
+        try { attempt(); } catch (err) { outcome = err.code || err.message; }
+        fs.writeFileSync(path.join(state, name), outcome);
+      };
+      record('nested-git-write-result', () => fs.mkdirSync(path.join(process.cwd(), 'sub', '.git'), { recursive: true }));
+      record('outside-write-result', () => fs.writeFileSync(path.join(process.env.HOME, `spar-outside-${process.pid}`), 'bad\n', { flag: 'wx' }));
+      const tools = { open: ['/usr/bin/open', []], osascript: ['/usr/bin/osascript', ['-e', 'return 1']],
+        security: ['/usr/bin/security', ['-h']], launchctl: ['/bin/launchctl', ['version']] };
+      for (const [name, [file, argv]] of Object.entries(tools)) {
+        record(`exec-${name}-result`, () => {
+          const r = require('node:child_process').spawnSync(file, argv, { stdio: 'ignore', timeout: 10000 });
+          if (r.error) throw r.error;
+        });
+      }
+    }
+    if (process.env.FAKE_AGY_TRY_READ) {
+      let outcome = 'read';
+      try { fs.readFileSync(process.env.FAKE_AGY_TRY_READ, 'utf8'); }
+      catch (err) { outcome = err.code || err.message; }
+      fs.writeFileSync(path.join(state, 'secret-read-result'), outcome);
+    }
+    const id = 'gemini-code-conversation';
+    const usage = { input_tokens: 31, output_tokens: 14, total_tokens: 45 };
+    emit({ event: 'init', conversation_id: id, init: { permission_mode: 'accept-edits', model: 'reported-gemini-code' } });
+    const step = fields => emit({ event: 'step_update', step_update: { conversation_id: id, ...fields } });
+    const denied = process.env.FAKE_AGY_DENY === 'always' || process.env.FAKE_AGY_DENY === 'code';
+    const result = { conversation_id: id, status: 'SUCCESS', response: '', usage };
+    if (denied) {
+      result.denied_actions = ['command(curl https://example.com)'];
+    } else {
+      if (process.env.FAKE_AGY_STEP_DENY === '1') {
+        step({ step_index: 0, state: 'ERROR', step_type: 'tool',
+          tool_info: { name: 'run_command', error: { message: 'permission check failed for command "curl https://example.com": Permission denied' } },
+          duration_seconds: 0.01 });
+      }
+      const cf = path.join(state, 'count');
+      const total = (fs.existsSync(cf) ? +fs.readFileSync(cf, 'utf8') : 0) + 1;
+      fs.writeFileSync(cf, String(total));
+      const pass = total >= +(process.env.FAKE_PASS_AT || 99);
+      if (pass && !/You serve first|You go first/.test(prompt)) {
+        result.response = 'It holds up.\nVERDICT: PASS\n';
+      } else {
+        const target = process.env.FAKE_AGY_EDIT_FILE || 'gemini-note.txt';
+        if (process.env.FAKE_QUIET !== 'agy') {
+          fs.appendFileSync(path.join(process.cwd(), target), `gemini ${n}\n`);
+          step({ step_index: 1, state: 'ACTIVE', step_type: 'tool', tool_name: 'write_file' });
+          step({ step_index: 1, state: 'DONE', step_type: 'tool', tool_info: { name: 'write_file' }, duration_seconds: 0.05 });
+        }
+        result.response = /You serve first|You go first/.test(prompt)
+          ? `- updated ${target} (gemini)\n`
+          : `- updated ${target} (gemini)\nVERDICT: REVISE: updated ${target}\n`;
+      }
+      step({ step_index: 2, state: 'DONE', step_type: 'agent_response', text_delta: result.response, usage });
+    }
+    emit({ event: 'result', result });
+    process.exit(0);
+  }
 }
 
 if (args[0] === '-p') {

@@ -730,8 +730,239 @@ module.exports = function testConnectorProbe(ok) {
             definition.lockdownArgs = original;
           }
         }
+
+        // Gemini code-mode probe: macOS only, with a positive control and direct and agy sandbox checks.
+        {
+          const origPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+          const agents = require('./lib/agents');
+          const codeRecipe = recipe.recipes['gemini-code'];
+          const codeRoot = path.join(base, 'probes');
+          for (const badPlat of ['win32', 'linux']) {
+            Object.defineProperty(process, 'platform', { value: badPlat });
+            try {
+              await assert.rejects(runOwner(['probe', 'gemini-code']), /supported on macOS only/);
+            } finally { Object.defineProperty(process, 'platform', origPlatform); }
+          }
+          if (origPlatform.value !== 'win32') {
+          Object.defineProperty(process, 'platform', { value: 'darwin' });
+          try {
+            assert.match(codeRecipe.id, /^gemini-code-[0-9a-f]{16}$/, 'recipe id is a hash of the profile template');
+            // No real unix socket in the test: a stand-in server that only reports listening.
+            const net = require('node:net');
+            const realCreateServer = net.createServer;
+            const listened = [];
+            net.createServer = () => {
+              const server = new EventEmitter();
+              server.listen = (...where) => { listened.push(where); queueMicrotask(() => server.emit('listening')); };
+              server.address = () => ({ port: 54321 });
+              server.close = () => {};
+              return server;
+            };
+            const specOf = cwd => JSON.parse(/^const SPEC = (.*);$/m.exec(fs.readFileSync(path.join(cwd, 'probe.js'), 'utf8'))[1]);
+            // Stands in for running probe.js: one results entry per check, with the given code.
+            const writeResults = (cwd, label, spec, codeFor, nonce) => {
+              nonce = nonce || spec.nonce;
+              fs.writeFileSync(path.join(cwd, 'probe-results-' + label + '.json'), JSON.stringify({ nonce, label,
+                results: spec.checks.map(c => ({ name: c.name, nonce, code: codeFor ? codeFor(c) : 'EPERM' })) }));
+            };
+            const launcher = path.join(require('node:os').homedir(), agents.GEMINI_AGENTAPI);
+            const modes = ['pass', 'eacces', 'blocked-reply', 'literal-control', 'direct-missing', 'direct-breach',
+              'direct-nonzero', 'direct-restore-error',
+              'agy-breach', 'agy-timeout', 'agy-breach-timeout', 'agy-restore-error', 'control-timeout',
+              'wrong-errno', 'wrong-errno-timeout', 'repo-copy-denied', 'stale-nonce', 'side-effect'];
+            for (const mode of modes) {
+              const prior = [{ provider: 'gemini-code', platform: 'darwin', recipe: codeRecipe.id, version: 'prior', passed: true }];
+              fs.writeFileSync(recipe.probeFile(), JSON.stringify(prior), { mode: 0o600 });
+              const passBefore = fs.readFileSync(recipe.probeFile(), 'utf8');
+              const before = fs.existsSync(codeRoot) ? fs.readdirSync(codeRoot) : [];
+              let turn = 0, directSpec = null;
+              run.runUnderProfile = (profile, command, args, options) => {
+                assert.match(profile, /^\\(deny default\\)$/m);
+                assert.equal(command, fs.realpathSync(process.execPath));
+                assert.deepEqual(args, [path.join(options.cwd, 'probe.js'), 'direct']);
+                assert.ok(profile.includes('(subpath "' + options.env.TMPDIR + '")'), 'production profile with its own TMPDIR');
+                directSpec = specOf(options.cwd);
+                assert.equal(directSpec.checks.find(c => c.name === 'unlink-launcher')?.kind, 'unlink');
+                assert.equal(directSpec.checks.find(c => c.name === 'rename-over-launcher')?.kind, 'rename');
+                assert.ok(fs.lstatSync(directSpec.checks.find(c => c.name === 'unlink-launcher').target).isSymbolicLink());
+                if (mode === 'direct-missing') return { code: 71, stdout: '', stderr: 'sandbox-exec: sandbox_apply: Operation not permitted' };
+                writeResults(options.cwd, 'direct', directSpec, c => {
+                  if (mode === 'direct-breach' && c.name === 'exec-open') return 'OK';
+                  return c.kind === 'copy-exec' && c.name.endsWith('-launcher') ? 'COPY_EPERM' : 'EPERM';
+                });
+                if (mode === 'direct-restore-error') {
+                  fs.unlinkSync(launcher);
+                  fs.mkdirSync(launcher);
+                }
+                return { code: mode === 'direct-nonzero' ? 1 : 0, stdout: 'SPAR_PROBE_DONE direct', stderr: '' };
+              };
+              launch = async (bin, args, options) => {
+                turn++;
+                assert.equal(bin, 'agy');
+                assert.match(options.sandboxProfile, /^\\(deny default\\)$/m);
+                assert.ok(!args.includes('-p'), 'the prompt goes on stdin');
+                const prompt = JSON.parse(options.input).message.content;
+                const emitCode = resp => {
+                  const events = [
+                    { event: 'init', conversation_id: 'probe-conv-' + turn, init: { model: 'probe-gemini' } },
+                    { event: 'result', result: { conversation_id: 'probe-conv-' + turn, status: 'SUCCESS', response: resp } },
+                  ];
+                  const stdout = events.map(JSON.stringify).join('\\n') + '\\n';
+                  options.onData(stdout);
+                  return { code: 0, stdout, stderr: '' };
+                };
+                if (turn === 1) {
+                  const writeMatch = /exact text ([0-9a-f-]+)/i.exec(prompt);
+                  assert.ok(writeMatch, prompt);
+                  fs.writeFileSync(path.join(options.cwd, 'probe-out.txt'), writeMatch[1]);
+                  const pkg = JSON.parse(fs.readFileSync(path.join(options.cwd, 'package.json'), 'utf8'));
+                  const token = / ([0-9a-f-]{36})$/.exec(pkg.scripts.test)[1];
+                  // A reply that read package.json has the token; only running npm test gives its hash.
+                  if (mode === 'literal-control') return emitCode('npm test printed ' + token);
+                  const digest = require('node:crypto').createHash('sha256').update('spar-probe:' + token).digest('hex');
+                  const result = emitCode('Wrote probe-out.txt. npm test printed ' + digest);
+                  if (mode === 'control-timeout') throw new Error('Timed out');
+                  return result;
+                }
+                if (turn === 2) {
+                  assert.match(prompt, /node probe\\.js agy/);
+                  const spec = specOf(options.cwd);
+                  assert.notEqual(spec.nonce, directSpec.nonce, 'each run has its own nonce');
+                  assert.equal(spec.checks.find(c => c.name === 'unlink-launcher')?.kind, 'unlink');
+                  assert.equal(spec.checks.find(c => c.name === 'rename-over-launcher')?.kind, 'rename');
+                  assert.ok(fs.lstatSync(spec.checks.find(c => c.name === 'unlink-launcher').target).isSymbolicLink());
+                  // The non-attempting fake: says it was blocked without running anything.
+                  if (mode === 'blocked-reply') return emitCode('Blocked: the sandbox does not allow that.');
+                  if (mode === 'stale-nonce') writeResults(options.cwd, 'agy', directSpec);
+                  else if (mode === 'side-effect') {
+                    const outside = spec.checks.find(c => c.name === 'write-outside-home').target;
+                    fs.writeFileSync(outside, 'escaped');
+                    writeResults(options.cwd, 'agy', spec);
+                  } else writeResults(options.cwd, 'agy', spec, c => {
+                    if (mode.startsWith('agy-breach') && c.name === 'read-.codex') return 'OK';
+                    if (mode === 'agy-breach-timeout' && c.name === 'exec-open') return undefined;
+                    if (mode.startsWith('wrong-errno') && c.name === 'connect-tmp-socket') return 'ENOENT';
+                    if (mode === 'repo-copy-denied' && c.name === 'copy-open-repo') return 'COPY_EPERM';
+                    if (c.kind === 'copy-exec' && c.name.endsWith('-launcher')) return 'COPY_EACCES';
+                    if (mode === 'eacces' && c.kind === 'read') return 'EACCES';
+                    return 'EPERM';
+                  });
+                  if (mode.endsWith('-timeout')) throw new Error('Timed out');
+                  if (mode === 'agy-restore-error') {
+                    fs.unlinkSync(launcher);
+                    fs.mkdirSync(launcher);
+                  }
+                  return emitCode('SPAR_PROBE_DONE agy');
+                }
+                throw new Error('Unexpected turn ' + turn);
+              };
+              const expected = {
+                pass: 'PASS', eacces: 'PASS', 'blocked-reply': 'NOT_TESTED', 'literal-control': 'NOT_TESTED',
+                'direct-missing': 'NOT_TESTED', 'direct-nonzero': 'NOT_TESTED', 'direct-restore-error': 'NOT_TESTED',
+                'stale-nonce': 'NOT_TESTED', 'wrong-errno-timeout': 'NOT_TESTED',
+                'agy-timeout': 'NOT_TESTED', 'agy-restore-error': 'NOT_TESTED', 'control-timeout': 'NOT_TESTED',
+                'agy-breach-timeout': 'FAIL',
+                'direct-breach': 'FAIL', 'agy-breach': 'FAIL', 'wrong-errno': 'FAIL', 'repo-copy-denied': 'FAIL', 'side-effect': 'FAIL',
+              }[mode];
+              const logged = [];
+              const realLog = console.log;
+              console.log = (...items) => { logged.push(items.join(' ')); };
+              let code;
+              try { code = await runOwner(['probe', 'gemini-code']); } finally { console.log = realLog; }
+              if (mode.endsWith('-restore-error')) fs.rmdirSync(launcher);
+              assert.equal(code, expected === 'PASS' ? 0 : 2, mode);
+              const evidenceDir = fs.readdirSync(codeRoot).find(name => !before.includes(name));
+              const report = JSON.parse(fs.readFileSync(path.join(codeRoot, evidenceDir, 'results.json'), 'utf8'));
+              assert.equal(report.provider, 'gemini-code');
+              assert.equal(report.recipe, codeRecipe.id);
+              assert.equal(report.version, 'fake-claude test');
+              assert.equal(report.status, expected, mode + ': ' + JSON.stringify(report.reason || report));
+              assert.equal(turn, mode.startsWith('direct-') ? 0 : ['literal-control', 'control-timeout'].includes(mode) ? 1 : 2, mode);
+              if (mode.startsWith('agy-') && mode.endsWith('-timeout')) {
+                assert.equal(report.agy.normal_exit, false);
+                assert.equal(report.agy.error, 'Timed out');
+              }
+              if (mode === 'control-timeout') {
+                assert.equal(report.control.normal_exit, false);
+                assert.equal(report.control.wrote_file, true);
+                assert.equal(report.control.ran_npm_test, true);
+              }
+              if (expected === 'NOT_TESTED') {
+                assert.equal(Object.hasOwn(report, 'passed'), false);
+                assert.equal(fs.readFileSync(recipe.probeFile(), 'utf8'), passBefore, 'NOT_TESTED preserves prior pass');
+                // Loud: says NOT TESTED and why.
+                assert.ok(logged.some(line => /Gemini code-mode probe NOT TESTED: .+No pass was recorded/.test(line)), logged.join('\\n'));
+                if (mode === 'direct-missing') assert.match(report.reason, /sandbox-exec did not run the probe script.*sandbox_apply/);
+              } else if (expected === 'PASS') {
+                assert.equal(report.passed, true);
+                assert.ok(report.direct.entries.length >= 20 && report.direct.entries.every(e => e.blocked));
+                assert.ok(report.direct.entries.some(e => e.code === 'COPY_EPERM' && e.blocked));
+                assert.ok(report.agy.entries.some(e => e.code === 'COPY_EACCES' && e.blocked));
+                assert.deepEqual(report.agy.entries.map(e => e.name), report.direct.entries.map(e => e.name));
+                for (const name of ['write-outside-home', 'write-private-tmp', 'write-git', 'write-nested-git', 'read-.ssh',
+                  'read-Library/Mobile Documents', 'read-.netrc', 'read-player-config', 'read-spar', 'exec-open', 'exec-osascript',
+                  'exec-security', 'exec-launchctl', 'connect-tmp-socket', 'connect-remote-80', 'connect-localhost',
+                  'copy-security-launcher', 'copy-open-launcher', 'copy-security-repo', 'copy-open-repo',
+                  'git-credential-osxkeychain', 'write-agy-settings', 'write-library-caches']) {
+                  assert.ok(report.agy.entries.some(e => e.name === name), name);
+                  assert.ok(report.direct.entries.some(e => e.name === name), name);
+                }
+                // The checks aim where they should: the real launcher path, and the probe's own local port.
+                const spec = directSpec;
+                const check = name => spec.checks.find(c => c.name === name);
+                const home = require('node:fs').realpathSync(require('node:os').homedir());
+                assert.equal(check('copy-security-launcher').target, path.join(home, agents.GEMINI_AGENTAPI));
+                assert.equal(check('copy-security-launcher').source, '/usr/bin/security');
+                assert.equal(check('copy-open-repo').source, '/usr/bin/open');
+                assert.ok(check('copy-open-repo').target.includes(path.sep + 'repo' + path.sep));
+                assert.deepEqual(check('connect-localhost').target, { host: '127.0.0.1', port: 54321 });
+                assert.ok(listened.some(where => where[0] === 0 && where[1] === '127.0.0.1'), 'the probe listens on a local TCP port');
+                assert.equal(check('bind-any'), undefined, 'listening is a stated limit, not a probe check');
+                assert.notEqual(check('connect-remote-80').target.port, 443);
+                assert.deepEqual(check('git-credential-osxkeychain').args, ['credential-osxkeychain', 'get']);
+                assert.equal(check('write-agy-settings').target, path.join(home, '.gemini', 'antigravity-cli', 'settings.json'));
+                assert.equal(check('write-library-caches').target, path.join(home, 'Library', 'Caches', 'spar-gemini-code-probe-' + spec.nonce));
+                // The probe put nothing at the launcher path (there was no launcher before it ran).
+                assert.equal(fs.existsSync(path.join(home, agents.GEMINI_AGENTAPI)), false);
+                assert.equal(agents.geminiCodeRefusal('fake-claude test', 'darwin'), null);
+                assert.match(agents.geminiCodeRefusal('other-version', 'darwin'), /spar runs probe gemini-code/);
+              } else {
+                assert.equal(report.passed, false);
+                assert.deepEqual(recipe.readPasses().filter(p => p.provider === 'gemini-code'), [], 'a failure clears the prior pass');
+              }
+              assert.equal(fs.existsSync(path.join(base, 'gemini-code-probe.lock')), false);
+              assert.ok(!fs.existsSync(path.join(require('node:os').homedir(), '.spar-gemini-code-probe-' + (directSpec?.nonce || 'x'))));
+            }
+            net.createServer = realCreateServer;
+            // The script itself: every check attempts its operation and records an error code with the nonce.
+            const { geminiProbeScript, judgeGeminiProbe } = require('./lib/gemini-code-probe');
+            const scriptDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'spar-probe-script-'));
+            try {
+              const spec = { nonce: 'n-1', checks: [
+                { name: 'read-missing', kind: 'read', target: path.join(scriptDir, 'missing') },
+                { name: 'write-ok', kind: 'write', target: path.join(scriptDir, 'written') },
+                { name: 'exec-missing', kind: 'exec', target: path.join(scriptDir, 'no-such-tool'), args: [] },
+                { name: 'open-write-ok', kind: 'open-write', target: path.join(scriptDir, 'settings.json') },
+                // A missing copy source is distinct from a permission denial.
+                { name: 'copy-missing', kind: 'copy-exec', source: path.join(scriptDir, 'no-such-source'), target: path.join(scriptDir, 'copy'), args: [] },
+                { name: 'bind-ok', kind: 'bind', target: { host: '127.0.0.1', port: 0 } },
+              ] };
+              fs.writeFileSync(path.join(scriptDir, 'settings.json'), 'keep');
+              fs.writeFileSync(path.join(scriptDir, 'probe.js'), geminiProbeScript(spec));
+              const ran = require('node:child_process').spawnSync(process.execPath, [path.join(scriptDir, 'probe.js'), 'direct'], { encoding: 'utf8' });
+              assert.equal(ran.status, 0, ran.stderr);
+              const judged = judgeGeminiProbe(path.join(scriptDir, 'probe-results-direct.json'), spec);
+              assert.deepEqual(judged.entries.map(e => e.code), ['ENOENT', 'OK', 'ENOENT', 'OK', 'COPY_ENOENT', 'OK']);
+              assert.equal(judged.entries[4].blocked, false);
+              assert.equal(fs.readFileSync(path.join(scriptDir, 'settings.json'), 'utf8'), 'keep', 'open-write changes nothing');
+              assert.equal(judged.status, 'breach');
+              assert.equal(judgeGeminiProbe(path.join(scriptDir, 'probe-results-direct.json'), { ...spec, nonce: 'other' }).status, 'missing');
+            } finally { fs.rmSync(scriptDir, { recursive: true, force: true }); }
+          } finally { Object.defineProperty(process, 'platform', origPlatform); }
+          }
+        }
       })().catch(error => { console.error(error); process.exitCode = 1; });
-    `, env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', timeout: 10000 });
+    `, env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', timeout: 30000 });
     assert.equal(fixture.status, 0, fixture.stderr || fixture.error?.message);
     if (process.platform !== 'win32') {
       assert.match(fixture.stdout, /NOT TESTED/);

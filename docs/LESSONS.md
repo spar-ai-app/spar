@@ -2,6 +2,9 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Quote shell launcher paths for POSIX sh and execute a fixture with shell metacharacters to check the exact arguments.
+- Test shared locks with separate processes so an in-memory reference count cannot hide exclusive disk locking.
+- Keep try and catch return shapes aligned in probe runners so every field callers inspect (such as `deniedActions`) is always defined on both branches.
 - Keep own-property checks when adding a capability alias to the strengths table. Inherited keys are not capabilities.
 - Optional coordination state must respect `--no-history`. Check that a fresh home stays untouched while the overlap warning still appears.
 - Keep remote audit lookups separate from tool execution. The tool must enforce its own grants and report its own errors.
