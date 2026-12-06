@@ -341,6 +341,49 @@ module.exports = function testSyncFixes(ok) {
         tick(b);
         assert.deepEqual(column(b, 'SELECT instructions FROM projects'), ['After the stray folder']);
       } finally { g.close(); }
+    }],
+
+    ['checkpoint lists are redacted per element and stay valid JSON on the receiver', () => {
+      const g = group();
+      try {
+        const a = g.hub('a');
+        const b = g.hub('b');
+        const { account, project, conversation } = history(a);
+        const token = 'Bearer abcdefghijklmnopqrstuvwxyz0123456789ABCD';
+        a.prepare(`INSERT INTO checkpoints VALUES (?, ?, ?, 'Ship', '[]', ?, ?, '[]', '[]', '[]', '[]', ?, ?)`)
+          .run(randomUUID(), conversation, project, JSON.stringify([`Use ${token}`, 'Keep "quotes"']),
+            JSON.stringify([`Header is ${token}`]), account, date);
+        g.init(a);
+        tick(a);
+        g.join(b, a);
+        assert.equal(peerOf(tick(b), a).failures, 0);
+        const row = b.prepare('SELECT decisions, facts FROM checkpoints').get();
+        assert.ok(row, 'the checkpoint arrived');
+        const decisions = JSON.parse(row.decisions);
+        const facts = JSON.parse(row.facts);
+        assert.equal(decisions.length, 2);
+        assert.equal(decisions[1], 'Keep "quotes"');
+        for (const item of [...decisions, ...facts]) assert.ok(!item.includes('abcdefghijklmnopqrstuvwxyz0123456789ABCD'), item);
+        assert.match(decisions[0], /redacted/);
+        assert.match(facts[0], /redacted/);
+      } finally { g.close(); }
+    }],
+
+    ['a regular file named like an epoch in a peer folder is ignored', () => {
+      const g = group();
+      try {
+        const a = g.hub('a');
+        const b = g.hub('b');
+        history(a);
+        g.init(a);
+        tick(a);
+        fs.writeFileSync(path.join(g.root, sync.config(a).device, '999999'), 'not a folder');
+        g.join(b, a);
+        const state = peerOf(tick(b), a);
+        assert.equal(state.failures, 0);
+        assert.equal(state.epoch, 1);
+        assert.equal(column(b, 'SELECT count(*) FROM messages')[0], 1);
+      } finally { g.close(); }
     }]
   ];
 
