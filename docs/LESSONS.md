@@ -98,6 +98,8 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - On agy 1.5.25, strict denies even allow-listed tools, with an exception for `search_web`. Require observed denials in the locked-on probe and record changes in web-off capability separately.
 - Keep capability canary observations in the evidence and apply pass criteria to the turns named in the decision.
 - Run direct connector refusal fixtures under their fixture HOME so a real probe pass cannot change the result.
+- Preserve known Anthropic token counts across null streaming fields. Require a non-null final output count before settling a reservation.
+- Use UTF-8 byte counts with framing overhead for Anthropic budget reservations. Require an injected test key reader before honoring the test endpoint override.
 
 - Connector project discovery must account for history read and run grants independently. Use the bridge’s scoped grant views when listing projects.
 - Share connector project resolution with the bridge so permission checks and audit records follow the same name and ID matching rules.
