@@ -5,6 +5,20 @@
 - Show the count and shared player IDs at startup, the count and players in doctor and players list, and the count in connector list responses. Send connector warnings through run notices.
 - Check lifecycle, stale records, Windows PID detection, warning text and same-folder contention with isolated homes and stand-ins. Existing data requires no migration.
 - Round 3 checks one-shot signal cleanup, Windows temp ownership, umask 0002 and invalid temp paths, chat alongside a code match, and deduplicated consult notices. Require an owner-writable-only home base and a private active directory. Use the existing Windows and Linux CI matrix for native verification.
+## 2026-12-05 Player usage follow-up
+
+- Preserve lockdown outcomes in connector runs and print the turn error before a simultaneous usage warning in matches.
+- Track active Claude blocks per window and carry forward the prior single-window record. Ignore out-of-order events before they can stop play.
+- Recover a usage write lock whose local owner has exited. Report usage file errors inline in doctor and cover the existing code-mode storage refusal.
+- Exercise the production entry points with stand-ins, including failed telemetry, concurrent usage and lockdown signals, expired blocks, and unreadable or corrupt storage.
+
+## 2026-12-05 Player usage
+
+- Observe allowlisted usage fields at the shared headless launch boundary. Keep the latest observation per player and serialize private JSON updates. No-history matches read saved limits and permissions but keep new observations in memory.
+- Check Claude before every turn launch and stop the match, connector run or probe after a turn signals paid overage. Honor the player's explicit setting and the provider reset time.
+- Share usage formatting across diagnostics and discovery, and rank players by their most depleted window. Keep Codex session fallback scoped to the selected account.
+- Test recorded stream shapes, reset and override behavior, no-history, terminal notices and diagnostics. Cover missing data and concurrent settings updates without changing launch arguments or credentials.
+
 ## 2026-12-05 Claude API review follow-up
 
 - Preserve non-null stream usage and require a final output count before settling. Use integer nanodollar rates for cache usage.

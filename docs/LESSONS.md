@@ -107,3 +107,6 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 
 - Connector project discovery must account for history read and run grants independently. Use the bridge’s scoped grant views when listing projects.
 - Share connector project resolution with the bridge so permission checks and audit records follow the same name and ID matching rules.
+
+- Check usage at the shared turn launch boundary so session retries, connector runs and probe controls all honor the same billing refusal.
+- Keep the first lockdown verification error when a simultaneous usage stop prevents a retry. Record the usage warning alongside the lockdown outcome.

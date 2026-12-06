@@ -4,6 +4,10 @@
 
 - spar shows active matches and warns about shared player usage limits. Code matches in the same folder are refused while another is active. Matches with `--no-history` warn about overlap without creating `~/.spar`. (#42)
 - Active-match tracking lets existing Ctrl-C cleanup finish and still reads the home registry when the temp path is invalid. On Windows, elevated Administrators can use an Administrators-owned temp registry if its ACL is private. Connector consults combine notices without repeating them. (#42)
+- spar reports Claude and Codex usage in players list, doctor and connector player discovery. Matches flag windows at 90% or more.
+- spar stops for Claude paid extra usage unless you enable it for that player with `spar players overage <claude player> on`. Usage observations stay in memory in no-history matches.
+- Claude paid usage blocks stay active across rate-limit windows. Matches and connector runs preserve the turn failure when a usage warning also applies. Doctor reports usage file errors inline.
+
 - Added the chat-only Claude API promo player with a local budget, expiry, spend log and match cost report.
 - Claude API handles nullable streaming usage, keeps its request deadline during caller cancellation, and gives a repair command for unsafe budget directory permissions.
 - Claude API reserves against UTF-8 prompt bytes, refuses calls with less than two minutes left, and switches off the budget with a warning if actual spend exceeds the reservation.
