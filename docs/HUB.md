@@ -250,3 +250,110 @@ The Windows task runs the installed Node executable and spar script by absolute 
 Check standard-user registration, five-minute recurrence after reboot and sign-in, and console flash on a real Windows PC. The built-in `conhost.exe --headless` switch is a console host implementation detail. Windows Terminal as the default terminal may still flash. If it does, try Windows Console Host as the default terminal or turn off the schedule and capture manually. [Microsoft console host source](https://github.com/microsoft/terminal/blob/main/src/host/ConsoleArguments.cpp)
 
 Match records preserve markdown replies and the provenance of supported local files. Explicit CLI attachments and eligible files added or modified by CLI code matches record the name, original path, size, SHA-256 and match ID. UTF-8 text up to 1 MB is searchable. Eligible code-match additions under 10 MB can have a local copy deduplicated by SHA-256. Credential filenames and common ignored directories are excluded, judged below the repo top for match files and along the whole path for attachments. File text is searchable for the owner locally and is left out of what remote connections read. Other originals stay in place and can be served through the existing project file grants after a project scan. Apps cannot upload files through the connector run tools. App artifacts are captured only when the app includes their text in messages it saves. `spar hub status` reports the database, WAL and SHM size. `spar hub compact` removes unused file copies and compacts SQLite.
+## Sync history between your machines
+
+Sync is off by default. Keep each hub directory local and create a separate
+Dropbox folder. It must be outside the hub, must not contain the hub and must
+be outside every folder named `spar-work`. Use native Windows instead of WSL2.
+Mark the journal available offline. Use Node 22.5 or later with SQLite enabled.
+
+1. On the first device, run `spar hub sync init <shared-folder>`, then
+   `spar hub sync now`. The first snapshot includes eligible history from
+   before initialization.
+2. On the second device, run `spar hub sync join <shared-folder>` in a terminal.
+   On the first device, run the `spar hub sync pair <request-id>` command that
+   join prints.
+3. Compare both fingerprints. On each device, enter the fingerprint shown
+   on the other device. A mismatch ends pairing. Run `spar hub sync now`
+   on the second device once Dropbox has downloaded the snapshot.
+
+Pair and join require terminal input and output. Run them outside AI sessions.
+The two devices generate ephemeral X25519 key pairs. Dropbox carries public
+keys and the wrapped group key. The owner compares fingerprints derived from
+both public keys. Private pairing keys stay in process memory for that request.
+An expired or rejected request needs a new `join` command.
+
+macOS uses Keychain and Windows uses a user-bound DPAPI record in the local
+hub directory. They protect against other users. Processes running as the
+owner can access the key. Linux requires `--key-file <path>` with a fresh path
+outside Dropbox. spar creates the file with mode 0600. The local SQLite
+database is plaintext. Check FileVault or BitLocker/device encryption for
+the volume holding the hub. `sync status` warns if the state is off or unknown
+where it can cheaply check. Check the volume yourself on Linux and when the
+OS check cannot determine its state.
+
+The wire allowlist covers conversations, messages, project instructions,
+memory and checkpoints. Grants, credentials, raw provider records, device
+private keys, OAuth and remote state, connector run ledgers, cursors, source
+paths, attachments, checkpoint file references, project indexes and
+file-copied messages marked local-only stay local. The outbox holds row
+coordinates and hashed deletion identities. spar scrubs recognized credentials
+before serializing outgoing data, keeps path columns local and never overwrites
+an existing local message with a scrubbed wire copy. Arbitrary prose can still
+contain secrets or paths. Each synced row carries its origin device. Synced
+rows become readable through the receiving machine's grants, including remote
+grants where applicable. Review imported memory and instructions before trusting
+them as context on another machine.
+
+Use the same project name and account label for independently imported history
+that should dedupe. The wire project ID comes from its name at first sync, and
+the receiving hub maps it to its local project and registered paths. Local
+paths never determine the project's wire ID. A message's wire ID comes from
+the provider, account label, native session ID and native message ID. Source
+paths are excluded. Artifact and file-copied messages must take their native
+ID from the session and the artifact content or a path relative to the project,
+never from a hash of an absolute local path. Otherwise the same artifact gets a
+different ID on each machine and dedupe fails. Memory and instructions use a
+per-row revision counter. Device ID breaks ties. Wall clocks play no role.
+Deletes beat concurrent edits, and deletion markers remain indefinitely,
+including in snapshots. Create a new row to recreate deleted memory.
+Concurrent checkpoints survive as siblings.
+
+The journal authenticates the group, epoch, schema, device, sequence and
+previous batch hash. Each batch uses HKDF and a random nonce. Publication
+retries reuse the staged ciphertext and refuse a sequence with different
+bytes. Any paired device could forge another device's batches. Withholding
+the newest batches cannot be detected. Dropbox sees the file names, batch
+counts, padded sizes and timing, which can reveal working hours. The reader
+ignores conflicted-copy and temporary names. An unavailable file or an
+authenticated batch from a newer schema waits without raising the failure
+count. `spar hub sync status` shows the last publish, peer progress, gaps
+and wait states.
+
+For a missing batch or to compact a journal, run `spar hub sync compact` on
+the device whose journal has the gap. It publishes that device's current
+state in a new epoch. Wait for peers to show that epoch before removing its
+older epoch folders. Large snapshots span multiple chained batches, each staged
+and applied in its own bounded transaction, so a large hub can keep publishing
+and syncing across ticks. A single row larger than 64 MiB is still refused. Pairing
+also publishes a new owner snapshot. If the original sender is unavailable,
+another device can publish the history it already has. Changes that never
+reached any remaining device may still be lost.
+
+Use `init --recovery` in a terminal to show an optional recovery code once.
+Copy it to paper. The code can decrypt the journal. Keep it private and out
+of backups, logs and AI sessions. After restoring a hub backup, run
+`spar hub sync restore <shared-folder>` and enter the code, which gives the
+restored hub a fresh publishing identity. Restore needs a readable snapshot
+in Dropbox. The hub can also join a newly rotated folder as a fresh identity.
+A backup restored in place may be indistinguishable from the original until
+spar encounters a conflicting sequence or a newer epoch. Run restore before
+resuming sync from a backup.
+
+To remove a device or respond to a leaked key, create a new shared folder and
+run `spar hub sync rotate <new-shared-folder>` on a retained device. This starts
+a new group with a new key and a fresh snapshot epoch. Add `--recovery` if you
+want a new paper code. Publish with `now` and pair only the retained devices.
+Use `join --replace` when switching a retained device from the old folder.
+The removed device keeps its old key and data. A leaked key exposes everything
+ever published under that key because Dropbox keeps deleted files and older
+versions. A new folder and a new key protect future publications. Old
+publications may remain recoverable.
+
+`spar hub sync off` pauses Dropbox I/O and leaves the identity, key, local
+history, queued edits, and shared files in place. `sync on` resumes the same
+identity. This checkout has no autocapture scheduler. The background sync entry
+point runs in a separate process, has a deadline, and reuses a hidden worker
+and its in-memory DPAPI cache when called from a long-running scheduler.
+Verify first-run DPAPI, Task Scheduler window behavior, and Dropbox hydration
+and publication on a real PC.

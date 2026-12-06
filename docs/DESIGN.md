@@ -189,6 +189,13 @@ Put your complete answer inside <answer></answer>. Before it you may add up to 3
 ```
 
 The last line of the block appears only for a side that can search. Text quoted into the block cannot close it: `<recalled_context` and `<peer_output` openers inside quoted text are written as `&lt;`.
+## 2026-12-04 Hub history sync, round 2
+
+- Pair in a terminal using a fingerprint of both ephemeral X25519 public keys. Store the group key locally, with a paper recovery option.
+- Authenticate group, device, epoch, schema, sequence and previous batch hash. Stage once and publish with an exclusive final name. A snapshot starts a new epoch and carries live rows, versions and tombstones.
+- Retain the local path map. Use per-row revision counters, delete-wins tombstones and provenance. Journal only allowlisted data and redact before serializing outgoing rows.
+- Support fresh-identity restores, folder and key rotation, Dropbox waiting states and a bounded background sync entry point. Preserve local history on pause and rotation.
+- Exercise pairing mismatch and TTY refusal, clock skew, restore collisions, snapshots, chain checks, retry bytes and Dropbox placeholder and filename handling. Verify native key storage and Dropbox interoperability separately.
 
 ## 2026-12-03 Tailscale Funnel
 

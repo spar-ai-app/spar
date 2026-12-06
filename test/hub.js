@@ -58,9 +58,9 @@ module.exports = function testHub(ok) {
       assert.equal(result.status, 0, result.stderr + result.stdout);
       return JSON.parse(result.stdout);
     };
-    assert.equal(cli('hub', 'init').schema_version, 5);
+    assert.equal(cli('hub', 'init').schema_version, 7);
     const status = cli('hub', 'status');
-    assert.equal(status.schema_version, 5);
+    assert.equal(status.schema_version, 7);
     assert.equal(status.node_version, process.version);
     assert.equal(status.sqlite_available, true);
     assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');
@@ -550,6 +550,7 @@ module.exports = function testHub(ok) {
     assert.equal(db.prepare('SELECT imported_from FROM conversation_segments WHERE id = ?').get(stored.segment_id).imported_from,
       fs.realpathSync(session));
     assert.equal(searchMessages(db, reader, 'captured orchard').length, 0);
+    require('./hub-migrations').dropSync(db);
     db.exec(`
       ALTER TABLE messages DROP COLUMN parent_native_id;
       ALTER TABLE conversation_segments DROP COLUMN current_leaf_native_id;
@@ -560,7 +561,7 @@ module.exports = function testHub(ok) {
       DROP TABLE matches;
       DELETE FROM migrations WHERE version >= 3;
     `);
-    assert.equal(cli('hub', 'status').schema_version, 5);
+    assert.equal(cli('hub', 'status').schema_version, 7);
     assert.equal(db.prepare('SELECT parent_native_id FROM messages WHERE id = ?').get(stored.id).parent_native_id, 'u1');
     assert.equal(db.prepare('SELECT current_leaf_native_id FROM conversation_segments WHERE id = ?')
       .get(stored.segment_id).current_leaf_native_id, null);
