@@ -6,6 +6,8 @@ const path = require('path');
 const { AGENTS, GEMINI_CODE_REFUSAL } = require('../lib/agents');
 const { validPlayer, isNamedPlayer, player, runPlayers } = require('../lib/players');
 const openrouter = require('../lib/openrouter');
+const anthropic = require('../lib/anthropic');
+const anthropicBudget = require('../lib/anthropic-budget');
 const { runCli, cliLaunch, agentEnv, geminiEnv, CODE_PLATFORMS, pinCli, pinnedFiles, inside, inWritable, writableConfigDirs, findRepoTop, managedClaudeSources } = require('../lib/run');
 const { play, report } = require('../lib/match');
 const ui = require('../lib/ui');
@@ -21,6 +23,7 @@ const HELP = `
     cat notes.md | spar "tighten this"      pipe in material
     spar --right openrouter:google/gemini-2.5-pro "..."   any model, your OpenRouter key
     spar doctor                             check both players are ready
+    spar players budget anthropic           show the Claude API promo budget
     spar players list                       show player IDs, sign-in status and usage
     spar players add <claude|codex> <profile>   set up a separate sign-in
     spar remote setup [--tailscale] [--all-projects]
@@ -33,7 +36,7 @@ const HELP = `
     -l, --left <player>        who serves first (default: claude)
     -r, --right <player>       who returns (default: the other one of claude/codex)
                                claude, codex, gemini, claude@<profile>, codex@<profile>,
-                               or openrouter:<model>
+                               or anthropic:<model> or openrouter:<model>
                                (e.g. openrouter:google/gemini-2.5-pro, with OPENROUTER_API_KEY set)
         --swap                 ChatGPT serves, Claude returns
         --code                 code match in the current git repo
@@ -147,6 +150,7 @@ async function doctor() {
     if (signed === false) { if (!a.optional) ok = false; ui.say(`  ${a.optional ? c.dim('·') : c.red('✗')} ${a.name}: ${ver}, but not signed in. ${c.dim(`Run: ${a.login}`)}`); }
     else ui.say(`  ${c.green('✓')} ${a.name}: ${ver}${signed ? c.dim(' · signed in') : c.dim(` · sign-in unknown (sign in: ${a.login})`)}`);
   }
+  ui.say(`  ${anthropicBudget.status({ doctor: true })}`);
   ui.say(process.env.OPENROUTER_API_KEY ? `  ${c.green('✓')} OpenRouter: key found ${c.dim('(use --right openrouter:<model>)')}` : `  ${c.dim('·')} OpenRouter: optional. ${c.dim('Set OPENROUTER_API_KEY to play any model: https://openrouter.ai/settings/keys')}`);
   if (win) {
     try {
@@ -358,6 +362,10 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     if (history) history.outcome = { ended_reason: 'preflight_refusal', refusal_reason: reason };
     return code;
   };
+  if (o.code && [o.left, o.right].some(anthropic.isAnthropic)) {
+    ui.say(c.red(`  ${anthropic.codeRefusal}`));
+    return refuse('unsupported_code_player');
+  }
   if (o.code && [o.left, o.right].includes('gemini')) {
     ui.say(c.red(`  ${GEMINI_CODE_REFUSAL}`));
     return refuse('gemini_code_unsupported');
@@ -393,6 +401,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
 
   const installed = new Map();
   for (const a of [L, R]) {
+    if (a.id === 'anthropic') continue;
     if (a.api) {
       if (!process.env.OPENROUTER_API_KEY) { ui.say(c.red('  No OpenRouter key.') + c.dim(' Get one at https://openrouter.ai/settings/keys and set OPENROUTER_API_KEY.')); return refuse('openrouter_key_missing'); }
       if (o.code) { ui.say(c.red(`  ${a.name} can't edit files.`) + c.dim(' Code matches need Claude Code or Codex on both sides.')); return refuse('unsupported_code_player'); }
@@ -477,7 +486,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   }
   if (L.name === R.name) R.name += ' 2';
   // Before spending anyone's money: what an OpenRouter turn will roughly cost.
-  for (const a of [L, R].filter(x => x.api)) {
+  for (const a of [L, R].filter(x => x.id === 'openrouter')) {
     const est = await openrouter.estimateTurn(a.model);
     if (est != null) ui.say(c.dim(`  ${a.name} via OpenRouter, your key: about $${est < 0.01 ? est.toFixed(4) : est.toFixed(2)} a turn.`));
   }
@@ -503,7 +512,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     return 1;
   }
   // A branch was made: always show how to keep or undo it, even if no turn finished.
-  if (!res.turns && !res.gitInfo) return 1;
+  if (!res.turns && !res.gitInfo && ![L, R].some(a => a.id === 'anthropic' && a.spent > 0)) return 1;
   report(opts, res);
   if (!o.code && res.answer) {
     if (process.stdout.isTTY) ui.say(`  ${c.bold('FINAL ANSWER')}\n`);

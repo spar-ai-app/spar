@@ -2,6 +2,8 @@
 
 ## 0.1.4 (unreleased)
 
+- Added the chat-only Claude API promo player with a local budget, expiry, spend log and match cost report.
+
 - Gemini connector replies warn when a refreshed sign-in could not be kept. The phone shows the same warning.
 - Failed Gemini turns with authentication diagnostics show the one-time sign-in command.
 - Clean Gemini lockdown checks missing required tool denials retry once and keep separate evidence summaries.

@@ -256,6 +256,8 @@ module.exports = async function testRuns(ok) {
     for (const web of [false, true]) {
       assert.equal((await tool('consult', { project, player: 'gemini', question: 'One question', web })).error, geminiReason);
     }
+    assert.match((await tool('consult', { project, player: 'anthropic:claude-haiku-5-5', question: 'One question' })).error,
+      /Claude API players are unavailable for hub connector runs/);
     assert.match((await tool('consult', { project, player: 'codex', question: 'One question', web: true })).error, /Codex\) is unavailable for connector runs/);
     const directRefusal = spawnSync(process.execPath, ['-e', `
       const assert = require('node:assert/strict');

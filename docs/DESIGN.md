@@ -1,3 +1,10 @@
+## 2026-12-05 Claude API promo player
+
+- Add a chat-only Messages API player with a fixed model price table and call-time credential lookup. Reject it in code matches and connector runs.
+- Serialize budget commands and requests with an exclusive local lock. Atomically persist the reservation before sending and settle against complete streaming usage. Keep the reservation on an uncertain outcome or interruption.
+- Keep existing spend when changing the cap or turning the budget off. Report costs after matches, expose status in doctor and record token counts in a private spend log.
+- Test refusal without requests, actual settlement, uncertain failures, concurrent access, credential isolation and player routing with a local endpoint and injected key reader. Existing data needs no migration.
+
 ## 2026-12-05 Gemini connector round 2 (#63)
 
 - Keep separate evidence summaries for each locked attempt and require a clean probe state before retrying. Persist byte counts and checked facts to keep raw Gemini diagnostics out of evidence.
