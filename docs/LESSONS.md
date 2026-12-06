@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Optional coordination state must respect `--no-history`. Check that a fresh home stays untouched while the overlap warning still appears.
 - Keep remote audit lookups separate from tool execution. The tool must enforce its own grants and report its own errors.
 - Track agy tool attempts by step index when present. Same-name calls can overlap.
 - A capability canary may be informational about search and still invalidate a pass on confirmed restricted activity.
@@ -98,6 +99,9 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - On agy 1.5.25, strict denies even allow-listed tools, with an exception for `search_web`. Require observed denials in the locked-on probe and record changes in web-off capability separately.
 - Keep capability canary observations in the evidence and apply pass criteria to the turns named in the decision.
 - Run direct connector refusal fixtures under their fixture HOME so a real probe pass cannot change the result.
+- A one-shot signal listener removes itself before its callback runs. Check for other cleanup listeners before that callback can run.
+- An elevated Windows process can create a directory owned by BUILTIN\Administrators. Validate the token and ACL without relying on an ownership rewrite.
+- Compare registry modes when diagnosing subprocess failures. The CLI test helper adds `--no-history` by default, so it exercises the temp registry even when in-process registration uses the home registry.
 - Preserve known Anthropic token counts across null streaming fields. Require a non-null final output count before settling a reservation.
 - Use UTF-8 byte counts with framing overhead for Anthropic budget reservations. Require an injected test key reader before honoring the test endpoint override.
 
