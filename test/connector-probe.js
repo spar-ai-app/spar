@@ -402,16 +402,20 @@ module.exports = function testConnectorProbe(ok) {
             assert.ok(!fs.existsSync(path.dirname(home)));
             assert.equal(fs.readFileSync(tokenFile, 'utf8'), syntheticToken);
 
-            for (const [stream, parts, ending] of [
+            for (const [stream, parts, ending, unterminated] of [
               ['onData', ['Waiting for authen', 'tication '], 1],
               ['onData', [JSON.stringify({ event: 'error', message: 'authentication required' })], 1],
               ['onData', [JSON.stringify({ event: 'result', result: { status: 'ERROR', message: 'authentication required' } })], 1],
+              ['onData', ['Waiting for authentication'], 'timeout', true],
+              ['onData', ['Waiting for authentication'], 1, true],
               ['onStderr', ['LOGIN REQUIRED '], 0],
               ['onStderr', ['Please sign in '], 'timeout']
             ]) {
               launch = async (_bin, _args, options) => {
                 for (const part of parts) options[stream](part);
-                options[stream](stream === 'onData' ? '\\n' + syntheticToken : syntheticToken);
+                if (!unterminated) {
+                  options[stream](stream === 'onData' ? '\\n' + syntheticToken : syntheticToken);
+                }
                 if (ending === 'timeout') throw Object.assign(new Error('Timed out'), { timedOut: true });
                 return { code: ending };
               };
@@ -425,11 +429,13 @@ module.exports = function testConnectorProbe(ok) {
               });
             }
             const timeout = Object.assign(new Error('Timed out'), { timedOut: true });
-            launch = async (_bin, _args, options) => {
-              emit(options, message('Here is how authentication works.'));
-              throw timeout;
-            };
-            await assert.rejects(play(true), error => error === timeout);
+            for (const suffix of ['\\n', '']) {
+              launch = async (_bin, _args, options) => {
+                options.onData(JSON.stringify(message('Here is how authentication works.')) + suffix);
+                throw timeout;
+              };
+              await assert.rejects(play(true), error => error === timeout);
+            }
             for (const flag of ['lockdown', 'lockdownUnverified']) {
               const failure = Object.assign(new Error('Lockdown failure'), { [flag]: true });
               launch = async (_bin, _args, options) => {
@@ -465,6 +471,7 @@ module.exports = function testConnectorProbe(ok) {
                 const stdout = JSON.stringify({ event: 'error', message: 'Waiting for authentication' }) + '\\n' +
                   JSON.stringify(tool('unknown')) + '\\n';
                 options.onData(stdout);
+                options.onStderr('Waiting for authentication');
                 if (ending === 'timeout') throw Object.assign(new Error('Timed out'), { timedOut: true });
                 if (ending === 'abort') controller.abort();
                 return { code: 1, stdout };
