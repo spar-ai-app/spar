@@ -1027,6 +1027,10 @@ module.exports = async function testRuns(ok) {
               ...['CLAUDE_CONFIG_DIR', 'CODEX_HOME'].filter(key => process.env[key])
                 .map(key => [key, path.resolve(process.env[key])])
             ];
+            let agy = null;
+            try { agy = require('./lib/run').cliLaunch('agy')?.command ?? null; } catch {}
+            if (agy && path.isAbsolute(agy)) entries.push(['PATH', [...new Set(['/usr/bin', '/bin', '/usr/sbin', '/sbin',
+              path.dirname(agy), path.dirname(process.execPath)])].join(':')]);
             assert.equal(xml, '<?xml version="1.0" encoding="UTF-8"?>\\n<plist version="1.0"><dict>' +
               '<key>Label</key>' + string('app.spar.history-autocapture') +
               '<key>ProgramArguments</key><array>' + program.map(string).join('') + '</array>' +
@@ -1061,7 +1065,7 @@ module.exports = async function testRuns(ok) {
         fs.rmSync(agent, { force: true });
         const commands = [];
         assert.equal(captureTick(args => { commands.push(args); }), 0);
-        assert.deepEqual(commands.map(args => args[2]), ['claude-code', 'codex']);
+        assert.deepEqual(commands.map(args => args[2]), ['claude-code', 'codex', 'gemini']);
       `], { cwd: path.dirname(path.dirname(cli)), env, encoding: 'utf8' });
       assert.equal(autocapture.status, 0, autocapture.stderr);
       ok('a launch agent that macOS refuses to load is removed, a later load installs it, and an agent loaded meanwhile keeps its file');

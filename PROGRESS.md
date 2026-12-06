@@ -2,6 +2,7 @@
 
 ## Done
 
+- Gemini usage (`agy usage`, 5-minute cache) and Gemini CLI capture through `agy acp` (initialize, session/list, session/load only). The new Gemini, autocapture, usage, hub and runs fixtures passed. In the sandbox the full suite still stops at the two known OpenRouter audit fixtures (loopback EPERM), and after them at a denied `.gitconfig` write.
 - Issue #42 round 5 scopes the simulated Windows environment and records registry refusal reasons in `error.cause`. The failing CLI fixture uses the temp registry by default, while the successful in-process calls use the home registry. A native Windows child now checks temp registration directly and reports its underlying error. The new diagnostic assertion failed against the starting code. All ten active-match checks passed locally. `npm test` reached 127 passing checks before two OpenRouter fixtures failed because the sandbox denies loopback binds. The native Windows refusal reason, Windows CI and Claude's review are pending.
 
 - Issue #42 round 4 accepts an Administrators-owned Windows temp registry only for an elevated administrator with a private ACL. Checking the registry no longer rewrites its owner. The simulated regression failed on the starting code and all ten active-match checks passed after the fix. `npm test` reached 127 passing checks before two OpenRouter fixture failures. This sandbox denies loopback binds and Git staging. Native Windows CI and Claude's review are pending.

@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { autocapture, captureTick, windowsArgument, windowsSqliteFlag } = require('../lib/hub/autocapture');
+const { autocapture, captureTick, windowsArgument, windowsSqliteFlag, agentPath } = require('../lib/hub/autocapture');
 const { openHub, accountByLabel, grant } = require('../lib/hub/store');
 
 module.exports = function testAutocapture(ok) {
@@ -22,7 +22,12 @@ module.exports = function testAutocapture(ok) {
   const hub = path.join(root, "hub & 'history'");
   const claude = path.join(root, process.platform === 'win32' ? "hüb 100% & 'config'" : `hüb 100% & 'config' "quoted"`);
   const codex = path.join(root, 'codex config');
-  const previous = { ...process.env };
+  // Read each key through process.env: on Windows a spread copy names PATH as Path, so a lookup by
+  // PATH would miss it and the cleanup below would delete the test runner's PATH.
+  const restored = ['SystemRoot', 'SPAR_HUB_DIR', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PATH'];
+  const previous = Object.fromEntries(restored.map(key => [key, process.env[key]]));
+  // No agy on PATH here, so the Gemini step of every tick skips instead of starting a real agy.
+  process.env.PATH = path.dirname(process.execPath);
   const sid = 'S-1-5-21-100-200-300-1001';
   const systemRoot = process.platform === 'win32' ? process.env.SystemRoot : 'C:\\Windows';
   const system = path.win32.join(systemRoot, 'System32') + '\\';
@@ -139,7 +144,7 @@ module.exports = function testAutocapture(ok) {
     const db = openHub();
     try {
       assert.deepEqual(db.prepare('SELECT label FROM provider_accounts ORDER BY label').all().map(row => row.label),
-        ['capture-claude-code', 'capture-codex']);
+        ['capture-claude-code', 'capture-codex', 'capture-gemini']);
     } finally { db.close(); }
     ok('Windows task XML uses a headless Node action, private UTF-16 XML, and one repeating trigger');
 
@@ -248,7 +253,7 @@ module.exports = function testAutocapture(ok) {
       commands.push(args);
       return args[2] === 'claude-code' ? 1 : 0;
     }, flags), 1);
-    assert.deepEqual(commands.map(args => args[2]), ['claude-code', 'codex']);
+    assert.deepEqual(commands.map(args => args[2]), ['claude-code', 'codex', 'gemini']);
     assert.equal(process.env.SPAR_HUB_DIR, path.join(root, 'unused'));
     assert.throws(() => captureTick(assert.fail, ['--hub-dir', 'relative']), /existing absolute directory/);
     assert.throws(() => captureTick(assert.fail, ['--codex-home', path.join(root, 'missing')]), /existing absolute directory/);
@@ -291,15 +296,75 @@ module.exports = function testAutocapture(ok) {
       'history', 'autocapture', 'tick', ...flags], { encoding: 'utf8' });
     assert.equal(tick.status, 0, tick.stderr);
     const reports = tick.stdout.trim().split(/\r?\n/).map(JSON.parse);
-    assert.equal(reports.length, 2);
+    assert.equal(reports.length, 3);
+    assert.equal(reports[2].status, 'skipped');
+    assert.match(tick.stderr, /Gemini capture skipped: agy is not installed/);
     const captured = openHub(hub);
     try { assert.equal(captured.prepare('SELECT count(*) AS total FROM messages').get().total, 2); }
     finally { captured.close(); }
     assert.equal(fs.existsSync(process.env.SPAR_HUB_DIR), false);
     assert.throws(() => autocapture('on', { platform: 'linux', run: assert.fail }), /requires macOS or Windows/);
     ok('hidden tick validates and applies directory flags before capture opens the hub');
+
+    // An upgrade that adds Gemini: the next tick creates capture-gemini with the grants the other
+    // capture accounts have.
+    const dropGemini = () => {
+      const db = openHub(hub);
+      try {
+        const id = accountByLabel(db, 'capture-gemini').id;
+        for (const table of ['access_grants', 'capture_state', 'capture_mappings']) {
+          db.prepare(`DELETE FROM ${table} WHERE ${table === 'access_grants' ? 'provider_account_id' : 'account_id'} = ?`).run(id);
+        }
+        db.prepare('DELETE FROM provider_accounts WHERE id = ?').run(id);
+      } finally { db.close(); }
+    };
+    const geminiGrants = () => {
+      const db = openHub(hub);
+      try {
+        const account = db.prepare("SELECT id FROM provider_accounts WHERE label = 'capture-gemini'").get();
+        return account ? db.prepare('SELECT project_id FROM access_grants WHERE provider_account_id = ?').all(account.id).map(row => row.project_id) : null;
+      } finally { db.close(); }
+    };
+    dropGemini();
+    assert.equal(captureTick(() => 0, flags), 0);
+    assert.deepEqual(geminiGrants(), [null]);
+    ok('an autocapture tick after an upgrade creates the capture-gemini account with the existing capture grants');
+
+    const fakeBin = path.join(__dirname, 'fakes', 'bin');
+    assert.equal(agentPath(), null);
+    process.env.PATH = [fakeBin, path.dirname(process.execPath)].join(path.delimiter);
+    if (process.platform !== 'win32') {
+      assert.equal(agentPath(), [...new Set(['/usr/bin', '/bin', '/usr/sbin', '/sbin', fakeBin, path.dirname(process.execPath)])].join(':'));
+      // macOS: an agent already loaded from an older plist is reloaded from the new one, and its
+      // accounts are prepared even when nothing else changes.
+      process.env.SPAR_HUB_DIR = hub;
+      let agentLoaded = true;
+      const launchd = [];
+      const mac = (file, args) => {
+        assert.equal(file, '/bin/launchctl');
+        launchd.push(args[0]);
+        if (args[0] === 'print') return { status: agentLoaded ? 0 : 113 };
+        agentLoaded = args[0] === 'bootstrap';
+        return { status: 0 };
+      };
+      dropGemini();
+      assert.deepEqual(autocapture('on', { platform: 'darwin', run: mac }), { enabled: true, interval_seconds: 300 });
+      assert.deepEqual(launchd, ['print', 'bootout', 'bootstrap']);
+      const plist = fs.readFileSync(path.join(os.homedir(), 'Library', 'LaunchAgents', 'app.spar.history-autocapture.plist'), 'utf8');
+      assert.ok(plist.includes('<key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin:'), plist);
+      assert.deepEqual(geminiGrants(), [null]);
+      launchd.length = 0;
+      dropGemini();
+      autocapture('on', { platform: 'darwin', run: mac });
+      assert.deepEqual(launchd, ['print'], 'an unchanged loaded agent was reloaded');
+      assert.deepEqual(geminiGrants(), [null]);
+      autocapture('off', { platform: 'darwin', run: mac });
+      process.env.SPAR_HUB_DIR = path.join(root, 'unused');
+    }
+    process.env.PATH = path.dirname(process.execPath);
+    ok('macOS autocapture refreshes a stale loaded agent, prepares accounts when loaded, and keeps system folders first on PATH');
   } finally {
-    for (const key of ['SystemRoot', 'SPAR_HUB_DIR', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME']) {
+    for (const key of restored) {
       if (previous[key] === undefined) delete process.env[key];
       else process.env[key] = previous[key];
     }
