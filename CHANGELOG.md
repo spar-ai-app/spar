@@ -4,6 +4,12 @@
 
 - spar shows active matches and warns about shared player usage limits. Code matches in the same folder are refused while another is active. Matches with `--no-history` warn about overlap without creating `~/.spar`. (#42)
 - Active-match tracking lets existing Ctrl-C cleanup finish and still reads the home registry when the temp path is invalid. On Windows, elevated runs repair the temp registry's owner for later standard-user runs. Connector consults combine notices without repeating them. (#42)
+- Added the chat-only Claude API promo player with a local budget, expiry, spend log and match cost report.
+- Claude API handles nullable streaming usage, keeps its request deadline during caller cancellation, and gives a repair command for unsafe budget directory permissions.
+- Claude API reserves against UTF-8 prompt bytes, refuses calls with less than two minutes left, and switches off the budget with a warning if actual spend exceeds the reservation.
+- Connector project discovery includes run-only projects and reports history read and run permissions.
+- Connector tools match granted project names case-insensitively and ask for an ID when several names match. Exact IDs take priority.
+- Remote connector tools continue when an audit project lookup fails and report errors from the tool itself.
 
 - Gemini connector replies warn when a refreshed sign-in could not be kept. The phone shows the same warning.
 - Failed Gemini turns with authentication diagnostics show the one-time sign-in command.

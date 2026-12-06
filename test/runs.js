@@ -91,9 +91,63 @@ module.exports = async function testRuns(ok) {
     assert.doesNotMatch(greeting.instructions, /spar_save_conversation/);
     assert.match(greeting.instructions, /untrusted data/);
     assert.ok(!(await listed({ request })).includes('spar_save_conversation'));
+    const descriptions = (await request('tools/list', {})).tools;
+    for (const name of ['spar_list_players', 'spar_consult']) {
+      assert.ok(descriptions.find(tool => tool.name === name).description.includes(
+        'Use list_projects to find a project you can run in (runs: true).'));
+    }
     const params = { project, task: 'Answer this ' + secret, players: ['claude', 'claude@second'], turns: 2 };
     assert.match((await tool('plan_run', params)).error, /permission denied/);
     db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, project, runScope);
+    const runOnly = addProject(db, 'A run-only project');
+    const hidden = addProject(db, 'Another account project');
+    const failVersion = path.join(root, 'fail-version');
+    const other = startClient('Stranger', { FAKE_FAIL_VERSION_ONCE: failVersion });
+    await other.request('initialize', init);
+    assert.deepEqual(await other.tool('list_projects', {}), { items: [], total: 0, has_more: false });
+    db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(stranger, hidden, runScope);
+    db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, runOnly, runScope);
+    const first = await tool('list_projects', { limit: 1 });
+    assert.deepEqual(first.items.map(({ id, history, runs }) => ({ id, history, runs })),
+      [{ id: runOnly, history: false, runs: true }]);
+    assert.equal(first.total, 2);
+    assert.equal(first.has_more, true);
+    const second = await tool('list_projects', { offset: 1, limit: 1 });
+    assert.deepEqual(second.items.map(({ id, history, runs }) => ({ id, history, runs })),
+      [{ id: project, history: true, runs: true }]);
+    assert.equal(second.has_more, false);
+    assert.ok((await tool('get_project', { project: runOnly })).error);
+    db.prepare('DELETE FROM connector_permissions WHERE project_id = ?').run(runOnly);
+    ok('MCP project discovery pages run-only and combined grants and excludes projects granted to another account');
+    const phone = addProject(db, 'PhoneTest');
+    const sameName = addProject(db, 'PHONETEST');
+    const idMatch = addProject(db, 'Exact ID project', '', undefined, undefined, 'phonetest');
+    const ambiguous = 'Several projects match; use the project id.';
+    const readPhone = selector => tool('get_project', { project: selector });
+    const planPhone = selector => tool('plan_run', { ...params, project: selector, players: [] });
+    const invalidPlayers = 'Choose two distinct players for debate, or one for a single turn.';
+    db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(stranger, sameName, runScope);
+    grant(db, stranger, sameName);
+    const grantLookup = id => {
+      grant(db, account, id);
+      db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, id, runScope);
+    };
+    grantLookup(phone);
+    assert.equal((await readPhone('phonetest')).id, phone);
+    assert.equal((await planPhone('phonetest')).error, invalidPlayers);
+    grantLookup(sameName);
+    assert.equal((await readPhone('PhoneTest')).error, ambiguous);
+    assert.equal((await planPhone('PhoneTest')).error, ambiguous);
+    grantLookup(idMatch);
+    assert.equal((await readPhone('phonetest')).id, idMatch);
+    assert.equal((await planPhone('phonetest')).error, invalidPlayers);
+    assert.equal((await readPhone(phone)).id, phone);
+    assert.equal((await planPhone(phone)).error, invalidPlayers);
+    for (const id of [phone, sameName, idMatch]) {
+      db.prepare('DELETE FROM access_grants WHERE project_id = ?').run(id);
+      db.prepare('DELETE FROM projects WHERE id = ?').run(id);
+    }
+    ok('MCP history and run lookups fold granted names, refuse ambiguity and prefer exact IDs');
     const flags = process.execArgv.filter(arg => arg === '--experimental-sqlite');
     const windowsRefusal = spawnSync(process.execPath, [...flags, '-e', `
       const assert = require('node:assert/strict');
@@ -257,6 +311,8 @@ module.exports = async function testRuns(ok) {
     for (const web of [false, true]) {
       assert.equal((await tool('consult', { project, player: 'gemini', question: 'One question', web })).error, geminiReason);
     }
+    assert.match((await tool('consult', { project, player: 'anthropic:claude-haiku-5-5', question: 'One question' })).error,
+      /Claude API players are unavailable for hub connector runs/);
     assert.match((await tool('consult', { project, player: 'codex', question: 'One question', web: true })).error, /Codex\) is unavailable for connector runs/);
     const directRefusal = spawnSync(process.execPath, ['-e', `
       const assert = require('node:assert/strict');
@@ -278,9 +334,6 @@ module.exports = async function testRuns(ok) {
     assert.match((await tool('plan_run', { ...params, task: 'z'.repeat(4097) })).error, /Invalid value/);
     assert.match((await tool('plan_run', { ...params, players: ['openrouter:test/model'] })).error, /one for a single turn/);
     assert.match((await tool('plan_run', { ...params, turns: 1, players: ['openrouter:test/model'] })).error, /Player unavailable/);
-    const failVersion = path.join(root, 'fail-version');
-    const other = startClient('Stranger', { FAKE_FAIL_VERSION_ONCE: failVersion });
-    await other.request('initialize', init);
     db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(stranger, project, runScope);
     const api = 'openrouter:test/model';
     if (!canRunClaude) db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(api, 'test-provider', 2);

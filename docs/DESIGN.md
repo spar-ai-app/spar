@@ -5,6 +5,25 @@
 - Show the count and shared player IDs at startup, the count and players in doctor and players list, and the count in connector list responses. Send connector warnings through run notices.
 - Check lifecycle, stale records, Windows PID detection, warning text and same-folder contention with isolated homes and stand-ins. Existing data requires no migration.
 - Round 3 checks one-shot signal cleanup, Windows temp ownership, umask 0002 and invalid temp paths, chat alongside a code match, and deduplicated consult notices. Require an owner-writable-only home base and a private active directory. Use the existing Windows and Linux CI matrix for native verification.
+## 2026-12-05 Claude API review follow-up
+
+- Preserve non-null stream usage and require a final output count before settling. Use integer nanodollar rates for cache usage.
+- Apply the request deadline alongside caller cancellation, close failed reply bodies, and preserve reservations when usage is uncertain.
+- Verify cost reporting and failure status, private reads, key lookup failures, and reservations through a real loopback fixture. Existing budgets and logs need no migration.
+
+## 2026-12-05 Claude API promo player
+
+- Add a chat-only Messages API player with a fixed model price table and call-time credential lookup. Reject it in code matches and connector runs.
+- Serialize budget commands and requests with an exclusive local lock. Atomically persist the reservation before sending and settle against complete streaming usage. Keep the reservation on an uncertain outcome or interruption.
+- Keep existing spend when changing the cap or turning the budget off. Report costs after matches, expose status in doctor and record token counts in a private spend log.
+- Test refusal without requests, actual settlement, uncertain failures, concurrent access, credential isolation and player routing with a local endpoint and injected key reader. Existing data needs no migration.
+## 2026-12-05: Connector project discovery
+
+- List projects with history read or run access, using the existing account and bridge grant filters.
+- Use one paged query with a row per project and boolean `history` and `runs` flags. Expose it in runs-only mode with history disabled.
+- Point both run tool descriptions to discovery. Keep existing tool authorization and database schema.
+- Exercise grant combinations, paging, account isolation and private bridge selection with existing MCP fixtures.
+- Match connector project names case-insensitively within the tool's existing grants. Share the resolver across run, history and bridge lookups. An exact ID wins, and multiple matching names require an ID. Check those cases over stdio and exercise mixed-case names in private bridge calls.
 
 ## 2026-12-05 Gemini connector round 2 (#63)
 

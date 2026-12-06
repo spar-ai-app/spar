@@ -85,6 +85,26 @@ spar --left openrouter:deepseek/deepseek-chat --right openrouter:x-ai/grok-4 "..
 
 Any model on [openrouter.ai/models](https://openrouter.ai/models) can play either side. spar shows roughly what a turn costs before it starts and what the match cost at the end. You pay OpenRouter directly; spar never touches the bill. Web search is off for OpenRouter sides unless you pass `--web`, since it costs extra there.
 
+### Claude API promo budget
+
+On POSIX systems, add the key to macOS Keychain as a generic password with service
+`spar-anthropic-api`, or on Linux save it in `~/.spar/anthropic-api-key` as a regular
+file you own with mode `0600`. Then set a cap and a future expiry.
+
+```sh
+spar players budget anthropic --cap 1 --until 2027-01-01T00:00:00Z
+spar --right anthropic:claude-haiku-5-5 "What should I build next?"
+spar players budget anthropic
+spar players budget anthropic --off
+```
+
+The player works in terminal chat matches. spar reserves estimated input plus the
+maximum output before each request and records actual usage when available. A
+failed call without usable usage keeps the reservation. Changing or disabling the
+budget preserves recorded spend. The cap controls reservations on this computer.
+For a provider-wide spending ceiling, set a limit with Anthropic too.
+
+
 ### Players
 
 Use `spar --right gemini "your question"` or `spar --left gemini "your question"` to play Gemini through Antigravity. Check the installation and sign-in with `spar doctor` or `spar players list`. Gemini uses your Google AI sign-in even if the other side uses `--use-api-keys`.

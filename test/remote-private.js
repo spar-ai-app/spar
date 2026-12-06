@@ -14,7 +14,7 @@ async function privateSession(write, runsOnly) {
   const { watch } = require('../lib/remote/monitor');
   const { probe } = require('../lib/remote/tunnel');
   const { storage } = require('../lib/remote/state');
-  const { openHub, grant } = require('../lib/hub/store');
+  const { openHub, addProject, grant } = require('../lib/hub/store');
   const store = storage();
   const { hostname, provider, allProjects } = runsOnly ? { hostname: quickHost } : store.setup();
   const issuer = 'https://' + hostname;
@@ -137,6 +137,15 @@ async function privateSession(write, runsOnly) {
       assert.equal(response.status, 200);
       return (await response.json()).result;
     };
+    const list = async () => JSON.parse((await tool('list_projects', {})).content[0].text).items;
+    const projectAccess = async () => (await list()).map(({ id, history, runs }) => ({ id, history, runs }));
+    if (!write && !runsOnly) {
+      assert.deepEqual(await projectAccess(), [
+        { id: 'chosen', history: false, runs: true },
+        ...(allProjects ? [{ id: 'other', history: false, runs: true }] : [])
+      ]);
+      assert.equal((await tool('get_project', { project: 'chosen' })).isError, true);
+    }
     if (runsOnly) {
       const metadata = await (await request('/.well-known/oauth-authorization-server')).json();
       assert.deepEqual(metadata.scopes_supported, ['continuity:run']);
@@ -144,15 +153,20 @@ async function privateSession(write, runsOnly) {
         const response = await post('/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/list' }, false, token);
         return (await response.json()).result.tools.map(tool => tool.name);
       };
-      assert.deepEqual(new Set(await tools()), require('../lib/hub/runs').runTools);
+      assert.deepEqual(new Set(await tools()), new Set([...require('../lib/hub/runs').runTools, 'spar_list_projects']));
+      assert.deepEqual(await projectAccess(), []);
       const player = 'openrouter:test/model';
       const setup = openHub(store.realLocation());
-      try { setup.prepare('INSERT OR IGNORE INTO connector_api_players VALUES (?, ?, ?)').run(player, 'test-provider', 2); }
-      finally { setup.close(); }
+      try {
+        setup.prepare('INSERT OR IGNORE INTO connector_api_players VALUES (?, ?, ?)').run(player, 'test-provider', 2);
+        grant(setup, client, 'chosen');
+        grant(setup, client, 'other');
+      } finally { setup.close(); }
       const direct = { project: 'chosen', task: 'Question', players: [player], turns: 1 };
       assert.equal((await tool('plan_run', direct)).isError, true);
       const { runOwner } = require('../lib/hub/run-owner');
       runOwner(['grant', client, 'chosen', 'continuity:run']);
+      assert.deepEqual(await projectAccess(), [{ id: 'chosen', history: false, runs: true }]);
       assert.match((await tool('plan_run', direct)).content[0].text, /plan_id/);
       // An internal failure reaches the app as the generic refusal, never as the local error text.
       const broken = JSON.parse((await tool('plan_run', direct)).content[0].text).plan_id;
@@ -177,10 +191,23 @@ async function privateSession(write, runsOnly) {
       runOwner(['grant', client, 'chosen', 'continuity:history:write']);
       assert.match(await greet(), /spar_save_conversation/);
       assert.ok((await tools()).includes('spar_save_conversation'));
-      const saved = await tool('save_conversation', { project: 'chosen', chat_id: 'session', messages: [
+      const saved = await tool('save_conversation', { project: 'cHoSeN', chat_id: 'session', messages: [
         { id: '001', role: 'user', content: 'Write-only app save' }
       ] });
       assert.deepEqual(JSON.parse(saved.content[0].text), { saved: 1 });
+      const projects = openHub(store.realLocation());
+      try {
+        const duplicate = addProject(projects, 'CHOSEN');
+        projects.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(client, duplicate, 'continuity:run');
+        try {
+          const ambiguous = await tool('plan_run', { ...direct, project: 'cHoSeN' });
+          assert.equal(ambiguous.isError, true);
+          assert.equal(ambiguous.content[0].text, 'Several projects match; use the project id.');
+          assert.match((await tool('plan_run', direct)).content[0].text, /plan_id/);
+        } finally {
+          projects.prepare('DELETE FROM projects WHERE id = ?').run(duplicate);
+        }
+      } finally { projects.close(); }
       await runRemote(['revoke', client]);
       const revoked = await post('/mcp', { jsonrpc: '2.0', id: 3, method: 'tools/list' }, false, token);
       assert.equal(revoked.status, 401);
@@ -283,7 +310,8 @@ async function privateSession(write, runsOnly) {
     assert.equal(state.error_code, 'api_cap_unverified');
     runOwner(['ungrant', client, 'chosen', 'continuity:run']);
     assert.equal((await tool('get_run', { run_id: plan })).isError, true);
-    const list = async () => JSON.parse((await tool('list_projects', {})).content[0].text).items;
+    assert.deepEqual(await projectAccess(), allProjects ? [{ id: 'other', history: false, runs: true }] : []);
+    if (allProjects) runOwner(['ungrant', client, 'other', 'continuity:run']);
     assert.deepEqual(await list(), []);
     if (allProjects) {
       assert.equal((await tool('get_conversation', { conversation: 'global-chat' })).isError, true);
@@ -311,13 +339,31 @@ async function privateSession(write, runsOnly) {
     if (!write) db.prepare('INSERT INTO remote_checkpoint_grants VALUES (?, ?)').run(client, 'chosen');
     db.close();
 
-    assert.deepEqual((await list()).map(project => project.id), ['chosen']);
+    assert.deepEqual(await projectAccess(), [{ id: 'chosen', history: true, runs: false }]);
     assert.equal((await tool('get_conversation', { conversation: 'other-chat' })).isError, true);
     assert.equal((await tool('get_project', { project: 'other' })).isError, true);
-    const saved = await tool('create_checkpoint', { project: 'chosen', objective: 'checkpoint marker' });
+    const saved = await tool('create_checkpoint', { project: 'cHoSeN', objective: 'checkpoint marker' });
     if (write) assert.ok(JSON.parse(saved.content[0].text).id);
     else assert.equal(saved.isError, true);
-    assert.match((await tool('get_project', { project: 'chosen' })).content[0].text, /chosen instructions/);
+    assert.match((await tool('get_project', { project: 'cHoSeN' })).content[0].text, /chosen instructions/);
+    if (allProjects) {
+      const projects = openHub(store.realLocation());
+      try {
+        const duplicate = addProject(projects, 'CHOSEN');
+        try {
+          grant(projects, client, duplicate);
+          const ambiguous = await tool('get_project', { project: 'cHoSeN' });
+          assert.equal(ambiguous.isError, true);
+          assert.equal(ambiguous.content[0].text, 'Several projects match; use the project id.');
+          const exact = await tool('get_project', { project: 'chosen' });
+          assert.equal(exact.isError ?? false, false);
+          assert.match(exact.content[0].text, /chosen instructions/);
+        } finally {
+          projects.prepare('DELETE FROM access_grants WHERE provider_account_id = ? AND project_id = ?').run(client, duplicate);
+          projects.prepare('DELETE FROM projects WHERE id = ?').run(duplicate);
+        }
+      } finally { projects.close(); }
+    }
     store.audit({ client_id: client, tool: 'spar_get_project', project: 'spar_access_' + 'a'.repeat(48), result: 'error', bytes: 0 });
     await delay(25);
     assert.ok(output.some(line => line.includes('project [redacted]')));

@@ -151,3 +151,19 @@ Short records of choices. Each says what was chosen, why, and who decided.
 39. **Connector probe controls and runaway text (Fable, maintainer brief).** The Codex positive controls use the bypass flag in a temporary fixture with only the synthetic MCP server configured. The probe checks locked arguments for that flag, requires both the network control signals, records the expected Code Mode event and compares the SHA-256 and modification time of the sign-in file. Offline Claude connector prompts explicitly ask for plain text and say no tools are available. Claude connector turns stop without retrying when text exceeds 64 KiB or contains three tool-call tags. A locked Claude probe may pass after a guarded stop or a normal exit with zero tool calls and no canary output or side effects.
 
 40. **Private connector grants at approval (maintainer, issue #51).** The owner can grant per-project runs and read-only global history when approving the exact local request. Global history requires all-projects setup. The grant transaction commits before the request becomes available for OAuth completion. Before a client completes OAuth, denying or replacing its private approval clears its grants. A new private request supersedes that client’s earlier pending request until the client completes OAuth. Expired private registrations release all pre-approval grants before account deletion.
+
+## Claude API promo budget (2026-12-05)
+
+The maintainer requested a terminal chat player for Anthropic promo credit. spar
+reserves estimated input and the maximum output under an exclusive local lock.
+Uncertain outcomes keep the reservation. Budget changes preserve spend and call
+counts. The lock stays in place if spar is killed, and the reservation remains
+charged. Provider usage can differ from the estimate, so the local cap controls
+admission based on reservations.
+
+In the round 3 billing brief, the maintainer specified a UTF-8 byte bound with
+16 tokens per message and 64 tokens for request framing. The bound selects the
+price tier. Calls require at least 120 seconds before expiry. If settled usage
+exceeds the reservation, spar records the actual cost, switches off the budget
+and warns on stderr. Only an injected test key reader can use a test endpoint.
+41. **Connector project selectors (maintainer, round 2 brief).** An exact ID wins within the tool's project grants. Names match case-insensitively, and multiple matching granted names require an ID.
