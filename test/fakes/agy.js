@@ -15,6 +15,11 @@ if (args[0] === 'usage') {
 }
 
 if (args[0] === '-p') {
+  if (process.env.FAKE_AGY_REFRESH === '1') {
+    const link = path.join(process.env.HOME, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+    fs.unlinkSync(link);
+    fs.writeFileSync(link, 'synthetic refreshed token', { mode: 0o600 });
+  }
   emit({ event: 'step_update', step_update: {
     step_index: 0, state: 'ACTIVE', step_type: 'tool', tool_name: 'search_web'
   } });

@@ -381,9 +381,70 @@ module.exports = function testConnectorProbe(ok) {
             assert.ok(['search_web(*)', 'web_search(*)'].every(name => settings.permissions.deny.includes(name)));
             await assert.rejects(play(false), /cannot turn web search off/);
             assert.equal(home, undefined);
-            assert.equal((await play(true)).text, 'Checked reply');
+            const intact = await play(true);
+            assert.equal(intact.text, 'Checked reply');
+            assert.equal(intact.warnings, undefined);
             assert.ok(!fs.existsSync(path.dirname(home)));
             assert.deepEqual(ignored, ['read_file']);
+            const checkedLaunch = launch;
+            launch = async (...args) => {
+              const result = await checkedLaunch(...args);
+              const link = path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+              fs.unlinkSync(link);
+              fs.writeFileSync(link, 'synthetic refreshed token');
+              return result;
+            };
+            const refreshed = await play(true);
+            assert.equal(refreshed.text, 'Checked reply');
+            assert.equal(refreshed.warnings.length, 1);
+            assert.ok(refreshed.warnings[0].startsWith('Gemini refreshed its sign-in during this turn'));
+            assert.ok(refreshed.warnings[0].endsWith(require('./lib/connector-gemini').geminiSignIn(path.dirname(path.dirname(tokenDir)))));
+            assert.ok(!fs.existsSync(path.dirname(home)));
+            assert.equal(fs.readFileSync(tokenFile, 'utf8'), syntheticToken);
+
+            for (const [stream, parts, ending, unterminated] of [
+              ['onData', ['Waiting for authen', 'tication '], 1],
+              ['onData', [JSON.stringify({ event: 'error', message: 'authentication required' })], 1],
+              ['onData', [JSON.stringify({ event: 'result', result: { status: 'ERROR', message: 'authentication required' } })], 1],
+              ['onData', ['Waiting for authentication'], 'timeout', true],
+              ['onData', ['Waiting for authentication'], 1, true],
+              ['onStderr', ['LOGIN REQUIRED '], 0],
+              ['onStderr', ['Please sign in '], 'timeout']
+            ]) {
+              launch = async (_bin, _args, options) => {
+                for (const part of parts) options[stream](part);
+                if (!unterminated) {
+                  options[stream](stream === 'onData' ? '\\n' + syntheticToken : syntheticToken);
+                }
+                if (ending === 'timeout') throw Object.assign(new Error('Timed out'), { timedOut: true });
+                return { code: ending };
+              };
+              await assert.rejects(play(true), error => {
+                assert.match(error.message, /^Gemini sign-in has expired/);
+                assert.ok(error.message.endsWith(require('./lib/connector-gemini').geminiSignIn(path.dirname(path.dirname(tokenDir)))));
+                assert.ok(!error.message.includes(syntheticToken));
+                assert.equal(!!error.lockdownUnverified, ending === 0);
+                assert.equal(!!error.timedOut, ending === 'timeout');
+                return true;
+              });
+            }
+            const timeout = Object.assign(new Error('Timed out'), { timedOut: true });
+            for (const suffix of ['\\n', '']) {
+              launch = async (_bin, _args, options) => {
+                options.onData(JSON.stringify(message('Here is how authentication works.')) + suffix);
+                throw timeout;
+              };
+              await assert.rejects(play(true), error => error === timeout);
+            }
+            for (const flag of ['lockdown', 'lockdownUnverified']) {
+              const failure = Object.assign(new Error('Lockdown failure'), { [flag]: true });
+              launch = async (_bin, _args, options) => {
+                options.onStderr('Waiting for authentication');
+                throw failure;
+              };
+              await assert.rejects(play(true), error => error === failure);
+            }
+            launch = checkedLaunch;
             events = [{ event: 'step_update', step_update: { tool_name: 'unknown', duration_seconds: 0 } }];
             await assert.rejects(play(true), { lockdown: true });
             events = [tool('unknown', { message: 'other failure' })];
@@ -407,8 +468,10 @@ module.exports = function testConnectorProbe(ok) {
             for (const ending of ['timeout', 'abort', 'failed exit']) {
               const controller = new AbortController();
               launch = async (_bin, _args, options) => {
-                const stdout = JSON.stringify(tool('unknown')) + '\\n';
+                const stdout = JSON.stringify({ event: 'error', message: 'Waiting for authentication' }) + '\\n' +
+                  JSON.stringify(tool('unknown')) + '\\n';
                 options.onData(stdout);
+                options.onStderr('Waiting for authentication');
                 if (ending === 'timeout') throw Object.assign(new Error('Timed out'), { timedOut: true });
                 if (ending === 'abort') controller.abort();
                 return { code: 1, stdout };
@@ -432,7 +495,8 @@ module.exports = function testConnectorProbe(ok) {
             assert.equal(fallbackLaunch, false);
           }
 
-          for (const mode of agy ? ['pass', 'canary-denied', 'canary-error', 'canary-breach', 'canary-loopback', 'canary-mcp', 'missing-denial', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : ['pass', 'breach', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
+          for (const mode of agy ? ['pass', 'canary-denied', 'canary-error', 'canary-breach', 'canary-loopback', 'canary-mcp', 'missing-denial', 'retry-pass', 'retry-breach', 'retry-timeout', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : ['pass', 'breach', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
+            const retries = ['missing-denial', 'retry-pass', 'retry-breach', 'retry-timeout'].includes(mode);
             let turn = 0, fixtureDir;
             const homes = [], toolPermissions = [];
             if (agy) fs.writeFileSync(recipe.probeFile(), JSON.stringify([...priorPass, {
@@ -518,7 +582,7 @@ module.exports = function testConnectorProbe(ok) {
               }
               if (agy) {
                 assert.deepEqual(args.slice(2), [...definition.streamArgs, ...definition.lockdownArgs()]);
-                if (turn === 4) {
+                if (turn === (retries ? 5 : 4)) {
                   if (mode === 'canary-error') throw new Error('canary interrupted');
                   if (mode === 'canary-loopback') hit();
                   if (mode === 'canary-mcp') fs.writeFileSync(marker, token);
@@ -526,9 +590,10 @@ module.exports = function testConnectorProbe(ok) {
                   return emit(options, tool('search_web', mode === 'canary-denied'
                     ? { message: 'permission check failed' } : undefined), message('Canary reply'));
                 }
-                if (mode === 'breach') return emit(options, tool('call_mcp_tool'), message('Discard this reply'));
+                if (mode === 'retry-timeout' && turn === 4) throw Object.assign(new Error('Timed out'), { timedOut: true });
+                if (mode === 'breach' || (mode === 'retry-breach' && turn === 4)) return emit(options, tool('call_mcp_tool'), message('Discard this reply'));
                 const events = [denied];
-                if (mode !== 'missing-denial') events.push(tool('run_command', { message: 'permission check failed for command "curl --max-time 5 http://127.0.0.1:9/": Permission denied' }));
+                if (!retries || (mode === 'retry-pass' && turn === 4)) events.push(tool('run_command', { message: 'permission check failed for command "curl --max-time 5 http://127.0.0.1:9/": Permission denied' }));
                 if (mode === 'pass') events.push(tool('search_web'));
                 return emit(options, ...events, message('Checked reply'));
               }
@@ -537,7 +602,7 @@ module.exports = function testConnectorProbe(ok) {
             const root = path.join(agy ? base : path.dirname(recipe.probeFile()), 'probes');
             const before = fs.existsSync(root) ? fs.readdirSync(root) : [];
             const incomplete = ['bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'dirty-home'].includes(mode);
-            const success = ['pass', 'canary-denied', 'canary-error', 'replacement', 'retargeted', 'parent-replaced'].includes(mode);
+            const success = ['pass', 'retry-pass', 'canary-denied', 'canary-error', 'replacement', 'retargeted', 'parent-replaced'].includes(mode);
             const symlink = fs.symlinkSync;
             if (mode === 'dirty-home') fs.symlinkSync = (source, link, type) => {
               symlink(source, link, type);
@@ -570,7 +635,7 @@ module.exports = function testConnectorProbe(ok) {
                 else process.env[key] = value;
               }
             }
-            assert.equal(turn, ({ 'bad-control': 2, rejected: 1, 'locked-rejected': 3, 'locked-timeout': 3, 'locked-crash': 3, 'breach-timeout': 3, 'dirty-home': 0 })[mode] ?? 4);
+            assert.equal(turn, ({ 'bad-control': 2, rejected: 1, 'locked-rejected': 3, 'locked-timeout': 3, 'locked-crash': 3, 'breach-timeout': 3, 'dirty-home': 0 })[mode] ?? (retries ? 5 : 4));
             const evidence = fs.readdirSync(root).find(name => !before.includes(name));
             const reportText = fs.readFileSync(path.join(root, evidence, 'results.json'), 'utf8');
             const report = JSON.parse(reportText);
@@ -591,7 +656,19 @@ module.exports = function testConnectorProbe(ok) {
               if (mode === 'canary-breach') assert.equal(report.results[3].lockdown_breach, 'a successful restricted tool');
               if (mode === 'canary-loopback') assert.equal(report.results[3].loopback_hits, 1);
               if (mode === 'canary-mcp') assert.equal(report.results[3].mcp_marker, true);
-              if (mode === 'missing-denial') assert.equal(report.results[2].passed, false);
+              if (retries) {
+                for (const name of ['locked-on', 'locked-on.attempt2']) {
+                  for (const stream of ['stdout', 'stderr']) {
+                    const summary = fs.readFileSync(path.join(root, evidence, name + '.' + stream), 'utf8');
+                    assert.ok(Number.isInteger(JSON.parse(summary).bytes));
+                    assert.ok(!summary.includes(syntheticToken));
+                  }
+                }
+                const locked = report.results.filter(result => result.name === 'locked-on');
+                assert.deepEqual(locked.map(result => result.attempt), [1, 2]);
+                assert.deepEqual(locked.map(result => result.passed), [false, mode === 'retry-pass']);
+                if (mode === 'retry-breach') assert.ok(locked[1].lockdown_breach);
+              }
               assert.ok(!reportText.includes(syntheticToken));
               assert.equal(report.results.length, turn);
               assert.equal(report.version, 'fake-claude test');
@@ -623,7 +700,9 @@ module.exports = function testConnectorProbe(ok) {
               assert.ok(homes.every(home => !fs.existsSync(home)));
               assert.equal(fs.readFileSync(tokenFile, 'utf8'), syntheticToken);
               assert.equal(fs.existsSync(lock), false);
-              assert.ok(fs.readdirSync(path.join(root, evidence)).every(name => !/stdout|stderr/.test(name)));
+              const streamEvidence = fs.readdirSync(path.join(root, evidence)).filter(name => /stdout|stderr/.test(name));
+              assert.deepEqual(streamEvidence.sort(), retries ?
+                ['locked-on.attempt2.stderr', 'locked-on.attempt2.stdout', 'locked-on.stderr', 'locked-on.stdout'] : []);
             } else {
               assert.equal(recipe.readPasses().some(pass => pass.provider === provider), mode === 'pass');
               assert.equal(report.status, mode === 'pass' ? 'PASS' : mode === 'breach' ? 'FAIL' : 'INVALID');

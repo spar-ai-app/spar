@@ -2,6 +2,13 @@
 
 ## 0.1.4 (unreleased)
 
+- Gemini connector replies warn when a refreshed sign-in could not be kept. The phone shows the same warning.
+- Failed Gemini turns with authentication diagnostics show the one-time sign-in command.
+- Clean Gemini lockdown checks missing required tool denials retry once and keep separate evidence summaries.
+- Gemini reply text no longer triggers sign-in recovery. Lockdown errors retain priority and sign-in errors preserve timeout status.
+- Doctor and connector refusals explain missing and stale Gemini passes on supported platforms.
+- Connector run status and results include web notices and deduplicated sign-in warnings.
+
 - Gemini can review connector runs with web search enabled after a passing probe for the exact Antigravity CLI version. Plans disclose that model-written queries go to Google and may include prompt text. Gemini uses a strict recipe and a temporary HOME linked to spar's file token. Windows remains unavailable. (#37)
 - Connector turns and probes preserve a detected tool lockdown breach even if the player times out, is cancelled or exits with an error. (#57)
 
