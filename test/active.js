@@ -37,6 +37,7 @@ module.exports = function checkActive(ok, run) {
     const rules = [user, 'S-1-5-18', administrators];
     let acl = { owner: administrators, user, administrator: true, elevated: true, rules };
     let status = 0;
+    let spawns = 0;
     try {
       os.tmpdir = () => temp;
       Object.defineProperty(process, 'platform', { value: 'win32' });
@@ -45,9 +46,10 @@ module.exports = function checkActive(ok, run) {
       // PowerShell 7 exports this; it must not reach Windows PowerShell 5.1.
       process.env.PSModulePath = 'C:/Program Files/PowerShell/7/Modules';
       childProcess.spawnSync = (_shell, args, options) => {
+        spawns++;
         const script = Buffer.from(args.at(-1), 'base64').toString('utf16le');
         assert.doesNotMatch(script, /SetAccessControl/, 'checking the ACL must not rewrite the owner');
-        assert.doesNotMatch(script, /Get-Acl|Get-Item|Test-Path|ConvertTo-Json|New-Object/i,
+        assert.doesNotMatch(script, /Get-Acl|Get-Item|Test-Path|ConvertTo-Json|New-Object|Add-Type/i,
           'module cmdlets can fail to autoload in Windows PowerShell 5.1');
         assert.ok(!Object.keys(options.env).some(name => name.toLowerCase() === 'psmodulepath'));
         assert.equal(options.env.SPAR_ACTIVE_DIRECTORY, registry);
@@ -64,6 +66,7 @@ module.exports = function checkActive(ok, run) {
         return true;
       });
       register().release();
+      assert.equal(spawns, 1, 'registration must check the temp registry ACL only once');
       const allowed = acl;
       for (const change of [
         { owner: 'S-1-5-21-1-2-3-1002' },
