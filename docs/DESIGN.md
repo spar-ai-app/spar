@@ -1,3 +1,56 @@
+## 2026-12-06 Orchestrator step 1: spar plan
+
+- `spar plan "<task>"` splits a task into pieces and picks a player for each. It prints the plan and runs no piece.
+- The split comes from one planner turn: an ordinary one-turn chat match (`turns: 1`, web off, history recorded like any match) with the planner on both sides, so only it plays. No API is called directly. The default planner is the least used signed-in subscription player by usage rank; Claude plans on `haiku`. `--planner`, `--players a,b,c` and `--json` override.
+- `lib/plan.js` holds the pure parts. `STRENGTHS` scores each player kind 0 to 3 per piece type (code, review, research, writing, image, plan); 0 means never picked. `parsePieces` takes the first JSON array in the reply and validates it strictly (1 to 8 pieces, known types and sizes, titles up to 80 characters, `depends` only on earlier 0-based indexes). Bad output falls back to one piece for the whole task (`code` with `--code`, else `writing`).
+- `assign` scores `strength * 10 - used% / 10 - 1 per piece already given`, with unknown usage counted as 50 and players with a usage refusal excluded. The billing and safety filter `eligible` runs on every candidate: a valid player ID (`validPlayer`), strength above 0, code only for claude and codex kinds, image only for kinds with image strength. A piece nobody qualifies for stays unassigned with the reason.
+- Round 2:
+  - The planner turn runs quiet (`quiet` in `play`): no banner, rally, turn card or score. It prints only "Asking <player> to split the task." and still goes into history.
+  - Ctrl-C exits with its signal status and prints no plan. A planner that couldn't run (not installed, signed out, refused, failed) is reported and exits non-zero. Only a reply that ran but can't be used falls back to one piece.
+  - `parsePieces` looks inside `<answer>` first. It then takes the first array of objects anywhere in the reply, so "[1]" or "[]" in prose is skipped.
+  - Piece 1 may not depend on anything. Titles reject C0, DEL and C1 controls. The fallback title strips them.
+  - API players are skipped without their key. For Anthropic, that is the Keychain item or `~/.spar/anthropic-api-key`, the place the player reads it, not an environment variable. They are never the default planner (`eligible(id, 'plan')`).
+  - Two vendors rule: a review that depends on code or writing pieces goes to a different player kind from their writer when another eligible reviewer exists. The reason then says "different player from the writer".
+  - Reasons name usage windows as weekly (10080 min, `seven_day`) and 5-hour (300 min, `five_hour`).
+- Round 3 (Fable's review: NOT READY). The orchestrator now has three layers, a versioned schema and a run mode per piece.
+  - Layers, in order. Who does a piece is decided by the first layer that gives a usable answer:
+    1. **Hard filter** (`whyNot` and `eligible`, code only). Code goes only to `CODE_KINDS` (claude, codex) on a subscription. Images go only to `IMAGE_KINDS` (codex). These are hard allowlists that do not read `STRENGTHS`, so editing the table can't open them. A review whose dependencies include a code piece, directly or through other pieces, goes only to claude, codex or gemini and never to an API player. Under `--code`, writing goes only to `CODE_KINDS` and API players leave the pool. Nothing below can get past this layer.
+    2. **Locked** assignments from an earlier round (`locked: { p1: 'codex' }`), for the step 5 review round.
+    3. **Directives**: what a person asked for in this project or this run (see SPAR.md below). For a piece type, the last directive wins, and `--prefer` comes after SPAR.md. A directive is the person's choice, so it may name a paid player.
+    4. **The players' proposal**: the planner sees a roster of the available players (billing and strength per type) and may put a `player` on each piece. Code uses it only if it passes the filter and the soft rules below.
+    5. **The strengths table** (`STRENGTHS` and `WEIGHTS`, both injectable into `assign`), as the fallback and tie-break.
+  - A lock, directive or proposal that breaks the filter is refused with a visible reason. The reason goes in the piece's `refused` list and its `reason`, and the CLI prints it on stderr. The piece then goes to the next layer, never silently.
+  - Soft rules for proposals and the table:
+    - Paid players are used only when the person lists them in `--players` (opt-in) or when no subscription player can take the piece. API players (openrouter, anthropic) are always paid. A CLI is paid in a run with `--use-api-keys` (Gemini never uses keys). The CLI builds a descriptor `{ id, kind, api, billing, optIn }` from each player object.
+    - Two vendors: a review goes to a different vendor from its writer when one can. When none can, the reason says "same player as the writer, no other reviewer available".
+    - A large piece does not go to a player over 85% used when another eligible player has room. Unknown usage counts as `USED_UNKNOWN` (50).
+  - Schema `version: 1`. Each piece has these fields:
+    - `id` ("p1", "p2" and so on, stable), `title`, `type`, `size`, `brief` (instructions and acceptance criteria, up to 600 characters) and `depends` (ids). The planner may still give 0-based indexes; they are converted to ids.
+    - `player`, `source` (`locked`, `directive`, `players` or `table`), `billing` (`subscription` or `paid`), `mode`, `cost_estimate` (small 1, medium 3, large 8, relative), `score`, `score_breakdown` (strength, usage, spread, total), `runners_up` (up to 2, with scores), `proposed`, `refused` and `reason`.
+    - Titles and briefs refuse bidi, zero-width and separator characters (U+200B-U+200F, U+2028-U+202E, U+2066-U+2069, U+FEFF).
+  - **Mode is the enforcement point for later steps.** `code` pieces are `code-worktree` and everything else is `chat`. The run step (3 and 4) must give write access, a worktree and repo content only to `code-worktree` pieces. It must run every other piece in chat mode, whatever its title or type label says. The filter above does not trust the planner's label, and this rule means a mislabelled piece still can't write.
+  - Directives come from `SPAR.md` in the current folder (project level) and from `--prefer type=player`, which is repeatable and applies to one run. Both apply to that plan only. They never change `STRENGTHS`, the weights or any saved setting. Format:
+
+    ````markdown
+    Prose here goes to the planner as project notes (up to 2000 characters).
+
+    ```spar-players
+    review: codex          # a piece type, then a player ID or a prefix pattern
+    image: codex
+    research: gemini
+    avoid: openrouter:*    # drop matching players from this plan
+    ```
+    ````
+
+    Keys are the piece types or `avoid`. Values are a player ID or a prefix ending in `*`. Bad lines are reported on stderr and skipped.
+  - The planner turn is still recorded in history, tagged `kind: 'plan'` in the match record. The recall brief and recall search leave plan-kind records out. The owner's own history search still finds them.
+  - The planner turn is cheap for every kind: Claude on `haiku`, and Codex and Gemini on `low` effort (no model names are guessed). An explicit `--planner` gets the same installed, signed-in and blocked checks as candidates. Quiet mode still shows usage notices.
+  - Output and exit codes:
+    - With `--json`, stdout is only the JSON. Every other line goes to stderr.
+    - Exit 0 is a full plan. Exit 3 means a piece is unassigned or the split fell back to one piece, and the JSON has `ok: false`.
+    - Exit 2 is bad arguments. Exit 1 means the planner couldn't run. 128 and up means a signal stopped it.
+- Still to come: 2 a budget ledger, 3 sequential runs of the pieces (chat mode only, by `mode`), 4 worktrees for `code-worktree` pieces, 5 a player review round (each subscription player claims or contests pieces, fed back through `locked` and `proposals`), 6 hub-informed scoring (through the injectable `strengths` and `weights`).
+
 ## 2026-12-05 Active matches (#42)
 
 - Publish a private per-match record with an atomic rename before checking for conflicts. A simultaneous same-folder start can be refused on both sides. Repo identity uses the resolved root and filesystem identity for aliases.

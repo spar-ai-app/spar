@@ -77,6 +77,8 @@ process.stdin.on('end', () => {
   let out;
   const resumed = args.includes('--resume') || args.includes('resume');
   if (process.env.FAKE_ASK === who && !resumed) out = 'Happy to help. Which city are you in?';
+  // A fixed first reply, for the spar plan planner turn.
+  else if (process.env.FAKE_REPLY && /You serve first|You go first/.test(prompt)) out = process.env.FAKE_REPLY;
   else if (resumed && !/^<peer_output from="/m.test(prompt)) out = `Thanks, noted: ${prompt.trim()}.\n<answer>Version ${n} by ${who}, using your answer</answer>`;
   else if (/You serve first|You go first/.test(prompt)) {
     if (code) fs.appendFileSync('notes.txt', `${who} ${n}\n`);

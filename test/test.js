@@ -163,6 +163,7 @@ function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env
 require('./usage')(ok);
 require('./connector-probe')(ok);
 require('./active')(ok, run);
+require('./plan')(ok, run);
 require('./audit')(ok, { sqlite: hasSqlite });
 
 {

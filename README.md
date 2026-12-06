@@ -57,7 +57,24 @@ spar "..." > answer.md                             # only the final answer goes 
 spar --save "..."                                  # print the local match history location
 spar --no-history "..."                            # skip local recording for this match
 spar --recall "..."                                # let both players read this folder's hub project
+spar plan "add a parser, docs and an icon"         # split a task and pick a player per piece (plan only)
+spar plan --prefer review=codex "..."              # steer one plan: reviews go to Codex
 ```
+
+By default the players decide who does what. To steer a project, add a `SPAR.md` to its folder. Its `spar-players` block applies only to plans made there and changes no setting, and any other text goes to the planner as notes:
+
+````markdown
+Keep pieces small. Use British spelling.
+
+```spar-players
+review: codex
+image: codex
+research: gemini
+avoid: openrouter:*
+```
+````
+
+Code pieces only ever go to Claude Code or Codex, and images only to Codex. A line that asks for something else is refused, and the plan says why. Paid API players are used only if you list them in `--players` or nobody else can do a piece. `spar plan` exits 3 when a piece has no player or the split fell back to one piece.
 
 <p align="center"><img src="assets/demo.svg" alt="Claude serves an answer, ChatGPT finds two problems, Claude can't find a hole: match report" width="860"></p>
 

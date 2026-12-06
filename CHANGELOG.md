@@ -2,6 +2,15 @@
 
 ## 0.1.4 (unreleased)
 
+- `spar plan "<task>"` splits a task into pieces and picks a player for each from their strengths and usage. Code pieces only go to Claude Code or Codex. It prints the plan and runs nothing else. Options: `--planner`, `--players`, `--code`, `--json`, `--prefer type=player`, `--use-api-keys`.
+- `spar plan` safety and schema (round 3):
+  - Paid API players are used only when listed in `--players` or when no subscription player can take a piece.
+  - A review of code never goes to an API player. Under `--code`, writing stays on Claude Code or Codex.
+  - Images have a hard allowlist (Codex).
+  - Each piece has an id, a brief, depends by id, a mode (`code-worktree` or `chat`), billing, a cost estimate, scores and runners-up. The plan has `version: 1`.
+  - A `SPAR.md` `spar-players` block and `--prefer` steer one plan. Choices that break the safety filter are refused with a reason.
+  - `--json` prints only JSON on stdout. Exit 3 means a piece is unassigned or the plan fell back to one piece.
+  - The planner turn is tagged as a plan in history and left out of recall.
 - spar shows active matches and warns about shared player usage limits. Code matches in the same folder are refused while another is active. Matches with `--no-history` warn about overlap without creating `~/.spar`. (#42)
 - Active-match tracking lets existing Ctrl-C cleanup finish and still reads the home registry when the temp path is invalid. On Windows, elevated Administrators can use an Administrators-owned temp registry if its ACL is private. Connector consults combine notices without repeating them. (#42)
 - Hub sync publishes large snapshots across batches, preserves local originals and keeps match file copies local. Recovery can use an intact snapshot when another journal is damaged.

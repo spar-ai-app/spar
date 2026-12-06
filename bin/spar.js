@@ -24,6 +24,10 @@ const HELP = `
     cat notes.md | spar "tighten this"      pipe in material
     spar --right openrouter:google/gemini-2.5-pro "..."   any model, your OpenRouter key
     spar doctor                             check both players are ready
+    spar plan "<task>" [--code] [--planner <player>] [--players a,b,c]
+              [--prefer type=player] [--use-api-keys] [--json]
+                                            split a task into pieces and pick a player
+                                            for each (plan only, nothing is run)
     spar players budget anthropic           show the Claude API promo budget
     spar players overage <claude player> on|off   control paid extra usage
     spar players list                       show player IDs, sign-in status and usage
@@ -185,6 +189,151 @@ async function doctor() {
   return ok ? 0 : 1;
 }
 
+// spar plan: one cheap planner chat turn drafts the pieces, plain code picks a player for each. Nothing else runs.
+// Everything but the plan goes to stderr, so with --json stdout is only the JSON.
+// Exit codes: 0 a full plan; 3 a plan with an unassigned piece or a one-piece fallback (JSON ok: false);
+// 2 bad arguments; 1 the planner couldn't run; 128+ stopped by a signal.
+const PLAN_USAGE = `${SPAR} plan "<task>" [--code] [--planner <player>] [--players a,b,c] [--prefer type=player] [--use-api-keys] [--json]`;
+async function runPlan(args) {
+  const plan = require('../lib/plan');
+  const o = { json: false, code: false, planner: null, players: null, prefer: [], keepKeys: false, rest: [] };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const val = () => { const v = args[++i]; if (v === undefined) throw new Error(`${a} needs a value`); return v; };
+    if (a === '--json') o.json = true;
+    else if (a === '--code') o.code = true;
+    else if (a === '--use-api-keys') o.keepKeys = true;
+    else if (a === '--planner') o.planner = val();
+    else if (a === '--players') o.players = val().split(',').map(id => id.trim()).filter(Boolean);
+    else if (a === '--prefer') o.prefer.push(plan.parsePrefer(val()));
+    else if (a.startsWith('-') && a.length > 1) throw new Error(`Unknown option ${a}. Use ${PLAN_USAGE}`);
+    else o.rest.push(a);
+  }
+  const task = o.rest.join(' ').trim();
+  if (!task) throw new Error(`Give a task: ${SPAR} plan "<task>"`);
+  if (o.planner !== null && !validPlayer(o.planner)) throw new Error(`Invalid --planner player ID. See ${SPAR} players list.`);
+  if (o.planner !== null && !plan.eligible(o.planner, 'plan')) throw new Error(`${o.planner} can't plan. Use a Claude, Codex or Gemini player.`);
+  // Code pieces run only on subscriptions (as in code matches), so a --code plan on API keys could assign nothing.
+  if (o.code && o.keepKeys) throw new Error("--use-api-keys can't be used with --code: code pieces run only on your plans. Drop one of them.");
+  if (o.players && !o.players.length) throw new Error('--players needs at least one player ID.');
+  for (const id of o.players ?? []) if (!validPlayer(id)) throw new Error(`Invalid player ID ${id} in --players. See ${SPAR} players list.`);
+
+  // Project directives: SPAR.md in this folder. They apply to this plan only and change no setting.
+  let spar = { directives: [], context: '', problems: [] };
+  let sparText = null;
+  try { sparText = fs.readFileSync(path.join(process.cwd(), 'SPAR.md'), 'utf8').slice(0, 65536); } catch { /* no SPAR.md */ }
+  if (sparText !== null) {
+    spar = plan.parseSparFile(sparText);
+    for (const problem of spar.problems) ui.say(c.yellow(`  SPAR.md: skipped ${problem}`));
+  }
+  // --prefer comes last, so for the same type it beats SPAR.md.
+  const directives = [...spar.directives, ...o.prefer];
+
+  // Same checks for every candidate and for an explicit --planner: installed and signed in (CLI
+  // players), or with their key set (API players), and usage known or unknown, blocked or not.
+  const store = require('../lib/usage').createUsage();
+  const usage = {};
+  const check = async id => {
+    let a;
+    try { a = player(id); } catch (e) { return { problem: e.message }; }
+    if (a.api) {
+      if (a.id === 'openrouter' && !process.env.OPENROUTER_API_KEY?.trim()) return { problem: 'no OpenRouter key' };
+      if (a.id === 'anthropic' && !anthropic.hasKey()) return { problem: 'no Anthropic key' };
+    } else {
+      let found = null;
+      try { found = pinCli(a.bin); } catch { /* treated as not installed */ }
+      if (!found) return { problem: 'not installed' };
+      if (a.signedIn && await a.signedIn(false, os.homedir()) === false) return { problem: 'not signed in' };
+    }
+    let fallback;
+    try { fallback = await playerUsageFallback(a, store); } catch { /* usage unknown */ }
+    usage[id] = plan.usageFor(store, id, fallback);
+    // Paid: an API player, a CLI on API keys in this run (Gemini never uses them), or a Claude player
+    // that may bill extra usage (paid overage turned on) or runs under a managed (organisation) policy.
+    let overage = false, managed = false;
+    if (a.bin === 'claude') {
+      try { overage = store.entry(id)?.allow_overage === true; } catch { overage = true; /* unreadable: assume it may bill overage */ }
+      try { managed = managedClaudeSources(a.configDir).length > 0; } catch { managed = true; }
+    }
+    const paid = Boolean(a.api) || (o.keepKeys && a.id !== 'gemini') || overage || managed;
+    return { descriptor: { id, kind: plan.kindOf(id), api: Boolean(a.api), billing: paid ? 'paid' : 'subscription', optIn: Boolean(o.players?.includes(id)) } };
+  };
+  const available = [];
+  for (const id of [...new Set(o.players ?? playerIds())]) {
+    const { descriptor, problem } = await check(id);
+    if (problem) { ui.say(c.dim(`  Skipping ${id}: ${problem}.`)); continue; }
+    available.push(descriptor);
+  }
+
+  // Planner: --planner (checked like any candidate), else the least used signed-in subscription player that can plan.
+  let planner = o.planner;
+  if (planner) {
+    const { problem } = available.some(p => p.id === planner) ? {} : await check(planner);
+    const why = problem || (usage[planner]?.blocked && `out of usage (${usage[planner].blocked})`);
+    if (why) { ui.say(c.red(`  ${planner} couldn't plan this task: ${why}.`)); return 1; }
+  } else {
+    // The planner turn never passes --use-api-keys, so a CLI plans on its subscription even when its
+    // pieces would be paid: only API players are left out. avoid applies; a plan: directive narrows the choice.
+    const avoided = id => directives.some(d => d.type === 'avoid' && plan.matchesPattern(d.player, id));
+    const able = available
+      .map((p, i) => ({ id: p.id, i, used: usage[p.id].used ?? plan.USED_UNKNOWN }))
+      .filter(p => !available[p.i].api && plan.eligible({ ...available[p.i], billing: 'subscription' }, 'plan') && !usage[p.id].blocked && !avoided(p.id));
+    const rule = directives.filter(d => d.type === 'plan').at(-1);
+    const named = rule ? able.filter(p => plan.matchesPattern(rule.player, p.id)) : [];
+    if (rule && !named.length) ui.say(c.dim(`  ${rule.from} asked for ${rule.player} to plan, not available.`));
+    planner = (named.length ? named : able).sort((a, b) => a.used - b.used || a.i - b.i)[0]?.id ?? null;
+  }
+  let pieces = null, problem = null;
+  if (!planner) problem = 'no signed-in chat player is available to plan';
+  else {
+    let reply = null, status;
+    // A cheap turn: Claude on haiku; Codex and Gemini on low effort (no model names are guessed).
+    const kind = plan.kindOf(planner);
+    const m = {
+      files: [], left: planner, right: planner, web: false, webExplicit: false, code: false, auto: true, turns: 1, save: false,
+      models: kind === 'claude' ? { left: 'haiku' } : {}, efforts: kind === 'claude' ? {} : { left: 'low' }, rest: [], quiet: true,
+      // Recorded like every chat, tagged as a plan turn so recall leaves it out. No recall brief or
+      // recall tools for the planner either: it splits the task, it does not read the hub.
+      kind: 'plan', recall: false, recallProject: null,
+      capture: res => { reply = res.log[0]?.text ?? null; },
+    };
+    const pool = available.filter(p => !directives.some(d => d.type === 'avoid' && plan.matchesPattern(d.player, p.id)));
+    ui.say(c.dim(`  Asking ${planner} to split the task.`));
+    try {
+      status = await matchWithHistory(m, plan.plannerTask(task, { code: o.code, roster: plan.rosterLines(pool, { code: o.code }), context: spar.context }), false);
+    } catch (e) { ui.say(c.red(`  ${e.message}`)); status = 1; }
+    // Stopped (Ctrl-C and the like): no plan, same exit status.
+    if (status >= 128) return status;
+    // The planner couldn't run (not installed, signed out, refused, failed): say so, no silent fallback.
+    if (reply === null) {
+      ui.say(c.red(`  ${planner} couldn't plan this task.`) + (o.planner ? '' : c.dim(' Pick another with --planner.')));
+      return status || 1;
+    }
+    try { pieces = plan.parsePieces(reply); } catch (e) { problem = e.message; }
+  }
+  if (!pieces) {
+    ui.say(c.yellow(`  Couldn't use a planned split (${problem}). Using one piece for the whole task.`));
+    pieces = plan.fallbackPieces(task, o.code);
+  }
+  const planned = plan.assign(pieces, available, usage, { directives, code: o.code });
+  for (const p of planned) {
+    for (const r of p.refused) ui.say(c.yellow(`  Piece ${p.id}: ${r.from} asked for ${r.player}, refused: ${r.reason}.`));
+  }
+  const ok = !problem && planned.every(p => p.player);
+  if (o.json) {
+    process.stdout.write(JSON.stringify({ version: plan.VERSION, ok, task, planner, fallback: problem, plan_only: true,
+      players: available.map(p => p.id), directives,
+      pieces: planned.map(p => ({ id: p.id, title: p.title, type: p.type, size: p.size, brief: p.brief, depends: p.depends,
+        player: p.player, source: p.source, billing: p.billing, mode: p.mode, cost_estimate: p.cost_estimate,
+        score: p.score, score_breakdown: p.score_breakdown, runners_up: p.runners_up, proposed: p.proposed,
+        refused: p.refused, reason: p.reason })) }, null, 2) + '\n');
+  } else {
+    for (const line of plan.formatPlan(planned)) console.log(line);
+    console.log('Plan only. Nothing was run.');
+  }
+  return ok ? 0 : 3;
+}
+
 function readStdin() {
   return new Promise(resolve => {
     let s = ''; process.stdin.setEncoding('utf8');
@@ -194,6 +343,10 @@ function readStdin() {
 
 async function main() {
   const argv = process.argv.slice(2);
+  if (argv[0] === 'plan') {
+    try { return await runPlan(argv.slice(1)); }
+    catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
+  }
   if (argv[0] === 'players') {
     try { return await runPlayers(argv.slice(1), ui.say); }
     catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
@@ -228,7 +381,11 @@ async function main() {
   let task = o.rest.join(' ').trim();
   if (!task && !piped && ui.TTY) task = ((await ui.ask(`  ${c.bold('What should they spar about?')} › `)) || '').trim();
   if (!task) { if (piped) await readStdin(); ui.say(HELP); return 2; }
+  return matchWithHistory(o, task, piped);
+}
 
+// A match with its history record and signal handling. spar plan runs its one planner turn through here too.
+async function matchWithHistory(o, task, piped) {
   const ledger = o.noHistory ? null : require('../lib/hub/matches');
   const history = ledger?.startMatch(o, task, piped);
   let warnedHistoryACL = false;
@@ -520,7 +677,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     interactive: !o.auto && !piped && ui.TTY && !!process.stdin.isTTY,
     models: o.models, efforts: o.efforts, keepKeys: o.keepKeys, allowDirty: o.allowDirty, allowManagedClaude: o.allowManagedClaude,
     user: USER, cwd: process.cwd(), spar: SPAR, history, persistHistory, noHistory: o.noHistory,
-    recall: live,
+    recall: live, quiet: Boolean(o.quiet),
   };
   if (history) history.turn_limit = opts.turns || (opts.interactive ? null : 6);
   let res, registration;
@@ -537,6 +694,8 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   } finally {
     registration?.release();
   }
+  // spar plan reads the turn itself and prints its own output.
+  if (o.capture) { o.capture(res); return res.turns ? 0 : 1; }
   // A branch was made: always show how to keep or undo it, even if no turn finished.
   if (!res.turns && !res.gitInfo && ![L, R].some(a => a.id === 'anthropic' && a.spent > 0)) return 1;
   report(opts, res);
