@@ -1,3 +1,9 @@
+## 2026-12-05 Claude API review follow-up
+
+- Preserve non-null stream usage and require a final output count before settling. Use integer nanodollar rates for cache usage.
+- Apply the request deadline alongside caller cancellation, close failed reply bodies, and preserve reservations when usage is uncertain.
+- Verify cost reporting and failure status, private reads, key lookup failures, and reservations through a real loopback fixture. Existing budgets and logs need no migration.
+
 ## 2026-12-05 Claude API promo player
 
 - Add a chat-only Messages API player with a fixed model price table and call-time credential lookup. Reject it in code matches and connector runs.

@@ -2,7 +2,7 @@
 
 ## Done
 
-- Added the Claude API promo player for terminal chat matches with call-time key lookup, serialized reservations, expiry and a private spend log. Six focused checks passed with a stubbed transport, including the CLI report. The HTTP fixture could not bind to loopback (EPERM). Full npm test stopped at the two existing OpenRouter audit checks after 117 passes. Live Anthropic verification and Claude review are pending.
+- Applied the Claude API round 2 review. Nullable usage merges preserve known token counts, cache costs use integer nanodollars, and requests respect both caller cancellation and a deadline. Failed replies cancel the response body. The real loopback suite covers credential and transport failures and zero-turn reporting. Local parser, cancellation, reporting and private-file checks passed. This sandbox denies loopback binds, and the full suite stops at the two OpenRouter audit fixtures. The live Keychain lookup with an empty environment exited 44. Claude review and a successful release run are pending.
 
 - Issue #63 round 3 tests Gemini auth diagnostics and reply text in the final stdout fragment, restores stderr auth coverage alongside confirmed breaches, and checks the exact private connector refusal for each platform. The existing final-fragment handling passed the new tests. Disabling its auth watcher in a temporary copy reproduced the missing sign-in error. The focused probe and private remote suites passed with stand-ins. The full suite hit two OpenRouter audit failures reproduced on the starting revision. Loopback binds and Git staging were denied. Claude's review and live agy verification are pending.
 
