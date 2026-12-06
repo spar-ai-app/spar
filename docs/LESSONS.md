@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Keep remote audit lookups separate from tool execution. The tool must enforce its own grants and report its own errors.
 - Track agy tool attempts by step index when present. Same-name calls can overlap.
 - A capability canary may be informational about search and still invalidate a pass on confirmed restricted activity.
 - Check an unterminated final stream event for tool activity before reporting a timeout.
@@ -97,3 +98,6 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - On agy 1.5.25, strict denies even allow-listed tools, with an exception for `search_web`. Require observed denials in the locked-on probe and record changes in web-off capability separately.
 - Keep capability canary observations in the evidence and apply pass criteria to the turns named in the decision.
 - Run direct connector refusal fixtures under their fixture HOME so a real probe pass cannot change the result.
+
+- Connector project discovery must account for history read and run grants independently. Use the bridge’s scoped grant views when listing projects.
+- Share connector project resolution with the bridge so permission checks and audit records follow the same name and ID matching rules.

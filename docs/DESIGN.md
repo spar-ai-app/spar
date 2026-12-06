@@ -1,3 +1,11 @@
+## 2026-12-05: Connector project discovery
+
+- List projects with history read or run access, using the existing account and bridge grant filters.
+- Use one paged query with a row per project and boolean `history` and `runs` flags. Expose it in runs-only mode with history disabled.
+- Point both run tool descriptions to discovery. Keep existing tool authorization and database schema.
+- Exercise grant combinations, paging, account isolation and private bridge selection with existing MCP fixtures.
+- Match connector project names case-insensitively within the tool's existing grants. Share the resolver across run, history and bridge lookups. An exact ID wins, and multiple matching names require an ID. Check those cases over stdio and exercise mixed-case names in private bridge calls.
+
 ## 2026-12-05 Gemini connector round 2 (#63)
 
 - Keep separate evidence summaries for each locked attempt and require a clean probe state before retrying. Persist byte counts and checked facts to keep raw Gemini diagnostics out of evidence.
