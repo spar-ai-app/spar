@@ -401,7 +401,7 @@ module.exports = async function testRuns(ok) {
       const active = path.join(root, '.spar', 'active');
       const peer = path.join(active, `${process.pid}-${randomUUID()}.json`);
       const overlap = '1 other match is running and also uses Claude. They share Claude usage limits.';
-      fs.mkdirSync(active, { mode: 0o700 });
+      fs.mkdirSync(active, { recursive: true, mode: 0o700 });
       fs.writeFileSync(peer, JSON.stringify({ pid: process.pid, mode: 'chat', players: ['claude'] }), { mode: 0o600 });
       const started = await tool('start_run', { plan_id: plan.plan_id });
       assert.equal(started.status, 'running');
