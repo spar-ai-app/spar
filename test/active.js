@@ -14,33 +14,46 @@ module.exports = function checkActive(ok, run) {
   fs.mkdirSync(path.dirname(dir), { recursive: true, mode: 0o700 });
   const node = process.execPath;
   const registration = `require(${JSON.stringify(require.resolve('../lib/active'))}).registerMatch(['codex'])`;
-  const child = (code, env) => spawnSync(node, ['-e', code], {
-    encoding: 'utf8', timeout: 10_000, env: { ...process.env, ...env },
+  const child = (code, env, timeout = 10_000) => spawnSync(node, ['-e', code], {
+    encoding: 'utf8', timeout, env: { ...process.env, ...env },
   });
+  const activeModule = require.resolve('../lib/active');
   const windowsOwners = child(`
     const assert = require('node:assert/strict');
     const fs = require('node:fs');
     const os = require('node:os');
     const path = require('node:path');
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-active-owner-'));
-    os.tmpdir = () => temp;
-    Object.defineProperty(process, 'platform', { value: 'win32' });
-    delete process.getuid;
     const registry = path.join(temp, 'spar-active-' + os.userInfo().username);
     fs.mkdirSync(registry);
-    process.env.SystemRoot = 'C:/Windows';
+    const systemRoot = process.env.SystemRoot;
+    const tmpdir = os.tmpdir;
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    const getuid = process.getuid;
+    const childProcess = require('node:child_process');
+    const spawnSync = childProcess.spawnSync;
     const user = 'S-1-5-21-1-2-3-1001';
     const administrators = 'S-1-5-32-544';
     const rules = [user, 'S-1-5-18', administrators];
     let acl = { owner: administrators, user, administrator: true, elevated: true, rules };
-    require('node:child_process').spawnSync = (_shell, args) => {
-      const script = args.includes('-EncodedCommand') ? Buffer.from(args.at(-1), 'base64').toString('utf16le') : args.at(-1);
-      assert.doesNotMatch(script, /SetAccessControl/, 'checking the ACL must not rewrite the owner');
-      return { status: 0, stdout: JSON.stringify(acl) };
-    };
-    const { registerMatch } = require(${JSON.stringify(require.resolve('../lib/active'))});
-    const register = () => registerMatch(['codex'], undefined, { noHistory: true });
+    let status = 0;
     try {
+      os.tmpdir = () => temp;
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      delete process.getuid;
+      process.env.SystemRoot = 'C:/Windows';
+      childProcess.spawnSync = (_shell, args) => {
+        const script = Buffer.from(args.at(-1), 'base64').toString('utf16le');
+        assert.doesNotMatch(script, /SetAccessControl/, 'checking the ACL must not rewrite the owner');
+        return { status, stdout: JSON.stringify(acl) };
+      };
+      const { registerMatch } = require(${JSON.stringify(activeModule)});
+      const register = () => registerMatch(['codex'], undefined, { noHistory: true });
+      const refuses = message => assert.throws(register, error => {
+        assert.equal(error.code, 'ESPARPRIVATE');
+        assert.match(error.cause?.message ?? '', message);
+        return true;
+      });
       register().release();
       const allowed = acl;
       for (const change of [
@@ -50,17 +63,39 @@ module.exports = function checkActive(ok, run) {
         ...['S-1-1-0', 'S-1-5-32-545', 'S-1-5-11'].map(sid => ({ rules: [...rules, sid] })),
       ]) {
         acl = { ...allowed, ...change };
-        assert.throws(register, { code: 'ESPARPRIVATE' });
+        refuses(change.rules ? /untrusted ACL rule/i : /untrusted owner/i);
         assert.deepEqual(fs.readdirSync(registry), []);
       }
       acl = { ...allowed, owner: user, administrator: false, elevated: false };
       register().release();
+      delete process.env.SystemRoot;
+      refuses(/SystemRoot is missing/i);
+      process.env.SystemRoot = 'C:/Windows';
+      status = 7;
+      refuses(/PowerShell exited with code 7/i);
     } finally {
+      delete require.cache[${JSON.stringify(activeModule)}];
+      childProcess.spawnSync = spawnSync;
+      os.tmpdir = tmpdir;
+      Object.defineProperty(process, 'platform', platform);
+      if (getuid) process.getuid = getuid;
+      if (systemRoot === undefined) delete process.env.SystemRoot;
+      else process.env.SystemRoot = systemRoot;
       fs.rmSync(temp, { recursive: true, force: true });
     }
   `);
   assert.equal(windowsOwners.status, 0, windowsOwners.stderr);
   ok('Windows temp registry requires a trusted owner, elevated administrator token for group ownership, and a private ACL');
+
+  if (process.platform === 'win32') {
+    // Exercise the same temp registry as run(), which adds --no-history by default.
+    // An uncaught failure here prints the underlying ACL error in CI.
+    const result = child(`require(${JSON.stringify(activeModule)})
+      .registerMatch(['codex'], undefined, { noHistory: true }).release();`, {}, 30_000);
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    ok('a native Windows child can create and use the no-history registry');
+  }
 
   for (const [ending, status] of [['', 0], ["throw new Error('fixture error')", 1]]) {
     const result = child(`void ${registration}; ${ending}`);

@@ -101,6 +101,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Run direct connector refusal fixtures under their fixture HOME so a real probe pass cannot change the result.
 - A one-shot signal listener removes itself before its callback runs. Check for other cleanup listeners before that callback can run.
 - An elevated Windows process can create a directory owned by BUILTIN\Administrators. Validate the token and ACL without relying on an ownership rewrite.
+- Compare registry modes when diagnosing subprocess failures. The CLI test helper adds `--no-history` by default, so it exercises the temp registry even when in-process registration uses the home registry.
 - Preserve known Anthropic token counts across null streaming fields. Require a non-null final output count before settling a reservation.
 - Use UTF-8 byte counts with framing overhead for Anthropic budget reservations. Require an injected test key reader before honoring the test endpoint override.
 
