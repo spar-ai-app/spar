@@ -150,6 +150,7 @@ function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env
 }
 
 require('./connector-probe')(ok);
+require('./active')(ok, run);
 require('./audit')(ok, { sqlite: hasSqlite });
 
 {

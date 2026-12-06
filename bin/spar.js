@@ -8,6 +8,7 @@ const { validPlayer, isNamedPlayer, player, runPlayers } = require('../lib/playe
 const openrouter = require('../lib/openrouter');
 const { runCli, cliLaunch, agentEnv, geminiEnv, CODE_PLATFORMS, pinCli, pinnedFiles, inside, inWritable, writableConfigDirs, findRepoTop, managedClaudeSources } = require('../lib/run');
 const { play, report } = require('../lib/match');
+const { registerMatch, activeSummary } = require('../lib/active');
 const ui = require('../lib/ui');
 const { c } = ui;
 const pkg = require('../package.json');
@@ -114,6 +115,7 @@ const USER = 'the user';
 async function doctor() {
   const { probeStatus, geminiProbeNotice } = require('../lib/connector-recipes');
   ui.say();
+  ui.say(`  ${activeSummary()}`);
   const win = process.platform === 'win32';
   const nodePath = file => {
     try { return fs.realpathSync(file).toLowerCase(); }
@@ -493,14 +495,19 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     recall: live,
   };
   if (history) history.turn_limit = opts.turns || (opts.interactive ? null : 6);
-  let res;
-  try { res = await play(opts); }
-  catch (e) {
-    if (history) Object.assign(history.outcome, {
+  let res, registration;
+  try {
+    registration = registerMatch([o.left, o.right], top);
+    if (registration.warning) ui.say(registration.warning);
+    res = await play(opts);
+  } catch (e) {
+    if (history) Object.assign(history.outcome ||= {}, {
       ended_reason: o.code && !history.git?.spar_branch ? 'preflight_refusal' : 'error', error: e.message,
     });
     ui.say(c.red(`  ${e.message.split('\n').join('\n  ')}`));
     return 1;
+  } finally {
+    registration?.release();
   }
   // A branch was made: always show how to keep or undo it, even if no turn finished.
   if (!res.turns && !res.gitInfo) return 1;

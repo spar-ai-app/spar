@@ -1,0 +1,105 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { spawnSync } = require('node:child_process');
+const { signalWhenReady } = require('./fakes/signal-runner');
+const { activeMatches, registerMatch, pidAlive } = require('../lib/active');
+
+module.exports = function checkActive(ok, run) {
+  const dir = path.join(os.homedir(), '.spar', 'active');
+  const node = process.execPath;
+  const registration = `require(${JSON.stringify(require.resolve('../lib/active'))}).registerMatch(['codex'])`;
+  const child = code => spawnSync(node, ['-e', code], { encoding: 'utf8', timeout: 10_000 });
+  for (const [ending, status] of [['', 0], ["throw new Error('fixture error')", 1]]) {
+    const result = child(`void ${registration}; ${ending}`);
+    assert.equal(result.status, status, result.stderr);
+    if (ending) assert.match(result.stderr, /fixture error/);
+    assert.deepEqual(fs.readdirSync(dir), []);
+  }
+  const signalCode = `void ${registration}; console.log('registered'); setInterval(() => {}, 1000);`;
+  if (process.platform === 'win32') {
+    // child.kill(SIGINT) forcibly terminates on Windows. Simulate a console Ctrl-C instead.
+    const result = child(`${signalCode} process.emit('SIGINT');`);
+    assert.equal(result.status, 130, result.stderr);
+  } else {
+    const result = signalWhenReady([node, '-e', signalCode], {
+      env: process.env, readyPattern: '^registered', signal: 'SIGINT',
+    });
+    assert.equal(result.code, 130, result.output);
+    assert.equal(result.signalled, true);
+  }
+  assert.deepEqual(fs.readdirSync(dir), []);
+  ok('active match records are removed on exit, thrown errors and Ctrl-C');
+
+  const dead = Number(child('console.log(process.pid)').stdout);
+  assert.ok(Number.isInteger(dead) && dead > 0);
+  const stale = path.join(dir, `${dead}-${randomUUID()}.json`);
+  fs.writeFileSync(stale, JSON.stringify({ pid: dead, players: ['codex'] }));
+  assert.deepEqual(activeMatches(), []);
+  assert.equal(fs.existsSync(stale), false);
+  const windowsKill = expected => (pid, signal) => {
+    assert.equal(pid, 42);
+    assert.equal(signal, 0);
+    if (expected) throw Object.assign(new Error(expected), { code: expected });
+  };
+  assert.equal(pidAlive(42, windowsKill()), true);
+  assert.equal(pidAlive(42, windowsKill('EPERM')), true);
+  assert.equal(pidAlive(42, windowsKill('ESRCH')), false);
+  ok('active match readers remove stale PIDs and use a Windows-compatible signal-zero check');
+
+  const one = registerMatch(['codex']);
+  const two = registerMatch(['codex', 'gemini']);
+  try {
+    const records = activeMatches();
+    assert.equal(records.length, 2);
+    assert.ok(records.every(record => record.pid === process.pid && record.mode === 'chat' && Date.parse(record.started_at)));
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+      for (const file of fs.readdirSync(dir)) assert.equal(fs.statSync(path.join(dir, file)).mode & 0o777, 0o600);
+    }
+    const chat = run(['--auto', '--turns', '1', 'Check coordination'], { pass: 1 });
+    assert.equal(chat.status, 0, chat.stderr);
+    assert.match(chat.stderr, /^2 other matches are running and also use Codex\. They share Codex usage limits\.$/m);
+    for (const args of [['doctor'], ['players', 'list']]) {
+      const listing = run(args);
+      assert.equal(listing.status, 0, listing.stderr);
+      assert.match(listing.stderr, /Active matches: 2 \(Codex, Gemini\)/);
+    }
+    assert.equal(activeMatches().length, 2);
+  } finally {
+    two.release();
+    one.release();
+  }
+  ok('chat continues after an overlap warning, and doctor and players list show active matches');
+
+  const repos = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-active-'));
+  const first = path.join(repos, 'first');
+  const second = path.join(repos, 'second');
+  for (const repo of [first, second]) fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  const code = registerMatch(['codex'], first);
+  try {
+    const refusal = child(`require(${JSON.stringify(require.resolve('../lib/active'))}).registerMatch(['claude'], ${JSON.stringify(first)})`);
+    assert.equal(refusal.status, 1);
+    const message = 'Another code match is already working in this folder. Wait for it or use a separate clone.';
+    assert.ok(refusal.stderr.includes(message), refusal.stderr);
+    if (process.platform === 'darwin') {
+      const cli = run(['--code', '--auto', '--turns', '1', 'Check refusal'], { cwd: first });
+      assert.equal(cli.status, 1);
+      assert.ok(cli.stderr.includes(message), cli.stderr);
+      assert.equal(cli.log, '');
+    }
+    const other = registerMatch(['claude'], second);
+    try {
+      assert.deepEqual(activeMatches().map(record => record.repo).sort(), [first, second].map(dir => fs.realpathSync(dir)).sort());
+    } finally { other.release(); }
+  } finally {
+    code.release();
+    fs.rmSync(repos, { recursive: true, force: true });
+  }
+  assert.deepEqual(activeMatches(), []);
+  ok('code matches refuse another process in the same repo and allow a different folder');
+};

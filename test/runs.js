@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { createInterface } = require('node:readline');
+const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { openHub, addAccount, addProject, grant, transaction } = require('../lib/hub/store');
 const { initialize, runScope, historyScope } = require('../lib/hub/runs');
@@ -303,9 +304,20 @@ module.exports = async function testRuns(ok) {
     if (!canRunClaude) db.prepare('DELETE FROM connector_api_players').run();
     ok('connector plan previews redact prompts and enforce immutability, approval and project access');
     if (canRunClaude) {
-      assert.equal((await tool('start_run', { plan_id: plan.plan_id })).status, 'running');
+      const active = path.join(root, '.spar', 'active');
+      const peer = path.join(active, `${process.pid}-${randomUUID()}.json`);
+      const overlap = '1 other match is running and also uses Claude. They share Claude usage limits.';
+      fs.mkdirSync(active, { mode: 0o700 });
+      fs.writeFileSync(peer, JSON.stringify({ pid: process.pid, mode: 'chat', players: ['claude'] }), { mode: 0o600 });
+      const started = await tool('start_run', { plan_id: plan.plan_id });
+      assert.equal(started.status, 'running');
+      assert.deepEqual(started.notices, [overlap]);
       assert.match((await tool('start_run', { plan_id: competing.plan_id })).error, /Another connector run is active/);
       await until(tool, plan.plan_id, 'completed');
+      assert.equal((await tool('list_players', { project })).active_matches, 1);
+      fs.unlinkSync(peer);
+      assert.deepEqual(fs.readdirSync(active), []);
+      ok('connector runs warn about shared usage and clean up');
       assert.equal((await tool('start_run', { plan_id: plan.plan_id })).already_started, true);
       if (process.platform === 'darwin') {
         const notices = fs.readFileSync(path.join(root, 'notice.log'), 'utf8').trim().split('\n');
@@ -322,6 +334,7 @@ module.exports = async function testRuns(ok) {
       ok('connector turns launch Claude Code with exactly the pinned no-tool, no-MCP, no-settings arguments');
       const result = await tool('get_run_result', { run_id: plan.plan_id });
       assert.equal(result.status, 'completed');
+      assert.deepEqual(result.notices, [overlap]);
       assert.match(result.label, /Untrusted quoted/);
       assert.equal(result.billing, 'subscription');
       const history = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id);
@@ -676,8 +689,10 @@ module.exports = async function testRuns(ok) {
         if (!providerPid) await delay(20);
       }
       assert.ok(providerPid, 'The fake provider started before the server was killed.');
+      assert.equal((await tool('list_players', { project })).active_matches, 1);
       child.kill('SIGKILL');
       await closed;
+      assert.equal((await other.tool('list_players', { project })).active_matches, 0);
       if (providerPid) {
         let active;
         for (let tries = 0; tries < 100; tries++) {

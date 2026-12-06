@@ -2,6 +2,8 @@
 
 ## 0.1.4 (unreleased)
 
+- spar shows active matches and warns about shared player usage limits. Code matches in the same folder are refused while another is active. (#42)
+
 - Gemini connector replies warn when a refreshed sign-in could not be kept. The phone shows the same warning.
 - Failed Gemini turns with authentication diagnostics show the one-time sign-in command.
 - Clean Gemini lockdown checks missing required tool denials retry once and keep separate evidence summaries.

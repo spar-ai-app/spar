@@ -1,3 +1,10 @@
+## 2026-12-05 Active matches (#42)
+
+- Publish a private per-match record with an atomic rename before checking for conflicts. A simultaneous same-folder start can be refused on both sides. Repo identity uses the resolved root and filesystem identity for aliases.
+- Hold the registration through CLI play or a connector run. Release it in cleanup and on process exit. Readers clear records for dead local PIDs.
+- Show the count and shared player IDs at startup, the count and players in doctor and players list, and the count in connector list responses. Send connector warnings through run notices.
+- Check lifecycle, stale records, Windows PID detection, warning text and same-folder contention with isolated homes and stand-ins. Existing data requires no migration.
+
 ## 2026-12-05 Gemini connector round 2 (#63)
 
 - Keep separate evidence summaries for each locked attempt and require a clean probe state before retrying. Persist byte counts and checked facts to keep raw Gemini diagnostics out of evidence.
