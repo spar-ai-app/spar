@@ -42,9 +42,18 @@ module.exports = function checkActive(ok, run) {
       Object.defineProperty(process, 'platform', { value: 'win32' });
       delete process.getuid;
       process.env.SystemRoot = 'C:/Windows';
-      childProcess.spawnSync = (_shell, args) => {
+      // PowerShell 7 exports this; it must not reach Windows PowerShell 5.1.
+      process.env.PSModulePath = 'C:/Program Files/PowerShell/7/Modules';
+      childProcess.spawnSync = (_shell, args, options) => {
         const script = Buffer.from(args.at(-1), 'base64').toString('utf16le');
         assert.doesNotMatch(script, /SetAccessControl/, 'checking the ACL must not rewrite the owner');
+        assert.doesNotMatch(script, /Get-Acl|Get-Item|Test-Path|ConvertTo-Json|New-Object/i,
+          'module cmdlets can fail to autoload in Windows PowerShell 5.1');
+        assert.ok(!Object.keys(options.env).some(name => name.toLowerCase() === 'psmodulepath'));
+        assert.equal(options.env.SPAR_ACTIVE_DIRECTORY, registry);
+        assert.equal(options.env.SystemRoot, process.env.SystemRoot);
+        assert.ok(Object.keys(options.env).every(name =>
+          ['SystemRoot', 'windir', 'TEMP', 'TMP', 'USERPROFILE', 'SPAR_ACTIVE_DIRECTORY'].includes(name)));
         return { status, stdout: JSON.stringify(acl) };
       };
       const { registerMatch } = require(${JSON.stringify(activeModule)});
@@ -81,6 +90,7 @@ module.exports = function checkActive(ok, run) {
       if (getuid) process.getuid = getuid;
       if (systemRoot === undefined) delete process.env.SystemRoot;
       else process.env.SystemRoot = systemRoot;
+      delete process.env.PSModulePath;
       fs.rmSync(temp, { recursive: true, force: true });
     }
   `);
