@@ -1601,6 +1601,8 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
       await require('./runs')(ok);
       require('./remote-private')(ok);
     }
+    await require('./anthropic-reservation')(ok);
+    await require('./anthropic')(ok);
     await require('./remote')(ok);
     srv = spawn('node', [path.join(__dirname, 'fakes', 'openrouter-server.js'), orState]);
     const p = await new Promise(res => srv.stdout.once('data', d => res(String(d).trim())));
