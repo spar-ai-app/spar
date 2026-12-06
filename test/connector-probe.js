@@ -415,6 +415,7 @@ module.exports = function testConnectorProbe(ok) {
                 assert.match(error.message, /^Gemini sign-in has expired/);
                 assert.ok(error.message.endsWith(require('./lib/connector-gemini').geminiSignIn(path.dirname(path.dirname(tokenDir)))));
                 assert.ok(!error.message.includes(syntheticToken));
+                assert.equal(!!error.lockdownUnverified, ending === 0);
                 return true;
               });
             }
