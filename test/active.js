@@ -127,7 +127,7 @@ module.exports = function checkActive(ok, run) {
       assert.ifError(owner.error);
       assert.equal(owner.status, 0, owner.stderr);
       const [ownerSid, userSid] = owner.stdout.trim().split(' ');
-      assert.match(userSid, /^S-1-5-/);
+      assert.match(userSid, /^S-1-(5|12)-/);
       assert.notEqual(ownerSid, 'S-1-5-32-544', 'the registry must not be owned by Administrators');
       assert.equal(ownerSid, userSid, 'the registry must be owned by the current user');
     } finally { fs.rmSync(temp, { recursive: true, force: true }); }
