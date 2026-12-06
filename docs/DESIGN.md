@@ -1,3 +1,10 @@
+## 2026-12-05 Gemini connector round 2 (#63)
+
+- Keep separate evidence summaries for each locked attempt and require a clean probe state before retrying. Persist byte counts and checked facts to keep raw Gemini diagnostics out of evidence.
+- Detect stdout authentication diagnostics at JSON line boundaries. Preserve lockdown and timeout information through error handling.
+- Align Gemini probe guidance and carry deduplicated warnings with run disclosures. Existing records require no migration.
+- Check retry evidence, timeout and breach priority, doctor output, and refresh warnings with stand-in CLIs.
+
 ## 2026-12-05 Gemini connector follow-ups (#63)
 
 - Detect live token-link replacement before cleanup and carry its warning through stored runs and phone results. Use the existing sign-in command for failed turns with authentication diagnostics.

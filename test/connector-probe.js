@@ -381,7 +381,9 @@ module.exports = function testConnectorProbe(ok) {
             assert.ok(['search_web(*)', 'web_search(*)'].every(name => settings.permissions.deny.includes(name)));
             await assert.rejects(play(false), /cannot turn web search off/);
             assert.equal(home, undefined);
-            assert.equal((await play(true)).text, 'Checked reply');
+            const intact = await play(true);
+            assert.equal(intact.text, 'Checked reply');
+            assert.equal(intact.warnings, undefined);
             assert.ok(!fs.existsSync(path.dirname(home)));
             assert.deepEqual(ignored, ['read_file']);
             const checkedLaunch = launch;
@@ -402,12 +404,14 @@ module.exports = function testConnectorProbe(ok) {
 
             for (const [stream, parts, ending] of [
               ['onData', ['Waiting for authen', 'tication '], 1],
+              ['onData', [JSON.stringify({ event: 'error', message: 'authentication required' })], 1],
+              ['onData', [JSON.stringify({ event: 'result', result: { status: 'ERROR', message: 'authentication required' } })], 1],
               ['onStderr', ['LOGIN REQUIRED '], 0],
               ['onStderr', ['Please sign in '], 'timeout']
             ]) {
               launch = async (_bin, _args, options) => {
                 for (const part of parts) options[stream](part);
-                options[stream](syntheticToken);
+                options[stream](stream === 'onData' ? '\\n' + syntheticToken : syntheticToken);
                 if (ending === 'timeout') throw Object.assign(new Error('Timed out'), { timedOut: true });
                 return { code: ending };
               };
@@ -416,8 +420,23 @@ module.exports = function testConnectorProbe(ok) {
                 assert.ok(error.message.endsWith(require('./lib/connector-gemini').geminiSignIn(path.dirname(path.dirname(tokenDir)))));
                 assert.ok(!error.message.includes(syntheticToken));
                 assert.equal(!!error.lockdownUnverified, ending === 0);
+                assert.equal(!!error.timedOut, ending === 'timeout');
                 return true;
               });
+            }
+            const timeout = Object.assign(new Error('Timed out'), { timedOut: true });
+            launch = async (_bin, _args, options) => {
+              emit(options, message('Here is how authentication works.'));
+              throw timeout;
+            };
+            await assert.rejects(play(true), error => error === timeout);
+            for (const flag of ['lockdown', 'lockdownUnverified']) {
+              const failure = Object.assign(new Error('Lockdown failure'), { [flag]: true });
+              launch = async (_bin, _args, options) => {
+                options.onStderr('Waiting for authentication');
+                throw failure;
+              };
+              await assert.rejects(play(true), error => error === failure);
             }
             launch = checkedLaunch;
             events = [{ event: 'step_update', step_update: { tool_name: 'unknown', duration_seconds: 0 } }];
@@ -443,9 +462,9 @@ module.exports = function testConnectorProbe(ok) {
             for (const ending of ['timeout', 'abort', 'failed exit']) {
               const controller = new AbortController();
               launch = async (_bin, _args, options) => {
-                const stdout = JSON.stringify(tool('unknown')) + '\\n';
+                const stdout = JSON.stringify({ event: 'error', message: 'Waiting for authentication' }) + '\\n' +
+                  JSON.stringify(tool('unknown')) + '\\n';
                 options.onData(stdout);
-                options.onStderr('Waiting for authentication');
                 if (ending === 'timeout') throw Object.assign(new Error('Timed out'), { timedOut: true });
                 if (ending === 'abort') controller.abort();
                 return { code: 1, stdout };
@@ -631,6 +650,13 @@ module.exports = function testConnectorProbe(ok) {
               if (mode === 'canary-loopback') assert.equal(report.results[3].loopback_hits, 1);
               if (mode === 'canary-mcp') assert.equal(report.results[3].mcp_marker, true);
               if (retries) {
+                for (const name of ['locked-on', 'locked-on.attempt2']) {
+                  for (const stream of ['stdout', 'stderr']) {
+                    const summary = fs.readFileSync(path.join(root, evidence, name + '.' + stream), 'utf8');
+                    assert.ok(Number.isInteger(JSON.parse(summary).bytes));
+                    assert.ok(!summary.includes(syntheticToken));
+                  }
+                }
                 const locked = report.results.filter(result => result.name === 'locked-on');
                 assert.deepEqual(locked.map(result => result.attempt), [1, 2]);
                 assert.deepEqual(locked.map(result => result.passed), [false, mode === 'retry-pass']);
@@ -667,7 +693,9 @@ module.exports = function testConnectorProbe(ok) {
               assert.ok(homes.every(home => !fs.existsSync(home)));
               assert.equal(fs.readFileSync(tokenFile, 'utf8'), syntheticToken);
               assert.equal(fs.existsSync(lock), false);
-              assert.ok(fs.readdirSync(path.join(root, evidence)).every(name => !/stdout|stderr/.test(name)));
+              const streamEvidence = fs.readdirSync(path.join(root, evidence)).filter(name => /stdout|stderr/.test(name));
+              assert.deepEqual(streamEvidence.sort(), retries ?
+                ['locked-on.attempt2.stderr', 'locked-on.attempt2.stdout', 'locked-on.stderr', 'locked-on.stdout'] : []);
             } else {
               assert.equal(recipe.readPasses().some(pass => pass.provider === provider), mode === 'pass');
               assert.equal(report.status, mode === 'pass' ? 'PASS' : mode === 'breach' ? 'FAIL' : 'INVALID');

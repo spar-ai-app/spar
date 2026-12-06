@@ -124,10 +124,10 @@ async function doctor() {
     const ver = (v && v.stdout.trim().split('\n')[0]) || 'installed';
     const probeVersion = v?.code === 0 ? v.stdout.trim().split(/\r?\n/)[0] : null;
     const lockdown = ['claude', 'gemini'].includes(a.id) ? probeStatus(a.id, probeVersion) : null;
-    if (lockdown === 'stale_allowed') {
+    if (a.id === 'claude' && lockdown === 'stale_allowed') {
       ui.say('  · Claude version changed since its lockdown probe. Run spar runs probe claude.');
     }
-    if (a.id === 'gemini' && probeVersion && ['stale', 'no_pass'].includes(lockdown)) {
+    if (a.id === 'gemini' && process.platform !== 'win32' && probeVersion && ['stale', 'no_pass'].includes(lockdown)) {
       ui.say('  · ' + geminiProbeNotice(probeVersion));
     }
     if (signed === false) { if (!a.optional) ok = false; ui.say(`  ${a.optional ? c.dim('·') : c.red('✗')} ${a.name}: ${ver}, but not signed in. ${c.dim(`Run: ${a.login}`)}`); }
