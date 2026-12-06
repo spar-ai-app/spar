@@ -432,6 +432,7 @@ module.exports = async function testRuns(ok) {
       const refreshTool = refreshClient.tool;
       const peer = path.join(root, '.spar', 'active', `${process.pid}-${randomUUID()}.json`);
       const overlap = '1 other match is running and also uses Gemini. They share Gemini usage limits.';
+      fs.mkdirSync(path.dirname(peer), { recursive: true, mode: 0o700 });
       fs.writeFileSync(peer, JSON.stringify({ pid: process.pid, mode: 'chat', players: ['gemini'] }), { mode: 0o600 });
       const consult = await refreshTool('consult', { ...consultArgs, web: true });
       fs.unlinkSync(peer);
