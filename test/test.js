@@ -13,6 +13,11 @@ fs.mkdirSync(TEST_HOME, { recursive: true });
 process.env.HOME = process.env.USERPROFILE = TEST_HOME;
 process.on('exit', () => fs.rmSync(TEST_HOME, { recursive: true, force: true }));
 
+// Keep the per-user active-match registry isolated from real matches and other test runs.
+const TEST_TEMP = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-suite-'));
+process.env.TMPDIR = process.env.TMP = process.env.TEMP = TEST_TEMP;
+process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }));
+
 let hasSqlite = true;
 try { require('node:sqlite'); }
 catch (err) {
@@ -157,6 +162,7 @@ function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env
 
 require('./usage')(ok);
 require('./connector-probe')(ok);
+require('./active')(ok, run);
 require('./audit')(ok, { sqlite: hasSqlite });
 
 {
