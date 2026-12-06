@@ -482,7 +482,8 @@ module.exports = function testMatchHistory(run, ok) {
 
     const legacy = path.join(home, 'legacy');
     const old = openHub(legacy);
-    old.exec(`DROP TABLE matches; DELETE FROM migrations WHERE version = 5;
+    require('./hub-migrations').dropSync(old);
+    old.exec(`DROP TABLE matches; DELETE FROM migrations WHERE version >= 5;
       INSERT INTO conversations (id, title, created_at, updated_at) VALUES ('legacy', 'old', '2026-01-01', '2026-01-01');`);
     old.close();
     const upgraded = play(['--turns', '1', 'migrate'], { env: { SPAR_HUB_DIR: legacy } });

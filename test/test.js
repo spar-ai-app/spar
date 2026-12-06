@@ -20,6 +20,12 @@ catch (err) {
   hasSqlite = false;
 }
 if (hasSqlite) {
+  require('./hub-sync-fixes')(ok);
+  require('./hub-sync')(ok);
+  const pair = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
+    path.join(__dirname, 'hub-sync-pair.js')], { encoding: 'utf8', timeout: 15000 });
+  assert.equal(pair.status, 0, pair.stderr || String(pair.error));
+  for (const line of pair.stdout.trim().split('\n')) ok(line);
   require('./hub')(ok);
   require('./autocapture')(ok);
 }
@@ -34,7 +40,7 @@ ok.check = (name, run) => {
 };
 require('./redact')(ok);
 if (hasSqlite) require('./hub-redact')(ok);
-else console.log('  Hub tests skipped: node:sqlite is unavailable.');
+if (!hasSqlite) console.log('  Hub tests skipped: node:sqlite is unavailable.');
 assert.deepEqual(ok.failed, [], 'redaction review checks failed');
 
 {
