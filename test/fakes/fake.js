@@ -118,7 +118,11 @@ process.stdin.on('end', () => {
   if (who === 'codex') {
     fs.writeFileSync(args[args.indexOf('-o') + 1], out);
     const ri = args.indexOf('resume'); const tid = ri >= 0 ? args[args.indexOf('-', ri) - 1] : `thread-${who}-${n}`;
-    if (args.includes('--json')) process.stdout.write(lines(codexStream(tid, out, lookups)));
+    if (args.includes('--json')) {
+      const events = codexStream(tid, out, lookups);
+      if (process.env.FAKE_CODEX_USAGE) events.push(JSON.parse(process.env.FAKE_CODEX_USAGE));
+      process.stdout.write(lines(events));
+    }
     if (process.env.FAKE_HISTORY_ROLLOUT && config) {
       const now = new Date();
       const dir = path.join(config, 'sessions', ...now.toISOString().slice(0, 10).split('-'));
@@ -185,6 +189,7 @@ process.stdin.on('end', () => {
     if (breach.garbage) stream = stream.replace('\n', '\n{"type":"assistant","message":\n');
     // The last line arrives without a line ending: a tool call, or just the result.
     if (breach.tail) stream += JSON.stringify(call(breach.tail));
+    if (process.env.FAKE_CLAUDE_USAGE) stream += process.env.FAKE_CLAUDE_USAGE;
     if (breach.unterminated) stream = stream.slice(0, -1);
     process.stdout.write(stream);
   } else process.stdout.write(out);

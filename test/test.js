@@ -149,6 +149,7 @@ function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env
   return { ...r, log, prompt, state };
 }
 
+require('./usage')(ok);
 require('./connector-probe')(ok);
 require('./audit')(ok, { sqlite: hasSqlite });
 
@@ -667,9 +668,9 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
     fs.mkdirSync(path.join(profiles, 'claude@work'));
     r = run(['players', 'list'], { env: { ...env, FAKE_SIGNED_OUT_CONFIG: business } });
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stderr, /^claude@business \| claude \| subscription sign-in \| signed out \| usage not available$/m);
-    assert.match(r.stderr, /^claude@personal \| claude \| subscription sign-in \| signed in \| usage not available$/m);
-    assert.match(r.stderr, /^codex@work \| codex \| subscription sign-in \| signed in \| usage primary 42% used \(300 min\) observed 2026-12-03T12:00:00.000Z$/m);
+    assert.match(r.stderr, /^claude@business \| claude \| subscription sign-in \| signed out \| usage unknown$/m);
+    assert.match(r.stderr, /^claude@personal \| claude \| subscription sign-in \| signed in \| usage unknown$/m);
+    assert.match(r.stderr, /^codex@work \| codex \| subscription sign-in \| signed in \| usage primary \(300 min\) 42% used, resets unknown$/m);
     assert.match(r.stderr, /^codex \| codex \| subscription sign-in \| signed in \| usage unknown$/m);
     assert.match(r.stderr, /^openrouter:<provider>\/<model> \| openrouter \| API key reference \(OPENROUTER_API_KEY\)/m);
     assert.doesNotMatch(r.stderr, /99%|30%|claude@work/);
@@ -703,7 +704,7 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
       });
       assert.equal(fdCheck.status, 0, fdCheck.stderr);
     }
-    ok('players list reports profile sign-in and usage from the newest Codex rollout with the observation time');
+    ok('players list reports profile sign-in and usage from the newest Codex rollout');
 
     if (CODE_OK) {
       const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-profile-repo-'));
