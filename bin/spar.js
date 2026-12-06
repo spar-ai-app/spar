@@ -6,7 +6,7 @@ const path = require('path');
 const { AGENTS, GEMINI_CODE_REFUSAL } = require('../lib/agents');
 const { validPlayer, isNamedPlayer, player, runPlayers } = require('../lib/players');
 const openrouter = require('../lib/openrouter');
-const { runCli, agentEnv, geminiEnv, CODE_PLATFORMS, pinCli, pinnedFiles, inside, inWritable, writableConfigDirs, findRepoTop, managedClaudeSources } = require('../lib/run');
+const { runCli, cliLaunch, agentEnv, geminiEnv, CODE_PLATFORMS, pinCli, pinnedFiles, inside, inWritable, writableConfigDirs, findRepoTop, managedClaudeSources } = require('../lib/run');
 const { play, report } = require('../lib/match');
 const ui = require('../lib/ui');
 const { c } = ui;
@@ -113,12 +113,26 @@ const USER = 'the user';
 
 async function doctor() {
   ui.say();
+  const win = process.platform === 'win32';
+  const nodePath = file => {
+    try { return fs.realpathSync(file).toLowerCase(); }
+    catch { return path.resolve(file).toLowerCase(); }
+  };
+  if (win) ui.say(c.dim(`  Node for npm shims: ${process.version} (${process.execPath})`));
   let ok = true;
   for (const a of Object.values(AGENTS)) {
     let found;
     try { found = pinCli(a.bin); }
     catch (e) { if (!a.optional) ok = false; ui.say(`  ${a.optional ? c.dim('·') : c.red('✗')} ${a.name}: ${e.message}`); continue; }
     if (!found) { if (!a.optional) ok = false; ui.say(`  ${a.optional ? c.dim('·') : c.red('✗')} ${a.name}: not installed. ${c.dim(`Install: ${a.install}, then sign in: ${a.login}`)}`); continue; }
+    if (win && path.extname(found).toLowerCase() === '.cmd' && cliLaunch(a.bin).prefix.length) {
+      const sibling = path.join(path.dirname(found), 'node.exe');
+      let isFile = false;
+      try { isFile = fs.statSync(sibling).isFile(); } catch { /* missing or unreadable */ }
+      if (isFile && nodePath(sibling) !== nodePath(process.execPath)) {
+        ui.say(`  ${c.yellow('!')} ${a.name}: npm shim would use ${sibling}. spar uses ${process.execPath} instead.`);
+      }
+    }
     const [v, signed] = await Promise.all([runCli(a.bin, ['--version'], { env: a.id === 'gemini' ? geminiEnv() : agentEnv(), timeoutMs: 30000 }).catch(() => null), a.signedIn()]);
     const ver = (v && v.stdout.trim().split('\n')[0]) || 'installed';
     const probeVersion = v?.code === 0 ? v.stdout.trim().split(/\r?\n/)[0] : null;
@@ -129,7 +143,7 @@ async function doctor() {
     else ui.say(`  ${c.green('✓')} ${a.name}: ${ver}${signed ? c.dim(' · signed in') : c.dim(` · sign-in unknown (sign in: ${a.login})`)}`);
   }
   ui.say(process.env.OPENROUTER_API_KEY ? `  ${c.green('✓')} OpenRouter: key found ${c.dim('(use --right openrouter:<model>)')}` : `  ${c.dim('·')} OpenRouter: optional. ${c.dim('Set OPENROUTER_API_KEY to play any model: https://openrouter.ai/settings/keys')}`);
-  if (process.platform === 'win32') {
+  if (win) {
     try {
       const status = require('../lib/hub/autocapture').autocapture('status');
       if (status.missing_paths.length) {
