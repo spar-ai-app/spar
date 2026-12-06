@@ -38,6 +38,16 @@ module.exports = function checkActive(ok, run) {
   assert.deepEqual(fs.readdirSync(dir), []);
   ok('active match records are removed on exit, thrown errors and Ctrl-C');
 
+  const once = child(`
+    process.once('SIGINT', () => setImmediate(() => console.log('cleanup completed')));
+    void ${registration};
+    process.emit('SIGINT');
+  `);
+  assert.equal(once.status, 0, once.stderr);
+  assert.equal(once.stdout.trim(), 'cleanup completed');
+  assert.deepEqual(fs.readdirSync(dir), []);
+  ok('active match cleanup lets pre-registered one-shot SIGINT handlers finish');
+
   const dead = Number(child('console.log(process.pid)').stdout);
   assert.ok(Number.isInteger(dead) && dead > 0);
   const stale = path.join(dir, `${dead}-${randomUUID()}.json`);
@@ -100,6 +110,28 @@ module.exports = function checkActive(ok, run) {
   ok('--no-history warns about a running match and leaves .spar absent');
 
   if (process.getuid) {
+    const homePermissions = child(`
+      process.umask(0o002);
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const base = path.join(require('node:os').homedir(), '.spar');
+      fs.chmodSync(base, 0o775);
+      const assert = require('node:assert/strict');
+      const active = require(${JSON.stringify(require.resolve('../lib/active'))});
+      try {
+        assert.throws(() => active.activeMatches(), { code: 'ESPARPRIVATE' });
+      } finally {
+        fs.chmodSync(base, 0o700);
+      }
+      fs.rmdirSync(path.join(base, 'active'));
+      const match = active.registerMatch(['codex']);
+      assert.equal(fs.statSync(path.join(base, 'active')).mode & 0o777, 0o700);
+      assert.deepEqual(active.activeMatches().map(record => record.players), [['codex']]);
+      match.release();
+    `, { TMPDIR: 'relative-temp-path' });
+    assert.equal(homePermissions.status, 0, homePermissions.stderr);
+    ok('umask 0002 keeps the home registry private and a relative temp path does not hide it');
+
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-active-permissions-'));
     const registry = path.join(temp, 'spar-active-' + process.getuid());
     const attempt = () => child(`require(${JSON.stringify(require.resolve('../lib/active'))}).registerMatch(['codex'], undefined, { noHistory: true })`,
@@ -122,7 +154,10 @@ module.exports = function checkActive(ok, run) {
   const repos = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-active-'));
   const first = path.join(repos, 'first');
   const second = path.join(repos, 'second');
-  for (const repo of [first, second]) fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  for (const repo of [first, second]) {
+    const init = spawnSync('git', ['init', '-q', repo], { encoding: 'utf8' });
+    assert.equal(init.status, 0, init.stderr);
+  }
   const code = registerMatch(['codex'], first);
   try {
     const refusal = child(`require(${JSON.stringify(require.resolve('../lib/active'))}).registerMatch(['claude'], ${JSON.stringify(first)}, { noHistory: true })`);
@@ -135,6 +170,11 @@ module.exports = function checkActive(ok, run) {
       assert.ok(cli.stderr.includes(message), cli.stderr);
       assert.equal(cli.log, '');
     }
+    const chat = run(['--auto', '--turns', '1', 'Chat in the active repo'], { cwd: first, pass: 1 });
+    assert.equal(chat.status, 0, chat.stderr);
+    assert.match(chat.stderr, /^1 other match is running and also uses Codex\. They share Codex usage limits\.$/m);
+    ok('a chat match can run inside a repo with an active code match');
+
     const other = registerMatch(['claude'], second);
     try {
       assert.deepEqual(activeMatches().map(record => record.repo).sort(), [first, second].map(dir => fs.realpathSync(dir)).sort());

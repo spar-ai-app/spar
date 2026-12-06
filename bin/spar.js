@@ -497,7 +497,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   if (history) history.turn_limit = opts.turns || (opts.interactive ? null : 6);
   let res, registration;
   try {
-    registration = registerMatch([o.left, o.right], top, { noHistory: o.noHistory });
+    registration = registerMatch([o.left, o.right], o.code ? top : null, { noHistory: o.noHistory });
     if (registration.warning) ui.say(registration.warning);
     res = await play(opts);
   } catch (e) {

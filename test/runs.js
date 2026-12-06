@@ -430,11 +430,15 @@ module.exports = async function testRuns(ok) {
       const refreshClient = startClient('Caller', { FAKE_AGY_REFRESH: '1' });
       await refreshClient.request('initialize', init);
       const refreshTool = refreshClient.tool;
+      const peer = path.join(root, '.spar', 'active', `${process.pid}-${randomUUID()}.json`);
+      const overlap = '1 other match is running and also uses Gemini. They share Gemini usage limits.';
+      fs.writeFileSync(peer, JSON.stringify({ pid: process.pid, mode: 'chat', players: ['gemini'] }), { mode: 0o600 });
       const consult = await refreshTool('consult', { ...consultArgs, web: true });
-      assert.deepEqual(consult.notices, [notice]);
+      fs.unlinkSync(peer);
+      assert.deepEqual(consult.notices, [notice, overlap]);
       await until(refreshTool, consult.run_id, 'completed');
       const result = await refreshTool('get_run_result', { run_id: consult.run_id });
-      assert.deepEqual(result.notices, [notice]);
+      assert.deepEqual(result.notices, [notice, overlap]);
       assert.equal(result.reply, 'Gemini connector answer');
       const warning = 'Gemini refreshed its sign-in during this turn and spar could not keep the new copy.';
       assert.equal(result.warnings.length, 1);

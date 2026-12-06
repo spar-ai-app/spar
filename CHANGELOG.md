@@ -3,6 +3,7 @@
 ## 0.1.4 (unreleased)
 
 - spar shows active matches and warns about shared player usage limits. Code matches in the same folder are refused while another is active. Matches with `--no-history` warn about overlap without creating `~/.spar`. (#42)
+- Active-match tracking lets existing Ctrl-C cleanup finish and still reads the home registry when the temp path is invalid. On Windows, elevated runs repair the temp registry's owner for later standard-user runs. Connector consults combine notices without repeating them. (#42)
 
 - Gemini connector replies warn when a refreshed sign-in could not be kept. The phone shows the same warning.
 - Failed Gemini turns with authentication diagnostics show the one-time sign-in command.
