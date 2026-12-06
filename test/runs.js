@@ -260,6 +260,47 @@ module.exports = async function testRuns(ok) {
     `, project, account], { cwd: path.dirname(path.dirname(cli)), env, encoding: 'utf8' });
     assert.equal(brokenRegistry.status, 0, brokenRegistry.stderr);
     ok('list_players still lists players and omits active_matches when the active-match registry throws');
+    const preflight = spawnSync(process.execPath, [...flags, '-e', `
+      const assert = require('node:assert/strict');
+      const { DatabaseSync } = require('node:sqlite');
+      const path = require('node:path');
+      const [project, account] = process.argv.slice(1);
+      const db = new DatabaseSync(path.join(process.env.SPAR_HUB_DIR, 'spar.db'));
+      db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+      let registrations = 0;
+      // runs.js reads registerMatch when it loads, so stub it first.
+      require('./lib/active').registerMatch = () => { registrations++; throw new Error('registerMatch must not run'); };
+      const { addRunTools } = require('./lib/hub/runs');
+      const { callTool } = require('./lib/hub/mcp');
+      const tools = new Map();
+      addRunTools(db, { id: account }, tools, { stops: new Set() });
+      const start = id => callTool(tools, { name: 'spar_start_run', arguments: { plan_id: id } }, 'masked');
+      const saved = db.prepare('SELECT key FROM connector_run_settings').all().map(row => row.key);
+      const plan = (id, created) => db.prepare('INSERT INTO connector_runs (id, account_id, project_id, plan, created) VALUES (?, ?, ?, ?, ?)')
+        .run(id, account, project, JSON.stringify({ task: 'Question', players: ['claude'], turns: 1, web: false, routes: [null] }), created);
+      try {
+        plan('preflight', new Date().toISOString());
+        plan('preflight-expired', new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString());
+        db.exec("DELETE FROM connector_run_settings; INSERT INTO connector_run_settings VALUES ('paused')");
+        let result = start('preflight');
+        assert.equal(result.isError, true);
+        assert.equal(result.content[0].text, 'Connector runs are paused.');
+        db.exec("DELETE FROM connector_run_settings; INSERT INTO connector_run_settings VALUES ('approval')");
+        result = start('preflight');
+        assert.notEqual(result.isError, true, result.content[0].text);
+        assert.equal(JSON.parse(result.content[0].text).status, 'approval_required');
+        result = start('preflight-expired');
+        assert.equal(result.content[0].text, 'Plan expired.');
+        assert.equal(registrations, 0);
+        assert.equal(db.prepare("SELECT started FROM connector_runs WHERE id = 'preflight'").get().started, null);
+      } finally {
+        db.exec("DELETE FROM connector_runs WHERE id IN ('preflight', 'preflight-expired'); DELETE FROM connector_run_settings");
+        for (const key of saved) db.prepare('INSERT INTO connector_run_settings VALUES (?)').run(key);
+        db.close();
+      }
+    `, project, account], { cwd: path.dirname(path.dirname(cli)), env, encoding: 'utf8' });
+    assert.equal(preflight.status, 0, preflight.stderr);
+    ok('start_run refuses paused, unapproved and expired plans before registering an active match');
     assert.equal((await tool('list_players', { project })).items.find(item => item.id === 'claude').available, false);
     if (canRunClaude) {
       fs.writeFileSync(passesPath, JSON.stringify([{ ...pass, version: 'fake-claude 0.9' }]), { mode: 0o600 });

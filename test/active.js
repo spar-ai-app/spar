@@ -103,11 +103,35 @@ module.exports = function checkActive(ok, run) {
   if (process.platform === 'win32') {
     // Exercise the same temp registry as run(), which adds --no-history by default.
     // An uncaught failure here prints the underlying ACL error in CI.
-    const result = child(`require(${JSON.stringify(activeModule)})
-      .registerMatch(['codex'], undefined, { noHistory: true }).release();`, {}, 30_000);
-    assert.ifError(result.error);
-    assert.equal(result.status, 0, result.stderr);
-    ok('a native Windows child can create and use the no-history registry');
+    // A fresh temp folder, so this run creates the registry rather than reusing an earlier one.
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-active-native-'));
+    try {
+      const result = child(`require(${JSON.stringify(activeModule)})
+        .registerMatch(['codex'], undefined, { noHistory: true }).release();`, { TEMP: temp, TMP: temp }, 30_000);
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
+      // Read the owner with the same minimal environment lib/active.js gives Windows PowerShell 5.1.
+      const registry = path.join(temp, 'spar-active-' + os.userInfo().username);
+      const script = `$ErrorActionPreference = 'Stop'
+        $sidType = [System.Security.Principal.SecurityIdentifier]
+        $owner = [System.IO.DirectoryInfo]::new($env:SPAR_ACTIVE_DIRECTORY).GetAccessControl().GetOwner($sidType).Value
+        $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        [System.Console]::Out.Write($owner + ' ' + $user)`;
+      const env = { SPAR_ACTIVE_DIRECTORY: registry };
+      for (const name of ['SystemRoot', 'windir', 'TEMP', 'TMP', 'USERPROFILE']) {
+        if (process.env[name] !== undefined) env[name] = process.env[name];
+      }
+      const shell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const owner = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+        Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8', windowsHide: true, timeout: 30_000, env });
+      assert.ifError(owner.error);
+      assert.equal(owner.status, 0, owner.stderr);
+      const [ownerSid, userSid] = owner.stdout.trim().split(' ');
+      assert.match(userSid, /^S-1-5-/);
+      assert.notEqual(ownerSid, 'S-1-5-32-544', 'the registry must not be owned by Administrators');
+      assert.equal(ownerSid, userSid, 'the registry must be owned by the current user');
+    } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+    ok('a native Windows child can create and use the no-history registry, owned by the current user SID');
   }
 
   for (const [ending, status] of [['', 0], ["throw new Error('fixture error')", 1]]) {
