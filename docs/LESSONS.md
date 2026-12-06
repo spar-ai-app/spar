@@ -152,3 +152,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - An image turn can need the code mode host while still disabling shell, apps and the local image viewer. Check the exact flags and gate the JSON items before collecting the artifact.
 
 - Codex can load its global AGENTS.md with user config disabled. Use a fresh Codex home for image makers, and check the current CLI’s feature names before relying on disable flags.
+
+- Keep candidate worker output private until promotion, and let only one handoff own recovery when the active worker exits. A newest-file timestamp alone can hide changes to other files.

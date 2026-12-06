@@ -147,6 +147,27 @@ args = ["mcp", "--as", "<label>"]
 
 The client needs `spar` on its PATH and a Node version that supports SQLite. Use the same `SPAR_HUB_DIR` as your hub commands if you use a custom database location.
 
+### Updates without restarting the app
+
+`spar mcp` picks up a spar update on its own. The app talks to a small front process, and the front passes each message to a worker process that runs the real server. Before it passes on a request, the front checks whether the installed spar changed since the worker started. It looks at the version in `package.json` and the paths, sizes and timestamps of the `.js` and `.json` files under `bin/` and `lib/`, at most once every 3 seconds. Other files, such as `.DS_Store` or an editor's swap file, do not count. A change must read the same on two checks in a row, so an update that is still being written (a `git pull` in progress, say) is not loaded halfway.
+
+When spar changed, no request is waiting for an answer and the worker has no connector run in progress, the front:
+
+1. starts a new worker and sends it the app's original `initialize` request and `notifications/initialized`,
+2. sends every later request to the new worker,
+3. lets the old worker answer what it already has, then stops it,
+4. sends the app `notifications/tools/list_changed`, so the app reads the tool list again.
+
+A run belongs to the worker that started it. While a run is in progress, the front keeps that worker, so `spar_get_run` and `spar_cancel_run` reach it. The update loads on the first request after the run ends.
+
+Every request gets exactly one answer under its own ID. Messages end at a newline only, so text with the Unicode line separators U+2028 or U+2029 passes through whole. If the new worker does not start or does not answer `initialize` within 10 seconds, the old one stays in use. The front then writes one line to stderr, followed by the last few lines the new worker wrote. A worker that crashes is started again once. Ten minutes later, another crash may restart it again. After a second crash in quick succession, requests get an error that asks you to restart the app. The front still checks the install, and it tries once more when spar changes again.
+
+When the app closes the connection, the worker has 5 seconds to finish. Then it is told to stop, which cancels its runs, and it is ended 3 seconds later if it is still there. A second stop signal to the front does this at once. A retired worker is stopped after a minute at the latest. If the front itself goes away, the worker cancels its runs and exits.
+
+The `initialize` answer reports the worker's spar version in `serverInfo` and says the tool list can change. Set `SPAR_MCP_NO_RELOAD=1` in the server's environment to turn this off and run the server in one process, as before. `spar mcp --recall` (used inside a match) also runs in one process, and so does `spar mcp` on a system that does not let spar start a child process. `SPAR_MCP_CHECK_MS` and `SPAR_MCP_START_MS` change the check interval and the start timeout. A value that is not a number is ignored.
+
+The front process itself does not update. A fix to the front, or to the messages it exchanges with the worker, takes effect only after the app restarts. For that reason the front is kept small.
+
 List and search tools accept `offset` and `limit`, as do message and segment reads. Pages report `total` and `has_more`. Start at offset 0 and advance by the number of items returned. The default limit is 20 and the maximum is 100. Text fields are capped at 8,192 characters outside resume. Resume budgets the entire JSON package with `budget_chars` (default 12,000, maximum 100,000). Search excerpts preserve source text and carry provenance. Archive results are labelled as reference material. Memory proposals start pending and stay out of resume. To continue under another granted account, use `spar_append_segment` to link its native conversation ID to the existing canonical conversation.
 
 Copy this instruction into each connected AI account:

@@ -5,6 +5,21 @@
 - Gemini (`agy`) can now write code in macOS code matches after running `spar runs probe gemini-code` for the exact installed `agy` version. spar wraps `agy` in a deny-by-default macOS `sandbox-exec` profile: writes only to the repo (never any `.git`, nested ones included), `agy`'s state folder and a per-turn temp folder; no `open`, `osascript`, `launchctl` or `security`; no LaunchServices or AppleEvents; no ssh-agent or other local sockets; sign-in, cloud, browser and credential folders unreadable, including both players' config folders. The prompt goes on stdin. Outbound TCP 443 to any host (including your network and localhost) and DNS stay open, most of your home folder stays readable, and this is not parity with Claude's sandbox; spar says so at the start of every Gemini code match. The probe now runs a spar-written script under `agy` and directly under the production profile and needs EPERM or EACCES for every check; a reply that doesn't run it is NOT TESTED. Profile or macOS major changes invalidate earlier passes. Windows and Linux still refuse Gemini code matches.
 - Gemini code turns write agy's launcher copy through a per-turn scratch symlink. spar restores the real launcher before cleanup and repairs unreadable launchers in doctor and before agy launches it makes. The notice explains the risk of running agy concurrently and discloses token access over TCP 443.
 - spar restores Gemini's launcher on interrupt and repairs it on startup after a force-kill. Unsandboxed spar launches can share agy's launcher. Gemini code turns need exclusive access, and both wait about a second if they conflict. Launcher repair preserves folders and tells you which folder to move. Run `spar runs probe gemini-code` again for revision 6, which requires successful sandboxed turns and launcher restoration.
+- `spar mcp` picks up spar updates without an app restart. A small front process forwards stdio to a worker. When the installed code changes, the front starts a new worker, replays `initialize` and sends `notifications/tools/list_changed`. The old worker finishes its requests first, and a worker with a run in progress is kept until the run ends. A new worker that fails to start leaves the old one in place. `SPAR_MCP_NO_RELOAD=1` turns this off.
+- `spar mcp` reload fixes from review:
+  - A result or request holding U+2028 or U+2029 no longer splits in two and leaves the chat waiting. Lines now end at a newline only, in the front and the server.
+  - A worker with a connector run in progress is not replaced until the run ends.
+  - If the front goes away, the worker cancels its runs before it exits.
+  - Shutdown has a deadline. A worker that does not stop is told to stop, then killed, and a retired worker lives a minute at most.
+  - The crash restart allowance comes back after 10 minutes. After the front gives up, a changed install gets one more try.
+  - Only `.js` and `.json` files count as an update, and a change must read the same on two checks.
+  - Smaller fixes:
+    - Flow control in both directions.
+    - A 10 second start timeout.
+    - Number checks on `SPAR_MCP_CHECK_MS` and `SPAR_MCP_START_MS`.
+    - The worker flag is not passed on to players.
+    - A failed new worker's last stderr lines are shown.
+
 - Image makers use a private Codex home and check the installed CLI’s safety flags. Only terminal requests run a review. Remote previews require macOS and polling has its own rate limit.
 
 - Image generation uses one isolated Codex turn in the terminal, local MCP and remote MCP. spar checks tool events and validates the image in the Codex thread folder before saving it.

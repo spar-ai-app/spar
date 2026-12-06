@@ -50,20 +50,27 @@ module.exports = async function testRuns(ok) {
   initialize(db);
   const children = [];
   const cli = path.join(__dirname, '..', 'bin', 'spar.js');
-  const startClient = (label, extraEnv) => {
-    const child = spawn(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'), '--require', require.resolve('./fakes/connector-notification'), cli, 'mcp', '--as', label], { env: { ...env, ...extraEnv } });
+  const startClient = (label, extraEnv, entry = cli) => {
+    const child = spawn(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'), '--require', require.resolve('./fakes/connector-notification'), entry, 'mcp', '--as', label], { env: { ...env, ...extraEnv } });
     const closed = new Promise(resolve => child.once('close', resolve));
     children.push({ child, closed });
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
     let id = 0;
+    const notifications = [];
     async function request(method, params) {
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }) + '\n');
-      const line = await lines.next();
-      assert.equal(line.done, false);
-      const reply = JSON.parse(line.value);
-      assert.equal(reply.id, id);
-      assert.ok(reply.result);
-      return reply.result;
+      while (true) {
+        const line = await lines.next();
+        assert.equal(line.done, false);
+        const reply = JSON.parse(line.value);
+        if (reply.method) {
+          notifications.push(reply.method);
+          continue;
+        }
+        assert.equal(reply.id, id);
+        assert.ok(reply.result);
+        return reply.result;
+      }
     }
     async function tool(name, args) {
       const result = await request('tools/call', { name: 'spar_' + name, arguments: args });
@@ -71,7 +78,7 @@ module.exports = async function testRuns(ok) {
       assert.ok(!text.includes(secret));
       return result.isError ? { error: text } : JSON.parse(text);
     }
-    return { child, closed, request, tool };
+    return { child, closed, request, tool, notifications };
   };
   const until = async (tool, id, status) => {
     for (let tries = 0; tries < 100; tries++) {
@@ -817,9 +824,29 @@ module.exports = async function testRuns(ok) {
     let replacement = { tool };
     if (canRunClaude) {
       const consultation = { project, player: 'claude', question: 'One question' };
-      const cancelled = await tool('consult', consultation);
-      assert.equal((await tool('cancel_run', { run_id: cancelled.run_id })).cancellation_requested, true);
-      await until(tool, cancelled.run_id, 'cancelled');
+      const install = path.join(root, 'spar install');
+      fs.mkdirSync(install);
+      for (const name of ['package.json', 'bin', 'lib']) {
+        fs.cpSync(path.join(__dirname, '..', name), path.join(install, name), { recursive: true });
+      }
+      const updating = startClient('Caller', { SPAR_MCP_CHECK_MS: '0', SPAR_MCP_NO_RELOAD: '' }, path.join(install, 'bin', 'spar.js'));
+      await updating.request('initialize', init);
+      fs.writeFileSync(hold, '');
+      const cancelled = await updating.tool('consult', consultation);
+      assert.equal(cancelled.status, 'running');
+      const pkg = path.join(install, 'package.json');
+      fs.writeFileSync(pkg, JSON.stringify({ ...JSON.parse(fs.readFileSync(pkg, 'utf8')), version: '9.9.1' }));
+      // The worker that owns a run is not swapped while it runs, so its status and cancel stay with it.
+      assert.equal((await updating.tool('get_run', { run_id: cancelled.run_id })).status, 'running');
+      assert.equal((await updating.tool('get_run', { run_id: cancelled.run_id })).status, 'running');
+      assert.deepEqual(updating.notifications, []);
+      assert.equal((await updating.tool('cancel_run', { run_id: cancelled.run_id })).cancellation_requested, true);
+      await until(updating.tool, cancelled.run_id, 'cancelled');
+      // Once the run has ended, the next request starts the updated worker.
+      assert.equal((await updating.tool('get_run', { run_id: cancelled.run_id })).status, 'cancelled');
+      assert.deepEqual(updating.notifications, ['notifications/tools/list_changed']);
+      updating.child.stdin.end();
+      assert.equal(await updating.closed, 0);
 
       let providerPid;
       fs.writeFileSync(hold, '');
@@ -832,7 +859,14 @@ module.exports = async function testRuns(ok) {
       assert.equal((await tool('list_players', { project })).active_matches, 1);
       child.kill('SIGKILL');
       await closed;
-      assert.equal((await other.tool('list_players', { project })).active_matches, 0);
+      // The killed front takes its worker down a moment later.
+      let remaining;
+      for (let tries = 0; tries < 100; tries++) {
+        remaining = (await other.tool('list_players', { project })).active_matches;
+        if (remaining === 0) break;
+        await delay(20);
+      }
+      assert.equal(remaining, 0);
       if (providerPid) {
         let active;
         for (let tries = 0; tries < 100; tries++) {
@@ -847,7 +881,8 @@ module.exports = async function testRuns(ok) {
       assert.match((await other.tool('get_run', { run_id: interrupted.run_id })).error, /access denied/);
       replacement = startClient('Caller');
       await replacement.request('initialize', init);
-      assert.equal((await replacement.tool('get_run', { run_id: interrupted.run_id })).status, 'interrupted');
+      // The worker sees the front go and cancels its run before it exits, as a closed connection does.
+      assert.equal((await replacement.tool('get_run', { run_id: interrupted.run_id })).status, 'cancelled');
       ok('connector runs support cancellation and recover after the server stops');
     }
     db.prepare('UPDATE connector_runs SET started = ? WHERE started IS NOT NULL').run(new Date().toISOString());
