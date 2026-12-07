@@ -248,7 +248,7 @@ module.exports = function testUsage(ok) {
         const tool = (name, params) => tools.get('spar_' + name).run(params);
         const params = { project, player: 'claude', question: 'Usage check' };
         async function consult() {
-          const { run_id } = tool('consult', params);
+          const { run_id } = await tool('consult', params);
           for (let tries = 0; tries < 100; tries++) {
             const result = tool('get_run_result', { run_id });
             if (result.status !== 'running') return result;
@@ -261,7 +261,7 @@ module.exports = function testUsage(ok) {
           assert.equal(result.error_code, 'paid_overage');
           assert.ok(result.reply);
           assert.match(result.warnings[0], /more turns would bill paid extra usage/);
-          assert.throws(() => tool('consult', params), /more turns would bill paid extra usage/);
+          await assert.rejects(tool('consult', params), /more turns would bill paid extra usage/);
           const { AGENTS } = require('./lib/agents');
           for (const [flag, status, code] of [
             ['guardedStop', 'guarded_stop', undefined],

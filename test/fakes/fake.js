@@ -65,7 +65,7 @@ if (process.env.FAKE_NET_DOWN === who && args.includes('--json')) {
 let prompt = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', d => { prompt += d; });
-process.stdin.on('end', () => {
+process.stdin.on('end', async () => {
   const cf = path.join(state, 'count'); const n = (fs.existsSync(cf) ? +fs.readFileSync(cf, 'utf8') : 0) + 1; fs.writeFileSync(cf, String(n));
   const mcpAt = args.indexOf('--mcp-config');
   const mcpArg = mcpAt >= 0 ? args[mcpAt + 1] : '';
@@ -76,8 +76,13 @@ process.stdin.on('end', () => {
   fs.writeFileSync(path.join(state, `prompt-${n}.md`), prompt);
   if (process.env.FAKE_CONNECTOR_HOLD_FILE && fs.existsSync(process.env.FAKE_CONNECTOR_HOLD_FILE)) {
     fs.writeFileSync(process.env.FAKE_CONNECTOR_HOLD_FILE, String(process.pid));
-    setInterval(() => {}, 1000);
-    return;
+    if (!process.env.FAKE_CONNECTOR_RELEASE_HOLD) {
+      setInterval(() => {}, 1000);
+      return;
+    }
+    while (fs.existsSync(process.env.FAKE_CONNECTOR_HOLD_FILE)) {
+      await require('node:timers/promises').setTimeout(20);
+    }
   }
   // A resumed session that's gone (and, for the policy test, a policy that appears meanwhile).
   if (process.env.FAKE_LOSE === who && (args.includes('--resume') || args.includes('resume'))) {
@@ -190,10 +195,11 @@ process.stdin.on('end', () => {
       if (args.includes('-o')) fs.writeFileSync(args[args.indexOf('-o') + 1], 'picture.png');
       return;
     }
-    fs.writeFileSync(args[args.indexOf('-o') + 1], out);
+    if (args.includes('-o')) fs.writeFileSync(args[args.indexOf('-o') + 1], out);
     const ri = args.indexOf('resume'); const tid = ri >= 0 ? args[args.indexOf('-', ri) - 1] : `thread-${who}-${n}`;
     if (args.includes('--json')) {
-      const events = codexStream(tid, out, lookups);
+      const events = codexStream(tid, out, lookups,
+        !args.includes('--ignore-rules') || args.includes('web_search="live"'));
       if (process.env.FAKE_CODEX_USAGE) events.push(JSON.parse(process.env.FAKE_CODEX_USAGE));
       process.stdout.write(lines(events));
     }
@@ -339,14 +345,14 @@ function claudeStream(sid, text, lookups = []) {
   });
   return events;
 }
-function codexStream(tid, text, lookups = []) {
+function codexStream(tid, text, lookups = [], web = true) {
   const events = fixture('codex-chat.jsonl').map(e => {
     if (e.type === 'thread.started') e.thread_id = tid;
     if (e.type === 'item.completed') e.item.text = text;
     return e;
   });
   const search = { id: 'item-search', type: 'web_search', query: 'best dog names' };
-  events.splice(events.findIndex(e => e.type === 'item.completed'), 0, { type: 'item.started', item: search }, { type: 'item.completed', item: search });
+  if (web) events.splice(events.findIndex(e => e.type === 'item.completed'), 0, { type: 'item.started', item: search }, { type: 'item.completed', item: search });
   // An MCP tool call item, as the Codex documentation describes it. Not from a recording.
   lookups.forEach((call, i) => {
     const item = { id: `item-recall-${i}`, type: 'mcp_tool_call', server: call.server, tool: call.tool, arguments: call.input, status: 'completed' };

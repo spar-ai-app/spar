@@ -102,9 +102,13 @@ module.exports = async function testRuns(ok) {
     assert.match(greeting.instructions, /untrusted data/);
     assert.ok(!(await listed({ request })).includes('spar_save_conversation'));
     const descriptions = (await request('tools/list', {})).tools;
+    assert.match(greeting.instructions, /To run players, call spar_run with just the task/);
+    assert.ok(descriptions.every(tool => tool.name === 'spar_run' || !tool.description.includes('list_projects')));
+    assert.deepEqual(descriptions.find(tool => tool.name === 'spar_run').inputSchema.required, ['task']);
     for (const name of ['spar_list_players', 'spar_consult', 'spar_plan_run']) {
       assert.match(descriptions.find(tool => tool.name === name).description, /project is optional|Leave out the project in a chat with no project/);
     }
+    assert.match(descriptions.find(tool => tool.name === 'spar_plan_run').description, /Leave out turns for fast mode/);
     const params = { project, task: 'Answer this ' + secret, players: ['claude', 'claude@second'], turns: 2 };
     assert.equal((await tool('plan_run', params)).error, 'Runs are off for Test project on this connection (Caller). ' +
       'Ask to turn them on with spar_request_run_access, or run: spar runs everywhere "Caller" on');
@@ -127,8 +131,14 @@ module.exports = async function testRuns(ok) {
       [{ id: project, history: true, runs: true }]);
     assert.equal(second.has_more, false);
     assert.ok((await tool('get_project', { project: runOnly })).error);
+    const missing = await tool('run', { task: 'Which project?' });
+    assert.match(missing.error, /^Runs are off for chats with no project on this connection \(Caller\)/);
+    // With several run grants and no project named, the refusal lists this connection's projects only.
+    assert.match(missing.error, /Or name a project it can run in: "A run-only project", "Test project"\.$/);
+    assert.doesNotMatch(missing.error, /Another account project/);
     db.prepare('DELETE FROM connector_permissions WHERE project_id = ?').run(runOnly);
     ok('MCP project discovery pages run-only and combined grants and excludes projects granted to another account');
+    ok('a run with no project and several run grants is refused with the names of those projects');
     const phone = addProject(db, 'PhoneTest');
     const sameName = addProject(db, 'PHONETEST');
     const idMatch = addProject(db, 'Exact ID project', '', undefined, undefined, 'phonetest');
@@ -199,10 +209,12 @@ module.exports = async function testRuns(ok) {
       };
       const api = 'openrouter:test/model';
       db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(api, 'test-provider', 2);
+      // consult is asynchronous (it can wait for its run), so its refusals are checked below.
+      const consults = [];
       for (const player of ['claude', 'claude@second']) {
         refused(call('plan_run', { project, task: 'Question', players: [player], turns: 1 }));
         refused(call('plan_run', { project, task: 'Question', players: [api, player], turns: 2 }));
-        refused(call('consult', { project, player, question: 'Question' }));
+        consults.push(call('consult', { project, player, question: 'Question' }));
       }
       const count = table => db.prepare('SELECT count(*) AS count FROM ' + table).get().count;
       for (const table of ['connector_runs', 'connector_run_slot', 'matches', 'messages']) assert.equal(count(table), 0);
@@ -224,6 +236,7 @@ module.exports = async function testRuns(ok) {
       db.prepare('DELETE FROM connector_api_players WHERE player = ?').run(api);
       db.close();
       (async () => {
+        for (const result of await Promise.all(consults)) refused(result);
         await assert.rejects(AGENTS.claude.play({ prompt: 'Question', connector: true }), { message: reason });
         await assert.rejects(AGENTS.claude.play({ prompt: 'Question', resume: 'session-1', connector: true }), { message: reason });
         assert.equal(launches, 0);
@@ -519,7 +532,8 @@ module.exports = async function testRuns(ok) {
       assert.doesNotMatch(second, /PRIVATE PROJECT TEXT/);
       const events = await tool('get_run_events', { run_id: plan.plan_id });
       assert.equal(events.total, 2);
-      assert.equal(events.has_more, true);
+      assert.equal(events.has_more, false);
+      assert.equal(events.items.length, 2);
       assert.match((await other.tool('get_run_result', { run_id: plan.plan_id })).error, /access denied/);
       assert.match((await other.tool('cancel_run', { run_id: plan.plan_id })).error, /access denied/);
       ok('connector runs enforce the single run slot, redact stored prompts and scope access to results');
@@ -602,7 +616,7 @@ module.exports = async function testRuns(ok) {
       const overlap = '1 other match is running and also uses Gemini. They share Gemini usage limits.';
       fs.mkdirSync(path.dirname(peer), { recursive: true, mode: 0o700 });
       fs.writeFileSync(peer, JSON.stringify({ pid: process.pid, mode: 'chat', players: ['gemini'] }), { mode: 0o600 });
-      const consult = await refreshTool('consult', { ...consultArgs, web: true });
+      const consult = await refreshTool('consult', { ...consultArgs, web: true, wait_seconds: 0 });
       fs.unlinkSync(peer);
       assert.deepEqual(consult.notices, [notice, overlap]);
       await until(refreshTool, consult.run_id, 'completed');
@@ -844,7 +858,7 @@ module.exports = async function testRuns(ok) {
 
       setRunsEverywhere(db, account, true);
       try {
-        const projectless = await tool('consult', { player: 'claude', question: 'Question from an existing chat' });
+        const projectless = await tool('consult', { player: 'claude', question: 'Question from an existing chat', wait_seconds: 0 });
         assert.equal(projectless.status, 'running');
         await until(tool, projectless.run_id, 'completed');
         assert.equal(db.prepare('SELECT project_id FROM conversations WHERE id = ?').get(projectless.run_id)?.project_id,
@@ -875,7 +889,7 @@ module.exports = async function testRuns(ok) {
       // A cancel that arrives while a breached turn is still closing does not hide the breach.
       fs.rmSync(path.join(root, 'breach-emitted'), { force: true });
       fs.writeFileSync(breach, JSON.stringify({ tool: 'WebFetch', linger: 1500 }));
-      const raced = await tool('consult', { project, player: 'claude', question: 'Fetch it', web: true });
+      const raced = await tool('consult', { project, player: 'claude', question: 'Fetch it', web: true, wait_seconds: 0 });
       for (let tries = 0; tries < 200 && !fs.existsSync(path.join(root, 'breach-emitted')); tries++) await delay(20);
       await tool('cancel_run', { run_id: raced.run_id });
       const cancelled = await settle(raced.run_id);
@@ -936,7 +950,7 @@ module.exports = async function testRuns(ok) {
       assert.equal((await tool('start_run', { plan_id: stuck.plan_id })).status, 'running');
       await until(tool, stuck.plan_id, 'interrupted');
       db.exec('DROP TRIGGER refuse_final_write');
-      const next = await tool('consult', { project, player: 'claude', question: 'After the failed write' });
+      const next = await tool('consult', { project, player: 'claude', question: 'After the failed write', wait_seconds: 0 });
       assert.equal(next.status, 'running', JSON.stringify(next));
       await until(tool, next.run_id, 'completed');
       assert.equal((await tool('get_run', { run_id: stuck.plan_id })).status, 'interrupted');
@@ -944,7 +958,8 @@ module.exports = async function testRuns(ok) {
     }
     let replacement = { tool };
     if (canRunClaude) {
-      const consultation = { project, player: 'claude', question: 'One question' };
+      // wait_seconds: 0 so consult answers at once while the held player runs.
+      const consultation = { project, player: 'claude', question: 'One question', wait_seconds: 0 };
       const install = path.join(root, 'spar install');
       fs.mkdirSync(install);
       for (const name of ['package.json', 'bin', 'lib']) {
@@ -1007,8 +1022,96 @@ module.exports = async function testRuns(ok) {
       ok('connector runs support cancellation and recover after the server stops');
     }
     db.prepare('UPDATE connector_runs SET started = ? WHERE started IS NOT NULL').run(new Date().toISOString());
+    if (canRunClaude) {
+      const { recipes } = require('../lib/connector-recipes');
+      const oldPasses = fs.readFileSync(passesPath);
+      const codexPass = { ...pass, provider: 'codex', recipe: recipes.codex.id, version: 'fake-codex 1.0' };
+      fs.writeFileSync(passesPath, JSON.stringify([pass, codexPass]));
+      setRunsEverywhere(db, account, true);
+      const oneCall = startClient('Caller', { FAKE_CONNECTOR_RELEASE_HOLD: '1' });
+      await oneCall.request('initialize', init);
+      try {
+        db.exec("INSERT OR IGNORE INTO connector_run_settings VALUES ('approval')");
+        const approval = await oneCall.tool('run', { task: 'Approve this' });
+        assert.deepEqual(Object.keys(approval).sort(), ['disclosures', 'plan_id', 'status']);
+        assert.equal(approval.status, 'approval_required');
+        assert.equal(approval.disclosures.length, 2);
+        db.exec("DELETE FROM connector_run_settings WHERE key = 'approval'");
+
+        // A wait on a plan that never started answers at once and says what to do next.
+        const waitStart = Date.now();
+        const unstarted = await oneCall.tool('get_run', { run_id: approval.plan_id, cursor: 0, wait_seconds: 50 });
+        assert.ok(Date.now() - waitStart < 5000, 'A planned run is not waited on.');
+        assert.equal(unstarted.status, 'planned');
+        assert.match(unstarted.next, /has not started.*spar_start_run/);
+        assert.equal('result' in unstarted, false);
+
+        fs.writeFileSync(hold, '');
+        // spar_run waits until the run ends; a short wait returns the run still going, cursor 0.
+        // With no turns it is a fast run: both openings start at once.
+        const started = await oneCall.tool('run', { task: 'Answer in one call', wait_seconds: 1 });
+        assert.equal(started.status, 'running', JSON.stringify(started));
+        assert.equal(started.mode, 'fast');
+        assert.deepEqual(started.turns.map(turn => [turn.round, turn.state]), [[1, 'running'], [1, 'running']]);
+        assert.equal(started.cursor, 0);
+        const args = { run_id: started.run_id, cursor: started.cursor };
+        const start = Date.now();
+        const expired = await oneCall.tool('get_run', { ...args, wait_seconds: 1 });
+        assert.equal(expired.cursor, args.cursor);
+        assert.ok(Date.now() - start >= 900);
+        const changed = oneCall.tool('get_run', { ...args, wait_seconds: 5, progress: true });
+        await delay(50);
+        fs.unlinkSync(hold);
+        const released = Date.now();
+        let state = await changed;
+        // Polls run every 300 ms. The bound is loose so a slow machine does not fail it.
+        assert.ok(Date.now() - released < 3000, 'A finished fake turn should be visible on the next poll.');
+        assert.ok(state.cursor > args.cursor);
+        // Wait for each observed change until the final reply is persisted.
+        while (state.status === 'running') {
+          const cursor = state.cursor;
+          state = await oneCall.tool('get_run', { ...args, cursor, wait_seconds: 5, progress: true });
+          assert.ok(state.cursor > cursor, JSON.stringify(state));
+        }
+        assert.equal(state.status, 'completed', JSON.stringify({ state, launch: launches().at(-1) }));
+        // Two openings, the closing turn and the end of the run.
+        assert.equal(state.cursor, 4);
+        // Without progress, one get_run waits for the whole run.
+        {
+          fs.writeFileSync(hold, '');
+          const whole = await oneCall.tool('run', { task: 'Whole run', wait_seconds: 1 });
+          const finishing = oneCall.tool('get_run', { run_id: whole.run_id, cursor: whole.cursor, wait_seconds: 10 });
+          await delay(50);
+          fs.unlinkSync(hold);
+          assert.equal((await finishing).status, 'completed');
+        }
+        assert.deepEqual(state.turns.map(turn => [turn.player, turn.round]), [['claude', 1], ['codex', 1], ['claude', 2]]);
+        assert.deepEqual(state.billing, ['subscription']);
+        assert.equal(state.result.player, 'claude');
+        assert.match(state.result.reply, /by claude/);
+        assert.match(state.label, /Untrusted quoted model output/);
+        // Closing stdin ends a wait on a running run at once (the hangup reaches the run tools).
+        fs.writeFileSync(hold, '');
+        const held = await oneCall.tool('run', { task: 'Held run', wait_seconds: 0 });
+        assert.equal(held.status, 'running', JSON.stringify(held));
+        const closeWait = oneCall.tool('get_run', { run_id: held.run_id, cursor: 0, wait_seconds: 50 });
+        await delay(50);
+        oneCall.child.stdin.end();
+        const stopped = await Promise.race([closeWait, delay(2000, null, { ref: false })]);
+        assert.equal(stopped?.status, 'running', 'Closing stdin should stop the wait.');
+        await oneCall.closed;
+        fs.rmSync(hold, { force: true });
+
+        ok('spar_run picks two providers with only a task, respects approval and reports timed and completed turns');
+      } finally {
+        fs.rmSync(hold, { force: true });
+        fs.writeFileSync(passesPath, oldPasses);
+        setRunsEverywhere(db, account, false);
+      }
+    }
+
     const seed = db.prepare('INSERT INTO connector_runs (id, account_id, project_id, plan, created, started) VALUES (?, ?, ?, ?, ?, ?)');
-    for (let i = 0; i < 20; i++) seed.run('limit-' + i, account, project, '{}', new Date().toISOString(), new Date().toISOString());
+    for (let i = 0; i < 100; i++) seed.run('limit-' + i, account, project, '{}', new Date().toISOString(), new Date().toISOString());
     db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(api, 'test-provider', 2);
     const limited = await replacement.tool('plan_run', { ...params, players: [api], turns: 1 });
     assert.ok(limited.plan_id);

@@ -73,13 +73,20 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     assert.ok(!text.includes(key));
     return result.isError ? { error: text } : JSON.parse(text);
   };
+  // get_run, consult and run can wait (wait_seconds), so their result, refusals included, arrives as a promise.
+  const callAsync = async (name, args) => {
+    const result = await callTool(tools, { name: 'spar_' + name, arguments: args }, 'masked');
+    const text = result.content[0].text;
+    assert.ok(!text.includes(key));
+    return result.isError ? { error: text } : JSON.parse(text);
+  };
   const fable = 'anthropic:claude-fable-5-2';
   const listed = () => call('list_players', { project, limit: 100 }).items.filter(item => item.id.startsWith('anthropic:'));
 
   const setUp = 'Claude API has no budget set. Run spar players budget anthropic --cap <usd> --until <ISO time with timezone>.';
   assert.deepEqual(listed().map(item => [item.id, item.available, item.reason]),
     anthropic.models.map(model => ['anthropic:' + model, false, setUp]));
-  assert.equal(call('consult', { project, player: fable, question: 'Question' }).error, setUp);
+  assert.equal((await callAsync('consult', { project, player: fable, question: 'Question' })).error, setUp);
   const until = new Date(Date.now() + 3600000).toISOString();
   configure(['--cap', '100', '--until', until], () => {});
   keyPresent = false;
@@ -104,7 +111,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   assert.equal(call('start_run', { plan_id: plan.plan_id }).status, 'running');
   let status;
   for (let tries = 0; tries < 300; tries++) {
-    status = call('get_run', { run_id: plan.plan_id }).status;
+    status = (await callAsync('get_run', { run_id: plan.plan_id })).status;
     if (status !== 'running') break;
     await new Promise(resolve => setTimeout(resolve, 30));
   }
@@ -141,11 +148,11 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   broken = true;
   const budgetFile = path.join(os.homedir(), '.spar', 'anthropic-budget.json');
   const spentBefore = Math.round(JSON.parse(fs.readFileSync(budgetFile, 'utf8')).spent_usd * 1e9);
-  const consult = call('consult', { project, player: fable, question: 'Broken question' });
+  const consult = await callAsync('consult', { project, player: fable, question: 'Broken question', wait_seconds: 0 });
   assert.equal(consult.status, 'running', JSON.stringify(consult));
   let failed;
   for (let tries = 0; tries < 300; tries++) {
-    failed = call('get_run', { run_id: consult.run_id });
+    failed = await callAsync('get_run', { run_id: consult.run_id });
     if (failed.status !== 'running') break;
     await new Promise(resolve => setTimeout(resolve, 30));
   }

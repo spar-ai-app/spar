@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- When a connector tool starts waiting by default, a test that expects `running` right after the call must pass `wait_seconds: 0`.
 - Quote shell launcher paths for POSIX sh and execute a fixture with shell metacharacters to check the exact arguments.
 - Test shared locks with separate processes so an in-memory reference count cannot hide exclusive disk locking.
 - Keep try and catch return shapes aligned in probe runners so every field callers inspect (such as `deniedActions`) is always defined on both branches.
@@ -159,3 +160,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 
 - Identify Claude API promo players by their player IDs in listing fixtures. Subscription Claude players share their provider label.
 - Time broad FTS queries against large stored payloads. Small fixture rows hide database page-read costs.
+- On MCP stdin close, stop run waits with the hangup signal so image requests can still finish sending their replies.
+- Make stand-ins distinguish a feature enabled by a CLI flag from the same feature explicitly disabled.

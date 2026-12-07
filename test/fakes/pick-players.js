@@ -1,0 +1,100 @@
+'use strict';
+
+// Checks which players spar_run picks when none are named. Run in its own process: the player,
+// probe, usage and promo modules are replaced before lib/hub/runs.js loads them. Approval is on,
+// so each call returns its disclosures and no run starts.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-pick-'));
+const state = { ids: [], noPass: new Set(), signedOut: new Set(), paid: new Set(), budget: false, checked: [] };
+
+const players = require('../../lib/players');
+players.playerIds = () => state.ids;
+players.validPlayer = () => true;
+players.player = name => ({
+  id: name, bin: name.split('@')[0] === 'gemini' ? 'agy' : name.split('@')[0],
+  signedIn: async (_a, _b, _c, report) => {
+    state.checked.push(name);
+    report('subscription');
+    return !state.signedOut.has(name);
+  }
+});
+require('../../lib/agents').connectorRefusal = name => state.noPass.has(name) ? 'No lockdown pass.' : null;
+require('../../lib/run').pinCli = () => '/fake/cli';
+require('../../lib/usage').createUsage = () => ({
+  rank: list => [...list], refusal: () => undefined, describe: () => 'unknown', overage: id => state.paid.has(id)
+});
+const promo = require('../../lib/hub/run-players');
+promo.promoStatus = () => (state.budget ? { ok: true } : { ok: false, reason: 'No budget.' });
+promo.promoPlayer = id => (state.budget ? { agent: { id, api: true, billing: 'promo_api' } } : { reason: 'No budget.' });
+
+const { openHub, addAccount, addProject } = require('../../lib/hub/store');
+const { addRunTools, runScope } = require('../../lib/hub/runs');
+const { callTool } = require('../../lib/hub/mcp');
+
+(async () => {
+  const db = openHub(path.join(root, 'hub'));
+  try {
+    const account = addAccount(db, 'local', 'Picker');
+    const project = addProject(db, 'Pick project');
+    const tools = new Map();
+    addRunTools(db, { id: account }, tools, { stops: new Set() });
+    db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, project, runScope);
+    db.exec("INSERT INTO connector_run_settings VALUES ('approval')");
+    const run = async args => {
+      db.exec('DELETE FROM connector_runs');
+      const result = await callTool(tools, { name: 'spar_run', arguments: { project, task: 'Question', ...args } }, 'masked');
+      const text = result.content[0].text;
+      if (result.isError) return { error: text };
+      const reply = JSON.parse(text);
+      assert.equal(reply.status, 'approval_required', text);
+      const plan = JSON.parse(db.prepare('SELECT plan FROM connector_runs WHERE id = ?').get(reply.plan_id).plan);
+      return { players: reply.disclosures.map(item => item.player), web: plan.web };
+    };
+    const refusal = /^Two available players from different providers are required/;
+
+    state.ids = ['claude', 'codex', 'gemini'];
+    state.budget = true;
+    assert.deepEqual((await run({})).players, ['anthropic:claude-fable-5-2', 'codex']);
+    state.budget = false;
+    assert.deepEqual((await run({})).players, ['claude', 'codex']);
+    console.log('with a promo budget spar_run pairs Fable with a CLI player from another vendor, else two CLI players');
+
+    // Fable and the Claude CLI are one vendor, so they are never paired.
+    state.budget = true;
+    state.ids = ['claude', 'claude@second'];
+    assert.match((await run({})).error, refusal);
+    // An OpenRouter API player is never picked unless named, and neither is a second Claude account.
+    state.budget = false;
+    db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run('openrouter:test/model', 'test-provider', 2);
+    assert.match((await run({})).error, refusal);
+    db.exec('DELETE FROM connector_api_players');
+    console.log('spar_run never pairs two players of one vendor and never picks an API key player on its own');
+
+    // No lockdown pass, signed out, or on paid overage: skipped, and the next provider is used.
+    state.ids = ['claude@nopass', 'codex', 'gemini'];
+    state.noPass.add('claude@nopass');
+    assert.deepEqual((await run({})).players, ['codex', 'gemini']);
+    state.ids = ['claude@out', 'codex', 'gemini'];
+    state.signedOut.add('claude@out');
+    assert.deepEqual((await run({})).players, ['codex', 'gemini']);
+    assert.ok(state.checked.includes('claude@out'), 'The signed-out player had its sign-in checked.');
+    assert.ok(!state.checked.includes('claude@nopass'), 'A player with no pass is not checked.');
+    state.ids = ['claude@paid', 'codex', 'gemini'];
+    state.paid.add('claude@paid');
+    assert.deepEqual((await run({})).players, ['codex', 'gemini']);
+    console.log('spar_run skips a player with no lockdown pass, a signed-out player and one on paid overage');
+
+    // Relay: Gemini is left out only for an explicit web: false, as plan() turns web on otherwise.
+    state.ids = ['claude', 'gemini'];
+    assert.match((await run({ turns: 2, web: false })).error, refusal);
+    assert.deepEqual(await run({ turns: 2 }), { players: ['claude', 'gemini'], web: true });
+    console.log('spar_run and plan agree on Gemini in a relay run with web left out');
+  } finally {
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

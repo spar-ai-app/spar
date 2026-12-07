@@ -2341,6 +2341,7 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
   (async () => {
     if (hasSqlite) {
       await require('./runs')(ok);
+      await require('./one-call')(ok);
       await require('./mcp-reload')(ok);
       await require('./run-engine')(ok);
       await require('./run-access')(ok);

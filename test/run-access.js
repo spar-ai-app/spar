@@ -103,7 +103,7 @@ module.exports = async function testRunAccess(ok) {
     db.exec('DELETE FROM connector_run_slot');
     const insertRun = db.prepare("INSERT INTO connector_runs (id, account_id, project_id, plan, created, started) VALUES (?, ?, ?, '{}', ?, ?)");
     const today = new Date().toISOString();
-    for (let i = 0; i < 20; i++) insertRun.run('done-' + i, helper, second, today, today);
+    for (let i = 0; i < 100; i++) insertRun.run('done-' + i, helper, second, today, today);
     assert.deepEqual(await call(local(), 'start_run', { plan_id: chatPlan.plan_id }), { error: 'Daily connector run limit reached.' });
     db.exec("DELETE FROM connector_runs WHERE id LIKE 'done-%'");
     assert.deepEqual(busy, { error: 'Another connector run is active.' });
@@ -123,8 +123,9 @@ module.exports = async function testRunAccess(ok) {
     assert.deepEqual(await call(remote(), 'plan_run', planArgs('Spar AI')), { error: remoteOff });
     const remoteUnknown = { error: 'No project with that name or ID is available on this connection (Web chat). Use spar_list_projects to see its projects.' };
     assert.deepEqual(await call(remote(), 'list_players', { project: 'Hidden' }), remoteUnknown);
-    assert.deepEqual(await call(remote(), 'plan_run', planArgs()), {
-      error: 'Name a project for runs on this connection (Web chat). Use spar_list_projects to see the projects it can run in.' });
+    // With no project named, a remote account with exactly one run grant runs there, never in Chats.
+    assert.ok((await call(remote(), 'plan_run', planArgs())).plan_id);
+    assert.equal(plans().at(-1), running);
     assert.ok((await call(remote(), 'plan_run', planArgs('Runs project'))).plan_id);
     assert.ok(!(await call(remote(), 'list_players', {})).error);
     assert.equal((await call(remote(), 'list_projects', {})).items.find(item => item.name === 'Spar AI').runs_hint,
@@ -137,7 +138,8 @@ module.exports = async function testRunAccess(ok) {
     assert.equal((await call(local(web), 'list_projects', {})).items.find(item => item.name === 'Spar AI').runs_hint,
       'Runs are off. Ask the owner to run: spar runs grant "Web chat" "Spar AI" continuity:run');
     // A local account whose caller does not say it is local gets the remote rules: no runs
-    // everywhere, no project-less runs, no request tool and no confirmation of unreadable names.
+    // everywhere, project-less runs only in its one run grant (never Chats), no request tool and no
+    // confirmation of unreadable names.
     // remote: true together with local: true also gets the remote rules.
     for (const options of [{ remote: true }, {}, { remote: true, local: true }]) {
       const tools = createTools(db, account(caller), { ...options, connector: { stops: new Set(), runAccessPrompt }, runAccess: 'local' });
@@ -146,7 +148,8 @@ module.exports = async function testRunAccess(ok) {
         'Ask the owner to run: spar runs grant "Claude A" "Spar AI" continuity:run' });
       assert.deepEqual(await call(tools, 'plan_run', planArgs('Hidden')), {
         error: 'No project with that name or ID is available on this connection (Claude A). Use spar_list_projects to see its projects.' });
-      assert.match((await call(tools, 'plan_run', planArgs())).error, /^Name a project for runs on this connection \(Claude A\)/);
+      assert.ok((await call(tools, 'plan_run', planArgs())).plan_id);
+      assert.equal(plans().at(-1), running);
       assert.ok((await call(tools, 'plan_run', planArgs('Runs project'))).plan_id);
       assert.deepEqual((await call(tools, 'list_projects', {})).items.filter(item => item.runs).map(item => item.name), ['Runs project']);
     }
@@ -159,7 +162,7 @@ module.exports = async function testRunAccess(ok) {
     assert.notEqual(refusedCli.status, 0);
     assert.match(refusedCli.stderr, /Remote connector accounts keep per-project grants/);
     assert.equal(db.prepare('SELECT count(*) AS n FROM connector_permissions WHERE account_id = ?').get(web).n, 1);
-    ok('a remote account is refused without a per-project grant, cannot run without a project, and cannot turn on runs everywhere');
+    ok('a remote account is refused without a per-project grant, runs only in its one run grant when no project is named, and cannot turn on runs everywhere');
     ok('a caller that does not pass local: true gets remote run rules, even for a local account');
     // selectProject takes { local: true }. A stray positional true or a string grants nothing.
     const remoteUnknownText = remoteUnknown.error.replace('Web chat', 'Claude A');
@@ -168,6 +171,16 @@ module.exports = async function testRunAccess(ok) {
     }
     assert.equal(selectProject(db, caller, 'Hidden', runScope, { local: true }), db.prepare("SELECT id FROM projects WHERE name = 'Hidden'").get().id);
     ok('selectProject needs { local: true }; a positional true or any other value gets the remote rules');
+    const runGrant = db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)');
+    runGrant.run(web, chatsId, runScope);
+    assert.equal(selectProject(db, web, undefined, runScope), chatsId);
+    assert.equal(selectProject(db, web, undefined, runScope, { boundProject: 'Runs project' }),
+      selectProject(db, web, 'Runs project', runScope));
+    assert.equal(selectProject(db, web, 'Chats', runScope, { boundProject: 'Runs project' }), chatsId);
+    db.prepare('DELETE FROM connector_permissions WHERE account_id = ? AND project_id = ? AND scope = ?')
+      .run(web, chatsId, runScope);
+    ok('an explicit run project wins over the bound project, followed by granted Chats');
+
     // Only providers on the local allowlist are local. An unknown provider gets the remote rules
     // even over spar mcp, and no Chats history.
     const unknownProvider = addAccount(db, 'some-new-app', 'Unknown app');
@@ -265,8 +278,9 @@ module.exports = async function testRunAccess(ok) {
       ['consult', { project: sparAi, player: 'claude', question: 'x' }]]) {
       assert.deepEqual(await call(local(), name, args), { error: runsOff }, name);
     }
-    assert.deepEqual(await call(local(), 'plan_run', planArgs()), { error: 'Runs are off for chats with no project on this connection (Claude A). ' +
-      'Ask to turn them on with spar_request_run_access, or run: spar runs everywhere "Claude A" on' });
+    // With no project named and one run grant, the run goes to that project (Chats comes first when granted, below).
+    assert.ok((await call(local(), 'plan_run', planArgs())).plan_id);
+    assert.equal(plans().at(-1), running);
     assert.match((await call(local(), 'start_run', { plan_id: chatPlan.plan_id })).error,
       /^Runs are off for Chats on this connection \(Claude A\)\. Ask to turn them on with spar_request_run_access, or run: spar runs everywhere "Claude A" on$/);
     assert.ok((await call(local(), 'plan_run', planArgs('Runs project'))).plan_id);

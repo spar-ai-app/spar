@@ -6,6 +6,12 @@ thinking and medium default effort. Apply a single price tier at all prompt leng
 Keep the existing budget and key checks, including the larger reserve for web.
 Verify request bodies with injected fetch, both reservation paths, and both
 player lists. Removing the catalog entry would remove the option from both lists.
+## 2026-12-06 One-call connector runs
+
+- Reuse plan and start for `spar_run`, preserving grants, approval and player lockdown. Resolve omitted projects from connection scope (named, then bound, then Chats) and pick distinct providers by usage headroom, promo Claude API players included.
+- Leaving out `turns` gives a fast run, as `plan_run` does. Turns are never defaulted from the player count.
+- Summarize persisted attempts in `lib/hub/run-status.js`. The result is the same reply `get_run_result` returns (the result turn of a fast run). Turns may have no attempts yet. Poll asynchronously until progress, completion, expiry or disconnect. Await tool promises on stdio and the bridge.
+- Keep the existing stored plan format. Test project selection, approval, cursor changes, expiry and final replies with fakes.
 
 ## Connector fast mode (Brief 3)
 
