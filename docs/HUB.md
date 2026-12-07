@@ -1,8 +1,8 @@
 # Local continuity hub
 
-The hub keeps conversation history, project instructions, memory and checkpoints in SQLite on this computer. It uses Node 22.5 or later. Early Node 22 releases need `--experimental-sqlite` before the script path, or in `NODE_OPTIONS`. Use the current Node LTS. The core CLI still supports Node 18 for now, although Node 18 has reached end of life. The desktop app uses Electron’s bundled Node, so Electron must ship Node 22.5 or later. Run `spar hub status` to see the running Node version and whether `node:sqlite` is available.
+The hub keeps conversation history, project instructions, memory and checkpoints in SQLite on this computer. It needs Node 22.13 or later (on Node 23, 23.5 or later), because the hub registers its own SQL functions. On older versions every hub command stops with "The hub requires Node 22.13 or later." Use the current Node LTS. The core CLI still supports Node 18 for now, although Node 18 has reached end of life. The desktop app uses Electron’s bundled Node, so Electron must ship Node 22.13 or later. Run `spar hub status` to see the running Node version and whether the hub can use it (`sqlite_available`).
 
-The default database is `~/.spar/hub/spar.db`. Set `SPAR_HUB_DIR` to use a separate database for a different trust boundary. On systems with POSIX permissions, spar creates the folder with mode 0700 and the file with mode 0600. Keep the database and its enclosing directory private. Each hub command opens and closes its own connection. A stdio MCP process keeps one connection for its lifetime. There is no daemon. SQLite uses WAL, synchronous NORMAL, foreign keys and a five-second busy timeout. Keep the database and its WAL and SHM files together while the hub is open. The hub makes no network requests.
+The default database is `~/.spar/hub/spar.db`. Set `SPAR_HUB_DIR` to use a separate database for a different trust boundary. On systems with POSIX permissions, spar creates the folder with mode 0700 and the file with mode 0600. Keep the database and its enclosing directory private. Each hub command opens and closes its own connection. A stdio MCP process keeps one connection for its lifetime. There is no daemon. SQLite uses WAL, synchronous NORMAL, foreign keys and a five-second busy timeout. On macOS, search reads the database through a memory map only when the hub is in the default folder, the folder and the database file are reached without symlinks, and sync is off, because a mapped file that a cloud or network folder truncates would crash the process. Keep the database and its WAL and SHM files together while the hub is open. The hub makes no network requests.
 
 A provider account is a label for an AI account and its provider. The acting principal is the identity whose grants a request uses. For local stdio, the person who runs `spar mcp --as <label>` chooses that identity and is trusted because it is the owner’s machine. A future remote server must derive the acting principal from authenticated credentials. Model-supplied account IDs do not establish identity. Grants let a principal access one project or the global scope, which covers project-less history and global memory. Account labels carry no provider credentials. Import and capture replace the credentials they recognize with `[redacted]` before storing anything. That check is best effort, so still keep passwords, API keys and other credentials out of import content, including raw exports and attachments, where you can. See [Removing passwords and keys](#removing-passwords-and-keys).
 
@@ -22,7 +22,35 @@ spar resume --as Work --project Garden
 spar mcp --as Work
 ```
 
-History search accepts FTS5 syntax. Write double quotes inside the query for a phrase. Use `--provider`, `--account` (source account label), `--since` and `--until` (inclusive UTC dates or timestamps), and `--limit` (default 10, maximum 100). A date without a time means midnight UTC. A result contains an exact excerpt, canonical IDs, source account and provider, native conversation and message IDs, the message timestamp, and attachment status.
+### Search history and memory
+
+Use `spar history search "<query>" --as Work` or `spar memory search "<query>" --as Work`. The same search runs in `spar_search_history` and `spar_search_memory` over MCP. Results include an excerpt, source references, and a `match` label.
+
+- `phrase` means the query words occur together in order.
+- `exact` means every query word occurs in the result.
+- `partial` means some query words occur in the result.
+- `fuzzy` means a prefix, joined or split word, one-letter spelling change, or verified alias helped find it.
+
+Results rank in tiers: the literal phrase, then neighbouring query words found together (corrected spellings count), then all query words anywhere, then the rest by how many query words they hold. SQLite BM25 breaks ties. Where the results came from only breaks ties inside a tier, with one exception for names. A query is a name when it has a verified alias, two neighbouring capitalized words that are not common English words (`Blue Lake`, but not `Where is Paris`, `Did I` or `Should I`), or one typed word that splits into two halves of at least four letters (`bluelake` and `blue lake`). A split form makes a name only when the account's results hold it at least as often as the typed word, so `filename` in a hub full of coding sessions stays an ordinary word. spar counts both forms in full, up to 100,000 results, so two common forms never tie at a cap, and a typed word past 100,000 results is an ordinary word. Joining two typed words never makes a name: `front end` next to a more common `frontend` is an ordinary search, and a lowercase `blue lake` needs capitals or an alias to count as a name. For a name, chat-app results that hold it come before coding sessions and match transcripts that hold it. For a name of several words, holding it means the literal name, a verified alias, or neighbouring words (corrected, joined and split spellings count) covering all of its words but one, with at least two words that are not common English words. So for `The Blue Lake`, a chat saying `the blue part` does not hold the name, and for `Blue Lake`, a chat saying `bluelake` does. For a one-word name such as `bluelake`, it means the word in any spelling. Chats with the words scattered, or with only one word of a longer name, never jump ahead of a phrase. Searching for `Blue Lake Developments` can find messages that say `Blue Lake Granite Supply`, and `bluelake` can also find `blue lake`.
+
+spar first runs the literal search: every query word for ordinary queries, or the whole name in chats for names. Only when that returns fewer results than the page limit does it try prefixes, joined and split words, and spelling changes, for queries of up to 16 distinct words. Vocabulary expansion is capped at 64 candidates, including up to eight prefix completions per word. Completions come from the first 512 terms after the prefix in alphabetical order, most common first, and spar keeps checking them until it has eight that the account can see. One search checks at most 1,024 completions in total across all its words. Split halves have at least three letters. Spelling changes apply to words of 3 to 32 letters. Words in the Latin alphabet used by English get the fullest correction. Common English words such as `the`, `what` and `about` still count in phrases, in neighbouring pairs and in all-words matches, but never find a result on their own and get no corrections. Every candidate spelling is checked against the results the acting account can see, with the same filters, so corrections and completions never depend on projects, local-only messages or memory that the account cannot read.
+
+A colon is FTS5 syntax only after the column name `content`, and a caret only at the start of a word, so `Re: Blue Lake`, `10:30 meeting` and links search as plain words. Use explicit FTS5 syntax, such as a quoted phrase or `concrete AND paint`, for strict matching. If an explicit query does not parse, spar searches its words instead. Only a query with no words left reports "Invalid FTS5 search query."
+
+Both commands accept `--project`, `--provider`, `--account` (source account label), `--since`, `--until`, and `--limit` (default 10, maximum 100). Over MCP, the page also reports `total` and `has_more`. A short page gives the total directly, and a full page counts the same expanded search without working out spellings again. Dates and timestamps are inclusive UTC. A date without a time means midnight UTC. All matching uses the acting account's existing read grants. Remote memory search still requires verified memory.
+
+### Search aliases
+
+From the owner's terminal, link two names for the same person or company.
+
+```sh
+spar alias add "Blue Lake Developments" "Blue Lake Granite Supply"
+spar alias list
+spar alias verify <id>
+spar alias remove <id>
+```
+
+The local MCP tool `spar_propose_alias` takes `name` and `other_name` and submits a pending link. Remote connections do not get this tool. One account can have at most 100 proposals waiting. Further proposals are refused until the owner verifies or removes some. The owner can find their IDs with `spar alias list`. Links added at the terminal are verified immediately. Only verified links expand searches. You can add more links to form a group, and a search for any name in the group searches the others. Aliases apply across the local hub and stay in its database. Canonical export and hub sync omit them. Project grants still govern which results can appear.
 
 Checkpoints may use `--conversation <canonical-id>`. Repeat `--completed`, `--decisions`, `--facts`, `--open-issues`, `--next-actions`, `--files` and `--source-refs` to add items. Resume accepts the same conversation selector and defaults to the project's most recently updated conversation. It uses the latest checkpoint for that conversation or the project, plus verified project memory and permitted global memory. Archived messages and memories appear as reference material. `--budget-chars` limits the compact JSON package in JavaScript string characters (default 12,000). If space runs out, resume shortens instructions or the objective and includes only items that fit. It returns an error if the metadata alone exceeds the budget.
 
@@ -73,7 +101,7 @@ History deletion removes the conversation, its segments, messages and attachment
 
 MCP clients can propose pending memory, save checkpoints and link segments. Owner maintenance is available through the local CLI.
 
-Before upgrading an existing hub, spar saves a consistent copy next to the database. The name includes the old schema version and a UTC timestamp, for example `spar.db.pre-v2-2026-12-03T12-30-00.000Z.bak`. The backup and the WAL and SHM files use mode 0600 on POSIX systems.
+Before upgrades that can change existing hub data, spar saves a consistent copy next to the database. The version 7 to 8 upgrade only adds schema objects and skips the copy and search index rebuild. Read-only opens, such as recall, never upgrade. On an older hub they stop with "The hub needs an upgrade before it can be read. Run: spar hub status". Any later upgrade makes the copy again unless that step is marked as leaving data alone. The name includes the old schema version and a UTC timestamp, for example `spar.db.pre-v2-2026-12-03T12-30-00.000Z.bak`. The backup and the WAL and SHM files use mode 0600 on POSIX systems.
 
 ### Removing passwords and keys
 
@@ -114,6 +142,7 @@ spar runs grant "My chat connector" Garden continuity:history:write
 ```
 
 The history write grant is optional and allows write-only app chat saves. History reads still follow `spar grant`. To connect Claude Desktop, Claude Code or Codex, see [Add spar to a chat app](#add-spar-to-a-chat-app) below.
+The second grant is optional and allows write-only app chat saves. For Claude Desktop, add a `spar` entry to `mcpServers` in the local app configuration. Use the absolute path to Node as `command` and `["/absolute/path/to/spar", "mcp", "--as", "My chat connector"]` as `args`. Claude Code and Codex use the same command below. Node 22.13 or later is required for these hub tools.
 
 Runs everywhere is one setting per account, not a row per project, so new projects are covered. Change it with `spar runs everywhere <account> on|off`, and see the current setting with `spar runs everywhere <account>`. Removing an account deletes its setting, so if you remove an account and add it again under the same label, runs everywhere is back on. Turn it off again if you want it off. With it off, the account goes back to per-project `continuity:run` grants from `spar runs grant`, and grants you added before keep working. Remote connector accounts (claude.ai, ChatGPT or a phone through the tunnel) never run everywhere and `spar runs everywhere` refuses them. They keep explicit per-project grants.
 
@@ -237,7 +266,7 @@ What a player gets:
 
 spar starts `spar mcp --recall <project> --as <label>` as `spar_recall` for that Claude Code launch. spar passes flags to exclude user, project and local settings, use only the recall MCP server, deny file, shell and agent tools, and enable WebSearch unless `--no-web` is set. Pass local files with `-f`. Stand-ins verify the launch arguments. Real Claude Code enforcement, including the empty settings list, tool permissions and MCP events, remains unverified. Managed Claude policy still applies in chat matches. Whether Claude Code passes `SystemRoot` to its MCP server on Windows remains unverified.
 
-The server opens the hub read-only and creates, upgrades and recovers nothing. On Node 22.5 to 22.11, which ignore the read-only option, SQLite's query-only switch still refuses every write. It serves one project: other projects, history without a project and global memory are refused, even for an account with wider grants. It has no write tools, no project list and no file tools. Every result is wrapped in a label that marks it as untrusted quoted data. spar redacts common credential formats and matches credential values known to the match before cutting excerpts. The server receives salted fingerprints in a private temporary file that spar removes when the match ends normally.
+The server opens the hub read-only and creates, upgrades and recovers nothing. SQLite's query-only switch also refuses every write on that connection. It serves one project: other projects, history without a project and global memory are refused, even for an account with wider grants. It has no write tools, no project list and no file tools. Every result is wrapped in a label that marks it as untrusted quoted data. spar redacts common credential formats and matches credential values known to the match before cutting excerpts. The server receives salted fingerprints in a private temporary file that spar removes when the match ends normally.
 
 One server answers up to 100 lookups for one launch. A page holds at most 20 items, a query at most 512 characters, and one answer about 64,000 characters. When items are left out, the answer says how many.
 
@@ -317,7 +346,7 @@ Match records preserve markdown replies and the provenance of supported local fi
 Sync is off by default. Keep each hub directory local and create a separate
 Dropbox folder. It must be outside the hub, must not contain the hub and must
 be outside every folder named `private-work`. Use native Windows instead of WSL2.
-Mark the journal available offline. Use Node 22.5 or later with SQLite enabled.
+Mark the journal available offline. Use Node 22.13 or later.
 
 1. On the first device, run `spar hub sync init <shared-folder>`, then
    `spar hub sync now`. The first snapshot includes eligible history from

@@ -39,6 +39,21 @@ Keep launcher locks in agy's state folder. Unsandboxed launches publish one shar
 **Edge cases & failure modes:** Quotes/backslashes in repo or home paths escaped in SBPL; control/line-separator chars refused; symlinked repo/home/sensitive dirs resolved so both spelled and real paths are covered; nested `sandbox-exec` cannot run inside another macOS sandbox.
 **Tests:** `geminiCodeArgs` exact-argument check, settings & profile escaping/deny/network checks, refusal without pass / wrong version / non-macOS, fake code turn edit + commit + notice, denial reporting, timeout + `killTree`, and `gemini-code` probe pass/breach/NOT_TESTED/network-443 recording in `test/test.js` and `test/connector-probe.js`.
 **Risks / rollback:** Outbound TCP 443 stays open for `node` scripts and `npm test` (disclosed in DECISIONS and match startup notice). Rollback is reverting the `bin/spar.js` gate to refuse Gemini in code mode.
+## 2026-12-06 Hub search round 2
+
+- Rank name searches by source before match strength, including joined names typed in lowercase.
+- Merge indexed split and joined forms on every ordinary query. Bound spelling candidates and prefer more common corrections.
+- Rank using FTS postings and load excerpts only for the requested page. Keep grants, count, and pagination on the same query.
+- Keep schema 8 and map database reads on macOS. Fixtures cover the three reported searches and time 50,000 indexed messages.
+
+## 2026-12-06 Hub search and aliases
+
+- Rank history and memory with SQLite FTS and query word coverage. Preserve explicit FTS expressions and apply the same visibility predicates to every result and count.
+- When literal matches are sparse, add bounded prefix, vocabulary spelling and joined or split word matches. Keep literal phrases first and prefer chat-app sources for names.
+- Add local alias links with pending and verified states. Only the owner CLI can approve, list or remove links. Search follows verified links from any name in the group.
+- Version 8 adds schema objects in one transaction. Existing messages and indexes need no rebuild. Older upgrades keep their backup behavior.
+- Fixtures cover both search tools, CLI output, alias approval, permissions, vocabulary limits and migration.
+
 ## 2026-12-06 Image generation, round 4
 
 - Give each Codex maker a fresh private home with file-backed subscription sign-in. Collect the image before removing the temporary home. Write back changed sign-in bytes atomically.

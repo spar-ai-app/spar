@@ -158,3 +158,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Read approval fixture environment variables in the test harness so a source checkout uses native prompts during normal operation.
 
 - Identify Claude API promo players by their player IDs in listing fixtures. Subscription Claude players share their provider label.
+- Time broad FTS queries against large stored payloads. Small fixture rows hide database page-read costs.

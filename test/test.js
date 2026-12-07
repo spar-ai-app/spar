@@ -18,12 +18,8 @@ const TEST_TEMP = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-suite-'));
 process.env.TMPDIR = process.env.TMP = process.env.TEMP = TEST_TEMP;
 process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }));
 
-let hasSqlite = true;
-try { require('node:sqlite'); }
-catch (err) {
-  if (err.code !== 'ERR_UNKNOWN_BUILTIN_MODULE') throw err;
-  hasSqlite = false;
-}
+// The hub needs node:sqlite with SQL functions (Node 22.13 or later), as lib/hub/store.js checks.
+const hasSqlite = Boolean(require('../lib/hub/store').sqlite());
 if (hasSqlite) {
   require('./hub-sync-fixes')(ok);
   require('./hub-sync')(ok);
@@ -45,7 +41,7 @@ ok.check = (name, run) => {
 };
 require('./redact')(ok);
 if (hasSqlite) require('./hub-redact')(ok);
-if (!hasSqlite) console.log('  Hub tests skipped: node:sqlite is unavailable.');
+if (!hasSqlite) console.log('  Hub tests skipped: the hub needs Node 22.13 or later.');
 assert.deepEqual(ok.failed, [], 'redaction review checks failed');
 
 {

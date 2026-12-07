@@ -394,7 +394,7 @@ async function main() {
     try { return (await require('../lib/hub/mcp-front').runFront(argv.slice(1))) ?? 0; }
     catch (e) { console.error(e.message); return 2; }
   }
-  if (['hub', 'account', 'project', 'grant', 'history', 'memory', 'checkpoint', 'resume'].includes(argv[0])) {
+  if (['hub', 'account', 'project', 'grant', 'history', 'memory', 'alias', 'checkpoint', 'resume'].includes(argv[0])) {
     try { return await require('../lib/hub/cli').runHub(argv); }
     catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
   }
