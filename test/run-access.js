@@ -96,22 +96,24 @@ module.exports = async function testRunAccess(ok) {
     db.exec('DELETE FROM connector_run_settings');
     ok('a local account runs in a project with no grant row, one created later and with no project (filed under Chats), with no grant step');
 
-    // 2. Run limits are unchanged: one run at a time and the daily cap.
-    db.prepare("INSERT INTO connector_run_slot VALUES (1, 'other', ?)").run(JSON.stringify({ status: 'running',
-      writer: { pid: process.pid }, host: { hostname_hash: require('node:crypto').createHash('sha256').update(os.hostname()).digest('hex') } }));
+    // 2. Runs everywhere still observes the global and daily caps.
+    const writer = JSON.stringify({ status: 'running', writer: { pid: process.pid },
+      host: { hostname_hash: require('node:crypto').createHash('sha256').update(os.hostname()).digest('hex') } });
+    for (let i = 0; i < 4; i++) db.prepare("INSERT INTO connector_run_leases VALUES (?, 'run', ?, ?, NULL)")
+      .run('other-' + i, writer, Date.now());
     const busy = await call(local(), 'start_run', { plan_id: chatPlan.plan_id });
-    db.exec('DELETE FROM connector_run_slot');
+    db.exec('DELETE FROM connector_run_leases');
     const insertRun = db.prepare("INSERT INTO connector_runs (id, account_id, project_id, plan, created, started) VALUES (?, ?, ?, '{}', ?, ?)");
     const today = new Date().toISOString();
     for (let i = 0; i < 100; i++) insertRun.run('done-' + i, helper, second, today, today);
     assert.deepEqual(await call(local(), 'start_run', { plan_id: chatPlan.plan_id }), { error: 'Daily connector run limit reached.' });
     db.exec("DELETE FROM connector_runs WHERE id LIKE 'done-%'");
-    assert.deepEqual(busy, { error: 'Another connector run is active.' });
+    assert.deepEqual(busy, { error: '4 connector runs are active (the limit). Wait for one to end or cancel one.' });
     db.exec("INSERT INTO connector_run_settings VALUES ('paused')");
     assert.deepEqual(await call(local(), 'start_run', { plan_id: chatPlan.plan_id }), {
       error: 'Connector runs are paused on this computer for every project. The owner can turn them back on with: spar runs resume' });
     db.exec('DELETE FROM connector_run_settings');
-    ok('runs everywhere keeps the run limits: one run at a time, the daily cap and pause');
+    ok('runs everywhere keeps the run limits: the global cap, the daily cap and pause');
 
     // 3. A remote account is still refused without a grant, never runs in Chats, and its request tool
     //    refuses with the CLI command and shows no prompt.

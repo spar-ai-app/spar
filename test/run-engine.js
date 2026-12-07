@@ -195,6 +195,35 @@ module.exports = async function testRunEngine(ok) {
     ok('a fast run with no openings ends as no_answers, and a failed closer falls back to an opening with a warning');
 
     {
+      // A silent opening (the output watchdog's no_output_timeout) is dropped like a failed opening.
+      const silent = async () => { throw Object.assign(new Error('no_output_timeout'), { runFailure: 'no_output_timeout' }); };
+      const saves = [];
+      const ctx = context([answers(20, 'first'), silent, answers(20, 'third')]);
+      ctx.save = () => saves.push(ctx.record.turns[1].attempts.map(attempt => attempt.error_code).join());
+      await runFast(ctx);
+      assert.deepEqual(ctx.record.turns[1].attempts.map(attempt => [attempt.error_code, attempt.reply, Boolean(attempt.ended_at)]),
+        [['no_output_timeout', undefined, true]]);
+      assert.ok(saves.includes('no_output_timeout'), 'the silent attempt was not saved');
+      assert.deepEqual(JSON.parse(ctx.calls.at(-1).prompt).answers.map(item => item.player), ['claude', 'claude@third']);
+      assert.deepEqual(ctx.record.result, { sequence: 4, player: 'claude' });
+      // With two players and one silent, the other opening is the result.
+      const pair = context([silent, answers(10, 'second')]);
+      await runFast(pair);
+      assert.deepEqual(pair.record.result, { sequence: 2, player: 'claude@second' });
+      // When every opening is silent, the run ends as no_answers.
+      const none = context([silent, silent]);
+      await assert.rejects(runFast(none), error => error.runFailure === 'no_answers');
+      assert.deepEqual(none.record.turns.map(turn => turn.attempts.map(attempt => attempt.error_code)), [['no_output_timeout'], ['no_output_timeout']]);
+      // A silent closing turn still stops the run.
+      const closer = context([async run => {
+        if (run.effort === FAST.closing.effort) return silent();
+        return { text: 'first' };
+      }, answers(5, 'second')]);
+      await assert.rejects(runFast(closer), error => error.runFailure === 'no_output_timeout');
+    }
+    ok('a silent fast opening is skipped when another player answered, and the run ends no_answers only when none did');
+
+    {
       // get_run_result reads the turn the run names as its result, not whichever turn came last.
       const stamp = new Date().toISOString();
       const result = (ctx, outcome) => {
@@ -369,6 +398,35 @@ module.exports = async function testRunEngine(ok) {
       }
     }
     ok('fast turn rounds and timings round-trip through saveMatch and matchDetails, with replies that arrive out of order');
+
+    {
+      // schedule() throws after the start committed: the record ends and the leases go at once, so
+      // the players are not held for the lease TTL.
+      const stops = new Set();
+      let refuseStops = false;
+      stops.add = function (stop) {
+        if (refuseStops) throw new Error('Fixture stop set refused');
+        return Set.prototype.add.call(this, stop);
+      };
+      const failing = new Map();
+      addRunTools(db, { id: account }, failing, { stops });
+      const { plan_id: planId } = await failing.get('spar_plan_run').run({ project, task: 'Scheduling fails', players: ['openrouter:a/one', 'openrouter:b/two'] });
+      const { activeMatches } = require('../lib/active');
+      const registered = () => activeMatches().filter(match => match.pid === process.pid && match.players.includes('openrouter:a/one')).length;
+      const before = registered();
+      refuseStops = true;
+      await assert.rejects(async () => failing.get('spar_start_run').run({ plan_id: planId }), /Fixture stop set refused/);
+      refuseStops = false;
+      // The active-match registration taken before the start is released, so no run slot stays held.
+      assert.equal(registered(), before);
+      assert.equal(db.prepare('SELECT count(*) AS total FROM connector_run_leases WHERE run_id = ?').get(planId).total, 0);
+      const saved = JSON.parse(db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(planId).raw_json);
+      assert.deepEqual([saved.status, saved.outcome.ended_reason, saved.outcome.error_code], ['finished', 'error', 'internal_error']);
+      const shown = await failing.get('spar_get_run').run({ run_id: planId });
+      assert.deepEqual([shown.status, shown.error_code], ['error', 'internal_error']);
+      assert.equal(stops.size, 0);
+    }
+    ok('a run whose scheduling throws after the start ends as internal_error and releases its leases and registration at once');
 
     {
       const { recipes, connectorCommand } = require('../lib/connector-recipes');

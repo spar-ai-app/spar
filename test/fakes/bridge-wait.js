@@ -81,14 +81,15 @@ const within = (promise, ms, what) => Promise.race([promise, delay(ms).then(() =
       db.prepare('INSERT INTO connector_runs (id, account_id, project_id, plan, created, started) VALUES (?, ?, ?, ?, ?, ?)')
         .run(record.id, account, project, '{}', time, time);
       saveMatch(db, record);
-      db.prepare('INSERT OR REPLACE INTO connector_run_slot VALUES (1, ?, ?)').run(record.id, '{}');
+      db.prepare("INSERT INTO connector_run_leases VALUES (?, 'run', ?, ?, NULL)")
+        .run(record.id, JSON.stringify({ ...record, label: 'Phone' }), Date.now());
       return record;
     };
     const finish = record => {
       Object.assign(record, { status: 'finished', ended_at: new Date().toISOString(), outcome: { ended_reason: 'cancelled', completed_turns: 0 } });
       delete record.writer;
       saveMatch(db, record);
-      db.prepare('DELETE FROM connector_run_slot WHERE id = ?').run(record.id);
+      db.prepare('DELETE FROM connector_run_leases WHERE run_id = ?').run(record.id);
     };
     const call = bridge({ db });
 

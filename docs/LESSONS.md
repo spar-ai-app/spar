@@ -166,3 +166,8 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Make stand-ins distinguish a feature enabled by a CLI flag from the same feature explicitly disabled.
 
 - Use the saved connector plan to identify how a player joined. The owner can change the always-player setting after planning.
+
+
+- Give the POSIX connector supervisor the run lease deadline. It can stop its player while the owner process is suspended.
+
+- Classify player failures at the player call so prompt and other internal errors keep their own status.

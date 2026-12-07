@@ -2543,6 +2543,7 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
     await require('./pong-anim')(ok);
     require('./player-fit')(ok);
     if (hasSqlite) {
+      await require('./connector-leases')(ok);
       await require('./runs')(ok);
       await require('./one-call')(ok);
       await require('./mcp-reload')(ok);

@@ -27,7 +27,7 @@ const stand = id => ({
 const players = require('../../lib/players');
 players.playerIds = () => ['codex', 'codex@two', 'codex@three', 'codex@four'];
 players.validPlayer = () => true;
-players.player = id => ({ ...stand(id), bin: 'codex' });
+players.player = id => ({ ...stand(id), bin: 'codex', configDir: path.join(process.env.SPAR_HUB_DIR, id) });
 require('../../lib/agents').connectorRefusal = () => null;
 const run = require('../../lib/run');
 run.pinCli = () => '/fake/cli';

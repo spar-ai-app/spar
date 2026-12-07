@@ -208,3 +208,13 @@ Store observations per subscription player ID in private local JSON. A no-histor
 43. **Connector debate rosters (maintainer, Brief 4).** A debate can have up to four distinct players. Each player receives its own approved search setting, so capped API players can play offline alongside players with search.
 
 **Connector picks (maintainer, 7 Dec 2026).** The always-player is off unless configured. Task-only runs use Fable for review and reasoning tasks when promo credit covers the run. CLI players are ranked by usage and automatic rosters use distinct providers. A named promo player whose budget or key is unavailable requires the calling chat to ask the user what to do.
+
+
+## Concurrent connector runs (maintainer brief, 7 Dec 2026)
+
+The hub allows four simultaneous connector runs, one per CLI profile and three
+per promo budget. A start reserves all of its profiles in one transaction.
+Leases expire after 90 seconds. Players stop by 60 seconds without a saved
+heartbeat. Run records keep replies in memory when writes are blocked and try
+to save them again for up to 30 minutes. An older running worker can finish
+before the old slot table is dropped. A start requires a lease after migration.

@@ -1,3 +1,13 @@
+## 2026-12-07 Connector run leases
+
+Acquire run and player leases together in the existing immediate start transaction.
+Keep a live legacy slot until its owner finishes. Require a run lease when a plan
+starts so old workers still refuse after recreating the slot table. Reap expired
+leases using their last heartbeat as the end time. Connector connections use short SQLite waits.
+Keep active records in memory and retry saves asynchronously. Stop players on
+lease loss, cancellation or silence. Use stand-in players and separate processes
+to check contention and owner loss. The migration preserves run history.
+
 ## 2026-12-07 Connector player selection
 
 Use task keywords to give Fable first place on review and reasoning tasks when

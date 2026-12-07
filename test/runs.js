@@ -217,7 +217,7 @@ module.exports = async function testRuns(ok) {
         consults.push(call('consult', { project, player, question: 'Question' }));
       }
       const count = table => db.prepare('SELECT count(*) AS count FROM ' + table).get().count;
-      for (const table of ['connector_runs', 'connector_run_slot', 'matches', 'messages']) assert.equal(count(table), 0);
+      for (const table of ['connector_runs', 'connector_run_leases', 'matches', 'messages']) assert.equal(count(table), 0);
       const now = new Date().toISOString();
       const existingPlans = [
         ['existing', ['claude']],
@@ -231,7 +231,7 @@ module.exports = async function testRuns(ok) {
         assert.equal(db.prepare('SELECT started FROM connector_runs WHERE id = ?').get(id).started, null);
       }
       assert.equal(count('connector_runs'), existingPlans.length);
-      for (const table of ['connector_run_slot', 'matches', 'messages']) assert.equal(count(table), 0);
+      for (const table of ['connector_run_leases', 'matches', 'messages']) assert.equal(count(table), 0);
       for (const [id] of existingPlans) db.prepare('DELETE FROM connector_runs WHERE id = ?').run(id);
       db.prepare('DELETE FROM connector_api_players WHERE player = ?').run(api);
       db.close();
@@ -479,7 +479,7 @@ module.exports = async function testRuns(ok) {
       const started = await tool('start_run', { plan_id: plan.plan_id });
       assert.equal(started.status, 'running');
       assert.deepEqual(started.notices, [overlap]);
-      assert.match((await tool('start_run', { plan_id: competing.plan_id })).error, /Another connector run is active/);
+      assert.match((await tool('start_run', { plan_id: competing.plan_id })).error, /Player claude is busy/);
       await until(tool, plan.plan_id, 'completed');
       assert.equal((await tool('list_players', { project })).active_matches, 1);
       fs.unlinkSync(peer);
@@ -505,7 +505,7 @@ module.exports = async function testRuns(ok) {
         const { matchDetails } = require('../lib/hub/matches');
         const record = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id));
         const strip = JSON.stringify(record, (key, value) => {
-          if (['host', 'spar_version', 'revision', 'updated_at', 'writer'].includes(key)) return undefined;
+          if (['host', 'spar_version', 'revision', 'updated_at', 'writer', 'last_output_at'].includes(key)) return undefined;
           if (typeof value !== 'string') return value;
           if (/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(value)) return '<time>';
           return value.replaceAll(plan.plan_id, '<run>').replaceAll(project, '<project>').replaceAll(account, '<account>')
@@ -539,7 +539,7 @@ module.exports = async function testRuns(ok) {
       assert.equal(events.items.length, 2);
       assert.match((await other.tool('get_run_result', { run_id: plan.plan_id })).error, /access denied/);
       assert.match((await other.tool('cancel_run', { run_id: plan.plan_id })).error, /access denied/);
-      ok('connector runs enforce the single run slot, redact stored prompts and scope access to results');
+      ok('connector runs enforce the player lease, redact stored prompts and scope access to results');
     }
 
     const conversation = { project, chat_id: 'chat', messages: [{ id: 'one', role: 'user', content: 'Message ' + secret }] };
@@ -951,19 +951,19 @@ module.exports = async function testRuns(ok) {
       await guard('a refused save leaves a chat behind', () => assert.equal(chats(), before));
     }
     if (canRunClaude) {
-      // A failed last ledger write must not hold the single run slot until the server exits.
+      // A failed last ledger write must not hold the player lease until the server exits.
       const stuck = await tool('plan_run', { ...params, players: ['claude'], turns: 1 });
       db.exec(`CREATE TRIGGER refuse_final_write BEFORE UPDATE OF raw_json ON matches
         WHEN NEW.id = '${stuck.plan_id}' AND json_extract(NEW.raw_json, '$.status') = 'finished'
         BEGIN SELECT RAISE(ABORT, 'ledger write refused'); END`);
       assert.equal((await tool('start_run', { plan_id: stuck.plan_id })).status, 'running');
-      await until(tool, stuck.plan_id, 'interrupted');
+      await until(tool, stuck.plan_id, 'error');
       db.exec('DROP TRIGGER refuse_final_write');
       const next = await tool('consult', { project, player: 'claude', question: 'After the failed write', wait_seconds: 0 });
       assert.equal(next.status, 'running', JSON.stringify(next));
       await until(tool, next.run_id, 'completed');
-      assert.equal((await tool('get_run', { run_id: stuck.plan_id })).status, 'interrupted');
-      ok('a failed final ledger write frees the run slot and the run reads as interrupted');
+      assert.equal((await tool('get_run', { run_id: stuck.plan_id })).status, 'error');
+      ok('a failed final ledger write frees the player lease and the owner reports an error');
     }
     let replacement = { tool };
     if (canRunClaude) {

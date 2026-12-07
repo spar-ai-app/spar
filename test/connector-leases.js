@@ -1,0 +1,637 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const { fork } = require('node:child_process');
+const { once } = require('node:events');
+const { performance } = require('node:perf_hooks');
+const { createInterface } = require('node:readline');
+const { setTimeout: delay } = require('node:timers/promises');
+const { openHub, addAccount } = require('../lib/hub/store');
+const { initialize, chatsProject } = require('../lib/hub/runs');
+const { startMatch, saveMatch } = require('../lib/hub/matches');
+const { interrupted, playerKey } = require('../lib/hub/run-leases');
+const { openWhenFree } = require('../lib/hub/mcp');
+const { spawnPlan, addLeaseFlag } = require('../lib/run');
+const { runConnectorStream, recipes } = require('../lib/connector-recipes');
+const realPlayers = require('../lib/players');
+
+if (process.argv[2] === 'lock') {
+  const db = openHub(process.env.SPAR_HUB_DIR);
+  db.exec('BEGIN IMMEDIATE');
+  process.send('locked');
+  // With a time, the lock is let go on its own, for a parent that is blocked in a synchronous wait.
+  const release = () => {
+    db.exec('ROLLBACK');
+    db.close();
+    process.disconnect();
+  };
+  if (process.argv[3]) setTimeout(release, Number(process.argv[3]));
+  else process.once('message', release);
+}
+
+module.exports = async function testConnectorLeases(ok) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-leases-'));
+  const hub = path.join(root, 'hub');
+  const children = [];
+  const db = openHub(hub);
+  const fable = 'anthropic:claude-fable-5-2';
+  const canUsePromo = Boolean(process.getuid);
+  const ids = ['codex@fern', 'codex@juniper', 'codex@spruce', 'claude@mint', 'claude@basil'];
+  const reply = [
+    { type: 'message_start', message: { usage: { input_tokens: 100 } } },
+    { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Promo reply' } },
+    { type: 'message_delta', usage: { output_tokens: 20 } },
+    { type: 'message_stop' }
+  ].map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('');
+  const leakyToken = 'Lk9xQz2fixtureVaLue7f3a';
+  const env = { ...process.env, HOME: root, USERPROFILE: root, SPAR_HUB_DIR: hub,
+    FAKE_STATE: root, SPAR_MCP_NO_RELOAD: '1', FAKE_PROMO_REPLY: reply, FAKE_LEAKY_TOKEN: leakyToken };
+  const mark = task => fs.writeFileSync(path.join(root, task + '.finish'), '');
+  const started = task => fs.existsSync(path.join(root, task + '.started'));
+  const until = async (fn, description, timeout = 12_000) => {
+    const deadline = Date.now() + timeout;
+    do {
+      const result = await fn();
+      if (result) return result;
+      await delay(25);
+    } while (Date.now() < deadline);
+    assert.fail(description);
+  };
+  const track = child => {
+    const closed = once(child, 'exit');
+    children.push({ child, closed });
+    return { child, closed };
+  };
+  const client = async (label, timings = {}, extraEnv = {}) => {
+    const { child, closed } = track(fork(path.join(__dirname, '../bin/spar.js'), ['mcp', '--as', label], {
+      silent: true, execArgv: ['--require', require.resolve('./fakes/connector-leases')],
+      env: { ...env, ...extraEnv, FAKE_LEASE_TIMINGS: JSON.stringify(timings) }
+    }));
+    const pending = new Map();
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    closed.then(() => {
+      for (const { reject } of pending.values()) reject(new Error('MCP exited: ' + stderr));
+      pending.clear();
+    });
+    createInterface({ input: child.stdout }).on('line', line => {
+      const message = JSON.parse(line);
+      pending.get(message.id)?.resolve(message.result);
+      pending.delete(message.id);
+    });
+    let id = 0;
+    const request = (method, params) => new Promise((resolve, reject) => {
+      pending.set(++id, { resolve, reject });
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+    const tool = async (name, args) => {
+      const result = await request('tools/call', { name: 'spar_' + name, arguments: args });
+      return result.isError ? { error: result.content[0].text } : JSON.parse(result.content[0].text);
+    };
+    await request('initialize', { protocolVersion: '2025-11-25' });
+    const plan = async (task, players) => {
+      const result = await tool('plan_run', { task, players, turns: players.length === 1 ? 1 : 3 });
+      assert.ok(result.plan_id, JSON.stringify(result));
+      return result.plan_id;
+    };
+    const start = plan_id => tool('start_run', { plan_id });
+    const get = run_id => tool('get_run', { run_id });
+    const ended = runId => until(async () => {
+      const result = await get(runId);
+      return result.status !== 'running' && result;
+    }, 'Run did not end');
+    return { child, closed, tool, plan, start, get, ended };
+  };
+  const lock = async () => {
+    const { child, closed } = track(fork(__filename, ['lock'], { env, silent: true }));
+    await Promise.race([once(child, 'message'), closed.then(() => assert.fail('Write-lock helper exited early'))]);
+    return async () => { child.send('release'); await closed; };
+  };
+  const persisted = id => db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(id)?.raw_json;
+  const enter = async (owner, task, player) => {
+    const id = await owner.plan(task, [player]);
+    assert.equal((await owner.start(id)).status, 'running');
+    await until(() => started(task), task + ' did not reach the player');
+    return id;
+  };
+  const legacy = pid => {
+    const record = startMatch({ players: [], files: [], models: {}, efforts: {} }, 'Legacy fixture', false);
+    record.writer.pid = pid;
+    db.exec('CREATE TABLE connector_run_slot (slot INTEGER PRIMARY KEY, id TEXT, writer TEXT)');
+    db.prepare('INSERT INTO connector_run_slot VALUES (1, ?, ?)').run(record.id, JSON.stringify(record));
+  };
+
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const task = JSON.parse(body).messages[0].content;
+    fs.writeFileSync(path.join(root, task + '.started'), '');
+    while (!res.destroyed && !fs.existsSync(path.join(root, task + '.finish'))) await delay(15);
+    if (!res.destroyed) res.end(reply);
+  });
+  try {
+    {
+      const started = '2030-01-01T00:00:00.000Z';
+      const record = { status: 'running', started_at: started, updated_at: started, turns: [
+        { turn: 1, round: 1, started_at: started, attempts: [{ started_at: started }] },
+        { turn: 2, round: 2, attempts: [] }] };
+      interrupted(record, Date.parse(started) + 2500);
+      assert.equal(record.ended_at, '2030-01-01T00:00:02.500Z');
+      assert.equal(record.turns[0].attempts[0].ended_at, record.ended_at);
+      assert.equal(record.turns[0].ended_at, record.ended_at);
+      assert.equal(record.turns[0].seconds, 2.5);
+      assert.equal(record.turns[1].ended_at, undefined);
+      ok('reaping ends an open fast turn and its attempt at the last heartbeat');
+    }
+
+    {
+      // A hub's first use of the run tools waits for a held write lock as a run start does, though tool
+      // connections wait only 250 ms, and the 250 ms wait is put back afterwards.
+      const freshDir = path.join(root, 'fresh-hub');
+      const fresh = openHub(freshDir);
+      try {
+        const { child, closed } = track(fork(__filename, ['lock', '700'], { env: { ...env, SPAR_HUB_DIR: freshDir }, silent: true }));
+        await Promise.race([once(child, 'message'), closed.then(() => assert.fail('Write-lock helper exited early'))]);
+        fresh.exec('PRAGMA busy_timeout = 250');
+        initialize(fresh);
+        assert.ok(fresh.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'connector_run_leases'").get());
+        assert.equal(fresh.prepare('PRAGMA busy_timeout').get().timeout, 250);
+        await closed;
+      } finally { fresh.close(); }
+
+      // spar mcp retries its whole hub open while the hub is busy, and gives up with the busy error.
+      const busyError = () => Object.assign(new Error('database is locked'), { errcode: 5 });
+      let tries = 0;
+      assert.equal(await openWhenFree(() => { if (++tries < 3) throw busyError(); return 'opened'; }), 'opened');
+      assert.equal(tries, 3);
+      tries = 0;
+      await assert.rejects(openWhenFree(() => { tries++; throw new Error('Hub directory must be a directory.'); }), /must be a directory/);
+      assert.equal(tries, 1);
+      await assert.rejects(openWhenFree(() => { throw busyError(); }, 300), /database is locked/);
+      ok('first-use run setup waits out a held write lock, and spar mcp retries a busy hub open');
+    }
+
+    if (process.platform !== 'win32') {
+      // The real player definitions, not the fake: each named profile gets its own lease key.
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-profiles-'));
+      const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+      process.env.HOME = process.env.USERPROFILE = home;
+      try {
+        for (const [bin, name] of [['codex', 'fern'], ['codex', 'juniper'], ['claude', 'mint']]) {
+          await realPlayers.runPlayers(['add', bin, name], () => {});
+        }
+        const keys = ['codex@fern', 'codex@juniper', 'claude@mint', 'codex', 'claude', 'gemini']
+          .map(id => playerKey(realPlayers.player(id)));
+        assert.equal(new Set(keys).size, keys.length, keys.join('\n'));
+        assert.equal(keys[0], 'player:codex:' + fs.realpathSync(path.join(home, '.spar', 'profiles', 'codex-fern')));
+        assert.match(keys[5], /^player:agy:.*gemini-home$/);
+      } finally {
+        Object.assign(process.env, saved);
+        fs.rmSync(home, { recursive: true, force: true });
+      }
+      ok('real codex@ and claude@ profiles set configDir, so each has its own lease, apart from codex, claude and agy');
+
+      // A profile folder reached through a symlinked home keys the same before and after the CLI creates it.
+      const realHome = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-real-home-'));
+      const linkedHome = realHome + '-link';
+      fs.symlinkSync(realHome, linkedHome);
+      try {
+        const agent = { bin: 'codex', configDir: path.join(linkedHome, 'profiles', 'codex-oak') };
+        const before = playerKey(agent);
+        fs.mkdirSync(agent.configDir, { recursive: true });
+        assert.equal(playerKey(agent), before);
+        assert.equal(before, 'player:codex:' + path.join(fs.realpathSync(realHome), 'profiles', 'codex-oak'));
+        // An unreadable profile path throws from playerKey (list_players catches it, checked below).
+        const file = path.join(realHome, 'not-a-folder');
+        fs.writeFileSync(file, '');
+        assert.throws(() => playerKey({ bin: 'codex', configDir: path.join(file, 'profile') }), { code: 'ENOTDIR' });
+      } finally {
+        fs.unlinkSync(linkedHome);
+        fs.rmSync(realHome, { recursive: true, force: true });
+      }
+      ok('a missing profile folder behind a symlinked home keeps its lease key once the CLI creates it');
+
+      // --lease-until goes straight after the supervisor script on every guarded layout.
+      const supervisor = path.join(__dirname, '..', 'lib', 'connector-child.js');
+      const plain = spawnPlan({ command: '/bin/cli', prefix: ['--x'] }, ['arg'], { guarded: true, win: false });
+      assert.ok(addLeaseFlag(plain.args, 123));
+      assert.deepEqual(plain.args, [supervisor, '--lease-until=123', '/bin/cli', '--x', 'arg']);
+      const sandboxed = process.platform === 'darwin'
+        ? spawnPlan({ command: '/bin/cli', prefix: [] }, ['arg'], { guarded: true, sandboxProfile: '(version 1)', win: false }).args
+        : [supervisor, '/usr/bin/sandbox-exec', '-p', '(version 1)', '/bin/cli', 'arg'];
+      assert.ok(addLeaseFlag(sandboxed, 456));
+      assert.deepEqual(sandboxed, [supervisor, '--lease-until=456', '/usr/bin/sandbox-exec', '-p', '(version 1)', '/bin/cli', 'arg']);
+      const wrapped = ['--inspect=0', supervisor, '/bin/cli'];
+      assert.ok(addLeaseFlag(wrapped, 789));
+      assert.deepEqual(wrapped, ['--inspect=0', supervisor, '--lease-until=789', '/bin/cli']);
+      const unsupervised = ['/bin/cli', 'arg'];
+      assert.equal(addLeaseFlag(unsupervised, 1), false);
+      assert.deepEqual(unsupervised, ['/bin/cli', 'arg']);
+      ok('the lease deadline flag lands right after the supervisor in plain and sandboxed guarded launches');
+
+      // The connector stream used by real Codex and Gemini turns passes onOutput and watchLease to runCli.
+      let outputs = 0;
+      let watched = false;
+      const event = JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'forwarded' } });
+      const streamed = await runConnectorStream(recipes.codex, [], {
+        launch: { command: process.execPath, prefix: ['-e', `console.log(${JSON.stringify(event)})`] }, env: process.env,
+        onOutput: () => { outputs++; },
+        watchLease: renew => { watched = true; renew(Date.now() + 60_000); return () => {}; }
+      }, null);
+      assert.equal(streamed.reply, 'forwarded');
+      assert.ok(outputs > 0);
+      assert.ok(watched);
+      ok('connector CLI turns report output to the watchdog and pass the lease deadline to the supervisor');
+    }
+
+    if (canUsePromo) {
+      // Some sandboxes deny loopback. Use an injected fetch there.
+      server.listen(0, '127.0.0.1');
+      try {
+        await once(server, 'listening');
+        env.FAKE_PROMO_SERVER = `http://127.0.0.1:${server.address().port}`;
+      } catch (error) {
+        if (!['EACCES', 'EPERM'].includes(error.code)) throw error;
+      }
+      fs.mkdirSync(path.join(root, '.spar'), { mode: 0o700 });
+      // Keep the parent's actual home outside the fixture.
+      const budgetSetup = track(fork(path.join(__dirname, '../bin/spar.js'), ['players', 'budget', 'anthropic', '--cap', '100', '--until',
+        new Date(Date.now() + 3600_000).toISOString()], { env, silent: true }));
+      assert.deepEqual(await budgetSetup.closed, [0, null]);
+    }
+
+    for (const label of ['Rowan', 'Aster']) addAccount(db, 'local', label);
+    legacy(2_000_000_000);
+    initialize(db);
+    assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'connector_run_slot'").get(), undefined);
+    legacy(process.pid);
+    const a = await client('Rowan');
+    const b = await client('Aster');
+    const peer = await client('Rowan');
+    const old = await a.plan('old-slot', [ids[0]]);
+    assert.match((await a.start(old)).error, /A run from an older spar is active/);
+    db.exec('DELETE FROM connector_run_slot');
+    assert.throws(() => db.prepare('UPDATE connector_runs SET started = ? WHERE id = ?').run(new Date().toISOString(), old),
+      /Connector run lease required/);
+    mark('old-slot');
+    assert.equal((await a.start(old)).status, 'running');
+    await a.ended(old);
+    assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'connector_run_slot'").get(), undefined);
+    ok('dead legacy slots migrate and live legacy slots refuse starts');
+
+    // A connector record left running with no run lease (its lease was released, then its final save
+    // never landed) is finished as interrupted the next time a hub opens.
+    const orphan = startMatch({ players: [ids[0]], files: [], models: {}, efforts: {} }, 'Orphan fixture', false);
+    Object.assign(orphan, { connector_account: 'orphan-account', connector_project: chatsProject(db) });
+    saveMatch(db, orphan);
+    assert.match(persisted(orphan.id), /"status":"running"/);
+    openHub(hub).close();
+    assert.match(persisted(orphan.id), /"status":"interrupted"/);
+    ok('hub recovery finishes a running connector record that has no run lease');
+
+    const playerFailure = await a.plan('broken-player', [ids[0]]);
+    assert.equal((await a.start(playerFailure)).status, 'running');
+    assert.equal((await a.ended(playerFailure)).error_code, 'player_failed');
+    const brokenPrompt = await a.plan('broken-prompt', [ids[0]]);
+    mark('broken-prompt');
+    assert.equal((await a.start(brokenPrompt)).status, 'running');
+    assert.equal((await a.ended(brokenPrompt)).error_code, 'internal_error');
+    fs.unlinkSync(path.join(root, 'broken-prompt.finish'));
+    const fast = await a.tool('plan_run', { task: 'broken-prompt', players: [ids[0], ids[3]] });
+    assert.ok(fast.plan_id, JSON.stringify(fast));
+    mark('broken-prompt');
+    assert.equal((await a.start(fast.plan_id)).status, 'running');
+    assert.equal((await a.ended(fast.plan_id)).error_code, 'internal_error');
+    ok('connector status distinguishes a failed player call from an internal prompt error');
+
+    const noAnswers = await a.tool('plan_run', { task: 'broken-player', players: [ids[0], ids[3]] });
+    assert.equal(noAnswers.mode, 'fast');
+    assert.equal((await a.start(noAnswers.plan_id)).status, 'running');
+    const unanswered = await a.ended(noAnswers.plan_id);
+    assert.equal(unanswered.error_code, 'no_answers');
+    assert.deepEqual(unanswered.turns.map(turn => turn.error_code), ['player_failed', 'player_failed']);
+    ok('a fast run whose every opening fails ends no_answers, not internal_error');
+
+    const left = await enter(a, 'left', ids[0]);
+    const right = await enter(b, 'right', ids[1]);
+    mark('left');
+    mark('right');
+    assert.deepEqual((await Promise.all([a.ended(left), b.ended(right)])).map(run => run.result.reply),
+      [`Reply from ${ids[0]}`, `Reply from ${ids[1]}`]);
+    assert.match(persisted(left), /"status":"finished"/);
+    assert.match(persisted(right), /"status":"finished"/);
+    const savedReply = db.prepare(`SELECT m.content FROM messages m JOIN conversation_segments s ON m.segment_id = s.id
+      WHERE s.conversation_id = ? AND m.role = 'assistant'`);
+    assert.equal(savedReply.get(left).content, `Reply from ${ids[0]}`);
+    assert.equal(savedReply.get(right).content, `Reply from ${ids[1]}`);
+    ok('two MCP processes run disjoint profiles and save both replies');
+
+    assert.equal((await a.tool('cancel_run', { run_id: left })).status, 'completed');
+    assert.equal((await peer.tool('cancel_run', { run_id: left })).status, 'completed');
+    const unstarted = await a.plan('unstarted', [ids[0]]);
+    assert.equal((await peer.tool('cancel_run', { run_id: unstarted })).status, 'planned');
+    assert.match(persisted(left), /"status":"finished"/);
+    ok('cancel_run on a completed or never-started run reports its status, not interrupted');
+
+    const plans = await Promise.all([a.plan('race-a', [ids[0]]), b.plan('race-b', [ids[0]])]);
+    const racers = [a, b];
+    const results = await Promise.all(racers.map((owner, index) => owner.start(plans[index])));
+    const winner = results.findIndex(result => result.status === 'running');
+    assert.notEqual(winner, -1);
+    const loser = 1 - winner;
+    assert.match(results[loser].error, /Player codex@fern is busy in run .* \(chat (Rowan|Aster)\)/);
+    mark('race-a');
+    mark('race-b');
+    await racers[winner].ended(plans[winner]);
+    assert.equal((await racers[loser].start(plans[loser])).status, 'running');
+    await racers[loser].ended(plans[loser]);
+    ok('simultaneous starts take one profile lease and the refused plan can start later');
+
+    const cap = await enter(a, 'cap-cli', ids[0]);
+    const rest = canUsePromo ? Array(3).fill(fable) : ids.slice(1, 4);
+    const promos = [];
+    for (let i = 0; i < 3; i++) {
+      const owner = i === 0 ? a : b;
+      promos.push({ owner, id: await enter(owner, 'cap-' + i, rest[i]) });
+    }
+    const fifth = await b.plan('fifth', [ids[4]]);
+    assert.match((await b.start(fifth)).error, /^4 connector runs are active/);
+    mark('cap-cli');
+    await a.ended(cap);
+    if (canUsePromo) {
+      const budgetFile = () => JSON.parse(fs.readFileSync(path.join(root, '.spar', 'anthropic-budget.json'), 'utf8'));
+      const held = budgetFile();
+      assert.ok(held.spent_usd >= 1.92 && held.spent_usd <= held.cap_usd);
+      const fourth = await a.plan('promo-fourth', [fable]);
+      assert.match((await a.start(fourth)).error, /is busy in run/);
+      assert.ok(!started('promo-fourth'));
+      assert.equal(budgetFile().spent_usd, held.spent_usd);
+    }
+    for (let i = 0; i < 3; i++) mark('cap-' + i);
+    const replies = await Promise.all(promos.map(({ id, owner }) => owner.ended(id)));
+    assert.deepEqual(replies.map(run => run.result.reply),
+      rest.map(player => player === fable ? 'Promo reply' : `Reply from ${player}`));
+    ok(canUsePromo ? 'four runs and three promo runs are allowed, with the next start refused' : 'four runs are allowed, with the next start refused');
+
+    db.prepare('INSERT INTO connector_run_settings VALUES (?)').run('always-player:' + ids[0]);
+    const optional = await b.plan('optional', [ids[1], ids[3]]);
+    const used = await enter(a, 'used', ids[0]);
+    const listed = await b.tool('list_players', {});
+    assert.equal(listed.items.find(item => item.id === ids[0]).busy, true);
+    mark('optional');
+    assert.equal((await b.start(optional)).status, 'running');
+    assert.match((await b.ended(optional)).notices.join(' '), /was skipped.*is busy/);
+    mark('picked');
+    const picked = await b.tool('run', { task: 'picked', turns: 2, wait_seconds: 5 });
+    assert.equal(picked.status, 'completed');
+    assert.ok(picked.turns.every(turn => turn.player !== ids[0]));
+    mark('used');
+    await a.ended(used);
+    db.exec("DELETE FROM connector_run_settings WHERE key GLOB 'always-player:*'");
+    ok('list and automatic picks account for a busy player and a saved plan skips its busy added player');
+
+    const slow = await enter(a, 'locked', ids[0]);
+    let unlock = await lock();
+    mark('locked');
+    await delay(300);
+    const began = performance.now();
+    const blocked = await a.get(slow);
+    assert.equal(blocked.status, 'running');
+    assert.ok(blocked.turns[0].chars > 0);
+    assert.ok(performance.now() - began < 500);
+    await delay(4700);
+    await unlock();
+    assert.equal((await a.ended(slow)).result.reply, `Reply from ${ids[0]}`);
+    ok('a five-second write lock leaves get_run responsive and the turn is saved afterwards');
+
+    const queued = await a.plan('start-locked', [ids[0]]);
+    unlock = await lock();
+    const starting = a.start(queued);
+    await delay(800);
+    await unlock();
+    assert.equal((await starting).status, 'running');
+    mark('start-locked');
+    await a.ended(queued);
+    ok('a start that meets a held write lock retries and starts once the lock clears');
+
+    const leaky = await enter(a, 'leaky', ids[0]);
+    unlock = await lock();
+    mark('leaky');
+    const view = await until(async () => {
+      const result = await a.get(leaky);
+      return result.warnings.length && result;
+    }, 'The owner did not show the warning', 3000);
+    assert.equal(view.status, 'running');
+    assert.ok(!JSON.stringify(view).includes(leakyToken), 'The owner showed an unredacted warning');
+    assert.match(view.warnings[0], /\[redacted\]/);
+    await unlock();
+    const leakyEnd = await a.ended(leaky);
+    assert.ok(!JSON.stringify(leakyEnd).includes(leakyToken));
+    ok('the owner answers get_run from memory redacted, as a saved record is');
+
+    const short = await client('Rowan', { retry: 450, ttl: 1600, lost: 1150, silent: 350 });
+    const shortPeer = await client('Rowan', { ttl: 1600, lost: 1150 });
+    const late = await enter(short, 'late', ids[0]);
+    unlock = await lock();
+    mark('late');
+    const failed = await short.ended(late);
+    assert.equal(failed.error_code, 'hub_write_failed');
+    assert.equal(failed.result.reply, `Reply from ${ids[0]}`);
+    await delay(1700);
+    await unlock();
+    const replacement = await enter(shortPeer, 'replacement', ids[0]);
+    mark('replacement');
+    await shortPeer.ended(replacement);
+    await until(() => persisted(late)?.includes('hub_write_failed'), 'Late reply was not saved');
+    assert.equal(fs.readFileSync(path.join(root, 'late.started'), 'utf8').trim(), ids[0]);
+    ok('an exhausted write retry keeps the reply in memory and saves it later without replaying');
+
+    const brief = await client('Rowan', { retry: 450 });
+    const held = await enter(brief, 'release-held', ids[2]);
+    unlock = await lock();
+    mark('release-held');
+    assert.equal((await brief.ended(held)).error_code, 'hub_write_failed');
+    await delay(300);
+    await unlock();
+    // The lease TTL here is the default 90 s, so only a retried DELETE frees the profile this soon.
+    await until(() => persisted(held)?.includes('"status":"finished"'), 'The final record was not saved', 3000);
+    await until(() => !db.prepare('SELECT 1 FROM connector_run_leases WHERE run_id = ?').get(held),
+      'The lease was not released after the lock cleared', 3000);
+    const reuse = await enter(peer, 'release-reuse', ids[2]);
+    mark('release-reuse');
+    await peer.ended(reuse);
+    ok('a run that ends while the hub is briefly locked saves its record and releases its profile once the lock clears');
+
+    {
+      // The final save times out busy, and the lock clears while the lease could be released (about
+      // 1.5 s after the lock, with 1 s write windows). The lease is kept until the save lands, so no
+      // process sees a released lease with a record still running.
+      const gap = await client('Rowan', { retry: 450, release: 1000, finalRetry: 1500 });
+      const busySave = await enter(gap, 'save-busy', ids[2]);
+      const { child: locker, closed: unlocked } = track(fork(__filename, ['lock', '1900'], { env, silent: true }));
+      await Promise.race([once(locker, 'message'), unlocked.then(() => assert.fail('Write-lock helper exited early'))]);
+      mark('save-busy');
+      let releasedEarly = false;
+      await until(() => {
+        const lease = db.prepare("SELECT 1 FROM connector_run_leases WHERE run_id = ? AND resource = 'run'").get(busySave);
+        const running = /"status":"running"/.test(persisted(busySave));
+        if (!lease && running) releasedEarly = true;
+        return !lease && !running;
+      }, 'The run was not saved and released after the lock cleared', 8000);
+      assert.equal(releasedEarly, false, 'The lease was released while the final record was still running');
+      assert.match(persisted(busySave), /"error_code":"hub_write_failed"/);
+      await unlocked;
+      gap.child.kill();
+      await gap.closed;
+      ok('a final save that waits on a busy hub keeps the lease until the save lands');
+    }
+
+    {
+      // A cancel that arrives after the final reply is saved leaves the run completed, in relay and fast.
+      const relay = await a.plan('late-cancel', [ids[0]]);
+      assert.equal((await a.start(relay)).status, 'running');
+      const relayEnd = await a.ended(relay);
+      assert.equal(relayEnd.status, 'completed');
+      assert.equal(relayEnd.result.reply, `Reply from ${ids[0]}`);
+      assert.equal(db.prepare('SELECT cancel FROM connector_runs WHERE id = ?').get(relay).cancel, 1);
+      const fast = await a.tool('plan_run', { task: 'late-cancel-fast', players: [ids[0], ids[3]] });
+      assert.equal(fast.mode, 'fast');
+      assert.equal((await a.start(fast.plan_id)).status, 'running');
+      const fastEnd = await a.ended(fast.plan_id);
+      assert.equal(fastEnd.status, 'completed');
+      assert.equal(fastEnd.turns.length, 3);
+      assert.equal(db.prepare('SELECT cancel FROM connector_runs WHERE id = ?').get(fast.plan_id).cancel, 1);
+      ok('a cancel that arrives after the final reply is saved leaves the run completed');
+    }
+
+    {
+      // The owner's cancel_run arrives while the last reply waits on a busy save. The run completes,
+      // and cancel_run answers completed, not cancelled.
+      const id = await enter(a, 'cancel-saving', ids[0]);
+      unlock = await lock();
+      mark('cancel-saving');
+      await until(async () => (await a.get(id)).turns[0]?.chars > 0, 'The reply did not reach the owner', 3000);
+      const cancelling = a.tool('cancel_run', { run_id: id });
+      await delay(300);
+      await unlock();
+      const answer = await cancelling;
+      assert.equal(answer.status, 'completed', JSON.stringify(answer));
+      assert.equal((await a.ended(id)).status, 'completed');
+      ok('an owner cancel during the final reply save answers with the final status, completed');
+    }
+
+    {
+      // An unreadable profile path (ENOTDIR) leaves list_players working.
+      const badFile = path.join(root, 'bad-profile');
+      fs.writeFileSync(badFile, '');
+      const lister = await client('Rowan', {}, { FAKE_BAD_PROFILE: path.join(badFile, 'profile') });
+      const listing = await lister.tool('list_players', {});
+      assert.equal(listing.error, undefined, listing.error);
+      assert.equal(listing.items.find(item => item.id === ids[4]).busy, false);
+      lister.child.kill();
+      await lister.closed;
+      ok('list_players still lists every player when one profile path cannot be resolved');
+    }
+
+    const slowCancel = await enter(shortPeer, 'slow-cancel', ids[1]);
+    assert.equal((await shortPeer.tool('cancel_run', { run_id: slowCancel })).status, 'cancelled');
+    const unwound = await shortPeer.ended(slowCancel);
+    assert.equal(unwound.status, 'cancelled');
+    assert.equal(unwound.error_code, undefined);
+    ok('a cancel that takes longer than the lease-loss window to unwind still ends cancelled');
+
+    const quitter = await client('Rowan', { retry: 450, release: 150, finalWindow: 600, ttl: 1600, lost: 1150 });
+    const abandoned = await enter(quitter, 'abandoned', ids[3]);
+    unlock = await lock();
+    mark('abandoned');
+    assert.equal((await quitter.ended(abandoned)).error_code, 'hub_write_failed');
+    // Once the final window ends the owner drops its copy and answers from the hub like any process.
+    await until(async () => (await quitter.get(abandoned)).status === 'interrupted', 'The owner kept a run it gave up saving', 6000);
+    await unlock();
+    ok('an owner that gives up saving a run drops it from memory');
+
+    const silent = await enter(short, 'silent', ids[0]);
+    assert.equal((await short.ended(silent)).error_code, 'no_output_timeout');
+    const pid = Number(fs.readFileSync(path.join(root, 'silent.started'), 'utf8'));
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    const emitting = await enter(short, 'emitting', ids[0]);
+    const emitted = await short.ended(emitting);
+    assert.equal(emitted.status, 'completed');
+    assert.ok(emitted.last_output_s >= 0 && emitted.last_output_s < 1);
+    if (canUsePromo) {
+      const api = await enter(short, 'silent-api', fable);
+      assert.equal((await short.ended(api)).error_code, 'no_output_timeout');
+    }
+    ok(canUsePromo ? 'silent CLI and promo players time out while an emitting CLI finishes' : 'a silent CLI times out while an emitting CLI finishes');
+
+    const own = await enter(a, 'own-cancel', ids[0]);
+    unlock = await lock();
+    const cancelAt = performance.now();
+    assert.equal((await a.tool('cancel_run', { run_id: own })).status, 'cancelled');
+    assert.ok(performance.now() - cancelAt < 500);
+    assert.equal((await a.ended(own)).status, 'cancelled');
+    assert.ok(performance.now() - cancelAt < 1000);
+    await unlock();
+    const other = await enter(a, 'other-cancel', ids[1]);
+    unlock = await lock();
+    assert.match((await peer.tool('cancel_run', { run_id: other })).error, /cancel was not saved.*chat Rowan/);
+    await unlock();
+    assert.equal((await peer.tool('cancel_run', { run_id: other })).cancellation_requested, true);
+    assert.equal((await a.ended(other)).status, 'cancelled');
+    ok('owner cancel stops under lock and cross-process cancel reports busy and can be retried');
+
+    if (process.platform !== 'win32') {
+      const dying = await client('Rowan');
+      const killed = await enter(dying, 'killed', ids[2]);
+      await delay(400);
+      dying.child.kill('SIGKILL');
+      await dying.closed;
+      const death = await peer.get(killed);
+      assert.equal(death.status, 'interrupted');
+      assert.ok(death.turns[0].seconds >= 0.2 && death.turns[0].seconds <= 0.6);
+      // Opening the hub reaps the dead lease, so history shows the end without a run start or cancel.
+      assert.match(persisted(killed), /"status":"running"/);
+      openHub(hub).close();
+      assert.match(persisted(killed), /"status":"interrupted"/);
+      assert.equal((await peer.tool('cancel_run', { run_id: killed })).status, 'interrupted');
+      const freed = await enter(peer, 'freed', ids[2]);
+      mark('freed');
+      await peer.ended(freed);
+      assert.match(persisted(killed), /"status":"interrupted"/);
+      ok('a killed owner frees its profile and reaping saves its last heartbeat as the end');
+
+      const hanging = await client('Rowan', { ttl: 1600, lost: 1150 });
+      const hung = await hanging.plan('hung', [ids[3], ids[4]]);
+      assert.equal((await hanging.start(hung)).status, 'running');
+      await until(() => started('hung'), 'Hung fixture did not start');
+      hanging.child.kill('SIGSTOP');
+      await delay(1700);
+      const hungPid = Number(fs.readFileSync(path.join(root, 'hung.started'), 'utf8'));
+      const ticks = path.join(root, 'hung.started.ticks');
+      const before = fs.statSync(ticks).size;
+      await delay(200);
+      assert.equal(fs.statSync(ticks).size, before, 'The suspended owner’s player stopped before its profile was reused.');
+      const resumed = await enter(shortPeer, 'after-hung', ids[3]);
+      hanging.child.kill('SIGCONT');
+      mark('hung');
+      await until(async () => (await hanging.get(hung)).error_code === 'lease_lost', 'Resumed owner did not report lease loss');
+      assert.equal(fs.readFileSync(path.join(root, 'hung.started'), 'utf8'), String(hungPid));
+      assert.equal(fs.statSync(ticks).size, before);
+      assert.match(persisted(hung), /"error_code":"lease_lost"/);
+      mark('after-hung');
+      await shortPeer.ended(resumed);
+      ok('a suspended owner loses its lease and plays no further turns after resuming');
+    }
+  } finally {
+    for (const { child } of children) if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
+    await Promise.allSettled(children.map(({ closed }) => closed));
+    server.closeAllConnections?.();
+    server.close();
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+};

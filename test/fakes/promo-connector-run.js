@@ -103,7 +103,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   promo.resetKeyCache();
   const ready = listed().find(item => item.id === fable);
   assert.deepEqual(ready, { id: fable, provider: 'anthropic', billing: 'promo_api', signed_in: null, usage: 'unknown',
-    available: true, budget_left_usd: 100, budget_until: until });
+    available: true, busy: false, budget_left_usd: 100, budget_until: until });
   console.log('connector listing shows Claude API players unavailable with the fix command, then available with the budget left');
 
   const plan = await callAsync('plan_run', { project, task: 'Compare two options', players: ['codex', fable], turns: 2, web: true });
