@@ -197,6 +197,182 @@ if (process.platform !== 'win32') {
   const launcher = spawnSync(process.execPath, [path.join(__dirname, 'gemini-launcher.js')], { encoding: 'utf8', timeout: 30000 });
   assert.equal(launcher.status, 0, launcher.stderr || launcher.error?.message);
   ok('Gemini launcher shares across processes, excludes redirects, reaps stale locks and recovers from interrupts');
+
+  // A command code mode does not allow: the turn resumes the same conversation, never with more allowed.
+  const deniedMatch = (mode, turns) => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-gemdenied-'));
+    const state = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-gemdenied-state-'));
+    const g = args => spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+    g(['init', '-q']); fs.writeFileSync(path.join(repo, 'app.js'), '1\n'); g(['add', '-A']);
+    g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start']);
+    const r = spawnSync(process.execPath, [path.join(__dirname, 'gemini-denied.js'), repo, String(turns)], {
+      encoding: 'utf8', timeout: 60000,
+      env: { ...process.env, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH,
+        FAKE_AGY_STATE: state, FAKE_AGY_DENY: mode, NO_COLOR: '1' },
+    });
+    assert.equal(r.status, 0, r.stderr || r.error?.message);
+    const calls = fs.readFileSync(path.join(state, 'agy.log'), 'utf8').trim().split('\n').map(JSON.parse);
+    const prompts = calls.map((_, i) => fs.readFileSync(path.join(state, `agy-prompt-${i + 1}.txt`), 'utf8'));
+    const prompt = i => prompts[i - 1];
+    const log = g(['log', '--format=%s', '--name-only']).stdout;
+    const denied = fs.existsSync(path.join(repo, 'gemini-denied.txt')) ? fs.readFileSync(path.join(repo, 'gemini-denied.txt'), 'utf8') : '';
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(state, { recursive: true, force: true });
+    return { ...JSON.parse(r.stdout), stderr: r.stderr, calls, prompt, log, denied };
+  };
+  const resumeArg = call => call.args[call.args.indexOf('--conversation') + 1];
+
+  const once = deniedMatch('code-once', 2);
+  assert.equal(once.ended, 'limit', once.stderr);
+  assert.equal(once.turns, 2);
+  assert.match(once.stderr, /Gemini tried `npm ci`, which code mode does not allow\. Resuming the same conversation \(1 of 2\)\./);
+  assert.doesNotMatch(once.stderr, /Stopped early|turn ended early/);
+  assert.equal(once.calls.length, 2);
+  assert.ok(!once.calls[0].args.includes('--conversation'));
+  assert.equal(resumeArg(once.calls[1]), 'gemini-code-conversation');
+  assert.deepStrictEqual(once.calls[1].settings, once.calls[0].settings, 'a resume never widens the allowed commands');
+  assert.deepStrictEqual(once.calls[1].args.filter(a => a !== '--conversation' && a !== 'gemini-code-conversation'), once.calls[0].args);
+  const followUp = once.prompt(2);
+  assert.match(followUp, /did not allow `npm ci`\. That stays blocked/);
+  assert.match(followUp, /ls, cat, head.*stat, date, and these exact commands: npm test, npm run test, node --test, git diff.*git grep\./);
+  assert.match(followUp, /Continue the task without the blocked command, then finish your turn/);
+  const [first] = once.history.turns;
+  assert.equal(first.attempts.length, 2);
+  assert.deepStrictEqual(first.attempts[0].provider.denied_commands, ['npm ci']);
+  assert.deepStrictEqual(first.attempts[0].provider.denied_actions, ['command']);
+  assert.equal(first.attempts[1].error, undefined);
+  assert.deepStrictEqual(first.denied_commands, ['npm ci']);
+  assert.equal(first.warning, undefined);
+  assert.ok(first.steps.includes('Gemini tried `npm ci`, which code mode does not allow.'));
+  assert.equal(once.stubPrompts.length, 1, 'the match went on to the next player');
+  assert.match(once.log, /spar: turn 1 \(Gemini\)\n[\s\S]*gemini-denied\.txt/);
+  ok('Gemini code turn: a denied command resumes the same conversation with the allowed list, and the turn finishes');
+
+  const repeat = deniedMatch('code-repeat', 2);
+  assert.equal(repeat.ended, 'limit', repeat.stderr);
+  assert.equal(repeat.turns, 2);
+  assert.equal(repeat.calls.length, 3, 'two resumes at most');
+  for (const call of repeat.calls.slice(1)) {
+    assert.equal(resumeArg(call), 'gemini-code-conversation');
+    assert.deepStrictEqual(call.settings, repeat.calls[0].settings);
+  }
+  assert.match(repeat.stderr, /Gemini tried `npm ci`, which code mode does not allow\. Resuming the same conversation \(1 of 2\)\./);
+  assert.match(repeat.stderr, /Gemini tried `npx eslint \.`, which code mode does not allow\. Resuming the same conversation \(2 of 2\)\./);
+  assert.match(repeat.stderr, /Gemini tried `git add -A && curl -H "Authorization: \[redacted\]" https:\/\/example\.com\/x+…`, which code mode does not allow\.\n/);
+  assert.match(repeat.stderr, /⚠ Gemini's turn ended early: code mode does not allow `npm ci`, `npx eslint \.`, `git add -A .*Any changes it made are kept, and the match goes on\./);
+  assert.doesNotMatch(repeat.stderr, /is committed/);
+  // The turn counts as completed only through the normal path: no save before its commit says so.
+  assert.ok(repeat.saves.some(save => save.committed), JSON.stringify(repeat.saves));
+  for (const save of repeat.saves.filter(save => !save.committed)) assert.equal(save.completed, null, JSON.stringify(repeat.saves));
+  assert.doesNotMatch(repeat.stderr, /Stopped early|Bearer|Zx9Zx9/);
+  const [denials] = repeat.history.turns;
+  assert.equal(denials.attempts.length, 3);
+  assert.equal(denials.denied_commands.length, 3);
+  assert.deepStrictEqual(denials.denied_commands.slice(0, 2), ['npm ci', 'npx eslint .']);
+  const long = denials.denied_commands[2];
+  assert.equal(long.length, 200);
+  assert.ok(long.endsWith('…') && long.includes('[redacted]') && !long.includes('Zx9'), long);
+  assert.deepStrictEqual(denials.attempts.map(a => a.provider.denied_commands), denials.denied_commands.map(text => [text]));
+  assert.match(denials.warning, /turn ended early/);
+  assert.equal(repeat.history.outcome.completed_turns, 2);
+  assert.equal(repeat.denied, 'denied 1\ndenied 2\ndenied 3\n');
+  assert.match(repeat.log, /spar: turn 1 \(Gemini\)\n\ngemini-denied\.txt/);
+  assert.doesNotMatch(repeat.log, /stopped early/);
+  assert.equal(repeat.stubPrompts.length, 1, 'the match went on to the next player');
+  assert.match(repeat.stubPrompts[0], /turn ended early: code mode does not allow `npm ci`/);
+  ok('Gemini code turn: still denied after two resumes ends the turn with its changes committed, and the match goes on');
+
+  // Secrets in what Gemini tried never reach the record, the screen or the other player: a bearer token
+  // in the action itself, and an API key in front of an env-prefixed command.
+  const secrets = deniedMatch('code-secrets', 2);
+  assert.equal(secrets.ended, 'limit', secrets.stderr);
+  const bearer = 'Qm7'.repeat(12), apiKey = 'Kp4'.repeat(12);
+  const everything = JSON.stringify(secrets.history) + secrets.stderr + secrets.stubPrompts.join('\n') +
+    [1, 2, 3].map(i => secrets.prompt(i)).join('\n');
+  for (const secret of [bearer, apiKey, 'Qm7Qm7', 'Kp4Kp4']) assert.ok(!everything.includes(secret), secret);
+  const [leaky] = secrets.history.turns;
+  assert.deepStrictEqual(leaky.attempts[0].provider.denied_actions, ['command(curl -H "Authorization: [redacted]" https://example.com)']);
+  assert.match(leaky.attempts[0].error, /Gemini action denied: command\(curl -H "Authorization: \[redacted\]"/);
+  assert.match(leaky.attempts[0].provider.denied_steps[0], /permission check failed for command "curl -H "Authorization: \[redacted\]"/);
+  assert.match(leaky.attempts[1].provider.denied_steps[0], /API_KEY=\[redacted\] node -e/);
+  assert.equal(leaky.denied_commands[1], 'API_KEY=[redacted] node -e "console.log(process.env.API_KEY)"');
+  // A bare "command" action takes the denied command step, not the denied read_file step before it.
+  assert.equal(leaky.denied_commands[2], 'npm ci');
+  assert.match(secrets.stderr, /Gemini tried `npm ci`, which code mode does not allow\.\n/);
+  ok('Gemini code turn: a denied command is redacted everywhere it is kept or shown, and pairs with a step for the same tool');
+
+  // A cut-short turn's VERDICT does not count, and a long list of denied commands is shortened.
+  const pass = deniedMatch('code-pass', 4);
+  assert.equal(pass.ended, 'limit', pass.stderr);
+  assert.equal(pass.turns, 4, 'a PASS in a cut-short turn does not end the match');
+  assert.equal(pass.stubPrompts.length, 2, 'the match went on to the next player');
+  assert.equal(pass.history.turns[2].verdict, null);
+  assert.doesNotMatch(pass.stubPrompts[1], /^VERDICT: PASS\s*$/m);
+  assert.match(pass.stubPrompts[1], /I could not run that command\.[\s\S]*turn ended early/);
+  assert.match(pass.stderr, /Gemini tried `tool-1 --flag`, `tool-2 --flag`, `tool-3 --flag`, `tool-4 --flag`, `tool-5 --flag` and 2 more, which/);
+  assert.match(pass.stderr, /code mode does not allow `tool-1 --flag`.*`tool-5 --flag` and 2 more\./);
+  assert.match(pass.prompt(2), /did not allow `tool-1 --flag`.*`tool-5 --flag` and 2 more\. That stays blocked/);
+  assert.doesNotMatch(pass.stderr + pass.prompt(2), /tool-6/);
+  assert.equal(pass.history.turns[0].denied_commands.length, 21, 'the record keeps every denied command');
+  ok('Gemini code turn: a VERDICT in a cut-short reply does not count, and at most 5 denied commands are named');
+
+  // A resume that fails for another reason ends the turn with a warning; the match goes on.
+  const crash = deniedMatch('code-fail-resume', 2);
+  assert.equal(crash.ended, 'limit', crash.stderr);
+  assert.equal(crash.turns, 2);
+  assert.equal(crash.calls.length, 2);
+  assert.match(crash.stderr, /The resume failed: Gemini \(Antigravity\) stopped with an error \(exit 1\)\./);
+  assert.match(crash.stderr, /⚠ Gemini's turn ended early: code mode does not allow `npm ci`\. Resuming the conversation then failed\. Any changes it made are kept/);
+  assert.doesNotMatch(crash.stderr, /✗|Stopped early/);
+  const [crashed] = crash.history.turns;
+  assert.match(crashed.attempts[1].error, /stopped with an error/);
+  assert.equal(crashed.error, undefined);
+  assert.match(crash.log, /spar: turn 1 \(Gemini\)\n\ngemini-denied\.txt/);
+  assert.doesNotMatch(crash.log, /stopped early/);
+  assert.equal(crash.stubPrompts.length, 1, 'the match went on to the next player');
+  ok('Gemini code turn: a resume that fails for another reason ends the turn with a warning, and the match goes on');
+
+  // Only a timeout or a plain agy failure during a resume lets the match go on. An interrupt (agy ended
+  // by SIGINT) or a lost sign-in stops it, as on any other turn.
+  for (const [mode, said] of [['code-interrupt-resume', /✗ Gemini \(Antigravity\) stopped with an error \(exit null\)/],
+    ['code-signout-resume', /✗ Gemini \(Antigravity\)'s sign-in on this computer has expired/]]) {
+    const stopped = deniedMatch(mode, 2);
+    assert.equal(stopped.ended, 'error', mode + '\n' + stopped.stderr);
+    assert.equal(stopped.turns, 0, mode);
+    assert.equal(stopped.calls.length, 2, mode);
+    assert.match(stopped.stderr, said);
+    assert.doesNotMatch(stopped.stderr, /The resume failed|turn ended early/, mode);
+    assert.equal(stopped.stubPrompts.length, 0, `${mode}: the match stopped before the next player`);
+    assert.match(stopped.history.turns[0].error, /^Gemini \(Antigravity\)/, mode);
+    assert.match(stopped.log, /spar: turn 1 \(Gemini, stopped early\)/);
+  }
+  ok('Gemini code turn: an interrupt or a lost sign-in during a resume stops the match');
+
+  // A denial that comes with a failed status is a failed turn: no resume, and the match stops.
+  const failedDenial = deniedMatch('code-deny-fail', 2);
+  assert.equal(failedDenial.ended, 'error', failedDenial.stderr);
+  assert.equal(failedDenial.calls.length, 1, 'a failed launch is not resumed');
+  assert.match(failedDenial.stderr, /✗ Gemini \(Antigravity\) stopped with an error \(exit 0\)\.\n\s*model overloaded/);
+  assert.doesNotMatch(failedDenial.stderr, /Resuming the same conversation|turn ended early/);
+  assert.equal(failedDenial.stubPrompts.length, 0);
+  const [failedTurn] = failedDenial.history.turns;
+  assert.deepStrictEqual(failedTurn.attempts[0].provider.denied_commands, ['npm ci'], 'the denial is still recorded');
+  assert.equal(failedTurn.denied_commands, undefined);
+  ok('Gemini code turn: a denial with a failed status is not resumed and stops the match');
+
+  // An explicit action and a bare one: the bare one takes the step the explicit one does not name.
+  const mixed = deniedMatch('code-mixed', 2);
+  assert.equal(mixed.ended, 'limit', mixed.stderr);
+  assert.deepStrictEqual(mixed.history.turns[0].denied_commands, ['npm ci', 'npx eslint .']);
+  assert.match(mixed.stderr, /Gemini tried `npm ci`, `npx eslint \.`, which code mode does not allow\./);
+  assert.match(mixed.prompt(2), /did not allow `npm ci`, `npx eslint \.`\. That stays blocked/);
+  const { geminiDeniedCommands } = require('../lib/agents');
+  const steps = [{ tool: 'command', argument: 'npm ci' }, { tool: 'command', argument: 'npx eslint .' }];
+  assert.deepStrictEqual(geminiDeniedCommands(['command(npm ci)', 'command'], steps), ['npm ci', 'npx eslint .']);
+  assert.deepStrictEqual(geminiDeniedCommands(['command', 'command(npm ci)'], steps), ['npx eslint .', 'npm ci']);
+  // A step with no tool name does not throw.
+  assert.deepStrictEqual(geminiDeniedCommands(['read_file'], [{ argument: 'npm ci' }]), ['read_file npm ci']);
+  ok('Gemini code turn: mixed explicit and bare denied actions each name their own command, and a step without a tool is safe');
 }
 require('./connector-probe')(ok);
 require('./active')(ok, run);
@@ -1795,12 +1971,15 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
         assert.ok(!opts.sandboxProfile.split('\\n').some(line =>
           /^\\(allow (file-write|process-exec)/.test(line) && line.includes('agentapi')));
       }
-      if (process.env.MODE === 'deny') {
+      if (process.env.MODE.startsWith('deny')) {
+        // deny-failed: the denial comes with status ERROR. deny-signedout: with exit 1 and a lost sign-in.
+        const status = process.env.MODE === 'deny-failed' ? 'ERROR' : 'SUCCESS';
         const out = [
           { event: 'init', conversation_id: 'c-1', init: { model: 'g' } },
-          { event: 'result', result: { conversation_id: 'c-1', status: 'SUCCESS', response: '', denied_actions: ['command(curl https://example.com)'] } }
+          { event: 'result', result: { conversation_id: 'c-1', status, response: '', denied_actions: ['command(curl https://example.com)'] } }
         ].map(JSON.stringify).join('\\n') + '\\n';
         opts.onData(out);
+        if (process.env.MODE === 'deny-signedout') return { code: 1, stdout: out, stderr: 'authentication required' };
         return { code: 0, stdout: out, stderr: '' };
       }
       if (process.env.MODE === 'timeout') {
@@ -1853,6 +2032,9 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
           assert.match(err.message, /Gemini action denied: command\\(curl https:\\/\\/example\\.com\\)/);
           assert.equal(err.deniedSession, undefined, 'code mode must not retry with chat-mode deniedSession');
           assert.deepEqual(prov.denied_actions, ['command(curl https://example.com)']);
+          assert.deepEqual(err.deniedCommands, ['curl https://example.com']);
+          assert.deepEqual(prov.denied_commands, ['curl https://example.com']);
+          assert.equal(err.session, 'c-1');
           return true;
         }
       );
@@ -1864,6 +2046,23 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
       assert.equal(fs.existsSync(scratch), false, 'failed turn also removes scratch');
       assert.ok(fs.lstatSync(launcher).isFile(), 'failed turn also restores the launcher');
       assert.equal(cleanupChecks, 3, 'cleanup hook checked each launched turn');
+      // A denial that comes with an independent failure is that failure, never a resumable denial. The
+      // denied commands are still recorded.
+      for (const [mode, kind, said] of [['deny-failed', 'agyFailed', /stopped with an error \\(exit 0\\)/],
+        ['deny-signedout', 'signedOut', /sign-in on this computer has expired/]]) {
+        process.env.MODE = mode;
+        const failedProv = {};
+        await assert.rejects(
+          runGeminiCodeTurn({ prompt: 'run curl', root: '/Users/me/repo', home, provenance: failedProv }),
+          err => {
+            assert.match(err.message, said);
+            assert.equal(err.deniedCommands, undefined, mode + ': not a resumable denial');
+            assert.equal(err[kind], true, mode);
+            assert.deepEqual(failedProv.denied_commands, ['curl https://example.com']);
+            return true;
+          }
+        );
+      }
       // play: the code branch comes before the connector branch, so a code turn never skips the sandbox.
       const { AGENTS } = require('./lib/agents');
       // The code-mode sign-in check (agy usage) is an agy launch of the match too: it gets the same stripped env.
@@ -2047,10 +2246,12 @@ if (CODE_OK && process.platform === 'darwin') {
         gr = run(['--code', '--auto', '--turns', '2', '--left', 'gemini', 'run curl'], {
           cwd: dRepo, env: { HOME: gemHome, USERPROFILE: gemHome, FAKE_AGY_DENY: 'code', FAKE_AGY_STATE: dState },
         });
-        assert.notStrictEqual(gr.status, 0);
-        assert.match(gr.stderr, /Gemini action denied: command\(curl https:\/\/example\.com\)/);
-        assert.doesNotMatch(gr.stderr, /Retrying once/);
-        assert.strictEqual(fs.readFileSync(path.join(dState, 'agy.log'), 'utf8').trim().split('\n').length, 1);
+        // Denied every time: two resumes in the same conversation, then the turn ends and the match goes on.
+        assert.strictEqual(gr.status, 0, gr.stderr);
+        assert.match(gr.stderr, /Gemini tried `curl https:\/\/example\.com`, which code mode does not allow\. Resuming the same conversation \(1 of 2\)/);
+        assert.match(gr.stderr, /Gemini's turn ended early/);
+        assert.doesNotMatch(gr.stderr, /Retrying once|Stopped early/);
+        assert.strictEqual(fs.readFileSync(path.join(dState, 'agy.log'), 'utf8').trim().split('\n').length, 3);
 
         // Timeout kills hung agy process tree.
         const tChild = spawnSync(process.execPath, ['-e', `

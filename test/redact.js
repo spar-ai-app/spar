@@ -28,6 +28,8 @@ module.exports = function testRedact(ok) {
     ['curl -v request header', `> Authorization: Bearer ${key}\n> Accept: */*`, 'header', ['> Accept: */*']],
     ['proxy header', `Proxy-Authorization: Basic ${key}`, 'header', []],
     ['variable before a command', `PGPASSWORD=${pass} psql -h db.example.com`, 'assignment', ['psql -h db.example.com']],
+    ['variable before a quoted command', `permission check failed for command "API_KEY=${key} node -e 1": denied`, 'assignment',
+      ['for command "API_KEY=', ' node -e 1": denied']],
     ['docker -e', `docker run -e SERVICE_TOKEN=${key} -e MODE=test image:1`, 'assignment', ['-e MODE=test image:1']],
     ['log field', `level=info token=${key} user=demo`, 'assignment', ['level=info ', ' user=demo']],
     ['URL query', `GET https://api.example.com/v1?user=demo&api_key=${key}&page=2`, 'parameter', ['?user=demo&', '&page=2']],
