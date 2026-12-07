@@ -77,11 +77,11 @@ module.exports = async ok => {
   try {
     process.env.HOME = process.env.USERPROFILE = home;
     delete process.env.SPAR_TEST_ANTHROPIC_BASE_URL;
-    const allowed = /Allowed models: claude-fable-5-2, claude-opus-5-5, claude-haiku-5-5\./;
+    const allowed = /Allowed models: claude-fable-5-2, claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5\./;
     assert.throws(() => makePlayer('constructor'), allowed);
     assert.match(run('--right', 'anthropic:constructor', 'fixture').stderr, allowed);
     const listed = run('players', 'list').stderr;
-    for (const id of ['claude-fable-5-2', 'claude-opus-5-5', 'claude-haiku-5-5']) {
+    for (const id of ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']) {
       assert.match(listed, new RegExp(`anthropic:${id} .* API player on promo credit .*chat matches and connector runs, not code`));
     }
     assert.doesNotMatch(listed, /chat only/);

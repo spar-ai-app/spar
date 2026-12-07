@@ -53,12 +53,14 @@ module.exports = async ok => {
     assert.equal(anthropic.usageCost('claude-fable-5-2', usage).cost, 1000 * 8000 + 2000 * 40000 + 3000 * 200 + 400 * 10000 + 2 * 1e7);
     assert.equal(anthropic.usageCost('claude-fable-5-2', usage).cost, 112600000);
     assert.equal(anthropic.usageCost('claude-opus-5-5', usage).cost, 67200000);
+    assert.equal(anthropic.usageCost('claude-sonnet-5-5', usage).cost, 1000 * 2000 + 2000 * 10000 + 3000 * 100 + 400 * 2500 + 2 * 1e7);
     assert.equal(anthropic.usageCost('claude-haiku-5-5', usage).cost, 1000 * 100 + 2000 * 500 + 3000 * 10 + 400 * 125 + 2 * 1e7);
-    // Haiku's top tier applies above 100K prompt tokens, counting cache reads; Fable and Opus have no tier.
+    // Haiku's top tier applies above 100K prompt tokens, counting cache reads; the other models have one rate.
     const long = { input_tokens: 100000, cache_read_input_tokens: 1, output_tokens: 2000 };
     assert.equal(anthropic.usageCost('claude-haiku-5-5', long).cost, 100000 * 500 + 50 + 2000 * 2500);
     assert.equal(anthropic.usageCost('claude-haiku-5-5', { ...long, cache_read_input_tokens: 0 }).cost, 100000 * 100 + 2000 * 500);
     assert.equal(anthropic.usageCost('claude-opus-5-5', long).cost, 100000 * 4000 + 400 + 2000 * 20000);
+    assert.equal(anthropic.usageCost('claude-sonnet-5-5', { ...long, input_tokens: 900000 }).cost, 900000 * 2000 + 100 + 2000 * 10000);
     assert.equal(anthropic.usageCost('claude-fable-5-2', { input_tokens: 1, output_tokens: 1, server_tool_use: { web_search_requests: -1 } }), null);
     // Reservations: the prompt estimate plus the full output allowance. With web, usage is taken to be
     // cumulative over up to four sampling passes: the prompt 4 times, search results 1 + 2 + 3 = 6 times at
@@ -68,6 +70,8 @@ module.exports = async ok => {
     assert.equal(anthropic.reservationFor('claude-fable-5-2', 1000, true), 4 * 1000 * 8000 + 6 * 25000 * 8000 + 16000 * 40000 + 3 * 1e7);
     assert.equal(anthropic.reservationFor('claude-fable-5-2', 0, true), 1870000000); // $1.87 before the prompt.
     assert.equal(anthropic.reservationFor('claude-opus-5-5', 1000, true), 4 * 1000 * 4000 + 6 * 25000 * 4000 + 16000 * 20000 + 3 * 1e7);
+    assert.equal(anthropic.reservationFor('claude-sonnet-5-5', 1000, false), 1000 * 2000 + 16000 * 10000);
+    assert.equal(anthropic.reservationFor('claude-sonnet-5-5', 1000, true), 4 * 1000 * 2000 + 6 * 25000 * 2000 + 16000 * 10000 + 3 * 1e7);
     assert.equal(anthropic.reservationFor('claude-haiku-5-5', 1000, false), 1000 * 100 + 8000 * 500);
     assert.equal(anthropic.reservationFor('claude-haiku-5-5', 1000, true), 4 * 1000 * 500 + 6 * 25000 * 500 + 8000 * 2500 + 3 * 1e7);
     // A Fable history long enough to be priced near the old reservation is still covered by the new one:
@@ -77,7 +81,8 @@ module.exports = async ok => {
       server_tool_use: { web_search_requests: 3 } }).cost;
     assert.ok(anthropic.reservationFor('claude-fable-5-2', history, true) >= worst);
     assert.deepEqual(Object.fromEntries(anthropic.models.map(model => [model, anthropic.catalog[model].name])),
-      { 'claude-fable-5-2': 'Claude Fable 5.2', 'claude-opus-5-5': 'Claude Opus 5.5', 'claude-haiku-5-5': 'Claude Haiku 5.5' });
+      { 'claude-fable-5-2': 'Claude Fable 5.2', 'claude-opus-5-5': 'Claude Opus 5.5',
+        'claude-sonnet-5-5': 'Claude Sonnet 5.5', 'claude-haiku-5-5': 'Claude Haiku 5.5' });
     assert.throws(() => anthropic.makePlayer('claude-fable-5-2', { fetch: async () => assert.fail('no request') }), /injected key reader/);
     ok('Claude API prices cover input, output, cache reads and writes, the Haiku tier and web search fees, and reserve the worst case');
   }
@@ -135,7 +140,8 @@ module.exports = async ok => {
     const make = model => anthropic.makePlayer(model, { keyReader, fetch });
 
     for (const model of anthropic.models) {
-      const { maxTokens, thinking } = anthropic.catalog[model];
+      const maxTokens = model === 'claude-haiku-5-5' ? 8000 : 16000;
+      const thinking = model === 'claude-opus-5-5' || model === 'claude-sonnet-5-5';
       for (const web of [false, true]) {
         await make(model).play({ prompt: 'Question', web });
         const { url: target, headers, body } = requests.at(-1);
@@ -149,13 +155,15 @@ module.exports = async ok => {
       }
     }
     assert.deepEqual(requests.map(request => request.body.thinking ?? null), [null, null,
-      { type: 'adaptive' }, { type: 'adaptive' }, null, null]);
-    assert.deepEqual(requests.map(request => 'tools' in request.body), [false, true, false, true, false, true]);
-    await make('claude-opus-5-5').play({ prompt: 'Question', effort: 'high' });
-    assert.deepEqual(requests.at(-1).body.output_config, { effort: 'high' });
-    await assert.rejects(make('claude-opus-5-5').play({ prompt: 'Question', effort: 'extreme' }), /effort must be one of/);
+      { type: 'adaptive' }, { type: 'adaptive' }, { type: 'adaptive' }, { type: 'adaptive' }, null, null]);
+    assert.deepEqual(requests.map(request => 'tools' in request.body), [false, true, false, true, false, true, false, true]);
+    for (const model of ['claude-opus-5-5', 'claude-sonnet-5-5']) {
+      await make(model).play({ prompt: 'Question', effort: 'high' });
+      assert.deepEqual(requests.at(-1).body.output_config, { effort: 'high' });
+      await assert.rejects(make(model).play({ prompt: 'Question', effort: 'extreme' }), /effort must be one of/);
+    }
     assert.equal(keyReadUnderLock, false);
-    ok('Claude API requests set max tokens and effort per model, adaptive thinking only for Opus, never budget_tokens, and the search tool only with web');
+    ok('Claude API requests set max tokens and effort per model, adaptive thinking only for Opus and Sonnet, never budget_tokens, and the search tool only with web');
 
     respond = searched;
     const before = nano(readBudget().spent_usd);
@@ -399,6 +407,7 @@ module.exports = async ok => {
     try {
       promo.resetKeyCache();
       const fable = 'anthropic:claude-fable-5-2', haiku = 'anthropic:claude-haiku-5-5';
+      const sonnet = 'anthropic:claude-sonnet-5-5';
       configure(['--cap', '100', '--until', until()], () => {});
       fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 1 }));
       assert.equal(promo.promoStatus(fable).ok, true); // $1 covers $0.64 without web.
@@ -408,6 +417,12 @@ module.exports = async ok => {
       fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 0.5 }));
       assert.equal(promo.promoStatus(fable).ok, false);
       assert.equal(promo.promoStatus(haiku).ok, true);
+      const listing = promo.promoListing(sonnet, null);
+      assert.equal(listing.available, true); // Sonnet needs $0.16 before the prompt without web.
+      assert.equal(listing.billing, 'promo_api');
+      assert.equal(promo.promoStatus(sonnet, true).ok, true); // $0.49 with web.
+      fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 0.15 }));
+      assert.equal(promo.promoListing(sonnet, null).available, false);
       assert.equal(promo.promoPlayer(fable).reason, promo.promoStatus(fable).reason);
       const player = promo.promoPlayer(haiku).agent;
       assert.equal(player.precheck(false).ok, true);

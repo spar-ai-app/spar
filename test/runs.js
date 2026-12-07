@@ -372,11 +372,13 @@ module.exports = async function testRuns(ok) {
       if (players.items.find(item => item.id === 'claude').signed_in === true) break;
       await delay(30);
     }
+    assert.deepEqual(players.items.filter(item => item.id.startsWith('anthropic:')).map(item => [item.id, item.available]),
+      [['anthropic:claude-fable-5-2', false], ['anthropic:claude-opus-5-5', false],
+        ['anthropic:claude-sonnet-5-5', false], ['anthropic:claude-haiku-5-5', false]]);
     if (canRunClaude) {
-      assert.equal(players.total, 7);
-      assert.deepEqual(players.items.map(item => [item.id, item.available]),
-        [['claude', true], ['gemini', false], ['codex', false], ['claude@second', true],
-          ['anthropic:claude-fable-5-2', false], ['anthropic:claude-opus-5-5', false], ['anthropic:claude-haiku-5-5', false]]);
+      assert.equal(players.total, 8);
+      assert.deepEqual(players.items.slice(0, 4).map(item => [item.id, item.available]),
+        [['claude', true], ['gemini', false], ['codex', false], ['claude@second', true]]);
       assert.equal(players.items.find(item => item.id === 'claude').signed_in, true);
     } else {
       const claude = players.items.find(item => item.id === 'claude');

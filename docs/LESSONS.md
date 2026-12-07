@@ -156,3 +156,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 
 - Keep candidate worker output private until promotion, and let only one handoff own recovery when the active worker exits. A newest-file timestamp alone can hide changes to other files.
 - Read approval fixture environment variables in the test harness so a source checkout uses native prompts during normal operation.
+
+- Identify Claude API promo players by their player IDs in listing fixtures. Subscription Claude players share their provider label.

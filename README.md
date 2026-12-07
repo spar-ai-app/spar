@@ -125,7 +125,13 @@ spar players budget anthropic
 spar players budget anthropic --off
 ```
 
-The player works in terminal chat matches. spar reserves estimated input plus the
+The promo models are Claude Fable 5.2, Claude Opus 5.5, Claude Sonnet 5.5
+(`anthropic:claude-sonnet-5-5`) and Claude Haiku 5.5. Run `spar players list`
+for all model IDs. These players work in terminal chat matches and connector runs.
+Sonnet has a 1M-token context window and supports up to 128K output tokens.
+spar caps each Sonnet turn at 16,000 output tokens and uses adaptive thinking.
+
+spar reserves estimated input plus the
 maximum output before each request and records actual usage when available. A
 failed call without usable usage keeps the reservation. Changing or disabling the
 budget preserves recorded spend. The cap controls reservations on this computer.

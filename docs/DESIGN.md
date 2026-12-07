@@ -1,3 +1,12 @@
+## 2026-12-06: Claude Sonnet 5.5 promo player
+
+Add Sonnet to the shared Anthropic catalog so terminal chat and connector runs
+use the same model ID and pricing. Use Opus's 16,000-token turn cap, adaptive
+thinking and medium default effort. Apply a single price tier at all prompt lengths.
+Keep the existing budget and key checks, including the larger reserve for web.
+Verify request bodies with injected fetch, both reservation paths, and both
+player lists. Removing the catalog entry would remove the option from both lists.
+
 ## Connector fast mode (Brief 3)
 
 - `plan_run` without `turns` stores `mode: 'fast'`. With `turns` the plan, disclosure and run are relay, unchanged. The cap stays at two players, but the engine (`lib/hub/run-engine.js`) works for any number.
