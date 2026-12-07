@@ -2540,6 +2540,7 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
   const orState = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-or-'));
   let srv;
   (async () => {
+    await require('./pong-anim')(ok);
     if (hasSqlite) {
       await require('./runs')(ok);
       await require('./one-call')(ok);

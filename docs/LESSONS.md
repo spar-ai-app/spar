@@ -3,6 +3,7 @@
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
 - When a connector tool starts waiting by default, a test that expects `running` right after the call must pass `wait_seconds: 0`.
+- Check dynamic labels and step text when verifying the ASCII glyph tier.
 - Quote shell launcher paths for POSIX sh and execute a fixture with shell metacharacters to check the exact arguments.
 - Test shared locks with separate processes so an in-memory reference count cannot hide exclusive disk locking.
 - Keep try and catch return shapes aligned in probe runners so every field callers inspect (such as `deniedActions`) is always defined on both branches.

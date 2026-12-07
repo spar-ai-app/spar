@@ -65,6 +65,7 @@ const HELP = `
         --recall-project <p>   recall from the named hub project instead
     -s, --save                 print the local match history location
         --no-history           skip recording this match
+        --no-anim              static status line without motion
         --allow-dirty          code match with uncommitted changes
         --use-api-keys         let chat matches use API keys from your shell
         --allow-managed-claude code match even though your organisation manages Claude Code
@@ -106,6 +107,7 @@ function parseArgs(argv) {
       case '--recall-project': { const v = val(); if (!v.trim()) throw new Error('--recall-project needs a project name'); o.recall = true; o.recallProject = v; break; }
       case '-s': case '--save': o.save = true; break;
       case '--no-history': o.noHistory = true; break;
+      case '--no-anim': o.noAnim = true; break;
       case '--allow-dirty': o.allowDirty = true; break;
       case '--use-api-keys': o.keepKeys = true; break;
       case '--allow-managed-claude': o.allowManagedClaude = true; break;
@@ -208,16 +210,17 @@ async function doctor() {
 // Everything but the plan goes to stderr, so with --json stdout is only the JSON.
 // Exit codes: 0 a full plan; 3 a plan with an unassigned piece or a one-piece fallback (JSON ok: false);
 // 2 bad arguments; 1 the planner couldn't run; 128+ stopped by a signal.
-const PLAN_USAGE = `${SPAR} plan "<task>" [--code] [--planner <player>] [--players a,b,c] [--prefer type=player] [--use-api-keys] [--json]`;
+const PLAN_USAGE = `${SPAR} plan "<task>" [--code] [--planner <player>] [--players a,b,c] [--prefer type=player] [--use-api-keys] [--no-anim] [--json]`;
 async function runPlan(args) {
   const plan = require('../lib/plan');
-  const o = { json: false, code: false, planner: null, players: null, prefer: [], keepKeys: false, rest: [] };
+  const o = { json: false, code: false, planner: null, players: null, prefer: [], keepKeys: false, noAnim: false, rest: [] };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     const val = () => { const v = args[++i]; if (v === undefined) throw new Error(`${a} needs a value`); return v; };
     if (a === '--json') o.json = true;
     else if (a === '--code') o.code = true;
     else if (a === '--use-api-keys') o.keepKeys = true;
+    else if (a === '--no-anim') o.noAnim = true;
     else if (a === '--planner') o.planner = val();
     else if (a === '--players') o.players = val().split(',').map(id => id.trim()).filter(Boolean);
     else if (a === '--prefer') o.prefer.push(plan.parsePrefer(val()));
@@ -304,19 +307,50 @@ async function runPlan(args) {
     let reply = null, status;
     // A cheap turn: Claude on haiku; Codex and Gemini on low effort (no model names are guessed).
     const kind = plan.kindOf(planner);
+    const pool = available.filter(p => !directives.some(d => d.type === 'avoid' && plan.matchesPattern(d.player, p.id)));
+    ui.say(c.dim(`  Asking ${planner} to split the task.`));
+    let stopPlan = null;
+    let roster = null;
+    if (ui.TTY) {
+      let plannerAgent;
+      try { plannerAgent = player(planner); } catch { plannerAgent = { id: planner, name: planner, color: 'orange' }; }
+      roster = (pool.length ? pool : available).slice(0, 6).map(p => {
+        let info;
+        try { info = player(p.id); } catch { info = { id: p.id, name: p.id, color: 'blue' }; }
+        return { id: p.id, name: info.name, color: info.color || 'blue', state: 'idle' };
+      });
+      if (!roster.some(p => p.id === planner)) {
+        roster.unshift({ id: planner, name: plannerAgent.name, color: plannerAgent.color || 'orange', state: 'idle' });
+        roster = roster.slice(0, 6);
+      }
+      stopPlan = ui.rally(plannerAgent, true, {
+        mode: 'plan',
+        players: roster,
+        step: `${plannerAgent.name}: preparing`,
+        noAnim: o.noAnim,
+      });
+    }
+    const setBusy = activeId => {
+      if (!stopPlan || !roster) return;
+      stopPlan.players(roster.map(p => ({ ...p, state: p.id === activeId ? 'busy' : 'idle' })));
+    };
     const m = {
       files: [], left: planner, right: planner, web: false, webExplicit: false, code: false, auto: true, turns: 1, save: false,
       models: kind === 'claude' ? { left: 'haiku' } : {}, efforts: kind === 'claude' ? {} : { left: 'low' }, rest: [], quiet: true,
+      noAnim: o.noAnim,
+      onTurnStart: agent => { setBusy(agent.id); stopPlan?.step(`${agent.name}: splitting task`); },
+      onStep: (step, agent) => { stopPlan?.step(`${agent.name}: ${step}`); },
+      onText: (current, agent) => { stopPlan?.step(`${agent.name}: writing (${ui.words(current)} words)`); },
+      onTurnEnd: () => { setBusy(null); },
       // Recorded like every chat, tagged as a plan turn so recall leaves it out. No recall brief or
       // recall tools for the planner either: it splits the task, it does not read the hub.
       kind: 'plan', recall: false, recallProject: null,
       capture: res => { reply = res.log[0]?.text ?? null; },
     };
-    const pool = available.filter(p => !directives.some(d => d.type === 'avoid' && plan.matchesPattern(d.player, p.id)));
-    ui.say(c.dim(`  Asking ${planner} to split the task.`));
     try {
       status = await matchWithHistory(m, plan.plannerTask(task, { code: o.code, roster: plan.rosterLines(pool, { code: o.code }), context: spar.context }), false);
     } catch (e) { ui.say(c.red(`  ${e.message}`)); status = 1; }
+    finally { stopPlan?.(); }
     // Stopped (Ctrl-C and the like): no plan, same exit status.
     if (status >= 128) return status;
     // The planner couldn't run (not installed, signed out, refused, failed): say so, no silent fallback.
@@ -356,6 +390,123 @@ function readStdin() {
   });
 }
 
+async function runDemo(args) {
+  const what = args[0];
+  if (what !== 'animations') {
+    throw new Error(`Usage: ${SPAR} demo animations [--tier braille|blocks|ascii] [--theme dark|light] [--no-anim] [--seconds <n>]`);
+  }
+  const o = { tier: null, theme: null, noAnim: false, seconds: 3 };
+  for (let i = 1; i < args.length; i++) {
+    const a = args[i];
+    const val = () => { const v = args[++i]; if (v === undefined) throw new Error(`${a} needs a value`); return v; };
+    if (a === '--tier') o.tier = val();
+    else if (a === '--theme') o.theme = val();
+    else if (a === '--no-anim') o.noAnim = true;
+    else if (a === '--seconds') {
+      const n = Number(val());
+      if (!Number.isFinite(n) || n <= 0 || n > 30) throw new Error('--seconds must be a number between 0 and 30');
+      o.seconds = n;
+    } else if (a === '-h' || a === '--help') {
+      ui.say(`  Usage: ${SPAR} demo animations [--tier braille|blocks|ascii] [--theme dark|light] [--no-anim] [--seconds <n>]`);
+      return 0;
+    } else {
+      throw new Error(`Unknown option ${a}. Use ${SPAR} demo animations`);
+    }
+  }
+  if (o.tier && !['braille', 'blocks', 'ascii'].includes(o.tier)) throw new Error('--tier must be braille, blocks or ascii');
+  if (o.theme && !['dark', 'light'].includes(o.theme)) throw new Error('--theme must be dark or light');
+
+  const env = { ...process.env };
+  if (o.tier) env.SPAR_GLYPHS = o.tier;
+  if (o.theme) env.SPAR_THEME = o.theme;
+
+  const claude = { id: 'claude', name: 'Claude', color: 'orange' };
+  const chatgpt = { id: 'codex', name: 'ChatGPT', color: 'green' };
+  const gemini = { id: 'gemini', name: 'Gemini', color: 'blue' };
+  const router = { id: 'openrouter', name: 'OpenRouter', color: 'purple' };
+
+  const demos = [
+    { title: '1. Serve (thinking and writing)', run: async (drv, wait) => {
+      const stop = drv.rally(claude, true, { mode: 'serve', step: 'Thinking', noAnim: o.noAnim });
+      try {
+        await wait(o.seconds * 500);
+        stop.text('One two three four five six seven eight nine ten eleven twelve');
+        await wait(o.seconds * 500);
+      } finally { stop(); }
+    } },
+    { title: '2. Return (reviewing)', run: async (drv, wait) => {
+      const stop = drv.rally(chatgpt, false, { mode: 'return', ballColor: claude.color, step: 'Reviewing changes', noAnim: o.noAnim });
+      try { await wait(o.seconds * 1000); } finally { stop(); }
+    } },
+    { title: '3. Drill (tool use: command out, then reading files in)', run: async (drv, wait) => {
+      const stop = drv.rally(claude, true, { mode: 'tool', toolDir: 'out', step: 'Running npm test', noAnim: o.noAnim });
+      try {
+        await wait(o.seconds * 500);
+        stop.mode('tool', { dir: 'in' });
+        stop.step('Reading lib/ui.js');
+        await wait(o.seconds * 500);
+      } finally { stop(); }
+    } },
+    { title: '4. Timeout (rate limit countdown)', run: async (drv, wait) => {
+      const stop = drv.rally(claude, true, { mode: 'limit', limitDurationMs: Math.max(4000, o.seconds * 1500), noAnim: o.noAnim });
+      try { await wait(o.seconds * 1000); } finally { stop(); }
+    } },
+    { title: '5. Develop (image generation)', run: async (drv, wait) => {
+      const stop = drv.rally(chatgpt, true, { mode: 'image', step: 'Generating image', noAnim: o.noAnim });
+      try { await wait(Math.max(o.seconds * 1000, 4200)); } finally { stop(); }
+    } },
+    { title: '6. Doubles (plan with 4 players)', run: async (drv, wait) => {
+      const players = [
+        { ...claude, state: 'busy' },
+        { ...chatgpt, state: 'busy' },
+        { ...gemini, state: 'busy' },
+        { ...router, state: 'idle' },
+      ];
+      const stop = drv.rally(claude, true, { mode: 'plan', players, step: 'Gemini: reading files', noAnim: o.noAnim });
+      try { await wait(o.seconds * 1000); } finally { stop(); }
+    } },
+    { title: '7. Point and Game flourishes', run: async (drv, wait) => {
+      await drv.flourish('point', { scorer: chatgpt, scorerSide: 'right', left: claude, right: chatgpt, pts: { left: 1, right: 2 }, noAnim: o.noAnim });
+      await wait(300);
+      await drv.flourish('game', { scorer: claude, scorerSide: 'left', left: claude, right: chatgpt, pts: { left: 2, right: 2 }, noAnim: o.noAnim });
+    } },
+  ];
+
+  if (!ui.TTY) {
+    for (const d of demos) ui.say(`  ${d.title}`);
+    return 0;
+  }
+
+  const drv = ui.createRally({ out: process.stderr, env });
+  let aborted = false;
+  let cancelWait = null;
+  const onSigint = () => {
+    aborted = true;
+    cancelWait?.();
+  };
+  process.on('SIGINT', onSigint);
+  const wait = ms => new Promise(resolve => {
+    if (aborted) { resolve(); return; }
+    const t = setTimeout(() => { cancelWait = null; resolve(); }, ms);
+    cancelWait = () => { clearTimeout(t); cancelWait = null; resolve(); };
+  });
+  try {
+    drv.say();
+    const demoSep = drv.detectCaps(o.noAnim).tier === 'ascii' ? '-' : '·';
+    drv.say(`  ${c.bold('SPAR')} ${c.dim(`${demoSep} animation demo (Ctrl-C to stop)`)}`);
+    drv.say();
+    for (const d of demos) {
+      if (aborted) break;
+      drv.say(`  ${c.dim(d.title)}`);
+      await d.run(drv, wait);
+    }
+    drv.say();
+    return aborted ? 130 : 0;
+  } finally {
+    process.off('SIGINT', onSigint);
+  }
+}
+
 async function main() {
   // A redirect left by a force-killed turn is repaired here. With no agy on PATH, a regular launcher file
   // is left alone (it may start an agy this shell can't see). A folder always requires manual recovery.
@@ -370,6 +521,10 @@ async function main() {
     if (!error.agyBusy) process.stderr.write(`  spar could not check agy's launcher: ${error.message}\n`);
   }
   const argv = process.argv.slice(2);
+  if (argv[0] === 'demo') {
+    try { return await runDemo(argv.slice(1)); }
+    catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
+  }
   if (argv[0] === 'image') {
     try { return await require('../lib/image').runImage(argv.slice(1)); }
     catch (e) { console.error(e.message); return 1; }
@@ -721,7 +876,8 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     interactive: !o.auto && !piped && ui.TTY && !!process.stdin.isTTY,
     models: o.models, efforts: o.efforts, keepKeys: o.keepKeys, allowDirty: o.allowDirty, allowManagedClaude: o.allowManagedClaude,
     user: USER, cwd: process.cwd(), spar: SPAR, history, persistHistory, noHistory: o.noHistory,
-    recall: live, quiet: Boolean(o.quiet),
+    recall: live, quiet: Boolean(o.quiet), noAnim: Boolean(o.noAnim),
+    onStep: o.onStep, onText: o.onText, onTurnStart: o.onTurnStart, onTurnEnd: o.onTurnEnd,
   };
   if (history) history.turn_limit = opts.turns || (opts.interactive ? null : 6);
   let res, registration;

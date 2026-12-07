@@ -235,6 +235,7 @@ module.exports = (ok, run, hasSqlite) => {
 
     const reviewed = image([], 'yes', { env: { FAKE_SIGNED_OUT: '' } });
     assert.equal(reviewed.status, 0, reviewed.stderr);
+    assert.doesNotMatch(reviewed.stderr, /Checking signed-in players|is generating the image|is reviewing the image|\x1b|\r/);
     const attached = JSON.parse(reviewed.prompt(2));
     assert.equal(attached.message.content[1].source.data, png.toString('base64'));
     assert.match(reviewed.log, /^claude /m);
