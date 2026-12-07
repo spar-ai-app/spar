@@ -104,19 +104,56 @@ Deleting removes rows from the hub. SQLite uses `secure_delete` to overwrite del
 
 ## Connect an AI account over MCP
 
-The server uses stdio on this computer. It fixes the acting account at startup from `--as`, or from `SPAR_ACCOUNT` if you omit the flag. Register the account and grant it each project it should access before connecting.
+The server uses stdio on this computer. It fixes the acting account at startup from `--as`, or from `SPAR_ACCOUNT` if you omit the flag. Register the account before connecting. Add project grants for any history you want it to read outside Chats.
 
-To enable connector runs for a local app, create a separate account label and grant its project:
+spar works in any chat out of the box. A local connection (`spar mcp --as <account>` on this computer) runs everywhere by default: in every project, in projects created later and in chats with no project. There is no grant step. Create a separate account label for the app and connect it:
 
 ```sh
 spar account add local "My chat connector"
-spar runs grant "My chat connector" Garden continuity:run
 spar runs grant "My chat connector" Garden continuity:history:write
 ```
 
-The second grant is optional and allows write-only app chat saves. For Claude Desktop, add a `spar` entry to `mcpServers` in the local app configuration. Use the absolute path to Node as `command` and `["/absolute/path/to/spar", "mcp", "--as", "My chat connector"]` as `args`. Claude Code and Codex use the same command below. Node 22.5 or later is required for these hub tools.
+The history write grant is optional and allows write-only app chat saves. History reads still follow `spar grant`. To connect Claude Desktop, Claude Code or Codex, see [Add spar to a chat app](#add-spar-to-a-chat-app) below.
 
-The run tools return promptly. Call `spar_plan_run` with a project, task, players and turns, then `spar_start_run` with the plan ID. Use `spar_consult` for one player and one question, and use `spar_get_run`, `spar_get_run_events`, or `spar_get_run_result` to retrieve progress and untrusted quoted replies. Use `spar_cancel_run` to request cancellation. The first run limit is one concurrent run, six turns, 4,096 task characters and 20 starts per UTC day across connections in the hub. Use `spar runs approval on` and `spar runs approve <plan-id>` for optional per-plan approval. Use `spar runs pause` and `spar runs resume` for all connector runs.
+Runs everywhere is one setting per account, not a row per project, so new projects are covered. Change it with `spar runs everywhere <account> on|off`, and see the current setting with `spar runs everywhere <account>`. Removing an account deletes its setting, so if you remove an account and add it again under the same label, runs everywhere is back on. Turn it off again if you want it off. With it off, the account goes back to per-project `continuity:run` grants from `spar runs grant`, and grants you added before keep working. Remote connector accounts (claude.ai, ChatGPT or a phone through the tunnel) never run everywhere and `spar runs everywhere` refuses them. They keep explicit per-project grants.
+
+This is a deliberate choice: with runs everywhere on, a local account sees the name of every project in `spar_list_projects` and can file runs into any of them, including projects whose history it cannot read. Running in a project does not let it read that project's history. History reads still need `spar grant`.
+
+Only `spar mcp` on this computer counts as local. Anything that can start `spar mcp --as <account>` on this computer counts as the owner. Every other caller, including the remote connector and any code that does not say it is local, gets the remote rules.
+
+The account must also have a local provider: `local`, `claude`, `claude-code`, `chatgpt`, `codex`, `gemini`, `anthropic`, `openai`, `google`, `openrouter`, `grok`, `xai` or `cursor`. An account with any other provider, such as `remote` or a name spar does not know, gets the remote rules even over `spar mcp`: no runs everywhere, no Chats history and no `spar_request_run_access`. Use `spar account add local "<label>"` for a chat connector.
+
+### Chats with no project
+
+`spar_list_players`, `spar_plan_run`, `spar_consult` and `generate_image` accept no project. `spar_start_run` takes only the plan ID. A run from a chat with no project is filed under a built-in project named Chats, created on first use. Its history is shared with the local accounts on this computer. Images from a local account's chat are filed under Chats too, even when runs everywhere is off for that account, because an image is not a run. Chats is created only when the image record is saved. An image from a remote account used over `spar mcp` is not filed under Chats, because that account cannot read it. It is filed the same way as an image made with `spar image` in a terminal. Remote run plans and consultations still require a project; remote image access uses its own account opt-in.
+
+Chats is never part of a remote account's history. A remote account's global history grant (`spar remote grant <client> global`) covers only history with no project and global memory, not Chats, so project-less runs and images from local chats stay on this computer.
+
+### When runs are refused
+
+When a run tool (`spar_list_players`, `spar_plan_run`, `spar_start_run` or `spar_consult`) cannot run, the refusal says why and what to do:
+
+- Unknown project: no project has that name or ID.
+- Runs everywhere off (local accounts only): "Runs are off for <project> on this connection (<account>). Ask to turn them on with spar_request_run_access, or run: spar runs everywhere "<account>" on". A chat with no project reads "chats with no project" in place of the project name.
+- Remote connections without a grant: "Runs are off for <project> on this connection (<account>). Ask the owner to run: spar runs grant "<account>" "<project>" continuity:run".
+- Runs paused: `spar runs pause` is on for every project. The message names `spar runs resume`.
+- Approval waiting: `spar_start_run` returns `status: "approval_required"` with the `spar runs approve <plan-id>` command.
+
+Except for a local account over `spar mcp`, an unknown project and one the connection cannot read get the same message: "No project with that name or ID is available on this connection". Names of other projects are not confirmed.
+
+`spar_list_projects` lists every project with `runs: true` for a local account that runs everywhere. Otherwise it adds a short `runs_hint` to each readable project where runs are off, with the command to run.
+
+### Asking from inside a chat
+
+`spar_request_run_access` (with a `reason`) lets a local chat ask you to turn runs everywhere back on. It is listed only on local stdio connections (`spar mcp`), only for a local account whose runs everywhere is off, and never for remote accounts. spar shows a prompt on this computer:
+
+- macOS: a dialog with Allow and Don't Allow. It gives up after 60 seconds.
+- Windows: a Yes and No popup from `WScript.Shell`, shown through PowerShell with No as the default. It closes after 60 seconds. This has not been tried on a real Windows PC yet.
+- Linux, or when no prompt can be shown: the tool refuses and gives the `spar runs everywhere <account> on` command to run instead.
+
+The prompt shows only the account label and the chat's reason as quoted, untrusted text. Line breaks, double quotes and hidden formatting characters are removed from the reason, and it is cut to 300 characters. Allow turns runs everywhere on for that account, exactly as `spar runs everywhere <account> on` does. Don't Allow or no answer leaves runs off. The tool never grants history access, history write or any other permission. spar shows one prompt at a time and at most 3 prompts per account per hour. Over the remote connector the tool is not listed, and a call to it is refused with the `spar runs grant` command. If the chat app closes while the prompt is open, spar closes the prompt and grants nothing. Each Allow is recorded with the account and time, and `spar runs audit` lists it as a `run_access` line with the event "allowed by prompt".
+
+The run tools return promptly. Call `spar_plan_run` with a task, players, turns and optionally a project, then `spar_start_run` with the plan ID. Use `spar_consult` for one player and one question, and use `spar_get_run`, `spar_get_run_events`, or `spar_get_run_result` to retrieve progress and untrusted quoted replies. Use `spar_cancel_run` to request cancellation. The first run limit is one concurrent run, six turns, 4,096 task characters and 20 starts per UTC day across connections in the hub. Use `spar runs approval on` and `spar runs approve <plan-id>` for optional per-plan approval. Use `spar runs pause` and `spar runs resume` for all connector runs.
 
 CLI connector players need a local lockdown probe pass. Run `spar runs probe claude` before using Claude Code with the default sign-in or a named profile such as `claude@work`. Evidence stays in `~/.spar/probes/`. `spar_list_players` gives a reason when a player is unavailable. ChatGPT (Codex) is available after `spar runs probe codex` passes and the installed CLI version exactly matches the recorded version. Gemini can review connector runs after `spar runs probe gemini` passes for the exact installed Antigravity CLI version on this platform. Gemini plans require `web: true`. The model writes search queries and sends them to Google, and they may include text from the prompt. File, command, URL-fetch and MCP tools remain blocked. Gemini connector runs are unavailable on Windows. If the Claude Code version changes after a pass, `spar doctor` warns and Claude can keep playing. Connector Claude turns allow only WebSearch when web is enabled. A Claude turn that produces more than 64 KiB of text or three tool-call tags ends the run with status `guarded_stop` and the message 'player produced no answer', with no retry. An unlisted tool or MCP server in the start-up report, or an unlisted tool call, stops the player and ends the run with `tool_lockdown`. A missing valid report discards the attempt and prompts one retry before `lockdown_unverified`. The ledger records counts of ignored events by kind. `spar_save_conversation` is listed only after the history write grant, and one connection can save up to 50 MB of chat text.
 
@@ -130,6 +167,10 @@ If you run the probe with an overridden `HOME`, use the absolute sign-in command
 
 
 API-key players are disabled by default. An owner can enable an explicit OpenRouter model and hosting provider with `spar runs enable-api openrouter:<organization>/<model> <provider-slug> <cap-usd>`. Set a dedicated `SPAR_CONNECTOR_OPENROUTER_API_KEY` in the MCP server's environment. Spar verifies that OpenRouter reports a non-resetting key limit at or below the owner cap, with BYOK usage included, and rechecks it before each turn. OpenRouter applies the key limit. The request goes through OpenRouter to the selected hosting provider with fallback disabled. Capped API turns do not use web search. Results identify API-key billing. Use `spar runs disable-api <player>` to disable it. See [OpenRouter key limits](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-key) and [provider routing](https://learn.openrouter.ai/courses/control-routing/provider-selection).
+
+### Add spar to a chat app
+
+For Claude Desktop, add a `spar` entry to `mcpServers` in the local app configuration. Use the absolute path to Node as `command` and `["/absolute/path/to/spar", "mcp", "--as", "My chat connector"]` as `args`. Node 22.5 or later is required for these hub tools.
 
 For Claude Code, run:
 

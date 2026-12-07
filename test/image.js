@@ -247,6 +247,13 @@ module.exports = (ok, run, hasSqlite) => {
       require('../lib/hub/store').addAccount(db, 'local', 'image test');
       db.close();
       const rpc = (id, method, params) => JSON.stringify({ jsonrpc: '2.0', id, method, params });
+      // Listing the image tool creates nothing: Chats is made only when an image record is saved.
+      const listing = run(['mcp', '--as', 'image test'], { cwd: dir, env, input: [
+        rpc(1, 'initialize', { protocolVersion: '2025-06-18' }), rpc(2, 'tools/list', {})].join('\n') + '\n' });
+      assert.equal(listing.status, 0, listing.stderr);
+      const before = require('../lib/hub/store').openHub(hub);
+      assert.equal(before.prepare("SELECT count(*) AS n FROM projects WHERE id = 'spar-chats'").get().n, 0);
+      before.close();
       const chat = run(['mcp', '--as', 'image test'], { cwd: dir, env, input: [
         rpc(1, 'initialize', { protocolVersion: '2025-06-18', clientInfo: { name: 'test-client' } }),
         rpc(2, 'tools/list', {}),
@@ -271,7 +278,10 @@ module.exports = (ok, run, hasSqlite) => {
       assert.doesNotMatch(cancelled.stdout, /"type":"image"/);
       const history = require('../lib/hub/store').openHub(hub);
       const matches = history.prepare('SELECT raw_json FROM matches').all().map(row => JSON.parse(row.raw_json));
-      assert.ok(matches.some(row => row.origin === 'connector/test-client' && row.artifact));
+      const chatImage = matches.find(row => row.origin === 'connector/test-client' && row.artifact);
+      assert.ok(chatImage);
+      assert.equal(history.prepare(`SELECT p.name FROM conversations c
+        JOIN projects p ON p.id = c.project_id WHERE c.id = ?`).get(chatImage.id)?.name, 'Chats');
       assert.ok(matches.some(row => row.origin === 'connector/local' && row.outcome.ended_reason === 'interrupted' && row.exit_code === 130));
       assert.ok(matches.some(row => row.outcome.completed_turns === 0 && /not signed in/.test(row.outcome.error)));
       const { listMatches, matchDetails } = require('../lib/hub/matches');
@@ -282,8 +292,30 @@ module.exports = (ok, run, hasSqlite) => {
         const row = history.prepare('SELECT raw_json FROM matches WHERE id = ?').get(match.id);
         assert.equal(matchDetails(history, row).players.length, size);
       }
+      // A remote account used over stdio cannot read Chats, so its image is not filed there. A local
+      // account with runs everywhere off still files its image under Chats, because an image is not a run.
+      require('../lib/hub/store').addAccount(history, 'remote', 'image remote');
+      require('../lib/hub/runs').initialize(history);
+      require('../lib/hub/runs').setRunsEverywhere(history, history.prepare("SELECT id FROM provider_accounts WHERE label = 'image test'").get().id, false);
       history.close();
+      for (const [label, client] of [['image remote', 'remote-client'], ['image test', 'off-client']]) {
+        const made = run(['mcp', '--as', label], { cwd: dir, env, input: [
+          rpc(1, 'initialize', { protocolVersion: '2025-06-18', clientInfo: { name: client } }),
+          rpc(2, 'tools/call', { name: 'generate_image', arguments: { prompt: 'A square' } }),
+        ].join('\n') + '\n' });
+        assert.equal(made.status, 0, made.stderr);
+      }
+      const filed = require('../lib/hub/store').openHub(hub);
+      const projectOf = origin => {
+        const match = filed.prepare('SELECT raw_json FROM matches').all().map(row => JSON.parse(row.raw_json)).find(row => row.origin === origin);
+        assert.ok(match, origin);
+        return filed.prepare('SELECT project_id FROM conversations WHERE id = ?').get(match.id).project_id;
+      };
+      assert.notEqual(projectOf('connector/remote-client'), 'spar-chats');
+      assert.equal(projectOf('connector/off-client'), 'spar-chats');
+      filed.close();
       ok('stdio image tool returns preview, progress and cancellation; history reads zero or one player');
+      ok('stdio images go to Chats only for local accounts, also with runs everywhere off');
 
     }
 

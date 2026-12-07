@@ -5,6 +5,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Quote shell launcher paths for POSIX sh and execute a fixture with shell metacharacters to check the exact arguments.
 - Test shared locks with separate processes so an in-memory reference count cannot hide exclusive disk locking.
 - Keep try and catch return shapes aligned in probe runners so every field callers inspect (such as `deniedActions`) is always defined on both branches.
+- Check the private bridge before adding grant writes to shared account code. It uses a read-only grants view.
 - Keep own-property checks when adding a capability alias to the strengths table. Inherited keys are not capabilities.
 - Optional coordination state must respect `--no-history`. Check that a fresh home stays untouched while the overlap warning still appears.
 - Keep remote audit lookups separate from tool execution. The tool must enforce its own grants and report its own errors.
@@ -154,3 +155,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Codex can load its global AGENTS.md with user config disabled. Use a fresh Codex home for image makers, and check the current CLI’s feature names before relying on disable flags.
 
 - Keep candidate worker output private until promotion, and let only one handoff own recovery when the active worker exits. A newest-file timestamp alone can hide changes to other files.
+- Read approval fixture environment variables in the test harness so a source checkout uses native prompts during normal operation.

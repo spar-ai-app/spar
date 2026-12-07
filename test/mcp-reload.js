@@ -63,9 +63,10 @@ module.exports = async function testMcpReload(ok) {
   const source = path.join(__dirname, '..');
   for (const name of ['package.json', 'bin', 'lib']) fs.cpSync(path.join(source, name), path.join(install, name), { recursive: true });
   const serverFile = path.join(install, 'lib', 'hub', 'mcp.js');
-  const hook = 'available.set(imageToolName, imageTool(imageOptions));';
   const server = fs.readFileSync(serverFile, 'utf8');
-  assert.ok(server.includes(hook));
+  // The line that registers the image tool is where the fixture tools are added.
+  const hook = server.split('\n').find(line => line.includes('available.set(imageToolName, imageTool('))?.trim();
+  assert.ok(hook);
   fs.writeFileSync(serverFile, "const fixtureTools = require('./fixture-tools');\n" +
     server.replace(hook, hook + ' fixtureTools(available, stops);'));
   const fixtureFile = path.join(install, 'lib', 'hub', 'fixture-tools.js');

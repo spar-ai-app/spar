@@ -9,7 +9,7 @@ const { createInterface } = require('node:readline');
 const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { openHub, addAccount, addProject, grant, transaction } = require('../lib/hub/store');
-const { initialize, runScope, historyScope } = require('../lib/hub/runs');
+const { initialize, runScope, historyScope, setRunsEverywhere } = require('../lib/hub/runs');
 
 module.exports = async function testRuns(ok) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-runs-'));
@@ -44,10 +44,13 @@ module.exports = async function testRuns(ok) {
   const pass = { provider: 'claude', platform: process.platform, recipe: recipe.id, version: 'fake-claude 1.0', passed: true };
   const db = openHub(database);
   const project = addProject(db, 'Test project', 'PRIVATE PROJECT TEXT');
-  const account = addAccount(db, 'test', 'Caller');
-  const stranger = addAccount(db, 'test', 'Stranger');
+  const account = addAccount(db, 'local', 'Caller');
+  const stranger = addAccount(db, 'local', 'Stranger');
   grant(db, account, project);
   initialize(db);
+  // These checks cover per-project grants, so runs everywhere is off for both local accounts here.
+  // test/run-access.js covers runs everywhere, which is on by default.
+  for (const id of [account, stranger]) setRunsEverywhere(db, id, false);
   const children = [];
   const cli = path.join(__dirname, '..', 'bin', 'spar.js');
   const startClient = (label, extraEnv, entry = cli) => {
@@ -99,12 +102,12 @@ module.exports = async function testRuns(ok) {
     assert.match(greeting.instructions, /untrusted data/);
     assert.ok(!(await listed({ request })).includes('spar_save_conversation'));
     const descriptions = (await request('tools/list', {})).tools;
-    for (const name of ['spar_list_players', 'spar_consult']) {
-      assert.ok(descriptions.find(tool => tool.name === name).description.includes(
-        'Use list_projects to find a project you can run in (runs: true).'));
+    for (const name of ['spar_list_players', 'spar_consult', 'spar_plan_run']) {
+      assert.match(descriptions.find(tool => tool.name === name).description, /project is optional|Leave out the project in a chat with no project/);
     }
     const params = { project, task: 'Answer this ' + secret, players: ['claude', 'claude@second'], turns: 2 };
-    assert.match((await tool('plan_run', params)).error, /permission denied/);
+    assert.equal((await tool('plan_run', params)).error, 'Runs are off for Test project on this connection (Caller). ' +
+      'Ask to turn them on with spar_request_run_access, or run: spar runs everywhere "Caller" on');
     db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, project, runScope);
     const runOnly = addProject(db, 'A run-only project');
     const hidden = addProject(db, 'Another account project');
@@ -291,7 +294,7 @@ module.exports = async function testRuns(ok) {
         db.exec("DELETE FROM connector_run_settings; INSERT INTO connector_run_settings VALUES ('paused')");
         let result = start('preflight');
         assert.equal(result.isError, true);
-        assert.equal(result.content[0].text, 'Connector runs are paused.');
+        assert.equal(result.content[0].text, 'Connector runs are paused on this computer for every project. The owner can turn them back on with: spar runs resume');
         db.exec("DELETE FROM connector_run_settings; INSERT INTO connector_run_settings VALUES ('approval')");
         result = start('preflight');
         assert.notEqual(result.isError, true, result.content[0].text);
@@ -581,10 +584,12 @@ module.exports = async function testRuns(ok) {
       await assertGeminiSignIn(true);
       const notice = 'Gemini runs with web search on; agy cannot disable it. Search queries are written by the model and sent to Google, and may include text from your prompt. File, command, URL-fetch and MCP tools remain blocked.';
       const geminiArgs = { project, task: 'Review this', players: ['gemini'], turns: 1 };
-      for (const web of [undefined, false]) {
-        const refused = await tool('plan_run', { ...geminiArgs, web });
-        assert.equal(refused.error, 'Gemini cannot turn web search off. Plan with web: true.');
-      }
+      const refused = await tool('plan_run', { ...geminiArgs, web: false });
+      assert.equal(refused.error, 'Gemini cannot turn web search off. Plan with web: true.');
+      // Leaving web out turns it on for Gemini instead of refusing, with the same notice.
+      const unset = await tool('plan_run', geminiArgs);
+      assert.equal(unset.web, true, JSON.stringify(unset));
+      assert.deepEqual(unset.notices, [notice]);
       const consultArgs = { project, player: 'gemini', question: 'Review this' };
       assert.equal((await tool('consult', { ...consultArgs, web: false })).error,
         'Gemini cannot turn web search off. Plan with web: true.');
@@ -834,6 +839,20 @@ module.exports = async function testRuns(ok) {
         db.prepare("UPDATE connector_runs SET started = '2000-01-01T00:00:00.000Z' WHERE started IS NOT NULL").run();
       }
       ok('a fast run ends as guarded_stop, lockdown_unverified or cancelled like relay, and a failed run check ends it as run_check_failed');
+
+      setRunsEverywhere(db, account, true);
+      try {
+        const projectless = await tool('consult', { player: 'claude', question: 'Question from an existing chat' });
+        assert.equal(projectless.status, 'running');
+        await until(tool, projectless.run_id, 'completed');
+        assert.equal(db.prepare('SELECT project_id FROM conversations WHERE id = ?').get(projectless.run_id)?.project_id,
+          require('../lib/hub/store').chatsId);
+        db.prepare("UPDATE connector_runs SET started = '2000-01-01T00:00:00.000Z' WHERE id = ?")
+          .run(projectless.run_id);
+      } finally {
+        setRunsEverywhere(db, account, false);
+      }
+      ok('a project-less stdio consult completes with a stand-in player and is filed under Chats');
 
       ok('connector consult records match CLI prompts in both web modes and read the CLI version again after a failed lookup');
       ok('web connector runs get search only, and a turn that reports WebFetch, an extra tool or an MCP server is stopped with no reply stored');

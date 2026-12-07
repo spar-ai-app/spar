@@ -360,7 +360,8 @@ module.exports = function testHub(ok) {
       assert.deepEqual(replies[1].result, {});
       const tools = replies[2].result.tools;
       // No account here has the history write grant, so spar_save_conversation is not listed
-      // (test/runs.js checks that the grant adds it).
+      // (test/runs.js checks that the grant adds it). Local accounts run everywhere by default, so
+      // spar_request_run_access is not listed (test/run-access.js checks the rule in full).
       assert.deepEqual(tools.map(tool => tool.name).sort(), [
         'append_segment', 'cancel_run', 'consult', 'create_checkpoint', 'get_checkpoint', 'get_conversation', 'get_memory', 'get_messages',
         'get_run', 'get_run_events', 'get_run_result',
@@ -450,7 +451,8 @@ module.exports = function testHub(ok) {
       ['get_working_state', { project: 'Y' }],
       ['get_project', { project: 'Y', as: 'Author' }]
     ]);
-    assert.deepEqual(projects.items.map(p => p.name), ['X']);
+    // Runs everywhere lists every project for runs; history stays limited to granted projects.
+    assert.deepEqual(projects.items.map(p => [p.name, p.history, p.runs]), [['X', true, true], ['Y', false, true]]);
     assert.deepEqual(visible.items.map(c => c.id), [target.conversation]);
     assert.deepEqual(visibleHistory.items.map(item => item.message_id), [hit.message_id]);
     assert.ok(visibleMemory.items.length > 0);
