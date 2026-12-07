@@ -204,3 +204,5 @@ Store observations per subscription player ID in private local JSON. A no-histor
 ## Hub search round 2 (maintainer brief, 6 Dec 2026)
 
 - Name searches rank chat-app sources before coding sessions and spar matches. Within a source group, literal phrases, exact word matches, and partial word matches precede fuzzy matches. Search merges joined and split spellings using the existing FTS vocabulary.
+
+43. **Connector debate rosters (maintainer, Brief 4).** A debate can have up to four distinct players. Task-only runs prefer Fable within the promo budget and choose CLI players by headroom from distinct providers. The owner can override or disable the default player. Each player receives its own approved search setting, so capped API players can play offline alongside players with search.

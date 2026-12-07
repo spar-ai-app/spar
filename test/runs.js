@@ -48,6 +48,7 @@ module.exports = async function testRuns(ok) {
   const stranger = addAccount(db, 'local', 'Stranger');
   grant(db, account, project);
   initialize(db);
+  db.exec("INSERT INTO connector_run_settings VALUES ('always-player:off')");
   // These checks cover per-project grants, so runs everywhere is off for both local accounts here.
   // test/run-access.js covers runs everywhere, which is on by default.
   for (const id of [account, stranger]) setRunsEverywhere(db, id, false);
@@ -145,7 +146,7 @@ module.exports = async function testRuns(ok) {
     const ambiguous = 'Several projects match; use the project id.';
     const readPhone = selector => tool('get_project', { project: selector });
     const planPhone = selector => tool('plan_run', { ...params, project: selector, players: [] });
-    const invalidPlayers = 'Choose two distinct players for debate, or one for a single turn.';
+    const invalidPlayers = 'Choose two to four distinct players for debate, or one for a single turn.';
     db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(stranger, sameName, runScope);
     grant(db, stranger, sameName);
     const grantLookup = id => {
@@ -212,8 +213,8 @@ module.exports = async function testRuns(ok) {
       // consult is asynchronous (it can wait for its run), so its refusals are checked below.
       const consults = [];
       for (const player of ['claude', 'claude@second']) {
-        refused(call('plan_run', { project, task: 'Question', players: [player], turns: 1 }));
-        refused(call('plan_run', { project, task: 'Question', players: [api, player], turns: 2 }));
+        consults.push(call('plan_run', { project, task: 'Question', players: [player], turns: 1 }));
+        consults.push(call('plan_run', { project, task: 'Question', players: [api, player], turns: 2 }));
         consults.push(call('consult', { project, player, question: 'Question' }));
       }
       const count = table => db.prepare('SELECT count(*) AS count FROM ' + table).get().count;
@@ -308,7 +309,7 @@ module.exports = async function testRuns(ok) {
         let result = start('preflight');
         assert.equal(result.isError, true);
         assert.equal(result.content[0].text, 'Connector runs are paused on this computer for every project. The owner can turn them back on with: spar runs resume');
-        db.exec("DELETE FROM connector_run_settings; INSERT INTO connector_run_settings VALUES ('approval')");
+        db.exec("DELETE FROM connector_run_settings WHERE key IN ('approval', 'paused'); INSERT INTO connector_run_settings VALUES ('approval')");
         result = start('preflight');
         assert.notEqual(result.isError, true, result.content[0].text);
         assert.equal(JSON.parse(result.content[0].text).status, 'approval_required');
@@ -373,7 +374,7 @@ module.exports = async function testRuns(ok) {
       : require('../lib/connector-recipes').geminiProbeNotice());
     await delay(300);
     assert.ok(!fs.existsSync(path.join(root, 'status.log')), 'No sign-in check starts while runs are paused.');
-    db.exec('DELETE FROM connector_run_settings');
+    db.exec("DELETE FROM connector_run_settings WHERE key IN ('approval', 'paused')");
     const geminiPass = { ...pass, provider: 'gemini', recipe: recipes.gemini.id, version: 'prior' };
     fs.writeFileSync(passesPath, JSON.stringify([...(canRunClaude ? [pass] : []), geminiPass]), { mode: 0o600 });
     assert.match((await tool('consult', { project, player: 'gemini', question: 'One question', web: true })).error,
@@ -450,16 +451,19 @@ module.exports = async function testRuns(ok) {
     if (!canRunClaude) db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(api, 'test-provider', 2);
     const allowed = canRunClaude ? params : { ...params, players: [api], turns: 1 };
     const plan = await tool('plan_run', allowed);
-    assert.equal(plan.disclosures[0].first_prompt, 'Answer this [redacted]' + (canRunClaude ? noTools : ''));
+    if (canRunClaude) {
+      // The opener gets the plain task: no peer has answered yet.
+      assert.equal(plan.disclosures[0].first_prompt, 'Answer this [redacted]' + noTools);
+    } else assert.equal(plan.disclosures[0].first_prompt, 'Answer this [redacted]');
     if (canRunClaude) {
       assert.equal(plan.disclosures[0].system_prompt, offlinePersona);
       assert.equal(plan.disclosures[1].provider, 'anthropic');
     }
-    assert.equal(plan.web_access, 'none');
+    assert.deepEqual(plan.web_access, allowed.players.map(player => ({ player, web: 'none' })));
     assert.match((await tool('start_run', { plan_id: plan.plan_id, task: 'replacement' })).error, /Unknown tool argument/);
     db.exec("INSERT INTO connector_run_settings VALUES ('paused')");
     assert.match((await tool('start_run', { plan_id: plan.plan_id })).error, /paused/);
-    db.exec("DELETE FROM connector_run_settings; INSERT INTO connector_run_settings VALUES ('approval')");
+    db.exec("DELETE FROM connector_run_settings WHERE key IN ('approval', 'paused'); INSERT INTO connector_run_settings VALUES ('approval')");
     assert.equal((await tool('start_run', { plan_id: plan.plan_id })).status, 'approval_required');
     db.prepare('UPDATE connector_runs SET approved = 1 WHERE id = ?').run(plan.plan_id);
     const competing = await tool('plan_run', allowed);
@@ -522,7 +526,7 @@ module.exports = async function testRuns(ok) {
       assert.equal(audit.status, 0, audit.stderr);
       assert.ok(!audit.stdout.includes(secret));
       const first = fs.readFileSync(path.join(root, 'prompt-1.md'), 'utf8');
-      assert.equal(first, 'Answer this [redacted]' + noTools);
+      assert.equal(first, plan.disclosures[0].first_prompt);
       const match = JSON.parse(audit.stdout).match;
       assert.equal(match.turns[0].attempts[0].prompt, first);
       assert.equal(match.turns[0].attempts[0].system_prompt, offlinePersona);
@@ -564,7 +568,7 @@ module.exports = async function testRuns(ok) {
     }
     ok('the save tool and its instruction need the history grant, and a connection cannot save past its storage limit');
 
-    db.exec('DELETE FROM connector_run_settings');
+    db.exec("DELETE FROM connector_run_settings WHERE key IN ('approval', 'paused')");
     if (canRunClaude) {
       const token = path.join(root, '.spar', 'gemini-home', '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
       const prior = fs.readFileSync(passesPath);
@@ -604,8 +608,12 @@ module.exports = async function testRuns(ok) {
       assert.equal(refused.error, 'Gemini cannot turn web search off. Plan with web: true.');
       // Leaving web out turns it on for Gemini instead of refusing, with the same notice.
       const unset = await tool('plan_run', geminiArgs);
-      assert.equal(unset.web, true, JSON.stringify(unset));
+      assert.equal(unset.web, false, JSON.stringify(unset));
+      assert.equal(unset.disclosures[0].web, true);
       assert.deepEqual(unset.notices, [notice]);
+      const mixedWeb = await tool('plan_run', { ...geminiArgs, players: ['gemini', 'claude'], turns: 2 });
+      assert.deepEqual(mixedWeb.disclosures.map(item => item.web), [true, false]);
+      db.prepare('DELETE FROM connector_runs WHERE id = ?').run(mixedWeb.plan_id);
       const consultArgs = { project, player: 'gemini', question: 'Review this' };
       assert.equal((await tool('consult', { ...consultArgs, web: false })).error,
         'Gemini cannot turn web search off. Plan with web: true.');
@@ -647,11 +655,11 @@ module.exports = async function testRuns(ok) {
       assert.deepEqual(fastGemini.disclosures.map(item => item.web), [true, false]);
       const plan = await tool('plan_run', { ...geminiArgs, web: true });
       assert.deepEqual(plan.notices, [notice]);
-      assert.equal(plan.web_access, 'search only, no URL fetching');
-      const updateWeb = db.prepare("UPDATE connector_runs SET plan = json_set(plan, '$.web', json(?)) WHERE id = ?");
+      assert.deepEqual(plan.web_access, [{ player: 'gemini', web: 'search only, no URL fetching' }]);
+      const updateWeb = db.prepare("UPDATE connector_runs SET plan = json_set(plan, '$.player_web[0]', json(?)) WHERE id = ?");
       updateWeb.run('false', plan.plan_id);
       assert.equal((await tool('start_run', { plan_id: plan.plan_id })).error,
-        'Gemini cannot turn web search off. Plan with web: true.');
+        'Player web access changed. Create a new plan.');
       updateWeb.run('true', plan.plan_id);
       assert.equal((await tool('start_run', { plan_id: plan.plan_id })).status, 'running');
       await until(tool, plan.plan_id, 'completed');
@@ -693,7 +701,7 @@ module.exports = async function testRuns(ok) {
       assert.deepEqual(launches().slice(before), [['claude', connectorArgs(true)]]);
       assert.ok(launches().every(([, used]) => !used.join(' ').replace('--disallowedTools Bash,Read,Glob,Grep,Edit,Write,NotebookEdit,WebFetch,mcp__*', '').includes('WebFetch')));
       const webPlan = await tool('plan_run', { ...params, web: true });
-      assert.equal(webPlan.web_access, 'search only, no URL fetching');
+      assert.deepEqual(webPlan.web_access, params.players.map(player => ({ player, web: 'search only, no URL fetching' })));
       assert.equal(webPlan.disclosures[0].system_prompt, PERSONA.claude);
       assert.equal(webPlan.disclosures[0].first_prompt, 'Answer this [redacted]');
       assert.equal(match.turns[0].attempts[0].prompt, fs.readFileSync(path.join(root, `prompt-${before + 1}.md`), 'utf8'));
@@ -914,13 +922,15 @@ module.exports = async function testRuns(ok) {
       assert.match(connectorRefusal('codex@work'), /runs probe codex/);
       db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run('openrouter:test/model', 'test-provider', 2);
       const capped = { ...params, players: ['openrouter:test/model'], turns: 1 };
-      assert.match((await tool('plan_run', { ...capped, web: true })).error, /Web research is unavailable/);
+      const mixed = await tool('plan_run', { ...capped, players: canRunClaude ? [capped.players[0], 'claude'] : capped.players, web: true });
+      assert.deepEqual(mixed.disclosures.map(item => item.web), canRunClaude ? [false, true] : [false]);
+      db.prepare('DELETE FROM connector_runs WHERE id = ?').run(mixed.plan_id);
       const stored = await tool('plan_run', capped);
-      db.prepare("UPDATE connector_runs SET plan = json_set(plan, '$.web', json('true')) WHERE id = ?").run(stored.plan_id);
+      db.prepare("UPDATE connector_runs SET plan = json_set(plan, '$.player_web[0]', json('true')) WHERE id = ?").run(stored.plan_id);
       const started = await tool('start_run', { plan_id: stored.plan_id });
       if (!started.error) await settle(stored.plan_id);
       db.prepare('DELETE FROM connector_api_players').run();
-      await guard('a stored plan switches web on for a capped API player', () => assert.match(String(started.error), /Web research is unavailable/));
+      await guard('a stored plan switches web on for a capped API player', () => assert.match(String(started.error), /Player web access changed/));
     }
     {
       const { callTool } = require('../lib/hub/mcp');
@@ -1110,6 +1120,36 @@ module.exports = async function testRuns(ok) {
       }
     }
 
+    if (canRunClaude) {
+      const profile = path.join(root, '.spar', 'profiles', 'claude-third');
+      fs.mkdirSync(profile, { mode: 0o700 });
+      const owner = (...args) => spawnSync(process.execPath, [cli, ...args], { env, encoding: 'utf8' });
+      const setup = owner('runs', 'always-player', 'claude@third');
+      assert.equal(setup.status, 0, setup.stderr);
+      const roster = ['claude', 'claude@second', 'claude@third'];
+      const relay = await replacement.tool('plan_run', { ...params, turns: 4 });
+      assert.deepEqual(relay.turn_order, [...roster, roster[0]]);
+      assert.match(relay.notices[0], /Added always-player claude@third/);
+      const started = await replacement.tool('start_run', { plan_id: relay.plan_id });
+      assert.equal(started.status, 'running', JSON.stringify(started));
+      await until(replacement.tool, relay.plan_id, 'completed');
+      const listed = owner('history', 'matches');
+      assert.equal(listed.status, 0, listed.stderr);
+      const list = JSON.parse(listed.stdout).find(match => match.id === relay.plan_id);
+      assert.deepEqual(list.players.map(({ id, side }) => [id, side]), roster.map((id, i) => [id, ['left', 'right', 'p3'][i]]));
+      const shown = owner('history', 'match', relay.plan_id);
+      assert.equal(shown.status, 0, shown.stderr);
+      const record = JSON.parse(shown.stdout);
+      assert.deepEqual(record.players.map(player => player.id), roster);
+      assert.deepEqual(record.turns.map(turn => turn.side), ['left', 'right', 'p3', 'left']);
+      const replies = record.turns[3].attempts[0].prompt.split('\n\n')[0];
+      assert.deepEqual(JSON.parse(replies).peer_answers, [1, 2].map(index =>
+        ({ player: roster[index], answer: record.turns[index].attempts[0].reply })));
+      const disabled = owner('runs', 'always-player', 'off');
+      assert.equal(disabled.status, 0, disabled.stderr);
+      assert.deepEqual((await replacement.tool('plan_run', params)).turn_order, roster.slice(0, 2));
+      ok('three-player relay sends both peers to turn four and history list and detail show all three players');
+    }
     const seed = db.prepare('INSERT INTO connector_runs (id, account_id, project_id, plan, created, started) VALUES (?, ?, ?, ?, ?, ?)');
     for (let i = 0; i < 100; i++) seed.run('limit-' + i, account, project, '{}', new Date().toISOString(), new Date().toISOString());
     db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(api, 'test-provider', 2);

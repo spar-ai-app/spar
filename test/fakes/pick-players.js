@@ -29,7 +29,7 @@ require('../../lib/usage').createUsage = () => ({
 });
 const promo = require('../../lib/hub/run-players');
 promo.promoStatus = () => (state.budget ? { ok: true } : { ok: false, reason: 'No budget.' });
-promo.promoPlayer = id => (state.budget ? { agent: { id, api: true, billing: 'promo_api' } } : { reason: 'No budget.' });
+promo.promoPlayer = id => (state.budget ? { agent: { id, api: true, billing: 'promo_api', precheck: promo.promoStatus } } : { reason: 'No budget.' });
 
 const { openHub, addAccount, addProject } = require('../../lib/hub/store');
 const { addRunTools, runScope } = require('../../lib/hub/runs');
@@ -52,16 +52,28 @@ const { callTool } = require('../../lib/hub/mcp');
       const reply = JSON.parse(text);
       assert.equal(reply.status, 'approval_required', text);
       const plan = JSON.parse(db.prepare('SELECT plan FROM connector_runs WHERE id = ?').get(reply.plan_id).plan);
-      return { players: reply.disclosures.map(item => item.player), web: plan.web };
+      return { players: reply.disclosures.map(item => item.player), web: plan.web, notices: reply.notices ?? [] };
     };
     const refusal = /^Two available players from different providers are required/;
 
     state.ids = ['claude', 'codex', 'gemini'];
     state.budget = true;
-    assert.deepEqual((await run({})).players, ['anthropic:claude-fable-5-2', 'codex']);
+    assert.deepEqual((await run({})).players, ['anthropic:claude-fable-5-2', 'codex', 'gemini']);
+    const fable = 'anthropic:claude-fable-5-2';
+    const explicit = await run({ players: ['codex', 'gemini'] });
+    assert.deepEqual(explicit.players, ['codex', 'gemini', fable]);
+    assert.match(explicit.notices[0], /Added always-player/);
+    const full = ['claude', 'codex', 'gemini', 'codex@work'];
+    const fullPlan = await run({ players: full });
+    assert.deepEqual(fullPlan.players, full);
+    assert.ok(!fullPlan.notices.some(notice => notice.includes(fable)));
+    assert.match((await run({ players: [...full, fable] })).error, /Invalid value/);
+    assert.match((await run({ players: [full[0], full[0]] })).error, /distinct players/);
     state.budget = false;
-    assert.deepEqual((await run({})).players, ['claude', 'codex']);
-    console.log('with a promo budget spar_run pairs Fable with a CLI player from another vendor, else two CLI players');
+    const skipped = await run({});
+    assert.deepEqual(skipped.players, ['claude', 'codex']);
+    assert.match(skipped.notices[0], /unavailable/);
+    console.log('spar_run picks Fable and two distinct CLI providers when available, and skips an always-player without budget or room');
 
     // Fable and the Claude CLI are one vendor, so they are never paired.
     state.budget = true;
@@ -86,13 +98,25 @@ const { callTool } = require('../../lib/hub/mcp');
     state.ids = ['claude@paid', 'codex', 'gemini'];
     state.paid.add('claude@paid');
     assert.deepEqual((await run({})).players, ['codex', 'gemini']);
+    assert.ok(!state.checked.includes('claude@paid'), 'A player on paid overage is not sign-in checked.');
     console.log('spar_run skips a player with no lockdown pass, a signed-out player and one on paid overage');
 
-    // Relay: Gemini is left out only for an explicit web: false, as plan() turns web on otherwise.
+    // Relay: Gemini is left out only for an explicit web: false.
     state.ids = ['claude', 'gemini'];
     assert.match((await run({ turns: 2, web: false })).error, refusal);
-    assert.deepEqual(await run({ turns: 2 }), { players: ['claude', 'gemini'], web: true });
+    assert.deepEqual((await run({ turns: 2 })).players, ['claude', 'gemini']);
+    assert.equal((await run({ turns: 2 })).web, false);
     console.log('spar_run and plan agree on Gemini in a relay run with web left out');
+
+    // A picked relay keeps the always-player and picks fewer CLI players, so every player gets a turn.
+    state.ids = ['claude', 'codex', 'gemini'];
+    state.budget = true;
+    const short = await run({ turns: 2 });
+    assert.equal(short.players.length, 2, JSON.stringify(short.players));
+    assert.equal(short.players[0], fable);
+    assert.ok(short.notices.includes(`Added always-player ${fable}.`), JSON.stringify(short.notices));
+    assert.deepEqual((await run({ turns: 3 })).players, [fable, 'codex', 'gemini']);
+    console.log('spar_run keeps the always-player in a picked relay and picks fewer CLI players');
   } finally {
     db.close();
     fs.rmSync(root, { recursive: true, force: true });

@@ -1,0 +1,228 @@
+'use strict';
+
+// Relay runs with three and four stand-in players, in their own process. The player, probe, usage,
+// registry and promo modules are replaced before lib/hub/runs.js loads them, so no CLI starts and no
+// API is called. Prints one line per passed check for test/one-call.js.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-relay-'));
+Object.assign(process.env, { HOME: root, USERPROFILE: root, FAKE_STATE: root, SPAR_HUB_DIR: path.join(root, 'hub') });
+// The run start notification on macOS is recorded, not shown.
+require('./connector-notification');
+
+const state = { budget: true, refused: false, signedOut: new Set() };
+let replies = 0;
+const stand = id => ({
+  id,
+  signedIn: async (_a, _b, _c, report) => { report('subscription'); return !state.signedOut.has(id); },
+  play: async () => ({ text: `Answer ${++replies} by ${id}` })
+});
+const players = require('../../lib/players');
+players.playerIds = () => ['codex', 'codex@two', 'codex@three', 'codex@four'];
+players.validPlayer = () => true;
+players.player = id => ({ ...stand(id), bin: 'codex' });
+require('../../lib/agents').connectorRefusal = () => null;
+const run = require('../../lib/run');
+run.pinCli = () => '/fake/cli';
+run.cliVersion = () => 'fake 1.0';
+run.managedClaudeSources = () => [];
+require('../../lib/usage').createUsage = () => ({
+  rank: list => [...list], refusal: () => undefined, describe: () => 'unknown', overage: () => false
+});
+const active = require('../../lib/active');
+active.registerMatch = () => ({ release() {} });
+active.activeMatches = () => [];
+const promo = require('../../lib/hub/run-players');
+const budget = () => (state.budget ? { ok: true } : { ok: false, reason: 'The Claude API budget is spent.' });
+// state.refused: the promo player is refused outright, as getPlayer does at start once the budget is spent.
+promo.promoPlayer = id => state.refused ? { reason: 'The Claude API budget is spent.' }
+  : { agent: { ...stand(id), api: true, billing: 'promo_api', precheck: budget } };
+
+const { openHub, addAccount, addProject } = require('../../lib/hub/store');
+const { addRunTools, runScope } = require('../../lib/hub/runs');
+const { callTool } = require('../../lib/hub/mcp');
+const { runHub } = require('../../lib/hub/cli');
+
+const fable = 'anthropic:claude-fable-5-2';
+
+(async () => {
+  const db = openHub(process.env.SPAR_HUB_DIR);
+  try {
+    const account = addAccount(db, 'local', 'Relay caller');
+    const project = addProject(db, 'Relay project');
+    const tools = new Map();
+    addRunTools(db, { id: account }, tools, { stops: new Set() });
+    db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, project, runScope);
+    const call = async (name, args, list = tools) => {
+      const result = await callTool(list, { name: 'spar_' + name, arguments: args }, 'masked');
+      const text = result.content[0].text;
+      return result.isError ? { error: text } : JSON.parse(text);
+    };
+    const always = id => {
+      db.exec("DELETE FROM connector_run_settings WHERE key GLOB 'always-player:*'");
+      db.prepare('INSERT INTO connector_run_settings VALUES (?)').run('always-player:' + id);
+    };
+    const plan = async (players, turns) => {
+      const planned = await call('plan_run', { project, task: 'Relay task', players, turns });
+      assert.ok(planned.plan_id, JSON.stringify(planned));
+      return planned;
+    };
+    const finish = async (id, expected = 'completed') => {
+      const started = await call('start_run', { plan_id: id });
+      assert.equal(started.status, 'running', JSON.stringify(started));
+      let status;
+      for (let tries = 0; tries < 300; tries++) {
+        status = await call('get_run', { run_id: id });
+        if (status.status !== 'running') break;
+        await delay(20);
+      }
+      assert.equal(status.status, expected, JSON.stringify(status));
+      return status;
+    };
+    // The JSON the owner sees from spar history match and spar history matches.
+    const hub = argv => {
+      const printed = [];
+      assert.equal(runHub(argv, line => printed.push(line)), 0);
+      return JSON.parse(printed[0]);
+    };
+    const shown = id => hub(['history', 'match', id]);
+    const listed = id => hub(['history', 'matches']).find(match => match.id === id);
+    const peers = turn => JSON.parse(turn.attempts[0].prompt).peer_answers;
+    const reply = (record, n) => record.turns[n - 1].attempts[0].reply;
+
+    // Three players: the opener gets the plain task, then each turn gets every other player's latest reply.
+    always('off');
+    const three = ['codex', 'codex@two', 'codex@three'];
+    const trio = await plan(three, 4);
+    assert.deepEqual(trio.turn_order, [...three, 'codex']);
+    assert.equal(trio.disclosures[0].first_prompt, 'Relay task');
+    const trioStatus = await finish(trio.plan_id);
+    assert.deepEqual(trioStatus.turns.map(turn => turn.player), [...three, 'codex']);
+    const trioRecord = shown(trio.plan_id);
+    assert.equal(trioRecord.turns[0].attempts[0].prompt, 'Relay task');
+    assert.deepEqual(peers(trioRecord.turns[1]), [{ player: 'codex', answer: reply(trioRecord, 1) }]);
+    assert.deepEqual(peers(trioRecord.turns[2]), [{ player: 'codex', answer: reply(trioRecord, 1) },
+      { player: 'codex@two', answer: reply(trioRecord, 2) }]);
+    assert.deepEqual(peers(trioRecord.turns[3]), [{ player: 'codex@two', answer: reply(trioRecord, 2) },
+      { player: 'codex@three', answer: reply(trioRecord, 3) }]);
+    assert.deepEqual(trioRecord.turns.map(turn => turn.side), ['left', 'right', 'p3', 'left']);
+    assert.deepEqual(listed(trio.plan_id).players.map(({ id, side }) => [id, side]),
+      [['codex', 'left'], ['codex@two', 'right'], ['codex@three', 'p3']]);
+    assert.deepEqual((await call('get_run_events', { run_id: trio.plan_id })).items.map(item => item.player), [...three, 'codex']);
+    assert.equal((await call('get_run_result', { run_id: trio.plan_id })).reply, reply(trioRecord, 4));
+    console.log('a three-player relay of stand-in players opens with the plain task, sends each turn every other player\'s latest reply, and history lists all three');
+
+    // Four players: no room for the always-player, and turns five and six see all three peers.
+    always(fable);
+    const four = [...three, 'codex@four'];
+    const quartet = await plan(four, 6);
+    assert.deepEqual(quartet.turn_order, [...four, 'codex', 'codex@two']);
+    assert.equal(quartet.notices, undefined);
+    await finish(quartet.plan_id);
+    const quartetRecord = shown(quartet.plan_id);
+    assert.deepEqual(quartetRecord.players.map(player => player.side), ['left', 'right', 'p3', 'p4']);
+    assert.deepEqual(quartetRecord.turns.map(turn => turn.side), ['left', 'right', 'p3', 'p4', 'left', 'right']);
+    assert.equal(quartetRecord.turns[0].attempts[0].prompt, 'Relay task');
+    assert.deepEqual(peers(quartetRecord.turns[4]), [2, 3, 4].map(n => ({ player: four[n - 1], answer: reply(quartetRecord, n) })));
+    assert.deepEqual(peers(quartetRecord.turns[5]), [{ player: 'codex', answer: reply(quartetRecord, 5) },
+      { player: 'codex@three', answer: reply(quartetRecord, 3) }, { player: 'codex@four', answer: reply(quartetRecord, 4) }]);
+    assert.deepEqual(listed(quartet.plan_id).players.map(({ id, side }) => [id, side]),
+      four.map((id, index) => [id, ['left', 'right', 'p3', 'p4'][index]]));
+    console.log('a four-player relay rotates through the roster, shares all three peers\' latest replies, and history lists all four');
+
+    // A relay whose turn order never reaches the always-player does not add it.
+    const pair = await plan(['codex', 'codex@two'], 2);
+    assert.deepEqual(pair.turn_order, ['codex', 'codex@two']);
+    assert.deepEqual(pair.disclosures.map(item => item.player), ['codex', 'codex@two']);
+    assert.match(pair.notices[0], /^Always-player anthropic:claude-fable-5-2 was not added: this relay has no turn for it\.$/);
+    const storedPlan = id => JSON.parse(db.prepare('SELECT plan FROM connector_runs WHERE id = ?').get(id).plan);
+    assert.equal(storedPlan(pair.plan_id).auto_player, undefined);
+    db.prepare('DELETE FROM connector_runs WHERE id = ?').run(pair.plan_id);
+    console.log('a relay adds the always-player only when its turn order reaches it');
+
+    // An added always-player whose budget runs out mid-run is skipped, and the run goes on.
+    const added = await plan(['codex', 'codex@two'], 4);
+    assert.deepEqual(added.turn_order, ['codex', 'codex@two', fable, 'codex']);
+    assert.equal(storedPlan(added.plan_id).auto_player, fable);
+    state.budget = false;
+    const addedStatus = await finish(added.plan_id);
+    const addedRecord = shown(added.plan_id);
+    assert.deepEqual(addedRecord.turns.map(turn => turn.side), ['left', 'right', 'left']);
+    assert.ok(addedStatus.notices.includes(`Always-player ${fable} was skipped for the rest of this run. The Claude API budget is spent.`),
+      JSON.stringify(addedStatus.notices));
+    assert.deepEqual(peers(addedRecord.turns[2]), [{ player: 'codex@two', answer: reply(addedRecord, 2) }]);
+    // The skipped turn leaves no gap in turn numbers, in the record, the status or the events.
+    assert.deepEqual(addedRecord.turns.map(turn => [turn.turn, turn.sequence]), [[1, 1], [2, 2], [3, 3]]);
+    assert.deepEqual(addedStatus.turns.map(turn => turn.n), [1, 2, 3]);
+    assert.equal(addedStatus.cursor, 4);
+    assert.deepEqual((await call('get_run_events', { run_id: added.plan_id })).items.map(item => [item.turn, item.player]),
+      [[1, 'codex'], [2, 'codex@two'], [3, 'codex']]);
+    // A promo player the caller named still stops the run when its budget runs out.
+    always('off');
+    state.budget = true;
+    const named = await plan(['codex', fable], 2);
+    state.budget = false;
+    const namedStatus = await finish(named.plan_id, 'error');
+    assert.equal(namedStatus.error_code, 'api_budget_unavailable');
+    state.budget = true;
+    console.log('an added always-player whose budget runs out mid-relay is skipped with a notice, and a named one still stops the run');
+
+    // A CLI always-player that fails its sign-in check at start is skipped before any turn.
+    always('codex@three');
+    const cli = await plan(['codex', 'codex@two'], 4);
+    assert.deepEqual(cli.turn_order, ['codex', 'codex@two', 'codex@three', 'codex']);
+    state.signedOut.add('codex@three');
+    const cliStatus = await finish(cli.plan_id);
+    state.signedOut.clear();
+    assert.ok(cliStatus.notices.includes('Always-player codex@three was skipped for the rest of this run. Its subscription sign-in could not be verified.'),
+      JSON.stringify(cliStatus.notices));
+    const cliRecord = shown(cli.plan_id);
+    assert.deepEqual(cliRecord.turns.map(turn => [turn.turn, turn.side]), [[1, 'left'], [2, 'right'], [3, 'left']]);
+    console.log('an added CLI always-player that fails its sign-in check at start is skipped with a notice, and the relay goes on');
+
+    // An added always-player refused at start (its budget ran out after an approved plan) is skipped
+    // with a notice in a relay and in a fast run, and neither run fails.
+    always(fable);
+    const lateRelay = await plan(['codex', 'codex@two'], 4);
+    state.refused = true;
+    const lateRelayStatus = await finish(lateRelay.plan_id);
+    state.refused = false;
+    const refusedNotice = `Always-player ${fable} was skipped for the rest of this run. The Claude API budget is spent.`;
+    assert.ok(lateRelayStatus.notices.includes(refusedNotice), JSON.stringify(lateRelayStatus.notices));
+    assert.deepEqual(shown(lateRelay.plan_id).turns.map(turn => turn.side), ['left', 'right', 'left']);
+    const fast = await call('plan_run', { project, task: 'Fast task', players: ['codex', 'codex@two'] });
+    assert.equal(fast.mode, 'fast', JSON.stringify(fast));
+    assert.deepEqual(fast.disclosures.map(item => item.player), ['codex', 'codex@two', fable]);
+    state.refused = true;
+    const fastStatus = await finish(fast.plan_id);
+    state.refused = false;
+    assert.ok(fastStatus.notices.includes(refusedNotice), JSON.stringify(fastStatus.notices));
+    const fastRecord = shown(fast.plan_id);
+    const fableTurn = fastRecord.turns.find(turn => turn.side === 'p3');
+    assert.equal(fableTurn.attempts[0].launched, false);
+    assert.equal(fableTurn.attempts.some(attempt => attempt.reply !== undefined), false);
+    assert.ok(fastStatus.result.reply, JSON.stringify(fastStatus));
+    always('off');
+    console.log('an added always-player refused at the start of a relay or a fast run is skipped with a notice, and the run completes');
+
+    // A caller who has left starts nothing, also with named players and no picking.
+    const gone = new AbortController();
+    gone.abort();
+    const leftTools = new Map();
+    addRunTools(db, { id: account }, leftTools, { stops: new Set(), hangup: gone.signal });
+    const plans = () => db.prepare('SELECT count(*) AS count FROM connector_runs').get().count;
+    const before = plans();
+    const ended = 'The request ended before the run started. Nothing was started.';
+    assert.equal((await call('consult', { project, player: 'codex', question: 'Anyone there?' }, leftTools)).error, ended);
+    assert.equal((await call('run', { project, task: 'Anyone there?', players: ['codex', 'codex@two'], turns: 2 }, leftTools)).error, ended);
+    assert.equal(plans(), before);
+    console.log('spar_run and spar_consult with named players start nothing once the caller has left');
+  } finally {
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+})().then(() => process.exit(0), error => { console.error(error); process.exit(1); });

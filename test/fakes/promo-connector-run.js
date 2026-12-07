@@ -73,7 +73,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     assert.ok(!text.includes(key));
     return result.isError ? { error: text } : JSON.parse(text);
   };
-  // get_run, consult and run can wait (wait_seconds), so their result, refusals included, arrives as a promise.
+  // Run tools that check availability or wait for progress return a promise.
   const callAsync = async (name, args) => {
     const result = await callTool(tools, { name: 'spar_' + name, arguments: args }, 'masked');
     const text = result.content[0].text;
@@ -103,9 +103,9 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     available: true, budget_left_usd: 100, budget_until: until });
   console.log('connector listing shows Claude API players unavailable with the fix command, then available with the budget left');
 
-  const plan = call('plan_run', { project, task: 'Compare two options', players: ['codex', fable], turns: 2, web: true });
+  const plan = await callAsync('plan_run', { project, task: 'Compare two options', players: ['codex', fable], turns: 2, web: true });
   assert.ok(plan.plan_id, JSON.stringify(plan));
-  assert.deepEqual(plan.disclosures[1], { player: fable, provider: 'anthropic', task: 'Compare two options',
+  assert.deepEqual(plan.disclosures[1], { player: fable, provider: 'anthropic', task: 'Compare two options', web: true,
     system_prompt: require('../../lib/openrouter').SYSTEM, via: 'anthropic_api', billing: 'promo_credit',
     first_prompt: null, peer_output: true });
   assert.equal(call('start_run', { plan_id: plan.plan_id }).status, 'running');

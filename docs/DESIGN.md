@@ -6,6 +6,14 @@ thinking and medium default effort. Apply a single price tier at all prompt leng
 Keep the existing budget and key checks, including the larger reserve for web.
 Verify request bodies with injected fetch, both reservation paths, and both
 player lists. Removing the catalog entry would remove the option from both lists.
+## Connector runs with up to four players
+
+- Store up to four distinct player IDs in the existing plan and record. Use the existing side IDs for the first two slots.
+- Select two available CLI providers by usage headroom and include Fable by default when its budget allows. Store the owner's override as an existing settings key. Disclose additions and skips before approval.
+- Keep parallel fast openings and one closer. Relay passes the most recent redacted reply from each peer in round-robin order.
+- Apply web permissions to each player, preserve the prompt format for previously approved relay plans, and verify the history list and detail commands with a multi-player run.
+- Cover player limits, three and four fast openings, relay peer replies, and the owner setting with fixtures.
+
 ## 2026-12-06 One-call connector runs
 
 - Reuse plan and start for `spar_run`, preserving grants, approval and player lockdown. Resolve omitted projects from connection scope (named, then bound, then Chats) and pick distinct providers by usage headroom, promo Claude API players included.

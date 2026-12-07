@@ -98,6 +98,8 @@ module.exports = async function testOneCall(ok) {
     const { backgrounded } = require('../lib/hub/mcp');
     const pending = Promise.resolve({});
     assert.equal(backgrounded('spar_get_run', pending), true);
+    // spar_plan_run can wait on a sign-in check, so it is answered in the background like the other run tools.
+    assert.equal(backgrounded('spar_plan_run', pending), true);
     assert.equal(backgrounded('generate_image', pending), false);
     assert.equal(backgrounded('spar_search_history', pending), false);
     assert.equal(backgrounded('spar_get_run', {}), false);
@@ -119,7 +121,7 @@ module.exports = async function testOneCall(ok) {
   }
 
   const flags = process.execArgv.filter(arg => arg === '--experimental-sqlite');
-  for (const script of ['pick-players.js', 'bridge-wait.js']) {
+  for (const script of ['pick-players.js', 'bridge-wait.js', 'relay-players.js']) {
     const result = spawnSync(process.execPath, [...flags, path.join(__dirname, 'fakes', script)], { encoding: 'utf8', timeout: 60_000 });
     assert.equal(result.status, 0, result.stderr || result.error?.message);
     for (const line of result.stdout.trim().split('\n')) ok(line);
