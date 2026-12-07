@@ -1,3 +1,12 @@
+## Connector fast mode (Brief 3)
+
+- `plan_run` without `turns` stores `mode: 'fast'`. With `turns` the plan, disclosure and run are relay, unchanged. The cap stays at two players, but the engine (`lib/hub/run-engine.js`) works for any number.
+- Round 1: every turn object goes into the record first, in player order. Then each player, at the same time, runs its sign-in check (or the API cap check) and plays the opening (`{ task, instructions }`) at low effort, all inside a 100 s deadline. A failure sets `attempt.error_code` (`sign_in_required`, `player_failed`, `deadline`, or the existing `guarded_stop` and `lockdown_unverified`) and drops that player. A player that never launched has `launched: false`. A lockdown breach, paid overage or a cancel aborts every player and ends the run as relay does.
+- Round 2: with two or more openings, the first player closes with `{ task, instructions, answers: [{ player, answer }] }` at medium effort inside 70 s. One opening is the result, with a warning. No openings ends with `no_answers`. A failed closer leaves the last opening as the result, with a warning.
+- Each fast turn records `round`, `started_at`, `ended_at` and `seconds`. Fast records carry `run_mode: 'fast'`, and the ledger gives each attempt fixed message slots (`(sequence - 1) * 4 + attempt * 2`), because replies arrive out of order.
+- Web: Gemini keeps its own search (decision 37). The other players follow the plan's web setting. The disclosure lists web per player, both rounds, efforts, deadlines and which provider receives whose output.
+- Effort: `agent.play` gets `effort`. Codex adds `-c model_reasoning_effort=<effort>` and Gemini adds `--effort <effort>` to the connector command. Both recipes are bumped and need a new probe pass.
+
 ## 2026-12-06: Gemini launcher and probe review fixes
 
 - Route launcher removal through a directory refusal with the path and move instructions. Check startup, doctor and restoration with a populated directory.

@@ -2346,6 +2346,7 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
     if (hasSqlite) {
       await require('./runs')(ok);
       await require('./mcp-reload')(ok);
+      await require('./run-engine')(ok);
       require('./remote-private')(ok);
       await require('./hub-gemini')(ok);
     }

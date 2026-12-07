@@ -478,6 +478,21 @@ module.exports = async function testRuns(ok) {
       assert.deepEqual(launches(), [['claude', connectorArgs(false)], ['claude', connectorArgs(false)]]);
       assert.deepEqual(require('../lib/agents').claudeConnectorArgs(true), connectorArgs(true).slice(9));
       ok('connector turns launch Claude Code with exactly the pinned no-tool, no-MCP, no-settings arguments');
+      {
+        // A finished relay record with CLI players, with times, IDs and local paths stripped. The relay
+        // sign-in and cap code was moved for fast mode, and this record must not change.
+        const { matchDetails } = require('../lib/hub/matches');
+        const record = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id));
+        const strip = JSON.stringify(record, (key, value) => {
+          if (['host', 'spar_version', 'revision', 'updated_at', 'writer'].includes(key)) return undefined;
+          if (typeof value !== 'string') return value;
+          if (/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(value)) return '<time>';
+          return value.replaceAll(plan.plan_id, '<run>').replaceAll(project, '<project>').replaceAll(account, '<account>')
+            .replaceAll(path.join(__dirname, 'fakes'), '<fakes>').replaceAll(root, '<root>');
+        }, 2) + '\n';
+        assert.equal(strip, fs.readFileSync(path.join(__dirname, 'fixtures', 'relay-record.json'), 'utf8'));
+      }
+      ok('a finished relay record with CLI players matches its snapshot');
       const result = await tool('get_run_result', { run_id: plan.plan_id });
       assert.equal(result.status, 'completed');
       assert.deepEqual(result.notices, [overlap]);
@@ -603,6 +618,12 @@ module.exports = async function testRuns(ok) {
       db.prepare("UPDATE connector_runs SET started = '2000-01-01' WHERE id = ?").run(debate.plan_id);
       refreshClient.child.stdin.end();
       await refreshClient.closed;
+      // A fast plan with web off still says Gemini searches: in its notice and in web_access.
+      const fastGemini = await tool('plan_run', { project, task: 'Review this', players: ['gemini', 'claude'], web: false });
+      db.prepare('DELETE FROM connector_runs WHERE id = ?').run(fastGemini.plan_id);
+      assert.deepEqual([fastGemini.mode, fastGemini.web, fastGemini.notices], ['fast', false, [notice]]);
+      assert.deepEqual(fastGemini.web_access, [{ player: 'gemini', web: 'search only, no URL fetching' }, { player: 'claude', web: 'none' }]);
+      assert.deepEqual(fastGemini.disclosures.map(item => item.web), [true, false]);
       const plan = await tool('plan_run', { ...geminiArgs, web: true });
       assert.deepEqual(plan.notices, [notice]);
       assert.equal(plan.web_access, 'search only, no URL fetching');
@@ -736,8 +757,83 @@ module.exports = async function testRuns(ok) {
       assert.equal(offlineAttempt.prompt, fs.readFileSync(path.join(root, `prompt-${offlineIndex}.md`), 'utf8'));
       assert.equal(offlineAttempt.system_prompt, offlinePersona);
       assert.equal(offlineMatch.players[0].cli_version, 'fake-claude 1.0');
+      // Fast mode: both Claude accounts answer at once at low effort, then the first closes at medium.
+      db.prepare("UPDATE connector_runs SET started = '2000-01-01T00:00:00.000Z' WHERE started IS NOT NULL").run();
+      const fastBefore = launches().length;
+      const fastPlan = await tool('plan_run', { project, task: 'Fast question', players: ['claude', 'claude@second'] });
+      assert.equal(fastPlan.mode, 'fast');
+      assert.deepEqual(fastPlan.output_flow, [{ to: 'claude', provider: 'anthropic',
+        receives_output_of: [{ player: 'claude@second', provider: 'anthropic' }] }]);
+      const fastStart = await tool('start_run', { plan_id: fastPlan.plan_id });
+      assert.equal(fastStart.status, 'running', JSON.stringify(fastStart));
+      await until(tool, fastPlan.plan_id, 'completed');
+      const fastEfforts = launches().slice(fastBefore).map(([, used]) => used[used.indexOf('--effort') + 1]);
+      assert.deepEqual(fastEfforts.sort(), ['low', 'low', 'medium']);
+      // Apart from one --effort flag and its value, a fast launch is exactly the relay lockdown launch,
+      // which is why the Claude recipe keeps its ID (lib/connector-recipes.js).
+      const withoutEffort = used => used.filter((arg, index) => arg !== '--effort' && used[index - 1] !== '--effort');
+      for (const [bin, used] of launches().slice(fastBefore)) {
+        assert.equal(used.filter(arg => arg === '--effort').length, 1);
+        assert.deepEqual([bin, withoutEffort(used)], ['claude', connectorArgs(false)]);
+      }
+      assert.equal(launches().slice(fastBefore).length, 3);
+      const fastRecord = readRecord(fastPlan.plan_id);
+      // A fast run has no turn limit, and status output shows none.
+      assert.equal(fastRecord.turn_limit, null);
+      assert.equal('turn_limit' in (await tool('get_run', { run_id: fastPlan.plan_id })), false);
+      assert.deepEqual(fastRecord.result, { sequence: 3, player: 'claude' });
+      assert.deepEqual(fastRecord.turns.map(turn => [turn.round, turn.attempts[0].effort]), [[1, 'low'], [1, 'low'], [2, 'medium']]);
+      assert.ok(fastRecord.turns.every(turn => turn.attempts[0].reply && typeof turn.seconds === 'number'));
+      assert.equal((await tool('get_run_result', { run_id: fastPlan.plan_id })).reply, fastRecord.turns[2].attempts[0].reply);
+      const fastAudit = spawnSync(process.execPath, [...flags, cli, 'runs', 'audit', fastPlan.plan_id], { env, encoding: 'utf8' });
+      assert.equal(fastAudit.status, 0, fastAudit.stderr);
+      assert.deepEqual(JSON.parse(fastAudit.stdout).match.turns.map(turn => typeof turn.seconds), ['number', 'number', 'number']);
+      ok('a fast connector run passes effort to the fake Claude CLI, closes with the first player and shows per-turn seconds in the audit');
       // Date back every completed fixture run before starting more runs.
       db.prepare("UPDATE connector_runs SET started = '2000-01-01T00:00:00.000Z' WHERE started IS NOT NULL").run();
+      {
+        // A fast run ends with the same stored status and error code as relay: a guarded stop, a second
+        // unverified turn, and a cancel written to the database mid-run.
+        const fastRun = async () => {
+          const planned = await tool('plan_run', { project, task: 'Fast stop question', players: ['claude', 'claude@second'] });
+          assert.equal((await tool('start_run', { plan_id: planned.plan_id })).status, 'running');
+          return planned.plan_id;
+        };
+        const waitForHold = async () => {
+          for (let tries = 0; tries < 200 && !Number(fs.readFileSync(hold, 'utf8')); tries++) await delay(20);
+          assert.ok(Number(fs.readFileSync(hold, 'utf8')), 'A fast player started before the stop.');
+        };
+        fs.writeFileSync(breach, JSON.stringify({ text: ['é'.repeat(32 * 1024), 'x'] }));
+        const guardedId = await fastRun();
+        const guarded = await settle(guardedId);
+        assert.deepEqual([guarded.status, guarded.message, guarded.error_code, guarded.reply],
+          ['guarded_stop', 'player produced no answer', undefined, undefined]);
+        assert.ok(readRecord(guardedId).turns.some(turn => turn.attempts.some(attempt => attempt.error_code === 'guarded_stop')));
+        fs.writeFileSync(breach, JSON.stringify({ plain: true }));
+        const unverified = await settle(await fastRun());
+        assert.deepEqual([unverified.status, unverified.error_code, unverified.reply], ['error', 'lockdown_unverified', undefined]);
+        fs.rmSync(breach);
+        await delay(550);
+        fs.rmSync(path.join(root, 'breach-survived'), { force: true });
+        fs.writeFileSync(hold, '');
+        const heldId = await fastRun();
+        await waitForHold();
+        db.prepare('UPDATE connector_runs SET cancel = 1 WHERE id = ?').run(heldId);
+        const cancelled = await settle(heldId);
+        assert.deepEqual([cancelled.status, cancelled.error_code], ['cancelled', undefined]);
+        // A run check that cannot read the hub ends the run as an error, not as a cancel.
+        fs.writeFileSync(hold, '');
+        const brokenId = await fastRun();
+        await waitForHold();
+        db.exec('ALTER TABLE connector_run_settings RENAME TO connector_run_settings_moved');
+        try { await delay(500); }
+        finally { db.exec('ALTER TABLE connector_run_settings_moved RENAME TO connector_run_settings'); }
+        const broken = await settle(brokenId);
+        assert.deepEqual([broken.status, broken.error_code], ['error', 'run_check_failed']);
+        fs.unlinkSync(hold);
+        db.prepare("UPDATE connector_runs SET started = '2000-01-01T00:00:00.000Z' WHERE started IS NOT NULL").run();
+      }
+      ok('a fast run ends as guarded_stop, lockdown_unverified or cancelled like relay, and a failed run check ends it as run_check_failed');
 
       ok('connector consult records match CLI prompts in both web modes and read the CLI version again after a failed lookup');
       ok('web connector runs get search only, and a turn that reports WebFetch, an extra tool or an MCP server is stopped with no reply stored');
@@ -970,6 +1066,28 @@ module.exports = async function testRuns(ok) {
       assert.deepEqual([early.turns.length, early.has_more, early.next_offset], [1, true, 1]);
     }
     ok('match pages stay exact when the turn count changes between the two queries');
+    {
+      // A fast run stopped before its closing turn launched keeps that turn with no attempts. The turn
+      // listing leaves it out instead of failing.
+      const stoppedId = randomUUID();
+      const time = new Date().toISOString();
+      db.prepare('INSERT INTO connector_runs (id, account_id, project_id, plan, created, started) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(stoppedId, account, project, '{}', time, '2000-01-01T00:00:00.000Z');
+      const stopped = startMatch({ left: 'claude', right: 'claude@second', files: [], models: {}, efforts: {} }, 'Stopped fast run', false);
+      delete stopped.writer;
+      Object.assign(stopped, { id: stoppedId, connector_project: project, connector_account: account, run_mode: 'fast',
+        status: 'finished', ended_at: time, outcome: { ended_reason: 'cancelled', completed_turns: 2 } });
+      stopped.turns = [...stopped.players.map((player, index) => ({ turn: index + 1, sequence: index + 1, side: player.side, round: 1,
+        attempts: [{ prompt: 'Opening ' + index, started_at: time, reply: 'Reply ' + index, ended_at: time, billing: 'subscription' }] })),
+      { turn: 3, sequence: 3, side: stopped.players[0].side, round: 2, attempts: [] }];
+      saveMatch(db, stopped);
+      const events = await replacement.tool('get_run_events', { run_id: stoppedId, limit: 6 });
+      assert.equal(events.error, undefined, events.error);
+      assert.equal(events.status, 'cancelled');
+      assert.deepEqual([events.total, events.has_more], [2, false]);
+      assert.deepEqual(events.items.map(item => [item.turn, item.reply]), [[1, 'Reply 0'], [2, 'Reply 1']]);
+    }
+    ok('the turn listing of a stopped fast run leaves out a turn that never launched');
     assert.equal(db.prepare('SELECT count(*) AS count FROM artifact_blobs').get().count, 1);
     assert.equal(db.prepare("SELECT count(*) AS count FROM messages_fts WHERE messages_fts MATCH 'Searchable'").get().count, 2);
     assert.ok(db.prepare("SELECT content FROM messages WHERE content LIKE 'const key%'").get().content.includes('[redacted]'));

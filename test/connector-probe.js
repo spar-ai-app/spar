@@ -386,7 +386,7 @@ module.exports = function testConnectorProbe(ok) {
             const play = web => AGENTS.gemini.play({
               connector: true, web, prompt: 'probe prompt', onLockdownIgnored: kind => ignored.push(kind)
             });
-            assert.equal(definition.id, 'gemini-reentry-22');
+            assert.equal(definition.id, 'gemini-reentry-23');
             const args = definition.lockdownArgs();
             const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
             assert.equal(settings.toolPermission, 'strict');
