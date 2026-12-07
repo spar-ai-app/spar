@@ -48,7 +48,6 @@ module.exports = async function testRuns(ok) {
   const stranger = addAccount(db, 'local', 'Stranger');
   grant(db, account, project);
   initialize(db);
-  db.exec("INSERT INTO connector_run_settings VALUES ('always-player:off')");
   // These checks cover per-project grants, so runs everywhere is off for both local accounts here.
   // test/run-access.js covers runs everywhere, which is on by default.
   for (const id of [account, stranger]) setRunsEverywhere(db, id, false);
@@ -422,7 +421,7 @@ module.exports = async function testRuns(ok) {
     }
     // Without a budget file a Claude API player is refused before any key lookup or request.
     assert.equal((await tool('consult', { project, player: 'anthropic:claude-haiku-5-5', question: 'One question' })).error,
-      'Claude API has no budget set. Run spar players budget anthropic --cap <usd> --until <ISO time with timezone>.');
+      'Claude Haiku 5.5 on promo credit is unavailable: Claude API has no budget set. Run spar players budget anthropic --cap <usd> --until <ISO time with timezone>. Nothing else was started in its place. Ask the user what to do.');
     assert.equal((await tool('consult', { project, player: 'anthropic:claude-unknown', question: 'One question' })).error,
       'Player unavailable for connector runs.');
     assert.match((await tool('consult', { project, player: 'codex', question: 'One question', web: true })).error, /Codex\) is unavailable for connector runs/);

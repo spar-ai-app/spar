@@ -164,3 +164,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Time broad FTS queries against large stored payloads. Small fixture rows hide database page-read costs.
 - On MCP stdin close, stop run waits with the hangup signal so image requests can still finish sending their replies.
 - Make stand-ins distinguish a feature enabled by a CLI flag from the same feature explicitly disabled.
+
+- Use the saved connector plan to identify how a player joined. The owner can change the always-player setting after planning.

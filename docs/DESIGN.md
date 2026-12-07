@@ -1,3 +1,12 @@
+## 2026-12-07 Connector player selection
+
+Use task keywords to give Fable first place on review and reasoning tasks when
+the local promo check passes. Fill the second spot by CLI usage and provider.
+An explicitly configured always-player keeps its existing roster rules.
+An absent setting means off. Resolve the Fable alias before validating names,
+and surface named promo budget and key refusals in plans and run status.
+Picker and relay fixtures cover the roster, aliases, and refusals.
+
 ## 2026-12-06: Claude Sonnet 5.5 promo player
 
 Add Sonnet to the shared Anthropic catalog so terminal chat and connector runs
@@ -9,7 +18,7 @@ player lists. Removing the catalog entry would remove the option from both lists
 ## Connector runs with up to four players
 
 - Store up to four distinct player IDs in the existing plan and record. Use the existing side IDs for the first two slots.
-- Select two available CLI providers by usage headroom and include Fable by default when its budget allows. Store the owner's override as an existing settings key. Disclose additions and skips before approval.
+- Use the existing settings key for the owner's always-player. Disclose picks, additions and skips before approval.
 - Keep parallel fast openings and one closer. Relay passes the most recent redacted reply from each peer in round-robin order.
 - Apply web permissions to each player, preserve the prompt format for previously approved relay plans, and verify the history list and detail commands with a multi-player run.
 - Cover player limits, three and four fast openings, relay peer replies, and the owner setting with fixtures.

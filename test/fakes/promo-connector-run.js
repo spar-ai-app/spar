@@ -34,8 +34,10 @@ const { recipes } = require('../../lib/connector-recipes');
 const requests = [];
 const reply = 'Promo answer with search.';
 let broken = false;
+let unauthorized = false;
 const fetch = async (url, options) => {
   requests.push({ url, headers: options.headers, body: JSON.parse(options.body) });
+  if (unauthorized) return new Response(null, { status: 401 });
   // A stream that ends after message_start: the reservation stays in the budget.
   if (broken) return new Response('data: ' + JSON.stringify({ type: 'message_start', message: { usage: { input_tokens: 900 } } }) + '\n\n');
   const events = [
@@ -86,7 +88,8 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   const setUp = 'Claude API has no budget set. Run spar players budget anthropic --cap <usd> --until <ISO time with timezone>.';
   assert.deepEqual(listed().map(item => [item.id, item.available, item.reason]),
     anthropic.models.map(model => ['anthropic:' + model, false, setUp]));
-  assert.equal((await callAsync('consult', { project, player: fable, question: 'Question' })).error, setUp);
+  assert.equal((await callAsync('consult', { project, player: 'FaBlE', question: 'Question' })).error,
+    `Claude Fable 5.2 on promo credit is unavailable: ${setUp} Nothing else was started in its place. Ask the user what to do.`);
   const until = new Date(Date.now() + 3600000).toISOString();
   configure(['--cap', '100', '--until', until], () => {});
   keyPresent = false;
@@ -162,5 +165,14 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   assert.ok(failedAttempt.cost_usd > 0);
   assert.equal(Math.round(failedAttempt.cost_usd * 1e9), spentAfter - spentBefore);
   console.log('a failed promo Claude API attempt records the reservation it left in the budget as its cost');
+  unauthorized = true;
+  const lostKey = await callAsync('consult', { project, player: 'fable', question: 'Check the key' });
+  assert.equal(lostKey.status, 'error');
+  assert.equal(lostKey.error_code, 'api_budget_unavailable');
+  assert.deepEqual(lostKey.notices, [
+    'Claude Fable 5.2 on promo credit is unavailable: Claude API request failed (HTTP 401). Nothing else was started in its place. Ask the user what to do.'
+  ]);
+  assert.equal(lostKey.result.reply, null);
+  console.log('a named Fable consult stops when the promo API refuses its key at launch');
   db.close();
 })().catch(error => { console.error(error); process.exitCode = 1; });

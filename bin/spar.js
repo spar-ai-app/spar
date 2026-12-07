@@ -37,7 +37,7 @@ const HELP = `
     spar remote setup [--tailscale] [--all-projects]
                                             guide private remote connector setup
     spar remote watch                       watch remote connector activity
-    spar runs always-player <id>|off   add a default player to connector debates
+    spar runs always-player <id>|off   set a connector always-player (default off)
     spar hub sync init|join <shared-folder>  set up encrypted history sync
     spar hub sync pair <request-id>        approve a device in a terminal
     spar hub sync now|status|off|on|compact

@@ -9,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-pick-'));
-const state = { ids: [], noPass: new Set(), signedOut: new Set(), paid: new Set(), budget: false, checked: [] };
+const state = { ids: [], noPass: new Set(), signedOut: new Set(), paid: new Set(), budget: false, webBudget: true, checked: [] };
 
 const players = require('../../lib/players');
 players.playerIds = () => state.ids;
@@ -29,7 +29,7 @@ require('../../lib/usage').createUsage = () => ({
 });
 const promo = require('../../lib/hub/run-players');
 promo.promoStatus = () => (state.budget ? { ok: true } : { ok: false, reason: 'No budget.' });
-promo.promoPlayer = id => (state.budget ? { agent: { id, api: true, billing: 'promo_api', precheck: promo.promoStatus } } : { reason: 'No budget.' });
+promo.promoPlayer = id => (state.budget ? { agent: { id, api: true, billing: 'promo_api', precheck: web => web && !state.webBudget ? { ok: false, reason: 'No web budget.' } : promo.promoStatus() } } : { reason: 'No budget.' });
 
 const { openHub, addAccount, addProject } = require('../../lib/hub/store');
 const { addRunTools, runScope } = require('../../lib/hub/runs');
@@ -58,8 +58,32 @@ const { callTool } = require('../../lib/hub/mcp');
 
     state.ids = ['claude', 'codex', 'gemini'];
     state.budget = true;
-    assert.deepEqual((await run({})).players, ['anthropic:claude-fable-5-2', 'codex', 'gemini']);
     const fable = 'anthropic:claude-fable-5-2';
+    const task = 'Review this patch';
+    const review = await run({ task });
+    assert.deepEqual(review.players, [fable, 'codex']);
+    assert.deepEqual(review.notices, ['Picked Fable (promo credit): the task is a review.']);
+    assert.ok(!state.checked.includes('claude'));
+    const plain = await run({ task: 'Implement pagination' });
+    assert.deepEqual(plain.players, ['claude', 'codex']);
+    assert.deepEqual(plain.notices, []);
+    state.webBudget = false;
+    const webReview = await run({ task, web: true });
+    assert.deepEqual(webReview.players, ['claude', 'codex']);
+    assert.deepEqual(webReview.notices, []);
+    assert.match((await run({ task, web: true, players: ['FaBlE', 'codex'] })).error, /No web budget/);
+    state.budget = false;
+    const noPromo = await run({ task });
+    assert.deepEqual(noPromo.players, ['claude', 'codex']);
+    assert.deepEqual(noPromo.notices, []);
+    console.log('spar_run picks Fable first for a review with promo credit and uses CLI players for plain tasks or unavailable credit');
+
+    state.budget = true;
+    const alias = await run({ players: ['FaBlE', 'codex'] });
+    assert.deepEqual(alias.players, [fable, 'codex']);
+    assert.match((await run({ players: ['FABLE', fable] })).error, /distinct players/);
+    db.prepare('INSERT INTO connector_run_settings VALUES (?)').run('always-player:' + fable);
+    assert.deepEqual((await run({})).players, [fable, 'codex', 'gemini']);
     const explicit = await run({ players: ['codex', 'gemini'] });
     assert.deepEqual(explicit.players, ['codex', 'gemini', fable]);
     assert.match(explicit.notices[0], /Added always-player/);
@@ -75,10 +99,11 @@ const { callTool } = require('../../lib/hub/mcp');
     assert.match(skipped.notices[0], /unavailable/);
     console.log('spar_run picks Fable and two distinct CLI providers when available, and skips an always-player without budget or room');
 
+    db.exec("DELETE FROM connector_run_settings WHERE key GLOB 'always-player:*'");
     // Fable and the Claude CLI are one vendor, so they are never paired.
     state.budget = true;
     state.ids = ['claude', 'claude@second'];
-    assert.match((await run({})).error, refusal);
+    assert.match((await run({ task })).error, refusal);
     // An OpenRouter API player is never picked unless named, and neither is a second Claude account.
     state.budget = false;
     db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run('openrouter:test/model', 'test-provider', 2);
@@ -111,6 +136,7 @@ const { callTool } = require('../../lib/hub/mcp');
     // A picked relay keeps the always-player and picks fewer CLI players, so every player gets a turn.
     state.ids = ['claude', 'codex', 'gemini'];
     state.budget = true;
+    db.prepare('INSERT INTO connector_run_settings VALUES (?)').run('always-player:' + fable);
     const short = await run({ turns: 2 });
     assert.equal(short.players.length, 2, JSON.stringify(short.players));
     assert.equal(short.players[0], fable);

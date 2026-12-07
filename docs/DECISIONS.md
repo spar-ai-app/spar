@@ -205,4 +205,6 @@ Store observations per subscription player ID in private local JSON. A no-histor
 
 - Name searches rank chat-app sources before coding sessions and spar matches. Within a source group, literal phrases, exact word matches, and partial word matches precede fuzzy matches. Search merges joined and split spellings using the existing FTS vocabulary.
 
-43. **Connector debate rosters (maintainer, Brief 4).** A debate can have up to four distinct players. Task-only runs prefer Fable within the promo budget and choose CLI players by headroom from distinct providers. The owner can override or disable the default player. Each player receives its own approved search setting, so capped API players can play offline alongside players with search.
+43. **Connector debate rosters (maintainer, Brief 4).** A debate can have up to four distinct players. Each player receives its own approved search setting, so capped API players can play offline alongside players with search.
+
+**Connector picks (maintainer, 7 Dec 2026).** The always-player is off unless configured. Task-only runs use Fable for review and reasoning tasks when promo credit covers the run. CLI players are ranked by usage and automatic rosters use distinct providers. A named promo player whose budget or key is unavailable requires the calling chat to ask the user what to do.

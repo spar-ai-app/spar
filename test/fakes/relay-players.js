@@ -14,12 +14,15 @@ Object.assign(process.env, { HOME: root, USERPROFILE: root, FAKE_STATE: root, SP
 // The run start notification on macOS is recorded, not shown.
 require('./connector-notification');
 
-const state = { budget: true, refused: false, signedOut: new Set() };
+const state = { budget: true, refused: false, signedOut: new Set(), spendAfterPromo: false };
 let replies = 0;
 const stand = id => ({
   id,
   signedIn: async (_a, _b, _c, report) => { report('subscription'); return !state.signedOut.has(id); },
-  play: async () => ({ text: `Answer ${++replies} by ${id}` })
+  play: async () => {
+    if (id === fable && state.spendAfterPromo) state.budget = false;
+    return { text: `Answer ${++replies} by ${id}` };
+  }
 });
 const players = require('../../lib/players');
 players.playerIds = () => ['codex', 'codex@two', 'codex@three', 'codex@four'];
@@ -67,7 +70,7 @@ const fable = 'anthropic:claude-fable-5-2';
       db.prepare('INSERT INTO connector_run_settings VALUES (?)').run('always-player:' + id);
     };
     const plan = async (players, turns) => {
-      const planned = await call('plan_run', { project, task: 'Relay task', players, turns });
+      const planned = await call('plan_run', { project, task: 'Relay task', players, ...(turns !== undefined && { turns }) });
       assert.ok(planned.plan_id, JSON.stringify(planned));
       return planned;
     };
@@ -164,12 +167,46 @@ const fable = 'anthropic:claude-fable-5-2';
     // A promo player the caller named still stops the run when its budget runs out.
     always('off');
     state.budget = true;
-    const named = await plan(['codex', fable], 2);
-    state.budget = false;
-    const namedStatus = await finish(named.plan_id, 'error');
-    assert.equal(namedStatus.error_code, 'api_budget_unavailable');
-    state.budget = true;
-    console.log('an added always-player whose budget runs out mid-relay is skipped with a notice, and a named one still stops the run');
+    const refusal = 'Claude Fable 5.2 on promo credit is unavailable: The Claude API budget is spent. Nothing else was started in its place. Ask the user what to do.';
+    state.refused = true;
+    const refused = await call('plan_run', { project, task: 'Relay task', players: ['codex', 'FABLE'], turns: 3 });
+    assert.equal(refused.error, refusal);
+    state.refused = false;
+    state.spendAfterPromo = true;
+    for (const turns of [4, undefined]) {
+      // Put Fable first so it also closes the fast run.
+      const named = await plan(['FaBlE', 'codex'], turns);
+      assert.deepEqual(storedPlan(named.plan_id).players, [fable, 'codex']);
+      const namedStatus = await finish(named.plan_id, 'error');
+      assert.equal(namedStatus.error_code, 'api_budget_unavailable');
+      assert.equal(namedStatus.result.reply, null);
+      assert.ok(namedStatus.notices.includes(refusal), JSON.stringify(namedStatus));
+      assert.equal(shown(named.plan_id).turns.filter(turn => turn.attempts.some(attempt => attempt.reply)).length, 2);
+      state.budget = true;
+    }
+    state.spendAfterPromo = false;
+    console.log('a named Fable alias refuses at plan time and stops a relay or fast run when a later promo check fails');
+
+    for (const turns of [4, undefined]) {
+      always('off');
+      db.exec("INSERT INTO connector_run_settings VALUES ('approval')");
+      const picked = await call('run', {
+        project, task: 'Review this patch', ...(turns !== undefined && { turns }), wait_seconds: 0
+      });
+      assert.equal(picked.status, 'approval_required', JSON.stringify(picked));
+      assert.deepEqual(storedPlan(picked.plan_id).players, [fable, 'codex']);
+      db.exec("DELETE FROM connector_run_settings WHERE key = 'approval'");
+      // Changing the setting after picking must not change how the saved roster is described.
+      always(fable);
+      state.spendAfterPromo = true;
+      const pickedStatus = await finish(picked.plan_id);
+      assert.ok(pickedStatus.notices.includes(`Picked player ${fable} was skipped for the rest of this run. The Claude API budget is spent.`),
+        JSON.stringify(pickedStatus.notices));
+      assert.equal(pickedStatus.result.player, 'codex');
+      state.spendAfterPromo = false;
+      state.budget = true;
+    }
+    console.log('a task-fit Fable pick skips a later turn in relay and fast runs and keeps its original skip label');
 
     // A CLI always-player that fails its sign-in check at start is skipped before any turn.
     always('codex@three');

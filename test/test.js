@@ -2541,6 +2541,7 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
   let srv;
   (async () => {
     await require('./pong-anim')(ok);
+    require('./player-fit')(ok);
     if (hasSqlite) {
       await require('./runs')(ok);
       await require('./one-call')(ok);
