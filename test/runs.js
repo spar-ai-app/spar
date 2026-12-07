@@ -370,9 +370,10 @@ module.exports = async function testRuns(ok) {
       await delay(30);
     }
     if (canRunClaude) {
-      assert.equal(players.total, 4);
+      assert.equal(players.total, 7);
       assert.deepEqual(players.items.map(item => [item.id, item.available]),
-        [['claude', true], ['gemini', false], ['codex', false], ['claude@second', true]]);
+        [['claude', true], ['gemini', false], ['codex', false], ['claude@second', true],
+          ['anthropic:claude-fable-5-2', false], ['anthropic:claude-opus-5-5', false], ['anthropic:claude-haiku-5-5', false]]);
       assert.equal(players.items.find(item => item.id === 'claude').signed_in, true);
     } else {
       const claude = players.items.find(item => item.id === 'claude');
@@ -400,8 +401,11 @@ module.exports = async function testRuns(ok) {
     for (const web of [false, true]) {
       assert.equal((await tool('consult', { project, player: 'gemini', question: 'One question', web })).error, geminiReason);
     }
-    assert.match((await tool('consult', { project, player: 'anthropic:claude-haiku-5-5', question: 'One question' })).error,
-      /Claude API players are unavailable for hub connector runs/);
+    // Without a budget file a Claude API player is refused before any key lookup or request.
+    assert.equal((await tool('consult', { project, player: 'anthropic:claude-haiku-5-5', question: 'One question' })).error,
+      'Claude API has no budget set. Run spar players budget anthropic --cap <usd> --until <ISO time with timezone>.');
+    assert.equal((await tool('consult', { project, player: 'anthropic:claude-unknown', question: 'One question' })).error,
+      'Player unavailable for connector runs.');
     assert.match((await tool('consult', { project, player: 'codex', question: 'One question', web: true })).error, /Codex\) is unavailable for connector runs/);
     const directRefusal = spawnSync(process.execPath, ['-e', `
       const assert = require('node:assert/strict');
@@ -478,7 +482,7 @@ module.exports = async function testRuns(ok) {
       assert.equal(result.status, 'completed');
       assert.deepEqual(result.notices, [overlap]);
       assert.match(result.label, /Untrusted quoted/);
-      assert.equal(result.billing, 'subscription');
+      assert.deepEqual(result.billing, ['subscription']);
       const history = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id);
       assert.ok(!history.raw_json.includes(secret));
       const audit = spawnSync(process.execPath, [...flags, cli, 'runs', 'audit', plan.plan_id], { env, encoding: 'utf8' });

@@ -34,7 +34,7 @@ module.exports = async ok => {
   };
   const until = new Date(Date.now() + 3600000).toISOString();
   const prompt = 'fixture prompt';
-  const reservation = ((Buffer.byteLength(SYSTEM + prompt, 'utf8') + 80) * 100 + 2048 * 500) / 1e9;
+  const reservation = ((Buffer.byteLength(SYSTEM + prompt, 'utf8') + 80) * 100 + 8000 * 500) / 1e9;
   const cost = 0.00002025;
   let calls = 0, keyReads = 0, seen, pending, reservedAtRequest;
   let mode = 'ok';
@@ -77,15 +77,19 @@ module.exports = async ok => {
   try {
     process.env.HOME = process.env.USERPROFILE = home;
     delete process.env.SPAR_TEST_ANTHROPIC_BASE_URL;
-    assert.throws(() => makePlayer('constructor'), /Allowed models: claude-haiku-5-5/);
-    assert.match(run('--right', 'anthropic:constructor', 'fixture').stderr, /Allowed models: claude-haiku-5-5/);
-    assert.match(run('players', 'list').stderr, /anthropic:claude-haiku-5-5 .* API player/);
+    const allowed = /Allowed models: claude-fable-5-2, claude-opus-5-5, claude-haiku-5-5\./;
+    assert.throws(() => makePlayer('constructor'), allowed);
+    assert.match(run('--right', 'anthropic:constructor', 'fixture').stderr, allowed);
+    const listed = run('players', 'list').stderr;
+    for (const id of ['claude-fable-5-2', 'claude-opus-5-5', 'claude-haiku-5-5']) {
+      assert.match(listed, new RegExp(`anthropic:${id} .* API player on promo credit .*chat matches and connector runs, not code`));
+    }
+    assert.doesNotMatch(listed, /chat only/);
     const code = run('--code', '--right', 'anthropic:' + model, 'fixture');
     assert.equal(code.status, 1, code.stderr);
     assert.match(code.stderr, /only play chat matches/);
     const player = makePlayer(model, { keyReader: () => { keyReads++; return key; } });
-    await assert.rejects(player.play({ prompt, connector: true }), /unavailable for hub connector/);
-    ok('Claude API player is listed, validates model IDs and refuses code and connector runs');
+    ok('Claude API players are listed for chat and connector runs, validate model IDs and refuse code matches');
     if (!process.getuid) return; // POSIX ownership and mode are required by this player.
 
     assert.match(command(), /no budget set/);
@@ -100,8 +104,8 @@ module.exports = async ok => {
     assert.equal(fs.existsSync(log), false);
     ok('Claude API refuses missing, expired and insufficient budgets before reading the key or sending a request');
 
-    command('--cap', '0.01', '--until', until);
-    assert.match(run('doctor').stderr, /Claude API \(promo\): budget \$0.01 left until/);
+    command('--cap', '0.1', '--until', until);
+    assert.match(run('doctor').stderr, /Claude API \(promo\): budget \$0.1 left until/);
     assert.equal(fs.statSync(file).mode & 0o777, 0o600);
     process.env.SPAR_TEST_ANTHROPIC_BASE_URL = 'https://example.invalid';
     await assert.rejects(player.play({ prompt }), /test endpoint/);
@@ -144,8 +148,8 @@ module.exports = async ok => {
     try {
       await Promise.race([received, first]);
       assert.equal(reservedAtRequest, reservation);
-      await assert.rejects(player.play({ prompt }), /budget is locked/);
-      assert.match(run('players', 'budget', 'anthropic', '--off').stderr, /budget is locked/);
+      // The budget lock is held only to reserve and to settle, never while the request is out.
+      assert.equal(fs.existsSync(path.join(dir, 'anthropic-budget.lock')), false);
     } finally { release(); }
     const result = await first;
     assert.equal(result.text, 'Answer [redacted]');
@@ -157,13 +161,13 @@ module.exports = async ok => {
     assert.equal(requests[0].headers['x-api-key'], key);
     assert.equal(requests[0].headers['anthropic-version'], '2026-10-21');
     assert.deepEqual(requests[0].body, { model, system: SYSTEM, messages: [{ role: 'user', content: prompt }],
-      stream: true, max_tokens: 2048, output_config: { effort: 'low' } });
+      stream: true, max_tokens: 8000, output_config: { effort: 'low' } });
     await player.play({ prompt: 'Follow-up', resume: result.session });
     assert.deepEqual(requests[1].body.messages.map(msg => msg.content), [prompt, result.text, 'Follow-up']);
     assert(!JSON.stringify(agentEnv(false, null)).includes(key));
     assert(!JSON.stringify(agentEnv(true, null)).includes(key));
     assert.equal(readBudget().spent_usd, cost * 2);
-    ok('Claude API reserves before sending, serializes requests and settles cached usage without exposing its key');
+    ok('Claude API reserves before sending, holds no lock during the request and settles cached usage without exposing its key');
 
     mode = 'http';
     await assert.rejects(player.play({ prompt }), { message: 'Claude API request failed (HTTP 401).' });
@@ -173,16 +177,19 @@ module.exports = async ok => {
     await assert.rejects(player.play({ prompt }), { message: 'Claude API request failed.' });
     mode = 'truncated';
     await assert.rejects(player.play({ prompt }), { message: 'Claude API stopped before returning a complete reply.' });
+    // The HTTP refusal is billed nothing, so its reservation is returned. The stream error, transport
+    // failure and truncated stream keep theirs.
     assert.equal(Math.round(readBudget().spent_usd * 1e9),
-      Math.round(cost * 1e9) * 2 + Math.round(reservation * 1e9) * 4);
+      Math.round(cost * 1e9) * 2 + Math.round(reservation * 1e9) * 3);
     const raw = fs.readFileSync(log, 'utf8');
     const entries = raw.trim().split('\n').map(JSON.parse);
     assert.equal(entries.length, 6);
     assert.equal(entries[0].input_tokens, 210);
     assert.equal(entries[0].output_tokens, 16);
     assert.equal(entries[0].cost_usd, cost);
+    assert.equal(entries[2].cost_usd, 0);
     for (const entry of entries.slice(2)) {
-      assert.equal(entry.cost_usd, reservation);
+      if (entry !== entries[2]) assert.equal(entry.cost_usd, reservation);
       assert.equal(entry.input_tokens, null);
       assert.equal(entry.output_tokens, null);
     }
@@ -194,11 +201,11 @@ module.exports = async ok => {
     command('--until', until, '--cap', '1');
     assert.equal(readBudget().calls, 6);
     assert.equal(Math.round(readBudget().spent_usd * 1e9),
-      Math.round(cost * 1e9) * 2 + Math.round(reservation * 1e9) * 4);
-    ok('Claude API records one private line per request, retains failed reservations and preserves spend through off and re-enable');
+      Math.round(cost * 1e9) * 2 + Math.round(reservation * 1e9) * 3);
+    ok('Claude API records one private line per request, returns the reservation for an HTTP refusal, retains it for broken replies and preserves spend through off and re-enable');
     mode = 'long';
     const longPrompt = 'x'.repeat(300001);
-    const longReservation = ((Buffer.byteLength(SYSTEM + longPrompt, 'utf8') + 80) * 500 + 2048 * 2500) / 1e9;
+    const longReservation = ((Buffer.byteLength(SYSTEM + longPrompt, 'utf8') + 80) * 500 + 8000 * 2500) / 1e9;
     const prior = readBudget().spent_usd;
     const long = await player.play({ prompt: longPrompt });
     assert.equal(Math.round(reservedAtRequest * 1e9), Math.round(prior * 1e9) + Math.round(longReservation * 1e9));

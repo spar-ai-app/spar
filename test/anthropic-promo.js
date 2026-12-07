@@ -1,0 +1,487 @@
+'use strict';
+// Promo Claude API players: request bodies, stream parsing, prices, budget locking and settlement.
+// Every request goes to an injected fetch. Nothing here opens a socket.
+const assert = require('assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const anthropic = require('../lib/anthropic');
+const budget = require('../lib/anthropic-budget');
+const { configure } = budget;
+const { SYSTEM } = require('../lib/openrouter');
+
+const key = 'fixture-promo-key-never-print';
+const url = 'https://api.anthropic.com/v1/messages';
+const stream = events => new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''));
+const plain = (text, usage = { input_tokens: 50 }, stop = 'end_turn', output = 200) => stream([
+  { type: 'message_start', message: { usage: { ...usage, output_tokens: 1 } } },
+  { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+  { type: 'message_delta', delta: { stop_reason: stop }, usage: { output_tokens: output } },
+  { type: 'message_stop' },
+]);
+// Thinking, a signature, a server web search with its result, a citation and a ping, around the text.
+const searched = () => stream([
+  { type: 'message_start', message: { usage: { input_tokens: 50, output_tokens: 1 } } },
+  { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } },
+  { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'private reasoning' } },
+  { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'c2lnbmF0dXJl' } },
+  { type: 'content_block_stop', index: 0 },
+  { type: 'content_block_start', index: 1, content_block: { type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: {} } },
+  { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"query":"fixture"}' } },
+  { type: 'content_block_stop', index: 1 },
+  { type: 'content_block_start', index: 2, content_block: { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_1',
+    content: [{ type: 'web_search_result', title: 'Result', url: 'https://example.com', encrypted_content: 'opaque' }] } },
+  { type: 'content_block_stop', index: 2 },
+  { type: 'content_block_start', index: 3, content_block: { type: 'text', text: '' } },
+  { type: 'content_block_delta', index: 3, delta: { type: 'citations_delta', citation: { type: 'web_search_result_location',
+    url: 'https://example.com', title: 'Result', cited_text: 'cited words' } } },
+  { type: 'content_block_delta', index: 3, delta: { type: 'text_delta', text: 'Final ' } },
+  { type: 'content_block_delta', index: 3, delta: { type: 'text_delta', text: 'answer.' } },
+  { type: 'content_block_stop', index: 3 },
+  { type: 'ping' },
+  { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 200, server_tool_use: { web_search_requests: 1 } } },
+  { type: 'message_stop' },
+]);
+
+module.exports = async ok => {
+  // Model IDs, prices and request shapes need no budget storage.
+  {
+    const usage = { input_tokens: 1000, output_tokens: 2000, cache_read_input_tokens: 3000,
+      cache_creation_input_tokens: 400, server_tool_use: { web_search_requests: 2 } };
+    // Nanodollars: input, output, cache read, cache write, then two searches at $0.01.
+    assert.equal(anthropic.usageCost('claude-fable-5-2', usage).cost, 1000 * 8000 + 2000 * 40000 + 3000 * 200 + 400 * 10000 + 2 * 1e7);
+    assert.equal(anthropic.usageCost('claude-fable-5-2', usage).cost, 112600000);
+    assert.equal(anthropic.usageCost('claude-opus-5-5', usage).cost, 67200000);
+    assert.equal(anthropic.usageCost('claude-haiku-5-5', usage).cost, 1000 * 100 + 2000 * 500 + 3000 * 10 + 400 * 125 + 2 * 1e7);
+    // Haiku's top tier applies above 100K prompt tokens, counting cache reads; Fable and Opus have no tier.
+    const long = { input_tokens: 100000, cache_read_input_tokens: 1, output_tokens: 2000 };
+    assert.equal(anthropic.usageCost('claude-haiku-5-5', long).cost, 100000 * 500 + 50 + 2000 * 2500);
+    assert.equal(anthropic.usageCost('claude-haiku-5-5', { ...long, cache_read_input_tokens: 0 }).cost, 100000 * 100 + 2000 * 500);
+    assert.equal(anthropic.usageCost('claude-opus-5-5', long).cost, 100000 * 4000 + 400 + 2000 * 20000);
+    assert.equal(anthropic.usageCost('claude-fable-5-2', { input_tokens: 1, output_tokens: 1, server_tool_use: { web_search_requests: -1 } }), null);
+    // Reservations: the prompt estimate plus the full output allowance. With web, usage is taken to be
+    // cumulative over up to four sampling passes: the prompt 4 times, search results 1 + 2 + 3 = 6 times at
+    // 25,000 tokens each, and three search fees, all at the top tier.
+    assert.equal(anthropic.searchInput, 25000);
+    assert.equal(anthropic.reservationFor('claude-fable-5-2', 1000, false), 1000 * 8000 + 16000 * 40000);
+    assert.equal(anthropic.reservationFor('claude-fable-5-2', 1000, true), 4 * 1000 * 8000 + 6 * 25000 * 8000 + 16000 * 40000 + 3 * 1e7);
+    assert.equal(anthropic.reservationFor('claude-fable-5-2', 0, true), 1870000000); // $1.87 before the prompt.
+    assert.equal(anthropic.reservationFor('claude-opus-5-5', 1000, true), 4 * 1000 * 4000 + 6 * 25000 * 4000 + 16000 * 20000 + 3 * 1e7);
+    assert.equal(anthropic.reservationFor('claude-haiku-5-5', 1000, false), 1000 * 100 + 8000 * 500);
+    assert.equal(anthropic.reservationFor('claude-haiku-5-5', 1000, true), 4 * 1000 * 500 + 6 * 25000 * 500 + 8000 * 2500 + 3 * 1e7);
+    // A Fable history long enough to be priced near the old reservation is still covered by the new one:
+    // four passes over a 200,000-token prompt with three full results each time.
+    const history = 200000;
+    const worst = anthropic.usageCost('claude-fable-5-2', { input_tokens: 4 * history + 6 * 25000, output_tokens: 16000,
+      server_tool_use: { web_search_requests: 3 } }).cost;
+    assert.ok(anthropic.reservationFor('claude-fable-5-2', history, true) >= worst);
+    assert.deepEqual(Object.fromEntries(anthropic.models.map(model => [model, anthropic.catalog[model].name])),
+      { 'claude-fable-5-2': 'Claude Fable 5.2', 'claude-opus-5-5': 'Claude Opus 5.5', 'claude-haiku-5-5': 'Claude Haiku 5.5' });
+    assert.throws(() => anthropic.makePlayer('claude-fable-5-2', { fetch: async () => assert.fail('no request') }), /injected key reader/);
+    ok('Claude API prices cover input, output, cache reads and writes, the Haiku tier and web search fees, and reserve the worst case');
+  }
+
+  // A chat match records the same web value it sends to an API player, even when webExplicit is not a boolean.
+  {
+    const { play } = require('../lib/match');
+    for (const [web, webExplicit, expected] of [[true, 1, true], [true, false, false], [false, true, false]]) {
+      const sent = [];
+      const agent = { id: 'anthropic', name: 'Fake API', color: 'purple', api: true,
+        play: async options => { sent.push(options.web); return { text: 'Answer.', session: 'fake' }; } };
+      const history = { turns: [], players: [{}, {}], git: {} };
+      await play({ task: 'Question', leftAgent: agent, rightAgent: agent, web, webExplicit, turns: 1, quiet: true,
+        noHistory: true, models: {}, efforts: {}, history, persistHistory: () => {} });
+      assert.deepEqual(sent, [expected]);
+      assert.equal(history.turns[0].attempts[0].web, expected);
+    }
+    ok('a chat match sends an API player the same web value it records for the attempt');
+  }
+  if (!process.getuid) return; // Budget storage requires POSIX ownership and modes.
+
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-promo-api-'));
+  const dir = path.join(home, '.spar');
+  const file = path.join(dir, 'anthropic-budget.json');
+  const lock = path.join(dir, 'anthropic-budget.lock');
+  const log = path.join(dir, 'anthropic-spend.log');
+  const readBudget = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const nano = value => Math.round(value * 1e9);
+  const original = { HOME: process.env.HOME, base: process.env.SPAR_TEST_ANTHROPIC_BASE_URL };
+  const originalError = console.error;
+  const until = () => new Date(Date.now() + 3600000).toISOString();
+  let ns = '';
+  if (process.platform === 'linux') ns = fs.readlinkSync('/proc/self/ns/pid');
+  const scope = [os.hostname(), process.platform, ns].join(' ');
+  const plantLock = pid => {
+    fs.mkdirSync(lock, { mode: 0o700 });
+    fs.writeFileSync(path.join(lock, 'owner'), JSON.stringify({ pid, scope, token: 'fixture-' + pid }), { mode: 0o600 });
+  };
+  try {
+    process.env.HOME = home;
+    delete process.env.SPAR_TEST_ANTHROPIC_BASE_URL;
+    configure(['--cap', '100', '--until', until()], () => {});
+    const requests = [];
+    let respond = () => plain('Plain answer.');
+    const fetch = async (target, options) => {
+      requests.push({ url: target, headers: options.headers, body: JSON.parse(options.body) });
+      return respond();
+    };
+    let keyReadUnderLock = false;
+    const keyReader = () => {
+      // The key is read before the budget lock is taken (checked for calls made one at a time).
+      keyReadUnderLock ||= fs.existsSync(lock);
+      return key;
+    };
+    const make = model => anthropic.makePlayer(model, { keyReader, fetch });
+
+    for (const model of anthropic.models) {
+      const { maxTokens, thinking } = anthropic.catalog[model];
+      for (const web of [false, true]) {
+        await make(model).play({ prompt: 'Question', web });
+        const { url: target, headers, body } = requests.at(-1);
+        assert.equal(target, url);
+        assert.equal(headers['x-api-key'], key);
+        assert.deepEqual(body, { model, system: SYSTEM, messages: [{ role: 'user', content: 'Question' }], stream: true,
+          max_tokens: maxTokens, output_config: { effort: model === 'claude-haiku-5-5' ? 'low' : 'medium' },
+          ...(thinking && { thinking: { type: 'adaptive' } }),
+          ...(web && { tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 3 }] }) });
+        assert.doesNotMatch(JSON.stringify(body), /budget_tokens/);
+      }
+    }
+    assert.deepEqual(requests.map(request => request.body.thinking ?? null), [null, null,
+      { type: 'adaptive' }, { type: 'adaptive' }, null, null]);
+    assert.deepEqual(requests.map(request => 'tools' in request.body), [false, true, false, true, false, true]);
+    await make('claude-opus-5-5').play({ prompt: 'Question', effort: 'high' });
+    assert.deepEqual(requests.at(-1).body.output_config, { effort: 'high' });
+    await assert.rejects(make('claude-opus-5-5').play({ prompt: 'Question', effort: 'extreme' }), /effort must be one of/);
+    assert.equal(keyReadUnderLock, false);
+    ok('Claude API requests set max tokens and effort per model, adaptive thinking only for Opus, never budget_tokens, and the search tool only with web');
+
+    respond = searched;
+    const before = nano(readBudget().spent_usd);
+    const searcher = make('claude-fable-5-2');
+    const result = await searcher.play({ prompt: 'Search question', web: true });
+    assert.equal(result.text, 'Final answer.\n\nSources:\n- Result: https://example.com');
+    assert.equal(result.warnings, undefined);
+    assert.equal(nano(result.cost), 50 * 8000 + 200 * 40000 + 1e7);
+    assert.equal(nano(readBudget().spent_usd), before + 50 * 8000 + 200 * 40000 + 1e7);
+    // The next turn sends the earlier reply back without its Sources list.
+    respond = () => plain('Follow-up answer.');
+    await searcher.play({ prompt: 'Follow-up', resume: result.session, web: true });
+    assert.deepEqual(requests.at(-1).body.messages, [{ role: 'user', content: 'Search question' },
+      { role: 'assistant', content: 'Final answer.' }, { role: 'user', content: 'Follow-up' }]);
+    respond = searched;
+    ok('a Claude API reply shows its Sources list but keeps it out of the conversation history');
+    respond = () => plain('Cut short', undefined, 'max_tokens');
+    const cut = await make('claude-haiku-5-5').play({ prompt: 'Question' });
+    assert.equal(cut.text, 'Cut short');
+    assert.deepEqual(cut.warnings, ['Claude Haiku 5.5 reached its 8000-token output limit, so its reply may be cut short.']);
+    respond = () => plain('Partial', undefined, 'pause_turn');
+    assert.deepEqual((await make('claude-opus-5-5').play({ prompt: 'Question' })).warnings,
+      ['Claude Opus 5.5 paused before finishing its turn, so its reply may be incomplete.']);
+    respond = () => stream([
+      { type: 'message_start', message: { usage: { input_tokens: 50, output_tokens: 1 } } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'only thinking' } },
+      { type: 'message_delta', delta: { stop_reason: 'pause_turn' }, usage: { output_tokens: 20 } },
+      { type: 'message_stop' },
+    ]);
+    await assert.rejects(make('claude-opus-5-5').play({ prompt: 'Question' }),
+      { message: 'Claude API stopped before returning a complete reply (stop reason: pause_turn).' });
+    ok('Claude API streams keep only text through thinking, signature, search, result and citation events, and report max_tokens and pause_turn');
+
+    // Text before and after a search is split by a new line. Text blocks that follow each other (a
+    // citation splits a sentence into blocks) join with nothing added. Cited URLs are listed once each,
+    // and a non-web URL is left out.
+    const textBlock = (index, value, citation) => [
+      { type: 'content_block_start', index, content_block: { type: 'text', text: '' } },
+      ...(citation ? [{ type: 'content_block_delta', index, delta: { type: 'citations_delta', citation } }] : []),
+      { type: 'content_block_delta', index, delta: { type: 'text_delta', text: value } },
+      { type: 'content_block_stop', index },
+    ];
+    respond = () => stream([
+      { type: 'message_start', message: { usage: { input_tokens: 50, output_tokens: 1 } } },
+      ...textBlock(0, 'Let me check.'),
+      { type: 'content_block_start', index: 1, content_block: { type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: {} } },
+      { type: 'content_block_stop', index: 1 },
+      { type: 'content_block_start', index: 2, content_block: { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_1', content: [] } },
+      { type: 'content_block_stop', index: 2 },
+      ...textBlock(3, 'The sky is '),
+      ...textBlock(4, 'blue', { type: 'web_search_result_location', url: 'https://sky.example/a', title: 'Sky\nfacts' }),
+      ...textBlock(5, ' and ', { type: 'web_search_result_location', url: 'javascript:alert(1)', title: 'Bad' }),
+      ...textBlock(6, 'wide.', { type: 'web_search_result_location', url: 'https://sky.example/a', title: 'Sky facts' }),
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 20, server_tool_use: { web_search_requests: 1 } } },
+      { type: 'message_stop' },
+    ]);
+    assert.equal((await make('claude-opus-5-5').play({ prompt: 'Sky', web: true })).text,
+      'Let me check.\nThe sky is blue and wide.\n\nSources:\n- Sky facts: https://sky.example/a');
+    ok('Claude API puts text after a search on a new line, keeps cited sentences whole and lists cited web URLs once');
+
+    // Any stop reason other than end_turn or stop_sequence warns, and an empty reply names its stop reason.
+    respond = () => plain('I would rather not.', undefined, 'refusal');
+    assert.deepEqual((await make('claude-fable-5-2').play({ prompt: 'Question' })).warnings,
+      ['Claude Fable 5.2 declined to continue (stop reason: refusal), so its reply may be incomplete.']);
+    respond = () => plain('Odd stop.', undefined, 'model_context_window_exceeded');
+    assert.deepEqual((await make('claude-fable-5-2').play({ prompt: 'Question' })).warnings,
+      ['Claude Fable 5.2 stopped for an unexpected reason (stop reason: model_context_window_exceeded), so its reply may be incomplete.']);
+    respond = () => plain('Bounded.', undefined, 'stop_sequence');
+    assert.equal((await make('claude-fable-5-2').play({ prompt: 'Question' })).warnings, undefined);
+    respond = () => stream([
+      { type: 'message_start', message: { usage: { input_tokens: 50, output_tokens: 1 } } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'thought until the limit' } },
+      { type: 'message_delta', delta: { stop_reason: 'max_tokens' }, usage: { output_tokens: 16000 } },
+      { type: 'message_stop' },
+    ]);
+    await assert.rejects(make('claude-fable-5-2').play({ prompt: 'Question' }),
+      { message: 'Claude API stopped before returning a complete reply (stop reason: max_tokens).' });
+    ok('Claude API warns on refusal and other unexpected stop reasons, and an empty reply names its stop reason');
+
+    // A refused request (429, 529) gives the reservation back, while a broken stream keeps it. The error
+    // carries the cost the attempt left in the budget.
+    for (const status of [429, 529]) {
+      const beforeRefused = readBudget();
+      respond = () => new Response('{"type":"error"}', { status });
+      const refused = await make('claude-fable-5-2').play({ prompt: 'Question', web: true }).catch(error => error);
+      assert.equal(refused.message, `Claude API request failed (HTTP ${status}).`);
+      assert.equal(refused.cost, 0);
+      assert.equal(nano(readBudget().spent_usd), nano(beforeRefused.spent_usd));
+      assert.equal(readBudget().calls, beforeRefused.calls + 1);
+      assert.equal(JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n').pop()).cost_usd, 0);
+    }
+    const beforeBroken = readBudget();
+    respond = () => stream([{ type: 'message_start', message: { usage: { input_tokens: 50, output_tokens: 1 } } }]);
+    const broken = await make('claude-haiku-5-5').play({ prompt: 'Broken' }).catch(error => error);
+    const brokenReservation = anthropic.reservationFor('claude-haiku-5-5', Buffer.byteLength(SYSTEM + 'Broken', 'utf8') + 16 + 64, false);
+    assert.equal(broken.message, 'Claude API stopped before returning a complete reply.');
+    assert.equal(nano(broken.cost), brokenReservation);
+    assert.equal(nano(readBudget().spent_usd), nano(beforeBroken.spent_usd) + brokenReservation);
+    ok('a refused Claude API request settles at zero, a broken stream keeps its reservation, and the error carries the cost');
+
+    const fetches = requests.length;
+    fs.writeFileSync(file, JSON.stringify({ ...readBudget(), until: '2000-01-01T00:00:00.000Z' }));
+    await assert.rejects(make('claude-fable-5-2').play({ prompt: 'Question' }), /budget has expired/);
+    fs.writeFileSync(file, JSON.stringify({ ...readBudget(), until: until(), cap_usd: readBudget().spent_usd + 0.5 }));
+    // Without web the Fable reservation is $0.64 plus the prompt, so $0.50 left is not enough.
+    await assert.rejects(make('claude-fable-5-2').play({ prompt: 'Question' }), /exceed the remaining budget/);
+    assert.equal(requests.length, fetches);
+    ok('an expired or exceeded Claude API budget makes no request');
+
+    configure(['--cap', '100', '--until', until()], () => {});
+    let arrived = 0, open;
+    const gate = new Promise(resolve => { open = resolve; });
+    respond = async () => {
+      if (++arrived === 2) open();
+      await gate;
+      return plain('Together.');
+    };
+    const start = readBudget();
+    const pair = await Promise.all([make('claude-haiku-5-5').play({ prompt: 'One' }), make('claude-opus-5-5').play({ prompt: 'Two' })]);
+    assert.deepEqual(pair.map(item => item.text), ['Together.', 'Together.']);
+    const costs = [50 * 100 + 200 * 500, 50 * 4000 + 200 * 20000];
+    assert.deepEqual(pair.map(item => nano(item.cost)), costs);
+    assert.equal(nano(readBudget().spent_usd), nano(start.spent_usd) + costs[0] + costs[1]);
+    assert.equal(readBudget().calls, start.calls + 2);
+    assert.equal(fs.existsSync(lock), false);
+    ok('two concurrent Claude API calls both succeed and their spend adds up');
+
+    respond = () => plain('Recovered.');
+    const dead = spawnSync(process.execPath, ['-e', '']).pid;
+    plantLock(dead);
+    assert.equal((await make('claude-haiku-5-5').play({ prompt: 'Question' })).text, 'Recovered.');
+    assert.equal(fs.existsSync(lock), false);
+    assert.equal(fs.existsSync(lock + '.clearing'), false);
+    ok('a Claude API budget lock left by a dead process is recovered');
+
+    // Crash leftovers: an ownerless lock (empty, or with a stale budget.json) and a .clearing folder are
+    // cleared once they are older than 30 seconds, and left alone while they are fresh.
+    const age = folder => {
+      const old = new Date(Date.now() - 60000);
+      fs.utimesSync(folder, old, old);
+    };
+    const previousWait = budget.setLockWait(200);
+    try {
+      // A fresh ownerless lock with a leftover file is left alone. (An empty folder is simply replaced,
+      // since a lock built by this code always has its owner record.)
+      fs.mkdirSync(lock, { mode: 0o700 });
+      fs.writeFileSync(path.join(lock, 'budget.json'), '{}', { mode: 0o600 });
+      await assert.rejects(make('claude-haiku-5-5').play({ prompt: 'Question' }), /budget is locked/);
+      assert.equal(fs.existsSync(lock), true);
+      fs.rmSync(lock, { recursive: true });
+      for (const leftover of [null, 'budget.json']) {
+        fs.mkdirSync(lock, { recursive: true, mode: 0o700 });
+        if (leftover) fs.writeFileSync(path.join(lock, leftover), '{}', { mode: 0o600 });
+        age(lock);
+        assert.equal((await make('claude-haiku-5-5').play({ prompt: 'Question' })).text, 'Recovered.');
+        assert.equal(fs.existsSync(lock), false);
+      }
+      plantLock(dead);
+      fs.mkdirSync(lock + '.clearing', { mode: 0o700 });
+      await assert.rejects(make('claude-haiku-5-5').play({ prompt: 'Question' }), /budget is locked/);
+      age(lock + '.clearing');
+      assert.equal((await make('claude-haiku-5-5').play({ prompt: 'Question' })).text, 'Recovered.');
+      assert.equal(fs.existsSync(lock), false);
+      assert.equal(fs.existsSync(lock + '.clearing'), false);
+      // Nothing is left beside the lock: staging and released folders are removed.
+      assert.deepEqual(fs.readdirSync(dir).filter(name => name.startsWith('anthropic-budget.lock')), []);
+    } finally { budget.setLockWait(previousWait); }
+    ok('an ownerless Claude API lock or a .clearing folder left by a crash is cleared after 30 seconds, not before');
+
+    // A stale .clearing that is replaced by a fresh one between the age check and the move is put back.
+    {
+      const clearing = lock + '.clearing';
+      const beside = () => fs.readdirSync(dir).filter(name => name.startsWith('anthropic-budget.lock'));
+      fs.mkdirSync(clearing, { mode: 0o700 });
+      age(clearing);
+      const realRename = fs.renameSync;
+      let swapped = false;
+      fs.renameSync = (from, to) => {
+        if (!swapped && from === clearing && String(to).endsWith('.old')) {
+          swapped = true;
+          fs.rmSync(clearing, { recursive: true });
+          fs.mkdirSync(clearing, { mode: 0o700 });
+          fs.writeFileSync(path.join(clearing, 'fresh'), '');
+        }
+        return realRename(from, to);
+      };
+      try { budget.discardStale(clearing); } finally { fs.renameSync = realRename; }
+      assert.equal(swapped, true);
+      assert.equal(fs.existsSync(path.join(clearing, 'fresh')), true);
+      assert.deepEqual(beside(), ['anthropic-budget.lock.clearing']);
+      budget.discardStale(clearing);
+      assert.equal(fs.existsSync(clearing), true); // Fresh, so left alone.
+      age(clearing);
+      budget.discardStale(clearing);
+      assert.deepEqual(beside(), []);
+    }
+    ok('a fresh .clearing folder that replaces a stale one just before it is moved is put back');
+
+    // Staging and released folders left by a crash are swept once they are older than 30 seconds.
+    {
+      const { randomUUID } = require('crypto');
+      const staleNew = `${lock}.${randomUUID()}.new`, staleOld = `${lock}.clearing.${randomUUID()}.old`;
+      const freshNew = `${lock}.${randomUUID()}.new`, unrelated = `${lock}.notes.old`;
+      for (const folder of [staleNew, staleOld, freshNew, unrelated]) fs.mkdirSync(folder, { mode: 0o700 });
+      fs.writeFileSync(path.join(staleOld, 'budget.json'), '{}', { mode: 0o600 });
+      for (const folder of [staleNew, staleOld, unrelated]) age(folder);
+      assert.equal((await make('claude-haiku-5-5').play({ prompt: 'Question' })).text, 'Recovered.');
+      assert.deepEqual([staleNew, staleOld, freshNew, unrelated].map(folder => fs.existsSync(folder)), [false, false, true, true]);
+      for (const folder of [freshNew, unrelated]) fs.rmSync(folder, { recursive: true });
+    }
+    ok('Claude API lock staging and released folders older than 30 seconds are swept, and fresh or unrelated ones kept');
+
+    // A lock held by a live process is never cleared. If settling cannot get the lock in time (shortened
+    // here from 5 seconds), the full reservation stays in the budget.
+    const warnings = [];
+    console.error = message => warnings.push(message);
+    const held = readBudget();
+    const prompt = 'Held question';
+    respond = () => {
+      plantLock(process.pid);
+      return plain('Unsettled.');
+    };
+    const waitBefore = budget.setLockWait(200);
+    const unsettled = await make('claude-haiku-5-5').play({ prompt }).finally(() => budget.setLockWait(waitBefore));
+    assert.equal(unsettled.text, 'Unsettled.');
+    assert.equal(fs.existsSync(lock), true);
+    fs.rmSync(lock, { recursive: true });
+    const reservation = anthropic.reservationFor('claude-haiku-5-5',
+      Buffer.byteLength(SYSTEM + prompt, 'utf8') + 16 + 64, false);
+    assert.equal(nano(readBudget().spent_usd), nano(held.spent_usd) + reservation);
+    assert.equal(JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n').pop()).cost_usd, reservation / 1e9);
+    assert.deepEqual(warnings, ['WARNING: Claude API spend could not be settled, so the full reservation stays in the budget.']);
+    assert(!fs.readFileSync(log, 'utf8').includes(key));
+    ok('a live Claude API budget lock is never cleared, and a failed settlement keeps the reservation');
+
+    // Availability needs the model's smallest reservation, with search when the run has web on.
+    const promo = require('../lib/hub/run-players');
+    const originalHasKey = anthropic.hasKey;
+    let keyChecks = 0, hasKey = true;
+    anthropic.hasKey = () => { keyChecks++; return hasKey; };
+    try {
+      promo.resetKeyCache();
+      const fable = 'anthropic:claude-fable-5-2', haiku = 'anthropic:claude-haiku-5-5';
+      configure(['--cap', '100', '--until', until()], () => {});
+      fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 1 }));
+      assert.equal(promo.promoStatus(fable).ok, true); // $1 covers $0.64 without web.
+      const webStatus = promo.promoStatus(fable, true);
+      assert.equal(webStatus.ok, false);
+      assert.match(webStatus.reason, /^Claude API budget has \$[\d.]+ left, less than the \$1\.87 one turn of this player needs\. Run spar players/);
+      fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 0.5 }));
+      assert.equal(promo.promoStatus(fable).ok, false);
+      assert.equal(promo.promoStatus(haiku).ok, true);
+      assert.equal(promo.promoPlayer(fable).reason, promo.promoStatus(fable).reason);
+      const player = promo.promoPlayer(haiku).agent;
+      assert.equal(player.precheck(false).ok, true);
+      fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 0.01 }));
+      assert.equal(player.precheck(false).ok, true); // Haiku needs $0.004 without web.
+      assert.equal(player.precheck(true).ok, false); // and about $0.13 with it.
+      assert.equal(player.precheck(1).ok, false); // A web value of 1 (as SQLite would store it) counts as web.
+      assert.equal(player.precheck(0).ok, true);
+      ok('a promo Claude API player is available only when the budget covers its smallest reservation, with or without web');
+
+      // An effort name the Claude API does not accept is dropped for the model default; a valid one is kept.
+      configure(['--cap', '100', '--until', until()], () => {});
+      const sent = [];
+      const originalMake = anthropic.makePlayer;
+      anthropic.makePlayer = model => originalMake(model, { keyReader, fetch: async (target, options) => {
+        sent.push(JSON.parse(options.body).output_config.effort);
+        return plain('Effort.');
+      } });
+      try {
+        const opus = promo.promoPlayer('anthropic:claude-opus-5-5').agent;
+        assert.equal((await opus.play({ prompt: 'Question', effort: 'minimal' })).text, 'Effort.');
+        await opus.play({ prompt: 'Question', effort: 'high' });
+        await opus.play({ prompt: 'Question' });
+        assert.deepEqual(sent, ['medium', 'high', 'medium']);
+        assert.ok(opus.spent > 0);
+      } finally { anthropic.makePlayer = originalMake; }
+      ok('a promo Claude API player drops an effort name meant for another CLI and keeps a valid one');
+
+      // The turn gets the same web value as the precheck: web 1 searches and is reserved as a web turn.
+      const searchedTurns = [];
+      anthropic.makePlayer = model => originalMake(model, { keyReader, fetch: async (target, options) => {
+        searchedTurns.push('tools' in JSON.parse(options.body));
+        return plain('Web.');
+      } });
+      try {
+        const haikuPlayer = promo.promoPlayer(haiku).agent;
+        await haikuPlayer.play({ prompt: 'Question', web: 1 });
+        await haikuPlayer.play({ prompt: 'Question', web: 0 });
+        assert.deepEqual(searchedTurns, [true, false]);
+        // With $0.01 left, the web turn the precheck refuses is also refused when it is charged.
+        fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 0.01 }));
+        assert.equal(haikuPlayer.precheck(1).ok, false);
+        await assert.rejects(haikuPlayer.play({ prompt: 'Question', web: 1 }), /exceed the remaining budget/);
+        assert.equal(searchedTurns.length, 2);
+      } finally { anthropic.makePlayer = originalMake; }
+      ok('a promo Claude API turn and its precheck read the web value the same way');
+
+      // A found key is remembered; a missing key is checked again on the next listing.
+      promo.resetKeyCache();
+      keyChecks = 0;
+      hasKey = false;
+      assert.equal(promo.promoStatus(haiku).ok, false);
+      hasKey = true;
+      assert.equal(promo.promoStatus(haiku).ok, true);
+      assert.equal(promo.promoStatus(haiku).ok, true);
+      assert.equal(keyChecks, 2);
+      ok('the Claude API key check remembers only a found key');
+    } finally {
+      anthropic.hasKey = originalHasKey;
+      promo.resetKeyCache();
+    }
+
+    assert.deepEqual(promo.runBilling([{ billing: 'subscription' }]), ['subscription']);
+    assert.deepEqual(promo.runBilling([]), ['subscription']);
+    assert.deepEqual(promo.runBilling([{ billing: 'subscription' }, { billing: 'promo_api' }, { billing: 'promo_api' }]), ['promo_api']);
+    const mixed = promo.runBilling([{ billing: 'api_key' }, { billing: 'subscription' }, { billing: 'promo_api' }]);
+    assert.deepEqual(mixed, ['api_key', 'promo_api']);
+    // Every entry is one kind, so a check for a single kind still matches a run that used two.
+    assert.ok(mixed.includes('promo_api') && mixed.every(kind => !kind.includes('+')));
+    ok('run billing is a list of single kinds, and a run that used OpenRouter and promo Claude API players lists both');
+  } finally {
+    console.error = originalError;
+    if (original.HOME === undefined) delete process.env.HOME; else process.env.HOME = original.HOME;
+    if (original.base !== undefined) process.env.SPAR_TEST_ANTHROPIC_BASE_URL = original.base;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+};

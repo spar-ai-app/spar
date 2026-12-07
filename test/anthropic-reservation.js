@@ -35,12 +35,12 @@ module.exports = async ok => {
     setBudget(until);
     global.fetch = async () => assert.fail('request should have been refused');
     await assert.rejects(makePlayer(model).play({ prompt: prompts[0] }), /test endpoint.*injected key reader/i);
-    setBudget(new Date(Date.now() + 119000).toISOString());
-    await assert.rejects(player.play({ prompt: prompts[0] }), /less than 120 seconds/);
+    setBudget(new Date(Date.now() + 299000).toISOString());
+    await assert.rejects(player.play({ prompt: prompts[0] }), /less than 300 seconds/);
     assert.equal(keyReads, 0);
     assert.equal(readBudget().calls, 0);
     assert.equal(fs.existsSync(log), false);
-    ok('Claude API refuses endpoint overrides with the real reader and budgets about to expire');
+    ok('Claude API refuses endpoint overrides with the real reader and budgets that expire within the 300 s request timeout');
 
     setBudget(until);
     const reply = (input, output) => new Response([
@@ -66,7 +66,7 @@ module.exports = async ok => {
       };
       const result = await player.play({ prompt, resume: session });
       assert.equal(Math.round(reservedAtRequest * 1e9),
-        Math.round(before * 1e9) + bytes * inputRate + 2048 * outputRate);
+        Math.round(before * 1e9) + bytes * inputRate + 8000 * outputRate);
       assert.equal(result.cost, actual);
       session = result.session;
       contents.push(result.text);
@@ -74,7 +74,7 @@ module.exports = async ok => {
     ok('Claude API reserves UTF-8 bytes for CJK and emoji history using the published price tiers');
 
     const beforeAbort = Math.round(readBudget().spent_usd * 1e9);
-    const reservation = (Buffer.byteLength(SYSTEM + prompts[0], 'utf8') + 16 + 64) * 100 + 2048 * 500;
+    const reservation = (Buffer.byteLength(SYSTEM + prompts[0], 'utf8') + 16 + 64) * 100 + 8000 * 500;
     const controller = new AbortController();
     let started;
     const inFlight = new Promise(resolve => { started = resolve; });
@@ -84,13 +84,14 @@ module.exports = async ok => {
     });
     const request = player.play({ prompt: prompts[0], signal: controller.signal });
     await Promise.race([inFlight, request]);
-    assert(fs.existsSync(lock));
+    // The lock is released once the reservation is written, so other requests can start.
+    assert.equal(fs.existsSync(lock), false);
     controller.abort();
     await assert.rejects(request, /Claude API request failed/);
     assert.equal(Math.round(readBudget().spent_usd * 1e9), beforeAbort + reservation);
     assert.equal(JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n').pop()).cost_usd, reservation / 1e9);
     assert.equal(fs.existsSync(lock), false);
-    ok('Claude API abort keeps the full reservation and releases the lock');
+    ok('Claude API abort keeps the full reservation and holds no lock while the request is out');
 
     const beforeOverrun = Math.round(readBudget().spent_usd * 1e9);
     const warnings = [];

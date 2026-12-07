@@ -134,7 +134,8 @@ process.stdin.on('end', () => {
   // For the interrupted-turn test: the lookups are made, then the CLI never answers.
   if (process.env.FAKE_HANG_AFTER_RECALL === who) { fs.writeFileSync(path.join(state, 'hung'), ''); setInterval(() => {}, 1000); return; }
   if (who === 'codex') {
-    if (args.includes('image_generation')) {
+    // An image turn names image_generation; a connector turn names it only to disable it.
+    if (args.some((arg, i) => arg === 'image_generation' && args[i - 1] !== '--disable')) {
       const thread = require('node:crypto').randomUUID();
       const folder = args.includes('--ignore-user-config') && args.includes('read-only')
         ? path.join(config, 'generated_images', thread) : process.cwd();
