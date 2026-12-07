@@ -419,9 +419,10 @@ and wait states.
 For a missing batch or to compact a journal, run `spar hub sync compact` on
 the device whose journal has the gap. It publishes that device's current
 state in a new epoch. Keep the older folders until peers have received all
-batches of the new snapshot. Large snapshots span multiple chained batches, each staged
-and applied in its own bounded transaction, so a large hub can keep publishing
-and syncing across ticks. A single row larger than 64 MiB is still refused. Pairing
+batches of the new snapshot. Large snapshots span multiple chained batches.
+Spar saves the snapshot position in the hub with the staged batch and resumes
+there after an interruption. Receivers also save their position when applying
+older, larger batches in pieces. A single row larger than 64 MiB is still refused. Pairing
 also publishes a new owner snapshot. If the original sender is unavailable,
 another device can publish the history it already has. Changes that never
 reached any remaining device may still be lost.
@@ -449,7 +450,16 @@ publications may remain recoverable.
 `spar hub sync off` pauses Dropbox I/O and leaves the identity, key, local
 history, queued edits, and shared files in place. `sync on` resumes the same
 identity. Use `spar hub sync now` to sync on demand. The history autocapture
-scheduler continues to capture locally. The background sync entry point runs
-in a separate process with a deadline and an in-memory DPAPI cache.
+scheduler starts a time-limited sync worker after capture. An on-demand sync
+also uses a separate worker. One worker can sync a hub at a time. A dead
+worker's lease can be taken over, and a worker that stops renewing its
+lease expires after 90 seconds.
+
+Sync retries a busy hub without waiting inside SQLite. It limits each chunk
+to 200 history changes and checks its write budget as it goes. A single SQLite
+operation or disk commit can overrun that budget on a slow or stalled disk.
+Journal file access, encryption and batch preparation run outside the write
+lock. The worker pauses 25 ms between chunks, or 250 ms while a connector
+run is active.
 Verify first-run DPAPI, Task Scheduler window behavior, and Dropbox hydration
 and publication on a real PC.

@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { randomBytes, randomUUID, hkdfSync, createCipheriv } = require('node:crypto');
+const { randomBytes, randomUUID, hkdfSync, createCipheriv, createHash } = require('node:crypto');
 const { openHub, transaction, addAccount, addProject } = require('../lib/hub/store');
 const sync = require('../lib/hub/sync');
 const data = require('../lib/hub/sync-data');
@@ -161,12 +161,12 @@ module.exports = function testSyncFixes(ok) {
         g.join(b, a);
         const sizes = [];
         let applied = 0;
-        data.apply = (db, device, changes, natural) => {
+        data.apply = (db, device, changes, ...rest) => {
           // Simulate the worker being killed partway through the snapshot.
           if (applied + changes.length > 120) throw new Error('simulated worker kill');
           applied += changes.length;
           sizes.push(changes.length);
-          return apply(db, device, changes, natural);
+          return apply(db, device, changes, ...rest);
         };
         try { tick(b); } finally { data.apply = apply; }
         assert.ok((peerOf(sync.status(b), a)?.seq ?? 0) >= 2, 'the interrupted tick kept its finished batches');
@@ -183,6 +183,60 @@ module.exports = function testSyncFixes(ok) {
         assert.match(early.waiting, /time budget/);
         tick(c);
         assert.equal(column(c, 'SELECT count(*) FROM messages')[0], 400);
+      } finally {
+        data.apply = apply;
+        g.close();
+      }
+    }],
+
+    ['legacy journal files and incoming tree deletes apply over multiple short transactions', () => {
+      const g = group();
+      const apply = data.apply;
+      try {
+        const a = g.hub('a');
+        const b = g.hub('b');
+        const source = history(a, { count: 450 });
+        const identity = data.hash(a.prepare('SELECT identity FROM sync_identity_conversations WHERE id = ?')
+          .get(source.conversation).identity);
+        g.init(a);
+        g.join(b, a);
+        tick(a);
+        const settings = sync.config(a);
+        const key = keys.get(settings.device);
+        const folder = path.join(g.root, settings.device, '1');
+        const first = { ...settings, head: null };
+        const combined = [];
+        let head = null;
+        for (let seq = 1; seq <= settings.seq; seq++) {
+          const file = path.join(folder, seq + '.bin');
+          const bytes = fs.readFileSync(file);
+          combined.push(...sync.unseal(key, { ...settings, head }, seq, bytes).changes);
+          head = createHash('sha256').update(bytes).digest('hex');
+          fs.unlinkSync(file);
+        }
+        const bytes = sync.seal(key, first, 1, combined);
+        fs.writeFileSync(path.join(folder, '1.bin'), bytes);
+        const sizes = [];
+        const partials = [];
+        data.apply = (db, device, changes, ...rest) => {
+          sizes.push(changes.length);
+          const complete = apply(db, device, changes, ...rest);
+          if (!complete) partials.push(column(db, 'SELECT count(*) FROM messages')[0]);
+          return complete;
+        };
+        tick(b);
+        assert.equal(column(b, 'SELECT count(*) FROM messages')[0], 450);
+        assert.ok(sizes.length >= 3);
+        assert.ok(Math.max(...sizes) <= 200);
+        head = createHash('sha256').update(bytes).digest('hex');
+        fs.writeFileSync(path.join(folder, '2.bin'), sync.seal(key, { ...settings, head }, 2,
+          [{ entity: 'conversations', identity, clock: 2, device: settings.device, origin: settings.device, row: null }]));
+        tick(b);
+        assert.equal(column(b, 'SELECT count(*) FROM messages')[0], 0);
+        // How many rows fit in one short transaction depends on the machine, so check the shape, not exact counts.
+        assert.ok(partials.length >= 1, 'the tree delete took more than one transaction');
+        assert.ok(partials.every((n, i) => n > 0 && n < 450 && (i === 0 || n < partials[i - 1])), JSON.stringify(partials));
+        assert.equal(peerOf(sync.status(b), a).seq, 2);
       } finally {
         data.apply = apply;
         g.close();
@@ -519,4 +573,9 @@ module.exports = function testSyncFixes(ok) {
     }
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
   if (failures.length) throw new Error(`${failures.length} sync regression case(s) failed:\n\n${failures.join('\n\n')}`);
+  const result = require('node:child_process').spawnSync(process.execPath,
+    [...process.execArgv.filter(arg => arg === '--experimental-sqlite'), path.join(__dirname, 'hub-sync-concurrent.js')],
+    { encoding: 'utf8', timeout: 60000 });
+  assert.equal(result.status, 0, result.stderr || String(result.error));
+  ok(result.stdout.trim());
 };

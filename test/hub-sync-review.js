@@ -1,0 +1,866 @@
+'use strict';
+
+// Regression cases for the review of the non-blocking hub sync branch (items 1 to
+// 10). Each case uses its own folder, and every case runs even if one fails.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { randomUUID, createHash } = require('node:crypto');
+const { spawnSync } = require('node:child_process');
+const { openHub, transaction, addAccount, addProject } = require('../lib/hub/store');
+const sync = require('../lib/hub/sync');
+const data = require('../lib/hub/sync-data');
+
+// Run on its own (test/test.js starts it as a child process): prints one line per passing case.
+if (require.main === module) {
+  testSyncReview(line => console.log(line)).catch(error => {
+    console.error(error.stack || error);
+    process.exitCode = 1;
+  });
+}
+
+async function testSyncReview(ok) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-sync-review-'));
+  const keys = new Map();
+  const keystore = { put: ({ device }, key) => keys.set(device, key), get: ({ device }) => keys.get(device) };
+  const tick = (db, options) => sync.syncIfEnabled(db, keystore, options);
+  const date = '2026-12-05T00:00:00.000Z';
+  const column = (db, sql) => db.prepare(sql).all().map(row => Object.values(row)[0]);
+  let groups = 0;
+
+  function group() {
+    const dir = path.join(temp, `group-${++groups}`);
+    const shared = path.join(dir, 'shared');
+    fs.mkdirSync(shared, { recursive: true });
+    const hubs = [];
+    return {
+      dir, shared,
+      root: path.join(fs.realpathSync.native(shared), 'spar-sync', 'v2'),
+      hub(name) { const db = openHub(path.join(dir, name)); hubs.push(db); return db; },
+      init: db => sync.init(db, shared, { keystore }),
+      join: (db, owner) => sync.configure(db, shared, { group: sync.config(owner).group_id,
+        key: keys.get(sync.config(owner).device), keystore }),
+      close: () => { for (const db of hubs) db.close(); }
+    };
+  }
+
+  function history(db, { session = 'session-1', count = 1, content = index => `Hello ${index}` } = {}) {
+    const account = db.prepare("SELECT id FROM provider_accounts WHERE label = 'Owner'").get()?.id ??
+      addAccount(db, 'codex', 'Owner', date);
+    const project = db.prepare("SELECT id FROM projects WHERE name = 'Orchard'").get()?.id ??
+      addProject(db, 'Orchard', 'Start', date);
+    const conversation = randomUUID();
+    const segment = randomUUID();
+    transaction(db, () => {
+      db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?, ?)').run(conversation, project, 'Session', date, date);
+      db.prepare('INSERT INTO conversation_segments VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(segment, conversation, account, session, null, null, date, null);
+      const insert = db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      for (let index = 0; index < count; index++) {
+        insert.run(randomUUID(), segment, `message-${index}`, index, 'user', content(index), null, date, null, null);
+      }
+    });
+    return { account, project, conversation, segment };
+  }
+
+  const busyWait = ms => { const end = Date.now() + ms; while (Date.now() < end) { /* block this thread */ } };
+  const lease = db => JSON.parse(db.prepare("SELECT value FROM sync_settings WHERE key = 'worker'").get()?.value ?? 'null');
+
+  const cases = [
+    ['item 1: only terminal commands call syncIfEnabled, and its blocking worker has a budget and a timeout', () => {
+      const root = path.join(__dirname, '..');
+      const callers = [];
+      const scan = dir => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const file = path.join(dir, entry.name);
+          if (entry.isDirectory()) scan(file);
+          else if (entry.name.endsWith('.js') && /\bsyncIfEnabled\s*\(/.test(fs.readFileSync(file, 'utf8'))) {
+            callers.push(path.relative(root, file).split(path.sep).join('/'));
+          }
+        }
+      };
+      scan(path.join(root, 'lib'));
+      scan(path.join(root, 'bin'));
+      // sync.js defines it. cli.js runs it for spar hub sync now and compact, and
+      // sync-pair.js for pairing, which requires a terminal. No tool or run path may.
+      assert.deepEqual(callers.sort(), ['lib/hub/cli.js', 'lib/hub/sync-pair.js', 'lib/hub/sync.js']);
+      const [args, options] = sync.nowWorker('/hub', 30000);
+      assert.deepEqual(args.slice(-3), ['/hub', '--now', '30000']);
+      assert.ok(Number.isFinite(options.timeout) && options.timeout > 30000, 'the wait for the worker is bounded');
+      assert.equal(options.killSignal, 'SIGKILL');
+      assert.ok(Number.isFinite(sync.nowWorker('/hub')[1].timeout), 'the default is bounded too');
+    }],
+
+    ['item 2: changes of two entities with the same identity keep separate apply plans', () => {
+      const g = group();
+      try {
+        const db = g.hub('a');
+        const doomed = history(db, { session: 'doomed-segment', count: 2 });
+        const other = history(db, { session: 'other-conversation', count: 2 });
+        const shared = 'e'.repeat(64);
+        const device = 'd'.repeat(32);
+        // The segment of one conversation and a different conversation share one identity hash.
+        db.prepare('INSERT INTO sync_versions VALUES (?, ?, ?, 1, ?, 0, ?)').run('conversation_segments', shared, doomed.segment, device, device);
+        db.prepare('INSERT INTO sync_versions VALUES (?, ?, ?, 1, ?, 0, ?)').run('conversations', shared, other.conversation, device, device);
+        const live = [
+          { entity: 'conversation_segments', identity: shared, clock: 2, device, origin: device, row: {} },
+          { entity: 'conversations', identity: shared, clock: 2, device, origin: device, row: {} }
+        ];
+        const wire = data.prepareApply(db, live, new Map(), 200).wire;
+        assert.equal(wire.size, 2, 'both wire rows are kept');
+        assert.equal([...wire.values()].filter(row => Object.hasOwn(row, 'native_id')).length, 1);
+        assert.equal([...wire.values()].filter(row => Object.hasOwn(row, 'title')).length, 1);
+        // A segment tombstone must remove that segment only, not the other conversation.
+        const tombstones = [
+          { entity: 'conversation_segments', identity: shared, clock: 2, device, origin: device, row: null },
+          { entity: 'conversations', identity: 'f'.repeat(64), clock: 2, device, origin: device, row: null }
+        ];
+        const prepared = data.prepareApply(db, tombstones.slice(0, 1), new Map(), 200);
+        transaction(db, () => assert.equal(data.apply(db, 'c'.repeat(32), tombstones.slice(0, 1), new Map(), () => {}, prepared, 200), true));
+        assert.equal(column(db, `SELECT count(*) FROM conversation_segments WHERE id = '${doomed.segment}'`)[0], 0);
+        assert.equal(column(db, `SELECT count(*) FROM conversations WHERE id = '${other.conversation}'`)[0], 1, 'the other conversation stays');
+        assert.equal(column(db, `SELECT count(*) FROM messages WHERE segment_id = '${other.segment}'`)[0], 2);
+        // Both tombstones in one slice: each applies its own plan.
+        const both = [
+          { entity: 'conversation_segments', identity: shared, clock: 3, device, origin: device, row: null },
+          { entity: 'conversations', identity: shared, clock: 3, device, origin: device, row: null }
+        ];
+        const keep = history(db, { session: 'kept-segment', count: 1 });
+        db.prepare('UPDATE sync_versions SET id = ?, deleted = 0 WHERE entity = ? AND identity = ?').run(keep.segment, 'conversation_segments', shared);
+        const plans = data.prepareApply(db, both, new Map(), 200).removals;
+        assert.equal(plans.size, 2);
+        assert.deepEqual([...plans.values()].map(plan => plan.rows.at(-1).table).sort(), ['conversation_segments', 'conversations']);
+      } finally { g.close(); }
+    }],
+
+    ['item 3: a chunk that overruns at one row is committed and logged, so sync advances', () => {
+      const g = group();
+      const saved = sync.timing.chunkMs;
+      try {
+        const a = g.hub('a');
+        const b = g.hub('b');
+        history(a, { count: 3 });
+        g.init(a);
+        g.join(b, a);
+        // Every transaction now counts as too slow, as on a slow disk with a large row.
+        sync.timing.chunkMs = 0;
+        const overruns = [];
+        const sent = tick(a, { onOverrun: ms => overruns.push(ms) });
+        assert.equal(sent.waiting ?? null, null);
+        assert.equal(data.queued(a), false, 'everything was published');
+        assert.ok(overruns.length > 0, 'the overrun was reported');
+        tick(b, { onOverrun: ms => overruns.push(ms) });
+        assert.equal(column(b, 'SELECT count(*) FROM messages')[0], 3);
+      } finally {
+        sync.timing.chunkMs = saved;
+        g.close();
+      }
+    }],
+
+    ['item 4: a failed configure leaves no group marker or key behind, and a retry works', () => {
+      const g = group();
+      try {
+        const db = g.hub('a');
+        const removed = [];
+        const racing = {
+          put(settings, key) {
+            keys.set(settings.device, key);
+            // Another process sets up sync while this one is between its file writes and its transaction.
+            db.prepare(`INSERT INTO sync_config (singleton, enabled, device, folder, group_id)
+              VALUES (1, 0, ?, ?, ?)`).run('9'.repeat(32), g.shared, '8'.repeat(32));
+          },
+          get: keystore.get,
+          remove: settings => { removed.push(settings.device); keys.delete(settings.device); }
+        };
+        assert.throws(() => sync.init(db, g.shared, { keystore: racing }), /Sync identity changed/);
+        assert.equal(fs.existsSync(path.join(g.root, 'group')), false, 'the group marker was removed');
+        assert.equal(removed.length, 1, 'the unused key was removed');
+        assert.equal(keys.has(removed[0]), false);
+        db.exec('DELETE FROM sync_config');
+        assert.equal(g.init(db).enabled, true, 'the retry succeeds');
+        assert.ok(fs.existsSync(path.join(g.root, 'group')));
+      } finally { g.close(); }
+    }],
+
+    ['item 7: frequent commits from another connection do not starve staging, and an edit made during a batch still reaches peers', () => {
+      const g = group();
+      const outgoing = data.outgoing;
+      try {
+        const a = g.hub('a');
+        const b = g.hub('b');
+        history(a, { count: 120 });
+        g.init(a);
+        g.join(b, a);
+        const writer = openHub(sync.dbFolder(a));
+        try {
+          writer.exec('CREATE TABLE review_scratch (n INTEGER)');
+          let edited = false;
+          let commits = 0;
+          data.outgoing = (...args) => {
+            // A busy writer commits between every read and write of a chunk.
+            writer.prepare('INSERT INTO review_scratch VALUES (?)').run(++commits);
+            if (!edited && args[1].entity === 'projects') {
+              edited = true;
+              writer.exec("UPDATE projects SET instructions = 'Edited during the first pass'");
+            }
+            return outgoing(...args);
+          };
+          const sent = tick(a, { deadline: Date.now() + 5000 });
+          assert.equal(sent.waiting ?? null, null, 'staging finished instead of waiting on the writer');
+          assert.ok(commits > 100 && edited);
+        } finally {
+          data.outgoing = outgoing;
+          writer.close();
+        }
+        tick(a);
+        assert.equal(data.queued(a), false);
+        tick(b);
+        assert.equal(column(b, 'SELECT count(*) FROM messages')[0], 120);
+        assert.deepEqual(column(b, 'SELECT instructions FROM projects'), ['Edited during the first pass']);
+      } finally {
+        data.outgoing = outgoing;
+        g.close();
+      }
+    }],
+
+    ['B1: a queued row edited again between the staging read and its write is not lost', () => {
+      const g = group();
+      const outgoing = data.outgoing;
+      const recordLocal = data.recordLocal;
+      try {
+        const a = g.hub('a');
+        const b = g.hub('b');
+        const { conversation } = history(a, { count: 2 });
+        g.init(a);
+        g.join(b, a);
+        const writer = openHub(sync.dbFolder(a));
+        const queuedClock = (entity, id) => a.prepare('SELECT clock FROM sync_outbox WHERE entity = ? AND id = ?').get(entity, id)?.clock;
+        try {
+          // Each pass: the rows are queued before the tick, and the second edit
+          // lands after the batch was read and before it is written.
+          const pass = label => {
+            writer.exec(`UPDATE projects SET instructions = '${label} first'`);
+            writer.prepare('UPDATE conversations SET title = ? WHERE id = ?').run(`${label} first`, conversation);
+            assert.ok(queuedClock('conversations', conversation), `${label}: the conversation is queued`);
+            const seen = new Set();
+            data.outgoing = (...args) => {
+              const { entity } = args[1];
+              if (!seen.has(entity) && ['projects', 'conversations'].includes(entity)) {
+                seen.add(entity);
+                if (entity === 'projects') writer.exec(`UPDATE projects SET instructions = '${label} second'`);
+                else writer.prepare('UPDATE conversations SET title = ? WHERE id = ?').run(`${label} second`, conversation);
+              }
+              return outgoing(...args);
+            };
+            // Inside the staging write, right after the published entries were removed.
+            let atWrite;
+            data.recordLocal = (...args) => {
+              if (atWrite === undefined && seen.size === 2) atWrite = queuedClock('conversations', conversation) ?? null;
+              return recordLocal(...args);
+            };
+            try { tick(a); } finally {
+              data.outgoing = outgoing;
+              data.recordLocal = recordLocal;
+            }
+            assert.equal(seen.size, 2, `${label}: both edits ran during staging`);
+            assert.ok(atWrite, `${label}: the write kept the outbox entry of the second edit`);
+            // The staged batch carried the first edit (its read snapshot). The
+            // second must still be queued or already published, never dropped.
+            tick(a);
+            assert.equal(data.queued(a), false, `${label}: everything was published`);
+            tick(b);
+            assert.deepEqual(column(b, 'SELECT instructions FROM projects'), [`${label} second`], label);
+            assert.deepEqual(column(b, 'SELECT title FROM conversations'), [`${label} second`], label);
+          };
+          pass('snapshot');
+          pass('journal');
+        } finally { writer.close(); }
+      } finally {
+        data.outgoing = outgoing;
+        data.recordLocal = recordLocal;
+        g.close();
+      }
+    }],
+
+    ['N1: bulk identity scans agree with the identity views for imported, session-only and bare rows', () => {
+      const g = group();
+      try {
+        const db = g.hub('a');
+        const zed = addAccount(db, 'codex', 'Zed', date);
+        const amy = addAccount(db, 'claude', 'Amy', date);
+        const project = addProject(db, 'Orchard', 'Start', date);
+        const segment = (conversation, account, native) => db.prepare('INSERT INTO conversation_segments VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(randomUUID(), conversation, account, native, null, null, date, null);
+        const importKey = (type, source, local) => db.prepare('INSERT INTO import_keys VALUES (?, ?, ?)').run(type, source, local);
+        const rows = { conversations: {}, memory_entries: {}, checkpoints: {} };
+        for (const kind of ['imported', 'session', 'bare']) {
+          const id = rows.conversations[kind] = randomUUID();
+          db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?, ?)').run(id, project, 'Session', date, date);
+        }
+        // The first import key by source id wins over a session.
+        importKey('conversation', 'source-b', rows.conversations.imported);
+        importKey('conversation', 'source-a', rows.conversations.imported);
+        segment(rows.conversations.imported, zed, 'imported-session');
+        // Sessions are ordered by provider, label, then native id (as text).
+        segment(rows.conversations.session, zed, 'n2');
+        segment(rows.conversations.session, zed, 'n10');
+        segment(rows.conversations.session, amy, 'z-last');
+        for (const kind of ['imported', 'bare']) {
+          const memory = rows.memory_entries[kind] = randomUUID();
+          db.prepare(`INSERT INTO memory_entries (id, scope, project_id, kind, status, content, created_at, updated_at)
+            VALUES (?, 'project', ?, 'fact', 'verified', 'Fact', ?, ?)`).run(memory, project, date, date);
+          const checkpoint = rows.checkpoints[kind] = randomUUID();
+          db.prepare(`INSERT INTO checkpoints VALUES (?, NULL, ?, 'Ship', '[]', '[]', '[]', '[]', '[]', '[]', '[]', ?, ?)`)
+            .run(checkpoint, project, zed, date);
+        }
+        importKey('memory', 'memory-b', rows.memory_entries.imported);
+        importKey('memory', 'memory-a', rows.memory_entries.imported);
+        importKey('checkpoint', 'checkpoint-b', rows.checkpoints.imported);
+        importKey('checkpoint', 'checkpoint-a', rows.checkpoints.imported);
+        const view = (table, id) => db.prepare(`SELECT identity FROM sync_identity_${table} WHERE id = ?`).get(id).identity;
+        assert.deepEqual(JSON.parse(view('conversations', rows.conversations.imported)), ['conversation', 'source-a']);
+        assert.deepEqual(JSON.parse(view('conversations', rows.conversations.session)), ['session', 'claude', 'Amy', 'z-last']);
+        assert.deepEqual(JSON.parse(view('conversations', rows.conversations.bare)), ['id', rows.conversations.bare]);
+        // The outgoing path (identity maps) and the incoming path (natural index) both scan in bulk.
+        const bulk = data.outgoingIdentities(db, new Map());
+        const natural = new Map();
+        data.indexChanges(db, Object.keys(rows).map(entity => ({ entity, identity: 'f'.repeat(64), row: null })), natural);
+        for (const [table, ids] of Object.entries(rows)) {
+          for (const [kind, id] of Object.entries(ids)) {
+            const expected = data.hash(view(table, id));
+            assert.equal(bulk(table, id), expected, `${table} ${kind}: outgoing`);
+            assert.equal(natural.get(table).get(expected), id, `${table} ${kind}: incoming`);
+          }
+        }
+      } finally { g.close(); }
+    }],
+
+    ['N3: a key put() stored but could not finish is removed (Keychain verify, Windows ACL), and Keychain removal passes only the item selectors', () => {
+      const childProcess = require('node:child_process');
+      const players = require('../lib/players');
+      const modulePath = require.resolve('../lib/hub/sync-keystore');
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+      const spawnSync = childProcess.spawnSync;
+      const acl = players.privateWindowsAcl;
+      const systemRoot = process.env.SystemRoot;
+      const local = fs.mkdtempSync(path.join(temp, 'keystore-'));
+      const calls = [];
+      let respond;
+      // A fresh copy of the keystore module, bound to a fake spawnSync and the given platform.
+      const keystoreFor = name => {
+        delete require.cache[modulePath];
+        childProcess.spawnSync = (file, args, options) => { calls.push({ file, args }); return respond(file, args, options); };
+        Object.defineProperty(process, 'platform', { ...platform, value: name });
+        try { return require(modulePath).keystore(local); }
+        finally {
+          Object.defineProperty(process, 'platform', platform);
+          childProcess.spawnSync = spawnSync;
+          delete require.cache[modulePath];
+        }
+      };
+      const device = 'a'.repeat(32);
+      const key = Buffer.alloc(32, 7);
+      try {
+        const mac = keystoreFor('darwin');
+        let stored = 'b'.repeat(64);
+        respond = (file, args) => ({ status: 0, stdout: args[0] === 'find-generic-password' ? stored : '' });
+        assert.throws(() => mac.put({ device }, key), /Could not verify the Keychain sync key/);
+        assert.deepEqual(calls.map(call => call.args[0]), ['-i', 'find-generic-password', 'delete-generic-password']);
+        assert.equal(calls[2].file, '/usr/bin/security');
+        assert.deepEqual(calls[2].args, ['delete-generic-password', '-s', 'spar-hub-sync-v1', '-a', device]);
+        calls.length = 0;
+        stored = key.toString('hex');
+        mac.put({ device }, key);
+        assert.deepEqual(calls.map(call => call.args[0]), ['-i', 'find-generic-password'], 'a verified key stays');
+
+        process.env.SystemRoot = 'C:\\Windows';
+        const windows = keystoreFor('win32');
+        respond = () => ({ status: 0, stdout: 'encrypted-key' });
+        players.privateWindowsAcl = () => { throw new Error('ACL refused'); };
+        assert.throws(() => windows.put({ device }, key), /ACL refused/);
+        assert.equal(fs.existsSync(path.join(local, `sync-${device}.dpapi`)), false, 'the key file was removed');
+      } finally {
+        Object.defineProperty(process, 'platform', platform);
+        childProcess.spawnSync = spawnSync;
+        players.privateWindowsAcl = acl;
+        if (systemRoot === undefined) delete process.env.SystemRoot;
+        else process.env.SystemRoot = systemRoot;
+        delete require.cache[modulePath];
+      }
+    }],
+
+    ['should-fix: identity maps are rebuilt when a conversation gains its first segment during a tick', () => {
+      const g = group();
+      const outgoing = data.outgoing;
+      const saved = { ...sync.limits };
+      try {
+        const a = g.hub('a');
+        const b = g.hub('b');
+        const account = addAccount(a, 'codex', 'Owner', date);
+        const project = addProject(a, 'Orchard', 'Start', date);
+        // Published in this order, one row per batch.
+        const early = '00000000' + randomUUID().slice(8);
+        const late = 'ffffffff' + randomUUID().slice(8);
+        for (const id of [early, late]) a.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?, ?)').run(id, project, 'Session', date, date);
+        g.init(a);
+        g.join(b, a);
+        sync.limits.changes = 1;
+        const writer = openHub(sync.dbFolder(a));
+        let added = false;
+        try {
+          data.outgoing = (...args) => {
+            const result = outgoing(...args);
+            // The identity maps were just built. Capture adds the first segment of the other conversation.
+            if (!added && args[1].entity === 'conversations' && args[1].id === early) {
+              added = true;
+              writer.prepare('INSERT INTO conversation_segments VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+                .run(randomUUID(), late, account, 'late-session', null, null, date, null);
+            }
+            return result;
+          };
+          tick(a);
+        } finally {
+          data.outgoing = outgoing;
+          writer.close();
+        }
+        assert.ok(added);
+        const identity = a.prepare('SELECT identity FROM sync_identity_conversations WHERE id = ?').get(late).identity;
+        assert.deepEqual(JSON.parse(identity)[0], 'session');
+        assert.equal(a.prepare("SELECT identity FROM sync_versions WHERE entity = 'conversations' AND id = ?").get(late).identity,
+          data.hash(identity), 'published under its current identity');
+        tick(b);
+        assert.equal(column(b, 'SELECT count(*) FROM conversations')[0], 2);
+        assert.deepEqual(column(b, 'SELECT native_id FROM conversation_segments'), ['late-session']);
+      } finally {
+        Object.assign(sync.limits, saved);
+        data.outgoing = outgoing;
+        g.close();
+      }
+    }],
+
+    ['final 1: identity maps are rebuilt when an account label or a segment native_id is updated in place during a tick', () => {
+      const outgoing = data.outgoing;
+      const saved = { ...sync.limits };
+      const pass = (label, edit) => {
+        const g = group();
+        try {
+          const a = g.hub('a');
+          const b = g.hub('b');
+          const account = addAccount(a, 'codex', 'Owner', date);
+          const project = addProject(a, 'Orchard', 'Start', date);
+          // Published in this order, one row per batch.
+          const early = '00000000' + randomUUID().slice(8);
+          const late = 'ffffffff' + randomUUID().slice(8);
+          for (const id of [early, late]) a.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?, ?)').run(id, project, 'Session', date, date);
+          const segment = randomUUID();
+          a.prepare('INSERT INTO conversation_segments VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+            .run(segment, late, account, 'old-session', null, null, date, null);
+          g.init(a);
+          g.join(b, a);
+          sync.limits.changes = 1;
+          const writer = openHub(sync.dbFolder(a));
+          let edited = false;
+          try {
+            data.outgoing = (...args) => {
+              const result = outgoing(...args);
+              // The identity maps were just built. Another connection updates a row in place.
+              if (!edited && args[1].entity === 'conversations' && args[1].id === early) {
+                edited = true;
+                edit(writer, { account, segment });
+              }
+              return result;
+            };
+            tick(a);
+          } finally {
+            data.outgoing = outgoing;
+            Object.assign(sync.limits, saved);
+            writer.close();
+          }
+          assert.ok(edited, label);
+          const identity = a.prepare('SELECT identity FROM sync_identity_conversations WHERE id = ?').get(late).identity;
+          assert.equal(a.prepare("SELECT identity FROM sync_versions WHERE entity = 'conversations' AND id = ?").get(late).identity,
+            data.hash(identity), `${label}: published under its current identity ${identity}`);
+          tick(a);
+          const peers = tick(b).peers;
+          assert.equal(column(b, 'SELECT count(*) FROM conversations')[0], 2, label);
+          assert.ok(peers.length && peers.every(row => row.failures === 0), label);
+        } finally { g.close(); }
+      };
+      try {
+        pass('account label', (writer, { account }) =>
+          writer.prepare("UPDATE provider_accounts SET label = 'Renamed' WHERE id = ?").run(account));
+        pass('segment native_id', (writer, { segment }) =>
+          writer.prepare("UPDATE conversation_segments SET native_id = 'new-session' WHERE id = ?").run(segment));
+      } finally {
+        Object.assign(sync.limits, saved);
+        data.outgoing = outgoing;
+      }
+    }],
+
+    ['should-fix: a slice that stops inside a large tree delete resumes at the delete instead of re-running the slice', () => {
+      const g = group();
+      const apply = data.apply;
+      try {
+        const a = g.hub('a');
+        const b = g.hub('b');
+        const source = history(a, { count: 450 });
+        const identity = data.hash(a.prepare('SELECT identity FROM sync_identity_conversations WHERE id = ?')
+          .get(source.conversation).identity);
+        g.init(a);
+        tick(a);
+        g.join(b, a);
+        tick(b);
+        assert.equal(column(b, 'SELECT count(*) FROM messages')[0], 450);
+        // One batch: 150 new accounts, then the tombstone of the 450-message conversation.
+        const settings = sync.config(a);
+        const device = settings.device;
+        const changes = Array.from({ length: 150 }, (_, index) => {
+          const row = { provider: 'codex', label: `Bulk ${index}`, created_at: date };
+          return { entity: 'provider_accounts', identity: data.hash(JSON.stringify(['account', row.provider, row.label])),
+            clock: 1, device, origin: device, row };
+        });
+        changes.push({ entity: 'conversations', identity, clock: 2, device, origin: device, row: null });
+        const seq = settings.seq + 1;
+        fs.writeFileSync(path.join(g.root, device, String(settings.epoch), seq + '.bin'),
+          sync.seal(keys.get(device), settings, seq, changes));
+        const slices = [];
+        data.apply = (db, local, slice, ...rest) => {
+          slices.push({ length: slice.length, tombstone: slice[0].row === null });
+          return apply(db, local, slice, ...rest);
+        };
+        try { tick(b); } finally { data.apply = apply; }
+        assert.equal(slices[0].length, 151);
+        assert.ok(slices.length >= 3, 'the delete took several passes');
+        assert.ok(slices.slice(1).every(slice => slice.length === 1 && slice.tombstone),
+          `later passes start at the delete: ${JSON.stringify(slices)}`);
+        assert.equal(column(b, 'SELECT count(*) FROM messages')[0], 0);
+        assert.equal(column(b, "SELECT count(*) FROM provider_accounts WHERE label LIKE 'Bulk %'")[0], 150);
+        const peer = sync.status(b).peers.find(row => row.device === device);
+        assert.equal(peer.seq, seq);
+        assert.equal(peer.failures, 0);
+        assert.equal(b.prepare("SELECT 1 FROM sync_settings WHERE key = 'receive:' || ?").get(device), undefined, 'the cursor is gone');
+      } finally {
+        data.apply = apply;
+        g.close();
+      }
+    }],
+
+    ['should-fix: an in-process publish backs off between retries of a busy link', () => {
+      const g = group();
+      const link = fs.linkSync;
+      try {
+        const a = g.hub('a');
+        history(a);
+        g.init(a);
+        const attempts = [];
+        fs.linkSync = (...args) => {
+          attempts.push(performance.now());
+          if (attempts.length <= 2) throw Object.assign(new Error('Resource busy'), { code: 'EBUSY' });
+          return link(...args);
+        };
+        try { tick(a); } finally { fs.linkSync = link; }
+        assert.equal(attempts.length, 3);
+        assert.ok(attempts[1] - attempts[0] >= 20, `first wait ${attempts[1] - attempts[0]} ms`);
+        assert.ok(attempts[2] - attempts[1] >= 45, `second wait ${attempts[2] - attempts[1]} ms`);
+        assert.equal(data.queued(a), false);
+      } finally {
+        fs.linkSync = link;
+        g.close();
+      }
+    }],
+
+    ['should-fix: a receive cursor left from a different file under the same sequence is cleared after one failure', () => {
+      const g = group();
+      try {
+        const a = g.hub('a');
+        const b = g.hub('b');
+        history(a, { count: 2 });
+        g.init(a);
+        tick(a);
+        g.join(b, a);
+        const device = sync.config(a).device;
+        b.exec('CREATE TABLE IF NOT EXISTS sync_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+        b.prepare('INSERT OR REPLACE INTO sync_settings VALUES (?, ?)').run('receive:' + device,
+          JSON.stringify({ local: sync.config(b).device, epoch: 1, seq: 1, head: '0'.repeat(64), offset: 1 }));
+        tick(b);
+        assert.equal(column(b, 'SELECT count(*) FROM messages')[0], 0, 'nothing applied from the mismatched cursor');
+        assert.equal(b.prepare('SELECT 1 FROM sync_settings WHERE key = ?').get('receive:' + device), undefined);
+        tick(b);
+        const peer = sync.status(b).peers.find(row => row.device === device);
+        assert.equal(peer.seq, 1);
+        assert.equal(column(b, 'SELECT count(*) FROM messages')[0], 2);
+      } finally { g.close(); }
+    }],
+
+    ['the CPU fix keeps redaction exact: a credential in the environment is redacted on the wire', () => {
+      const g = group();
+      const name = 'SPAR_REVIEW_FIXTURE_API_KEY';
+      try {
+        const a = g.hub('a');
+        const b = g.hub('b');
+        const secret = 'Zq8xLm2Pq9Rt5Vw3Kc7N';
+        process.env[name] = secret;
+        history(a, { count: 2, content: index => `Message ${index} uses ${secret} here` });
+        g.init(a);
+        tick(a);
+        g.join(b, a);
+        tick(b);
+        const received = column(b, 'SELECT content FROM messages ORDER BY content');
+        assert.equal(received.length, 2);
+        for (const text of received) assert.ok(!text.includes(secret) && text.includes('[redacted]'), text);
+        assert.ok(column(a, 'SELECT content FROM messages').every(text => text.includes(secret)), 'the local original stays');
+      } finally {
+        delete process.env[name];
+        g.close();
+      }
+    }],
+
+    ['item 8: a null, malformed or old-shape run slot does not stop the worker', () => {
+      const g = group();
+      try {
+        const db = g.hub('a');
+        db.exec('CREATE TABLE IF NOT EXISTS connector_run_slot (slot INTEGER PRIMARY KEY, id TEXT NOT NULL, writer TEXT NOT NULL)');
+        for (const writer of ['null', 'not json', '{"pid":1}', '7']) {
+          db.prepare('INSERT OR REPLACE INTO connector_run_slot VALUES (1, ?, ?)').run('run', writer);
+          assert.equal(sync.runActive(db), false, writer);
+        }
+        const live = { status: 'running', writer: { pid: process.pid, boot: null },
+          host: { hostname_hash: createHash('sha256').update(os.hostname()).digest('hex') } };
+        db.prepare('INSERT OR REPLACE INTO connector_run_slot VALUES (1, ?, ?)').run('run', JSON.stringify(live));
+        assert.equal(sync.runActive(db), true);
+      } finally { g.close(); }
+    }],
+
+    ['item 9: hubs get the sync_versions_local index that the INDEXED BY queries need', () => {
+      const g = group();
+      try {
+        const db = g.hub('a');
+        assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'sync_versions_local'").get());
+        db.prepare('SELECT identity FROM sync_versions INDEXED BY sync_versions_local WHERE entity = ? AND id = ?').all('messages', 'x');
+      } finally { g.close(); }
+    }],
+
+    ['item 10: write transactions take the write lock at BEGIN (BEGIN IMMEDIATE)', () => {
+      const g = group();
+      try {
+        const db = g.hub('a');
+        const second = openHub(sync.dbFolder(db));
+        try {
+          second.exec('PRAGMA busy_timeout = 0');
+          transaction(db, () => {
+            // Nothing written yet: the lock comes from BEGIN itself.
+            assert.throws(() => second.exec('BEGIN IMMEDIATE'), error => (error.errcode & 255) === 5);
+          });
+        } finally { second.close(); }
+      } finally { g.close(); }
+    }]
+  ];
+
+  // Worker cases run the real background driver in this process.
+  const workerCases = [
+    ['item 5: the worker checkpoints the WAL between chunks without waiting', async () => {
+      const g = group();
+      try {
+        const a = g.hub('a');
+        history(a, { count: 600 });
+        g.init(a);
+        const results = [];
+        const state = await sync.workerTick(sync.dbFolder(a), { keystore, onCheckpoint: result => results.push(result) });
+        assert.equal(state.waiting ?? null, null);
+        assert.ok(results.length > 5, 'checkpointed between chunks');
+        const last = results.at(-1);
+        assert.equal(last.busy, 0);
+        assert.equal(last.checkpointed, last.log, 'the whole WAL was copied back at the end');
+      } finally { g.close(); }
+    }],
+
+    ['item 6: the lease heartbeat runs while the worker thread is blocked, and a lost lease stops the worker', async () => {
+      const g = group();
+      const saved = { ...sync.timing };
+      try {
+        const a = g.hub('a');
+        history(a, { count: 5 });
+        g.init(a);
+        const key = keys.get(sync.config(a).device);
+        sync.timing.heartbeatMs = 50;
+        let before;
+        let after;
+        const blocked = { get: () => {
+          before ??= lease(a).heartbeat;
+          busyWait(600);
+          after = lease(a).heartbeat;
+          return key;
+        } };
+        const state = await sync.workerTick(sync.dbFolder(a), { keystore: blocked });
+        assert.equal(state.waiting ?? null, null);
+        assert.ok(after - before >= 300, `heartbeat moved ${after - before} ms while blocked`);
+        assert.equal(lease(a), null, 'the lease was released');
+
+        // Another worker takes the lease over while this one is blocked.
+        history(a, { session: 'later', count: 5 });
+        const taken = { get: () => {
+          a.prepare("UPDATE sync_settings SET value = json_set(value, '$.token', 'taken') WHERE key = 'worker'").run();
+          busyWait(300);
+          return key;
+        } };
+        await assert.rejects(sync.workerTick(sync.dbFolder(a), { keystore: taken }), /Sync lease expired/);
+        a.exec("DELETE FROM sync_settings WHERE key = 'worker'");
+
+        // A live pid with a stale heartbeat is a hung worker: its lease can be taken.
+        const hung = { token: 'hung', status: 'running', writer: { pid: process.pid, boot: null },
+          host: { hostname_hash: createHash('sha256').update(os.hostname()).digest('hex') } };
+        a.prepare("INSERT OR REPLACE INTO sync_settings VALUES ('worker', ?)").run(JSON.stringify({ ...hung, heartbeat: Date.now() }));
+        assert.throws(() => tick(a), /Another sync is active/);
+        a.prepare("INSERT OR REPLACE INTO sync_settings VALUES ('worker', ?)")
+          .run(JSON.stringify({ ...hung, heartbeat: Date.now() - sync.timing.leaseMs - 1 }));
+        assert.equal(tick(a).waiting ?? null, null);
+        assert.equal(data.queued(a), false);
+      } finally {
+        Object.assign(sync.timing, saved);
+        g.close();
+      }
+    }],
+
+    ['N2: a receiver tick on the worker connection applies inserts, updates and a tree delete, with search kept in step', async () => {
+      const g = group();
+      try {
+        const a = g.hub('a');
+        const b = g.hub('b');
+        const source = history(a, { count: 3, content: index => `Orchard note ${index}` });
+        a.prepare(`INSERT INTO memory_entries (id, scope, project_id, kind, status, content, created_at, updated_at)
+          VALUES (?, 'project', ?, 'fact', 'verified', 'Remember the orchard', ?, ?)`).run(randomUUID(), source.project, date, date);
+        g.init(a);
+        tick(a);
+        g.join(b, a);
+        const device = sync.config(a).device;
+        const receive = async () => {
+          const state = await sync.workerTick(sync.dbFolder(b), { keystore });
+          assert.equal(state.waiting ?? null, null);
+          const peer = state.peers.find(row => row.device === device);
+          assert.equal(peer.failures, 0);
+          assert.equal(peer.seq, sync.config(a).seq);
+        };
+        const matches = (table, word) => column(b, `SELECT count(*) FROM ${table}_fts WHERE ${table}_fts MATCH '${word}'`)[0];
+        await receive();
+        assert.equal(column(b, 'SELECT count(*) FROM messages')[0], 3);
+        assert.equal(matches('messages', 'orchard'), 3);
+        assert.equal(matches('memory_entries', 'orchard'), 1);
+        a.exec("UPDATE memory_entries SET content = 'Remember the apples'");
+        require('../lib/hub/owner').deleteConversation(a, source.conversation);
+        tick(a);
+        await receive();
+        assert.equal(column(b, 'SELECT count(*) FROM messages')[0], 0);
+        assert.equal(column(b, 'SELECT count(*) FROM conversations')[0], 0);
+        assert.equal(matches('messages', 'orchard'), 0);
+        assert.deepEqual(column(b, 'SELECT content FROM memory_entries'), ['Remember the apples']);
+        assert.equal(matches('memory_entries', 'apples'), 1);
+        assert.equal(matches('memory_entries', 'orchard'), 0);
+      } finally { g.close(); }
+    }],
+
+    ['should-fix: a busy write in the worker is retried on its own, without reading the key again', async () => {
+      const g = group();
+      const outgoing = data.outgoing;
+      try {
+        const a = g.hub('a');
+        history(a, { count: 3 });
+        g.init(a);
+        const key = keys.get(sync.config(a).device);
+        let reads = 0;
+        const counting = { get: () => { reads++; return key; } };
+        const blocker = openHub(sync.dbFolder(a));
+        let open = false;
+        let held = false;
+        try {
+          data.outgoing = (...args) => {
+            // Another writer takes the write lock while the batch is read, for 150 ms.
+            if (!held) {
+              held = true;
+              blocker.exec('BEGIN IMMEDIATE');
+              open = true;
+              setTimeout(() => { blocker.exec('COMMIT'); open = false; }, 150);
+            }
+            return outgoing(...args);
+          };
+          const start = Date.now();
+          const state = await sync.workerTick(sync.dbFolder(a), { keystore: counting });
+          assert.equal(state.waiting ?? null, null);
+          assert.ok(Date.now() - start >= 150, 'the write waited for the lock');
+          assert.equal(reads, 1, 'the key was read once');
+          assert.equal(data.queued(a), false);
+        } finally {
+          data.outgoing = outgoing;
+          if (open) blocker.exec('ROLLBACK');
+          blocker.close();
+        }
+      } finally {
+        data.outgoing = outgoing;
+        g.close();
+      }
+    }],
+
+    ['N4: an autocapture tick schedules sync for its hub, and that worker tick publishes', async () => {
+      const g = group();
+      const scheduleSync = sync.scheduleSync;
+      try {
+        const a = g.hub('a');
+        history(a);
+        g.init(a);
+        const folder = sync.dbFolder(a);
+        const scheduled = [];
+        sync.scheduleSync = (db, options) => {
+          scheduled.push({ folder: sync.dbFolder(db), options });
+          return true;
+        };
+        let status;
+        try { status = require('../lib/hub/autocapture').captureTick(() => 0, ['--hub-dir', folder]); }
+        finally { sync.scheduleSync = scheduleSync; }
+        assert.equal(status, 0);
+        assert.deepEqual(scheduled.map(entry => fs.realpathSync(entry.folder)), [fs.realpathSync(folder)]);
+        assert.equal(scheduled[0].options.detached, true);
+        assert.equal(sync.config(a).seq, 0);
+        await sync.workerTick(folder, { keystore });
+        assert.ok(sync.config(a).seq >= 1, 'the scheduled tick published');
+      } finally {
+        sync.scheduleSync = scheduleSync;
+        g.close();
+      }
+    }],
+
+    ['N4: a spawned autocapture tick starts a detached worker that publishes after the tick exits (Linux key file)', async () => {
+      if (process.platform !== 'linux' || /microsoft|wsl/i.test(os.release())) return 'skipped: needs the Linux key file keystore';
+      const g = group();
+      try {
+        const a = g.hub('a');
+        history(a);
+        // The real keystore: on Linux, a private key file the background worker reads.
+        sync.init(a, g.shared, { keyFile: path.join(g.dir, 'sync.key') });
+        const folder = sync.dbFolder(a);
+        const empty = path.join(g.dir, 'empty-config');
+        fs.mkdirSync(empty);
+        const tickProcess = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
+          path.join(__dirname, '..', 'bin', 'spar.js'), 'history', 'autocapture', 'tick',
+          '--hub-dir', folder, '--claude-config', empty, '--codex-home', empty],
+        { encoding: 'utf8', timeout: 60000, env: { ...process.env, HOME: g.dir, PATH: path.dirname(process.execPath) } });
+        assert.ifError(tickProcess.error);
+        for (let i = 0; i < 300 && !(sync.config(a).seq >= 1); i++) await new Promise(resolve => setTimeout(resolve, 50));
+        assert.ok(sync.config(a).seq >= 1, `the background worker published (tick stderr: ${tickProcess.stderr})`);
+        for (let i = 0; i < 100 && lease(a); i++) await new Promise(resolve => setTimeout(resolve, 50));
+      } finally { g.close(); }
+    }]
+  ];
+
+  const failures = [];
+  try {
+    for (const [name, run] of [...cases, ...workerCases]) {
+      try {
+        const result = await run();
+        ok(typeof result === 'string' ? `${name} (${result})` : name);
+      } catch (error) {
+        failures.push(`${name}\n${error.stack}`);
+      }
+    }
+  } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+  if (failures.length) throw new Error(`${failures.length} sync review case(s) failed:\n\n${failures.join('\n\n')}`);
+}

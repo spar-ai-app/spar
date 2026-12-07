@@ -22,6 +22,11 @@ process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }))
 const hasSqlite = Boolean(require('../lib/hub/store').sqlite());
 if (hasSqlite) {
   require('./hub-sync-fixes')(ok);
+  // Async worker cases (heartbeat thread, checkpoints), so they run in their own process.
+  const review = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
+    path.join(__dirname, 'hub-sync-review.js')], { encoding: 'utf8', timeout: 180000 });
+  assert.equal(review.status, 0, review.stderr || String(review.error));
+  for (const line of review.stdout.trim().split('\n')) ok(line);
   require('./hub-sync')(ok);
   const pair = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
     path.join(__dirname, 'hub-sync-pair.js')], { encoding: 'utf8', timeout: 15000 });
