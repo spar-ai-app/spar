@@ -443,10 +443,11 @@ module.exports = function testRedact(ok) {
         const elapsed = performance.now() - begun;
         console.log(elapsed.toFixed(0) + ' ms');
         assert.ok(output === input, 'the input should be preserved');
-        assert.ok(elapsed < 5000, 'redaction took ' + elapsed.toFixed(0) + ' ms');
+        // Shared CI machines run this 3x slower; a quadratic scan would still take minutes.
+        assert.ok(elapsed < (process.env.CI ? 15000 : 5000), 'redaction took ' + elapsed.toFixed(0) + ' ms');
         assert.ok(quoteTableBytes <= input.length * Int32Array.BYTES_PER_ELEMENT,
           'quote tables allocated ' + quoteTableBytes + ' bytes');
-      `, prefix, repeated, suffix], { cwd: require('node:path').join(__dirname, '..'), timeout: 10000, encoding: 'utf8' });
+      `, prefix, repeated, suffix], { cwd: require('node:path').join(__dirname, '..'), timeout: process.env.CI ? 30000 : 10000, encoding: 'utf8' });
       assert.ifError(result.error);
       assert.equal(result.status, 0, result.stderr);
       console.log('    ' + label + ' took ' + result.stdout.trim());

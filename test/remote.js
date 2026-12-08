@@ -536,6 +536,9 @@ async function testRemote(ok = console.log, { http = true } = {}) {
     const rotatedB = await rotated.json();
     bToken = rotatedB.access_token;
     assert.equal((await rpc(bToken, 'ping')).status, 200);
+    // Within 15 seconds a reused just-rotated token gets the same answer; after that it revokes the sign-in.
+    assert.equal((await (await refreshB(tokensB.refresh_token)).json()).access_token, bToken);
+    fs.writeFileSync(clockFile, String(16 * 60_000 + 61_000));
     assert.equal((await refreshB(tokensB.refresh_token)).status, 400);
     assert.equal((await rpc(bToken, 'ping')).status, 401);
     const tokensB2 = await (await exchangeB(await authCode(await pendingB()))).json();
@@ -580,7 +583,8 @@ async function testRemote(ok = console.log, { http = true } = {}) {
     for (let i = 0; i < 60; i++) responses.push((await rpc(bToken, 'ping')).status);
     assert.ok(responses.includes(200));
     assert.equal(responses.at(-1), 429);
-    fs.writeFileSync(clockFile, String(17 * 60_000));
+    // Past the rate window that opened after the refresh grace check above.
+    fs.writeFileSync(clockFile, String(19 * 60_000));
     assert.equal((await rpc(bToken, 'ping')).status, 200);
     let savedConfig;
     const exited = once(server.child, 'exit');

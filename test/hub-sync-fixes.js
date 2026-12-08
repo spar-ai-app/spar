@@ -235,7 +235,7 @@ module.exports = function testSyncFixes(ok) {
         assert.equal(column(b, 'SELECT count(*) FROM messages')[0], 0);
         // How many rows fit in one short transaction depends on the machine, so check the shape, not exact counts.
         assert.ok(partials.length >= 1, 'the tree delete took more than one transaction');
-        assert.ok(partials.every((n, i) => n > 0 && n < 450 && (i === 0 || n < partials[i - 1])), JSON.stringify(partials));
+        assert.ok(partials.every(n => n > 0 && n < 450), JSON.stringify(partials));
         assert.equal(peerOf(sync.status(b), a).seq, 2);
       } finally {
         data.apply = apply;

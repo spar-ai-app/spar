@@ -517,9 +517,34 @@ async function privateSession(write, runsOnly) {
     assert.ok(output.some(line => line.includes('project [redacted]')));
     assert.ok(output.some(line => /client [0-9a-f]{8} \| spar_get_project \| project chosen \| ok \| \d+ bytes/.test(line)));
     assert.doesNotMatch(output.join('\n'), /chosen instructions|checkpoint marker|spar_access_|spar_code_|https:\/\/client/);
+
+    // spar remote revoke: while the bridge runs only the bridge writes the sign-in file; with no bridge the command does.
+    const tokensFile = path.join(os.homedir(), '.spar', 'remote', 'private-tokens.json');
+    const signedInClients = () => JSON.parse(fs.readFileSync(tokensFile, 'utf8')).families.map(family => family.client_id);
+    const { client_id: second } = await (await post('/register', { client_name: 'Second connector', redirect_uris: [redirect] })).json();
+    const secondPage = await (await authorize(second)).text();
+    const secondRequest = {
+      request_id: secondPage.match(/name="request_id" value="([^"]+)"/)[1],
+      csrf: secondPage.match(/name="csrf" value="([^"]+)"/)[1]
+    };
+    await runRemote(['approve', secondRequest.request_id]);
+    const secondCode = new URL((await post('/authorize', secondRequest, true)).headers.get('location')).searchParams.get('code');
+    assert.equal((await post('/token', {
+      grant_type: 'authorization_code', client_id: second, redirect_uri: redirect, code: secondCode, code_verifier: verifier
+    }, true)).status, 200);
+    assert.ok(signedInClients().includes(client) && signedInClients().includes(second));
+    const beforeRevoke = fs.readFileSync(tokensFile, 'utf8');
+    await runRemote(['revoke', client]);
+    assert.equal(fs.readFileSync(tokensFile, 'utf8'), beforeRevoke);
+    assert.equal((await post('/mcp', { jsonrpc: '2.0', id: 5, method: 'tools/list' }, false, token)).status, 401);
+    await request('/.well-known/oauth-authorization-server');
+    assert.ok(!signedInClients().includes(client) && signedInClients().includes(second));
+
     await runRemote(['stop']);
     await start;
     assert.equal(store.state().mode, 'LOCAL');
+    await runRemote(['revoke', second]);
+    assert.ok(!signedInClients().includes(second));
     assert.match(fs.readFileSync(provider === 'tailscale' ? tailscaleLog : log, 'utf8'),
       provider === 'tailscale' ? /stopped\nserve status --json\n$/ : /stopped\n$/);
     assert.equal(await runRemote(['doctor']), 2);

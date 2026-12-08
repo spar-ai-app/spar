@@ -322,8 +322,12 @@ module.exports = async function testConnectorLeases(ok) {
     mark('right');
     assert.deepEqual((await Promise.all([a.ended(left), b.ended(right)])).map(run => run.result.reply),
       [`Reply from ${ids[0]}`, `Reply from ${ids[1]}`]);
-    assert.match(persisted(left), /"status":"finished"/);
-    assert.match(persisted(right), /"status":"finished"/);
+    // The run answers "ended" just before its record file gets the final save, so wait briefly for it.
+    for (const id of [left, right]) {
+      const until = Date.now() + 10_000;
+      while (!/"status":"finished"/.test(persisted(id)) && Date.now() < until) await new Promise(r => setTimeout(r, 50));
+      assert.match(persisted(id), /"status":"finished"/);
+    }
     const savedReply = db.prepare(`SELECT m.content FROM messages m JOIN conversation_segments s ON m.segment_id = s.id
       WHERE s.conversation_id = ? AND m.role = 'assistant'`);
     assert.equal(savedReply.get(left).content, `Reply from ${ids[0]}`);

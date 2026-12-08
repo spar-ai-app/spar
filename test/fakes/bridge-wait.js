@@ -12,7 +12,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-bridge-wait-'));
 let client;
-require('../../lib/remote/oauth').createOAuth = () => ({ authenticate: () => client, challenge: 'Bearer', handle: () => {} });
+require('../../lib/remote/oauth').createOAuth = () => ({ authenticate: () => client, challenge: 'Bearer', handle: () => {}, sync: () => {} });
 const { attachBridge } = require('../../lib/remote/bridge');
 const { openHub, addAccount, addProject } = require('../../lib/hub/store');
 const { initialize, runScope } = require('../../lib/hub/runs');
