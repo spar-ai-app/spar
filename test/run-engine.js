@@ -49,7 +49,8 @@ module.exports = async function testRunEngine(ok) {
     assert.equal('turn_order' in fast, false);
     assert.deepEqual(storedPlan(fast.plan_id).mode, 'fast');
     assert.equal('turns' in storedPlan(fast.plan_id), false);
-    await assert.rejects(() => planRun({ task: 'One player', players: ['openrouter:a/one'] }), /one for a single turn/);
+    const single = await planRun({ task: 'One player', players: ['openrouter:a/one'] });
+    assert.equal(storedPlan(single.plan_id).turns, 1);
     ok('a plan without turns is fast and discloses both rounds, efforts, deadlines and which provider receives whose output');
 
     const context = (plays, options = {}) => {

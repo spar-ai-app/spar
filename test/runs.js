@@ -145,7 +145,7 @@ module.exports = async function testRuns(ok) {
     const ambiguous = 'Several projects match; use the project id.';
     const readPhone = selector => tool('get_project', { project: selector });
     const planPhone = selector => tool('plan_run', { ...params, project: selector, players: [] });
-    const invalidPlayers = 'Choose two to four distinct players for debate, or one for a single turn.';
+    const invalidPlayers = 'Choose one player for a single answer, or two to four distinct players for debate. One player cannot take more than one turn.';
     db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(stranger, sameName, runScope);
     grant(db, stranger, sameName);
     const grantLookup = id => {
@@ -443,7 +443,9 @@ module.exports = async function testRuns(ok) {
     assert.deepEqual(page, { items: [], total: 1, has_more: false });
     assert.match((await tool('plan_run', { ...params, turns: 7 })).error, /Invalid value/);
     assert.match((await tool('plan_run', { ...params, task: 'z'.repeat(4097) })).error, /Invalid value/);
-    assert.match((await tool('plan_run', { ...params, players: ['openrouter:test/model'] })).error, /one for a single turn/);
+    assert.match((await tool('plan_run', { ...params, players: ['openrouter:test/model'] })).error, /cannot take more than one turn/);
+    // One player with no turns given is a single answer, not a refusal.
+    assert.match((await tool('plan_run', { ...params, turns: undefined, players: ['openrouter:test/model'] })).error, /Player unavailable/);
     assert.match((await tool('plan_run', { ...params, turns: 1, players: ['openrouter:test/model'] })).error, /Player unavailable/);
     db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(stranger, project, runScope);
     const api = 'openrouter:test/model';
