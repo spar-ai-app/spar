@@ -6,6 +6,11 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Check tool names before logging them and build test stacks with the private text in the original error message.
 - Give busy waits the disconnect signal and keep the first-launch hangup check separate from run cancellation.
 - Start fixture lock timers at the first write, use private logs, and report exit checks without interrupting cleanup.
+- Resolve repo aliases before checking whether a turn's scratch is inside it.
+- Remove partial turn folders when setup throws before the caller gets a cleanup function.
+- Keep spar's launcher locks out of Gemini's private home.
+- Check the type and owner of both scratch folders and the owner marker, and check the marker's size before reading it.
+- Give direct sandbox probes the prepared turn path for private files and report staging errors separately from execution results.
 - When extending match records, check direct callers of the player record builder as well as callers that start a match.
 - When a connector tool starts waiting by default, a test that expects `running` right after the call must pass `wait_seconds: 0`.
 - Check dynamic labels and step text when verifying the ASCII glyph tier.

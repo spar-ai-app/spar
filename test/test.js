@@ -1628,7 +1628,8 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
 
   const weirdRepo = '/Users/me/my "quoted"\\repo';
   const fakeHome = '/Users/me';
-  const turnTmp = '/private/var/folders/xx/T/spar-test/gemini-turn-1';
+  const turnScratch = '/private/var/folders/xx/T/spar-test/gemini-turn-1';
+  const turnTmp = path.posix.join(turnScratch, 'tmp');
   const profile = agents.geminiCodeProfile(weirdRepo, {
     home: fakeHome, extraDeny: ['/tmp/extra "dir"', '/Users/me/profiles/work'], tmpdir: turnTmp,
     execLiterals: ['/opt/agy/bin/agy'], execSubpaths: ['/opt/agy'],
@@ -1676,9 +1677,27 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   assert.ok(denyMach.includes('(global-name "com.apple.coreservices.appleevents")'), denyMach);
   // Writes: the repo, the per-turn TMPDIR and agy's named state entries only.
   const allowWrite = line('(allow file-write* (subpath');
-  assert.strictEqual(lines.filter(l => l.startsWith('(allow file-write* (')).length, 1, 'one allow rule for writes');
+  const privateHome = path.posix.join(turnScratch, 'home');
+  const privateBin = path.posix.join(privateHome, agents.GEMINI_STATE_DIR, 'bin');
+  const privateWrites = lines.filter(l => l.startsWith('(allow file-write* (') && l !== allowWrite);
+  assert.equal(privateWrites.length, 1);
+  const privateFilters = [...privateWrites[0].matchAll(/\((literal|regex) ("(?:[^"\\]|\\.)*")\)/g)];
+  assert.deepEqual(privateFilters.map(m => m[1]), ['literal', 'regex']);
+  assert.equal(JSON.parse(privateFilters[0][2]), path.posix.join(privateBin, 'agentapi'));
+  const stage = new RegExp(JSON.parse(privateFilters[1][2]));
+  assert.ok(stage.test(path.posix.join(privateBin, '.agentapi.0123456789abcdef.tmp')));
+  for (const name of ['.agentapi.1234.tmp', '.agentapi.0123456789abcdef.tmp.bak', 'other.tmp', 'sub/.agentapi.0123456789abcdef.tmp']) {
+    assert.ok(!stage.test(path.posix.join(privateBin, name)), name);
+  }
+  assert.ok(!stage.test(path.posix.join(fakeHome, agents.GEMINI_STATE_DIR, 'bin', '.agentapi.0123456789abcdef.tmp')));
   assert.ok(allowWrite.includes('(subpath "/Users/me/my \\"quoted\\"\\\\repo")'), allowWrite);
   assert.ok(allowWrite.includes(`(subpath ${q(turnTmp)})`), allowWrite);
+  assert.ok(!allowWrite.includes(q(turnScratch) + ')') && !allowWrite.includes(q(privateHome)), 'the scratch folder and private home are not writable');
+  // The private-home deny comes after the scratch/tmp allow and before the launcher allow, and denies
+  // the scratch folder literal too.
+  const homeDeny = at(`(deny file-write* (literal ${q(turnScratch)})`);
+  assert.ok(homeDeny > at('(allow file-write* (subpath') && homeDeny < lines.indexOf(privateWrites[0]), profile);
+  assert.ok(lines[homeDeny].includes(`(subpath ${q(privateHome)})`), lines[homeDeny]);
   assert.ok(!allowWrite.includes('(subpath "/Users/me/.gemini")'), 'not all of ~/.gemini');
   assert.ok(!allowWrite.includes('(subpath "/Users/me/.gemini/antigravity-cli")'), 'not all of agy\'s state folder');
   const state = rel => `/Users/me/.gemini/antigravity-cli/${rel}`;
@@ -1721,6 +1740,10 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   const launcherLit = `(literal ${q(`${fakeHome}/.gemini/antigravity-cli/bin/agentapi`)})`;
   assert.ok(!lines.some(l => l.startsWith('(allow file-write') && l.includes(launcherLit)), 'no launcher write allow');
   assert.ok(!lines.some(l => l.startsWith('(allow process-exec') && l.includes(launcherLit)), 'no launcher exec allow');
+  const realBin = path.posix.join(fakeHome, agents.GEMINI_STATE_DIR, 'bin');
+  assert.ok(writeDenies.some(l => l.includes(`(subpath ${q(realBin)})`)));
+  assert.ok(denyExec.includes(`(subpath ${q(realBin)})`));
+  assert.ok(denyExec.includes(`(subpath ${q(privateHome)})`));
   // The pinned agy may not live anywhere in agy's state folder, writable entry or not.
   const guarded = agents.geminiCodeAgyGuarded(agents.geminiCodeWritablePaths('/Users/me/code/proj', { home: fakeHome, tmpdir: turnTmp }), fakeHome);
   assert.match(agents.geminiCodeBinaryRefusal(['/Users/me/.gemini/antigravity-cli/bin/agy'], guarded), /won't run it/);
@@ -1770,32 +1793,68 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
       const scratch = fs.mkdtempSync(path.join(h, 'scratch-'));
       const scratchLink = path.join(h, 'scratch-link');
       fs.symlinkSync(scratch, scratchLink);
+      const homeLink = path.join(scratch, 'home-link');
+      fs.symlinkSync(h, homeLink);
+      fs.mkdirSync(path.join(scratch, 'tmp'));
+      const aliasedProfile = agents.geminiCodeProfile('/Users/me/another-repo', { home: homeLink, tmpdir: path.join(scratchLink, 'tmp') });
+      const stageFilters = [...aliasedProfile.matchAll(/\(regex ("(?:[^"\\]|\\.)*agentapi(?:[^"\\]|\\.)*")\)/g)]
+        .map(m => new RegExp(JSON.parse(m[1])));
+      for (const dir of new Set([scratchLink, fs.realpathSync(scratch)])) {
+        const staged = path.join(dir, 'home', agents.GEMINI_STATE_DIR, 'bin', '.agentapi.0123456789abcdef.tmp');
+        assert.ok(stageFilters.some(pattern => pattern.test(staged)), staged);
+      }
+      for (const dir of [homeLink, fs.realpathSync(h)]) {
+        const realBin = path.dirname(path.join(dir, agents.GEMINI_AGENTAPI));
+        assert.ok(aliasedProfile.split('\n').some(rule =>
+          rule.startsWith('(deny file-write* ') && rule.includes(`(subpath ${q(realBin)})`)), realBin);
+        assert.ok(aliasedProfile.split('\n').some(rule =>
+          rule.startsWith('(deny process-exec ') && rule.includes(`(subpath ${q(realBin)})`)), realBin);
+      }
+      for (const dir of new Set([scratchLink, fs.realpathSync(scratch)])) {
+        assert.ok(aliasedProfile.split('\n').some(rule => rule.startsWith('(deny file-write* ') &&
+          rule.includes(`(literal ${q(dir)})`) && rule.includes(`(subpath ${q(path.join(dir, 'home'))})`)), dir);
+      }
+      const stateDir = path.join(h, agents.GEMINI_STATE_DIR);
+      const sharedState = path.join(h, 'shared-state');
+      fs.mkdirSync(sharedState);
+      fs.mkdirSync(path.dirname(stateDir));
+      fs.symlinkSync(sharedState, stateDir);
+      const resolvedBin = path.join(fs.realpathSync(sharedState), 'bin');
+      const linkedStateProfile = agents.geminiCodeProfile('/Users/me/another-repo', { home: h, tmpdir: path.join(scratch, 'tmp') });
+      assert.ok(linkedStateProfile.split('\n').some(rule =>
+        rule.startsWith('(deny file-write* ') && rule.includes(`(subpath ${q(resolvedBin)})`)), resolvedBin);
+      fs.symlinkSync(path.join(scratch, 'missing-bin'), path.join(stateDir, 'bin'));
+      assert.throws(() => agents.snapshotAgentapi(h, agy), /bin is not a real folder/);
+      fs.unlinkSync(path.join(stateDir, 'bin'));
+      fs.unlinkSync(stateDir);
       const scratchLauncher = path.join(fs.realpathSync(scratch), 'agentapi');
       assert.deepEqual(agents.inspectAgentapi(file, agy), { absent: true });
       const absent = agents.snapshotAgentapi(h, agy);
-      const redirected = agents.redirectAgentapi(absent, scratchLink);
+      // Recovery from the old redirect layout, which a turn of an earlier spar could leave behind.
+      const { redirectAgentapi, restoreRedirect } = require('./fakes/agentapi-redirect');
+      const redirected = redirectAgentapi(absent, scratchLink);
       assert.equal(redirected.target, scratchLauncher);
       assert.equal(fs.readlinkSync(file), scratchLauncher, 'redirect creates bin and uses the real scratch path');
       assert.deepEqual(agents.inspectAgentapi(file, agy), { why: 'is a symlink' });
-      assert.equal(agents.restoreAgentapi(redirected, agy), 'removed');
+      assert.equal(restoreRedirect(redirected, agy), 'removed');
       assert.deepEqual(agents.inspectAgentapi(file, agy), { absent: true });
 
-      const invalid = agents.redirectAgentapi(absent, scratchLink);
+      const invalid = redirectAgentapi(absent, scratchLink);
       fs.writeFileSync(file, 'invalid launcher');
-      assert.equal(agents.restoreAgentapi(invalid, agy), 'removed');
+      assert.equal(restoreRedirect(invalid, agy), 'removed');
       assert.ok(!fs.lstatSync(file, { throwIfNoEntry: false }));
 
-      const newLauncher = agents.redirectAgentapi(absent, scratchLink);
+      const newLauncher = redirectAgentapi(absent, scratchLink);
       fs.writeFileSync(file, agents.agentapiText(fs.realpathSync(agyReal)));
-      assert.equal(agents.restoreAgentapi(newLauncher, agy), 'restored');
+      assert.equal(restoreRedirect(newLauncher, agy), 'restored');
       assert.ok(fs.lstatSync(file).isFile());
       assert.equal(fs.readFileSync(file, 'utf8'), good);
       assert.deepEqual(agents.inspectAgentapi(file, agy), { ok: true });
 
-      const existing = agents.redirectAgentapi(agents.snapshotAgentapi(h, agy), scratchLink);
+      const existing = redirectAgentapi(agents.snapshotAgentapi(h, agy), scratchLink);
       assert.equal(fs.readlinkSync(file), scratchLauncher, 'redirect replaces the existing file');
       fs.writeFileSync(scratchLauncher, 'invalid launcher');
-      assert.equal(agents.restoreAgentapi(existing, agy), 'restored');
+      assert.equal(restoreRedirect(existing, agy), 'restored');
       assert.ok(fs.lstatSync(file).isFile());
       assert.equal(fs.readFileSync(file, 'utf8'), good);
       fs.unlinkSync(file);
@@ -1809,16 +1868,21 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
       assert.equal(agents.restoreAgentapi(snap, agy), 'restored');
       assert.equal(fs.readFileSync(file, 'utf8'), good);
       assert.equal(fs.statSync(file).mode & 0o777, 0o755);
-      // The real-path spelling counts as the pinned agy too, and the file is always replaced.
+      // The real-path spelling counts as the pinned agy too. An untouched valid launcher is left alone.
       fs.writeFileSync(file, agents.agentapiText(fs.realpathSync(agyReal)));
       snap = agents.snapshotAgentapi(h, agy);
       assert.equal(snap.had, true);
-      // The old file is unlinked, not rewritten: an open handle to it sees no links left. (Comparing inode
-      // numbers is not enough, since a file system may hand the freed number to the new file.)
+      before = ino();
+      assert.equal(agents.restoreAgentapi(snap, agy), 'unchanged');
+      assert.equal(ino(), before);
+      // A touched one is replaced, even when it is still valid. The old file is unlinked, not rewritten:
+      // an open handle to it sees no links left. (Comparing inode numbers is not enough, since a file
+      // system may hand the freed number to the new file.)
+      fs.writeFileSync(file, good);
       const oldFd = fs.openSync(file, 'r');
       try {
         assert.equal(agents.restoreAgentapi(snap, agy), 'restored');
-        assert.equal(fs.fstatSync(oldFd).nlink, 0, 'always a new file, even when the text did not change');
+        assert.equal(fs.fstatSync(oldFd).nlink, 0, 'a new file, even when the text is valid');
       } finally { fs.closeSync(oldFd); }
       assert.equal(fs.readFileSync(file, 'utf8'), good);
       // A hard link left in the repo is cut off: the launcher is a new inode with one link.
@@ -1930,10 +1994,9 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   assert.match(agents.GEMINI_CODE_NOTICE, /It can open a listening port, which other devices on your local network can reach .*, but it cannot connect to local services on any other port/);
   assert.match(agents.GEMINI_CODE_NOTICE, /DNS lookups are open/);
   assert.match(agents.GEMINI_CODE_NOTICE, /Most of your home folder is readable, except the denied list/);
-  assert.match(agents.GEMINI_CODE_NOTICE, /A turn cannot write or run agy's real launcher .*scratch folder through a symlink that spar removes after the turn/);
+  assert.match(agents.GEMINI_CODE_NOTICE, /A turn cannot write or run agy's real launcher .*private home folder that spar removes after the turn/);
   assert.match(agents.GEMINI_CODE_NOTICE, /for its own agy launches/);
-  assert.match(agents.GEMINI_CODE_NOTICE, /Do not have agy running elsewhere during a Gemini code turn/);
-  assert.match(agents.GEMINI_CODE_NOTICE, /force-killed mid-turn, it repairs the launcher the next time spar starts/);
+  assert.match(agents.GEMINI_CODE_NOTICE, /at startup after a crash, and in spar doctor/);
   assert.match(agents.GEMINI_CODE_NOTICE, /Google sign-in token \(antigravity-oauth-token\).*send it out on port 443/);
   assert.match(agents.GEMINI_CODE_NOTICE, /The security tool, credential helpers and gh are blocked, but the Keychain services stay reachable because agy signs in with the Keychain/);
   assert.doesNotMatch(agents.GEMINI_CODE_NOTICE, /protected only by blocking/);
@@ -1974,8 +2037,7 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
     fs.rmSync = (file, options) => {
       if (file === scratch) {
         cleanupChecks++;
-        assert.ok(fs.lstatSync(launcher).isFile(), 'restored before scratch cleanup');
-        assert.equal(fs.readFileSync(launcher, 'utf8'), agentapiText(agy));
+        assert.ok(fs.existsSync(path.join(home, '.gemini', 'antigravity-cli', 'agy-launcher.lock')), 'scratch removed while the agy lock is held');
       }
       return rm(file, options);
     };
@@ -1983,13 +2045,28 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
     runMod.runCli = async (bin, args, opts) => {
       captured = { bin, args, opts };
       if (opts.sandboxProfile) {
-        scratch = opts.env.TMPDIR;
+        scratch = path.dirname(opts.env.TMPDIR);
         assert.ok(!tmpdirs.has(scratch), 'each turn gets a fresh TMPDIR');
         tmpdirs.add(scratch);
-        assert.equal(fs.readlinkSync(launcher), path.join(fs.realpathSync(scratch), 'agentapi'));
-        fs.writeFileSync(launcher, agentapiText(agy));
-        assert.ok(!opts.sandboxProfile.split('\\n').some(line =>
-          /^\\(allow (file-write|process-exec)/.test(line) && line.includes('agentapi')));
+        const privateLauncher = path.join(opts.env.HOME, '.gemini', 'antigravity-cli', 'bin', 'agentapi');
+        const staging = path.join(path.dirname(privateLauncher), '.agentapi.0123456789abcdef.tmp');
+        assert.equal(opts.env.TMPDIR, path.join(scratch, 'tmp'));
+        assert.equal(opts.env.HOME, path.join(scratch, 'home'));
+        assert.equal(fs.readFileSync(launcher, 'utf8'), agentapiText(agy));
+        const privateState = path.join(opts.env.HOME, '.gemini', 'antigravity-cli');
+        assert.equal(fs.readlinkSync(path.join(privateState, 'conversations')), path.join(home, '.gemini', 'antigravity-cli', 'conversations'));
+        assert.equal(fs.readlinkSync(path.join(opts.env.HOME, 'Library', 'Keychains')), path.join(home, 'Library', 'Keychains'));
+        // Only entries that exist are linked, and nothing is created in the real state folder.
+        for (const absent of ['conversation_summaries.db', 'conversation_summaries.db-journal', 'antigravity-oauth-token', 'brain']) {
+          assert.equal(fs.lstatSync(path.join(privateState, absent), { throwIfNoEntry: false }), undefined, absent);
+        }
+        assert.equal(fs.lstatSync(path.join(opts.env.HOME, 'Library', 'Preferences'), { throwIfNoEntry: false }), undefined);
+        assert.deepEqual(fs.readdirSync(path.join(home, '.gemini', 'antigravity-cli')).filter(name => !name.startsWith('agy-launcher.')).sort(),
+          ['bin', 'conversations']);
+        fs.writeFileSync(staging, 'turn launcher');
+        fs.renameSync(staging, privateLauncher);
+        assert.equal(fs.readFileSync(privateLauncher, 'utf8'), 'turn launcher');
+        fs.writeFileSync(staging, 'interrupted write');
       }
       if (process.env.MODE.startsWith('deny')) {
         // deny-failed: the denial comes with status ERROR. deny-signedout: with exit 1 and a lost sign-in.
@@ -2017,6 +2094,10 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
       process.env.MODE = 'ok';
       Object.assign(process.env, { SSH_AUTH_SOCK: '/private/tmp/com.apple.launchd.x/Listeners', GOOGLE_CLOUD_PROJECT: 'p',
         GOOGLE_GENAI_USE_VERTEXAI: 'true', HTTPS_PROXY: 'http://proxy:8080', http_proxy: 'http://proxy:8080', GEMINI_CLI_HOME: '/elsewhere' });
+      fs.mkdirSync(path.dirname(launcher), { recursive: true });
+      fs.mkdirSync(path.join(home, '.gemini', 'antigravity-cli', 'conversations'));
+      fs.mkdirSync(path.join(home, 'Library', 'Keychains'), { recursive: true });
+      fs.writeFileSync(launcher, agentapiText(agy));
       const okRes = await runGeminiCodeTurn({ prompt: 'do work', root: '/Users/me/repo', home, web: false, model: 'm1', effort: 'low' });
       assert.equal(okRes.text, 'Done.');
       assert.equal(captured.bin, 'agy');
@@ -2044,6 +2125,11 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
       await assert.rejects(runGeminiCodeTurn({ prompt: 'do work', root: '/Users/me/repo', home }), /launcher .* is not agy's launcher\\. Run spar doctor/);
       assert.equal(captured, null, 'agy was not started');
       fs.writeFileSync(launcher, agentapiText(agy));
+      // A preparation failure after the guard is taken releases the guard.
+      await assert.rejects(runGeminiCodeTurn({ prompt: 'do work', root: path.join(home, '.ssh', 'repo'), home }), /Refusing Gemini code match/);
+      assert.equal(captured, null, 'agy was not started');
+      assert.equal(fs.existsSync(path.join(home, '.gemini', 'antigravity-cli', 'agy-launcher.lock')), false, 'guard released');
+      assert.equal(fs.readFileSync(launcher, 'utf8'), agentapiText(agy));
       process.env.MODE = 'deny';
       const prov = {};
       await assert.rejects(
@@ -2110,7 +2196,7 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   `], { cwd: path.dirname(path.dirname(BIN)), encoding: 'utf8' });
   if (unitChild) {
     assert.strictEqual(unitChild.status, 0, unitChild.stderr);
-    ok('Gemini code runner restores agentapi before cleanup on success and failure, and reports denials and timeouts');
+    ok('Gemini code runner removes its scratch folder under the agy lock, restores agentapi on success and failure, and reports denials and timeouts');
   }
 
   // Every agy launch outside the sandbox (version, sign-in check, chat) repairs a wrong launcher first and

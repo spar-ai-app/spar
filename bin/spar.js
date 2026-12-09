@@ -3,7 +3,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { AGENTS, geminiCodeRefusal, geminiCodePreflight, geminiCodeExtraDeny, GEMINI_AGENTAPI, ensureAgentapi } = require('../lib/agents');
+const { AGENTS, geminiCodeRefusal, geminiCodePreflight, geminiCodeExtraDeny, GEMINI_AGENTAPI, ensureAgentapi, sweepGeminiTurns } = require('../lib/agents');
 const { validPlayer, isNamedPlayer, player, playerIds, playerUsageFallback, runPlayers } = require('../lib/players');
 const openrouter = require('../lib/openrouter');
 const anthropic = require('../lib/anthropic');
@@ -518,8 +518,11 @@ async function runDemo(args) {
 }
 
 async function main() {
-  // A redirect left by a force-killed turn is repaired here. With no agy on PATH, a regular launcher file
-  // is left alone (it may start an agy this shell can't see). A folder always requires manual recovery.
+  // A foreign or broken launcher is repaired here. With no agy on PATH, a regular launcher file is left
+  // alone (it may start an agy this shell can't see). A folder always requires manual recovery. Turn
+  // scratch folders a force-killed spar left behind are removed too.
+  try { sweepGeminiTurns(); }
+  catch (error) { if (!error.agyBusy) process.stderr.write(`  spar could not remove old Gemini turn folders: ${error.message}\n`); }
   try {
     const startLauncher = process.platform === 'win32' ? null : fs.lstatSync(path.join(os.homedir(), GEMINI_AGENTAPI), { throwIfNoEntry: false });
     const startAgy = startLauncher ? which('agy') : null;

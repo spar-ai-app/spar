@@ -4,6 +4,20 @@ Catch tool build errors where MCP answers each request. Log only tool names in
 the allowed format. Wake busy waits when the chat closes, and guard the first
 player launch against that same hangup. Use isolated fixture logs and check
 that a failed tools list gets an error before the server answers another request.
+## Gemini launcher writes in agy 1.5.27
+
+Each code turn gets a scratch folder holding `tmp` (the writable TMPDIR) and
+`home` (the private HOME). The scratch folder and the private home are not
+writable, except agy's private launcher and its staging files. The private home
+has a real bin folder and links to the top-level entries that exist in agy's
+state folder and in `~/.gemini`, plus the login Keychain and its preferences
+file. Links resolve to real paths, so they add reads, never writes. spar never
+creates anything in the real folders, and an absent entry gets no link. The
+real bin stays outside the write and exec rules. The launcher guard is taken
+before the turn is prepared and released after the scratch folder is removed.
+Startup removes turn folders a force-killed spar left behind. The probe still
+exercises the real bin restrictions and rejects execution from the private bin.
+The live probe and a live sign-in check confirm agy uses this layout.
 
 ## 2026-12-07 Connector run leases
 
