@@ -940,7 +940,10 @@ module.exports = async function testRuns(ok) {
       const failing = new Map([['spar_fails', { inputSchema: { type: 'object', properties: {}, required: [] },
         run: () => { throw Object.assign(new Error('disk I/O error'), { code: 'ERR_SQLITE_ERROR' }); } }]]);
       await guard('a masked database error is shown', () => assert.equal(callTool(failing, { name: 'spar_fails' }, 'masked').content[0].text, 'masked'));
-      assert.equal(callTool(failing, { name: 'spar_fails' }).content[0].text, 'The local hub database could not complete the request.');
+      // Without a mask, the text names the code and the log.
+      const unmasked = callTool(failing, { name: 'spar_fails' }).content[0].text;
+      assert.equal(unmasked, 'The local hub database could not complete the request (ERR_SQLITE_ERROR). Details are in ~/.spar/logs/mcp-errors.log.');
+      assert.match(fs.readFileSync(process.env.SPAR_ERROR_LOG, 'utf8'), /"tool":"spar_fails"/);
       // The storage limit counts chat titles and a fixed cost per saved row, and an empty save creates nothing.
       const caller = db.prepare('SELECT * FROM provider_accounts WHERE id = ?').get(account);
       const save = (args, limit) => createTools(db, caller, { connector: { stops: new Set(), historyLimit: limit } }).get('spar_save_conversation').run({ project, ...args });

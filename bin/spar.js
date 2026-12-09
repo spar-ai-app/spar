@@ -190,6 +190,15 @@ async function doctor() {
   }
   ui.say(`  ${anthropicBudget.status({ doctor: true })}`);
   ui.say(process.env.OPENROUTER_API_KEY ? `  ${c.green('✓')} OpenRouter: key found ${c.dim('(use --right openrouter:<model>)')}` : `  ${c.dim('·')} OpenRouter: optional. ${c.dim('Set OPENROUTER_API_KEY to play any model: https://openrouter.ai/settings/keys')}`);
+  {
+    // Hub database errors that chat connections (spar mcp) hit in the past week.
+    const { recentErrors, describeRecent, shownPath } = require('../lib/hub/mcp-errors');
+    const recent = describeRecent(recentErrors());
+    if (recent.length) {
+      ui.say(`  ${c.yellow('!')} Recent spar connection errors ${c.dim(`(details in ${shownPath})`)}:`);
+      for (const line of recent) ui.say(`      ${line}`);
+    }
+  }
   if (win) {
     try {
       const status = require('../lib/hub/autocapture').autocapture('status');

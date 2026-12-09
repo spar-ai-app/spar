@@ -201,6 +201,19 @@ If you run the probe with an overridden `HOME`, use the absolute sign-in command
 
 API-key players are disabled by default. An owner can enable an explicit OpenRouter model and hosting provider with `spar runs enable-api openrouter:<organization>/<model> <provider-slug> <cap-usd>`. Set a dedicated `SPAR_CONNECTOR_OPENROUTER_API_KEY` in the MCP server's environment. Spar verifies that OpenRouter reports a non-resetting key limit at or below the owner cap, with BYOK usage included, and rechecks it before each turn. OpenRouter applies the key limit. The request goes through OpenRouter to the selected hosting provider with fallback disabled. Capped API turns do not use web search. Results identify API-key billing. Use `spar runs disable-api <player>` to disable it. See [OpenRouter key limits](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-key) and [provider routing](https://learn.openrouter.ai/courses/control-routing/provider-selection).
 
+### When the hub is busy
+
+A chat's `spar mcp` keeps one hub connection. When a tool call fails with a hub database error before it has started anything, spar tries again before it answers:
+
+- Busy or locked (`SQLITE_BUSY`, `SQLITE_LOCKED`): spar tries again for up to 15 seconds, waiting a little longer each time. Other requests from the chat are answered meanwhile.
+- For SQLite I/O, corruption, invalid database, open, protocol, read-only and out-of-memory errors, spar tries once more on a fresh connection. Other errors are reported without reopening.
+- `spar_run`, `spar_consult`, `spar_plan_run` and `spar_start_run` are tried again the same way only when the error came before the run's first player started: while planning, choosing the project, saving the plan, or in the start transaction before any player is launched. A start that stays busy past its own 5-second window counts too. When `spar_run` or `spar_consult` fails while starting, the retry's new plan replaces the one it made, in the same transaction. So a retry never leaves two plans or starts two runs. The run's wait counts from when the request arrived, so the time a retry took comes off the wait.
+- An error after a player started, such as one while `spar_run` waits for its run, is never tried again. Neither is any other call that failed after it returned. `spar_request_run_access` and image calls are not tried again either. Once the chat app closes the connection, nothing is tried again.
+
+If that does not help, the answer names the SQLite code and says what spar tried. The server keeps running.
+
+Each failure adds one JSON line to `~/.spar/logs/mcp-errors.log`: the time, process ID, tool name, account label, error codes, SQLite result description, what spar tried, and up to eight stack frames with your home folder shown as `~`. Tool arguments, task text and results are never written, and the line goes through the same credential redaction as stored history. The file has mode 0600 and is kept under 1 MB by dropping its oldest half. `spar doctor` shows the last three lines from the past week under "Recent spar connection errors".
+
 ### Add spar to a chat app
 
 For Claude Desktop, add a `spar` entry to `mcpServers` in the local app configuration. Use the absolute path to Node as `command` and `["/absolute/path/to/spar", "mcp", "--as", "My chat connector"]` as `args`. Node 22.5 or later is required for these hub tools.

@@ -1,3 +1,10 @@
+## 2026-12-08 Hub database error review fixes
+
+Catch tool build errors where MCP answers each request. Log only tool names in
+the allowed format. Wake busy waits when the chat closes, and guard the first
+player launch against that same hangup. Use isolated fixture logs and check
+that a failed tools list gets an error before the server answers another request.
+
 ## 2026-12-07 Connector run leases
 
 Acquire run and player leases together in the existing immediate start transaction.

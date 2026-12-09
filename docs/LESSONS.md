@@ -2,6 +2,10 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Build tools inside the request error handler, including for image calls, access calls and tool lists.
+- Check tool names before logging them and build test stacks with the private text in the original error message.
+- Give busy waits the disconnect signal and keep the first-launch hangup check separate from run cancellation.
+- Start fixture lock timers at the first write, use private logs, and report exit checks without interrupting cleanup.
 - When extending match records, check direct callers of the player record builder as well as callers that start a match.
 - When a connector tool starts waiting by default, a test that expects `running` right after the call must pass `wait_seconds: 0`.
 - Check dynamic labels and step text when verifying the ASCII glyph tier.

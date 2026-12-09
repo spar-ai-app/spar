@@ -8,6 +8,12 @@ for (const k of Object.keys(process.env)) if (k.toUpperCase().startsWith('GIT_')
 let n = 0; const ok = m => console.log(`  ✓ ${++n}. ${m}`);
 // The suite never uses the real home folder. Everything it starts gets this throwaway one unless a
 // check passes its own. It sits outside the temp folders, where a code match refuses a HOME.
+const realErrorLog = path.join(os.homedir(), '.spar', 'logs', 'mcp-errors.log');
+const errorLogStats = () => {
+  const stat = fs.statSync(realErrorLog, { bigint: true, throwIfNoEntry: false });
+  return stat && [stat.size, stat.mtimeNs];
+};
+const beforeErrorLog = errorLogStats();
 const TEST_HOME = path.join(__dirname, `.home-${process.pid}-suite`);
 fs.mkdirSync(TEST_HOME, { recursive: true });
 process.env.HOME = process.env.USERPROFILE = TEST_HOME;
@@ -15,6 +21,7 @@ process.on('exit', () => fs.rmSync(TEST_HOME, { recursive: true, force: true }))
 
 // Keep the per-user active-match registry isolated from real matches and other test runs.
 const TEST_TEMP = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-suite-'));
+process.env.SPAR_ERROR_LOG = path.join(TEST_TEMP, 'logs', 'mcp-errors.log');
 process.env.TMPDIR = process.env.TMP = process.env.TEMP = TEST_TEMP;
 process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }));
 
@@ -186,6 +193,14 @@ function geminiCodeArgs({ resume, web, timeoutSec = 1740, model, effort } = {}) 
 const TEST_CLAUDE_CONFIG = path.join(__dirname, `.claude-config-${process.pid}`);
 fs.mkdirSync(TEST_CLAUDE_CONFIG, { recursive: true });
 process.on('exit', () => fs.rmSync(TEST_CLAUDE_CONFIG, { recursive: true, force: true }));
+process.on('exit', () => {
+  try {
+    assert.deepStrictEqual(errorLogStats(), beforeErrorLog);
+  } catch (error) {
+    process.exitCode = 1;
+    console.error('Could not confirm the real MCP error log stayed unchanged.', error.message);
+  }
+});
 function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env: extra = {} } = {}) {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-'));
   const env = { ...process.env, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH, FAKE_STATE: state, FAKE_PASS_AT: String(pass), FAKE_FAIL: fail, NO_COLOR: '1', ANTHROPIC_API_KEY: 'sk-should-be-removed', SPAR_MANAGED_PATHS: '', CLAUDE_CONFIG_DIR: TEST_CLAUDE_CONFIG, ...extra };
@@ -2552,6 +2567,7 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
       await require('./runs')(ok);
       await require('./one-call')(ok);
       await require('./mcp-reload')(ok);
+      await require('./mcp-errors')(ok, run);
       await require('./run-engine')(ok);
       await require('./run-access')(ok);
       require('./remote-private')(ok);
