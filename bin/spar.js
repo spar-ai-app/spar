@@ -43,6 +43,9 @@ const HELP = `
     spar hub sync now|status|off|on|compact
     spar hub sync restore|rotate <shared-folder>
     spar hub init                           create the local continuity store
+    spar history capture exports [--prepare-only]
+                                            prepare inboxes and import stable exports
+                                            --prepare-only skips scanning and importing
 
   ${c.bold('Options')}
     -f, --file <path>          give them a file to work with (repeatable)

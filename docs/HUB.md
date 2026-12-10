@@ -389,6 +389,10 @@ Check standard-user registration, five-minute recurrence after reboot and sign-i
 
 ### Claude and ChatGPT export inbox
 
+If you schedule your own capture script instead of using autocapture, add
+`spar history capture exports` before `spar hub sync now` to prepare inboxes and
+import stable exports. The `--prepare-only` flag skips scanning and importing.
+
 Use one hub for the inbox on this computer. Create one hub account per provider account, or reuse the label you used for an earlier import. For example:
 
 ```sh

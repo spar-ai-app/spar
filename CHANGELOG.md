@@ -2,6 +2,8 @@
 
 ## 0.1.4 (unreleased)
 
+- Run `spar history capture exports` in a custom capture script to prepare inboxes and import stable exports. The `--prepare-only` flag skips scanning and importing.
+
 - Hub status checks export inboxes live. Capture logs account folder creation failures and continues with the other accounts. It claims only empty inboxes and aborts an import if the inbox or its owner changes before commit.
 
 - Chat-app fast runs accept `closer: false` or `rounds: 1` for independent answers in one parallel round. A fast closer that repeats its opening is flagged and shown without duplicate text.

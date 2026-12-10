@@ -1,3 +1,9 @@
+## 2026-12-10 Export inbox capture command
+
+Add a one-pass export capture command for custom schedules. Route it through the hub CLI to the same inbox function as autocapture. Use the pass result for JSON status and the exit code. The prepare flag only sets up inboxes. Existing drop and database state stays compatible.
+
+Check help and usage and use a temporary home to verify folder ownership, prepare-only behavior, import on the second scan, private output and failure status.
+
 ## Export inbox ownership
 
 Compute inbox status from the filesystem on every request. Keep existing import receipts, drop stability and retry bookkeeping. Leave legacy setup rows unused.

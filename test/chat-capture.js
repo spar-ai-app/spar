@@ -160,6 +160,60 @@ module.exports = function testChatCapture(ok = console.log) {
   let db;
   const chmodRestore = [];
   try {
+    const cliHome = path.join(root, 'cli-home');
+    fs.mkdirSync(cliHome, { mode: 0o700 });
+    const sqliteArgs = process.execArgv.filter(arg => arg === '--experimental-sqlite');
+    const cliEnv = { ...process.env, HOME: cliHome, USERPROFILE: cliHome, SPAR_HUB_DIR: path.join(cliHome, 'hub') };
+    const cli = (...args) => spawnSync(process.execPath, [...sqliteArgs, path.join(__dirname, '../bin/spar.js'), ...args], {
+      env: cliEnv, encoding: 'utf8'
+    });
+    const help = cli('--help');
+    assert.equal(help.status, 0, help.stderr || help.stdout);
+    assert.match(help.stderr + help.stdout, /spar history capture exports \[--prepare-only\]/);
+    const badArgs = cli('history', 'capture', 'exports', 'extra');
+    assert.equal(badArgs.status, 2);
+    assert.match(badArgs.stderr + badArgs.stdout, /Usage: spar history capture exports \[--prepare-only\]/);
+    const account = cli('account', 'add', 'claude', 'Cedar');
+    assert.equal(account.status, 0, account.stderr || account.stdout);
+    const capture = (expected, ...flags) => {
+      const result = cli('history', 'capture', 'exports', ...flags);
+      assert.equal(result.status, expected, result.stderr || result.stdout);
+      assert.equal(result.stdout, JSON.stringify({ status: expected ? 'failed' : 'completed' }) + '\n');
+      assert.doesNotMatch(result.stderr, /Water the cedar|Cedar care/);
+    };
+    const cliInbox = path.join(cliHome, '.spar', 'inbox', 'Cedar');
+    assert.ok(!fs.existsSync(cliInbox));
+    capture(0, '--prepare-only');
+    assert.equal(fs.readFileSync(path.join(cliInbox, '.account'), 'utf8'), JSON.parse(account.stdout).id);
+    assert.ok(!fs.existsSync(path.join(cliInbox, 'done')));
+    const cliDrop = path.join(cliInbox, 'cedar.zip');
+    fs.writeFileSync(cliDrop, zip('conversations.json', [{
+      uuid: 'cedar-chat', name: 'Cedar care',
+      chat_messages: [{ uuid: 'cedar-message', sender: 'human', text: 'Water the cedar.' }]
+    }]));
+    capture(0, '--prepare-only');
+    assert.ok(fs.existsSync(cliDrop));
+    assert.ok(!fs.existsSync(path.join(cliInbox, 'done')));
+    const plainAccount = cli('account', 'add', 'claude', 'Maple');
+    assert.equal(plainAccount.status, 0, plainAccount.stderr || plainAccount.stdout);
+    const plainInbox = path.join(cliHome, '.spar', 'inbox', 'Maple');
+    assert.ok(!fs.existsSync(plainInbox));
+    capture(0);
+    assert.equal(fs.readFileSync(path.join(plainInbox, '.account'), 'utf8'), JSON.parse(plainAccount.stdout).id);
+    assert.ok(fs.existsSync(cliDrop));
+    capture(0);
+    assert.ok(fs.existsSync(path.join(cliInbox, 'done', 'cedar.zip')));
+    const cliDb = openHub(cliEnv.SPAR_HUB_DIR);
+    try {
+      assert.equal(cliDb.prepare("SELECT content FROM messages WHERE native_id = 'cedar-message'").get().content,
+        'Water the cedar.');
+      cliDb.exec(`CREATE TRIGGER reject_drop_scan BEFORE INSERT ON export_inbox_state
+        BEGIN SELECT RAISE(ABORT, 'Fixture scan failure'); END`);
+    } finally { cliDb.close(); }
+    fs.copyFileSync(path.join(cliInbox, 'done', 'cedar.zip'), cliDrop);
+    capture(1);
+    ok('exports CLI claims inboxes and imports stable drops with private status output');
+
     db = openHub();
     const accountId = addAccount(db, 'claude', 'Claude A');
     const workId = addAccount(db, 'claude', 'Claude B');
