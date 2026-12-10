@@ -38,6 +38,7 @@ module.exports = async function testRuns(ok) {
     CLAUDE_CONFIG_DIR: path.join(root, 'claude'), CODEX_HOME: path.join(root, 'codex'),
     PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH };
   delete env.FAKE_AGY_REFRESH;
+  delete env.FAKE_AGY_AUTH_RETRY;
   const passesPath = path.join(root, '.spar', 'lockdown-probes.json');
   const recipe = require('../lib/connector-recipes').recipes.claude;
   const missingClaude = 'Claude is unavailable for connector runs. Run spar runs probe claude to verify this machine.';
@@ -108,7 +109,7 @@ module.exports = async function testRuns(ok) {
     for (const name of ['spar_list_players', 'spar_consult', 'spar_plan_run']) {
       assert.match(descriptions.find(tool => tool.name === name).description, /project is optional|Leave out the project in a chat with no project/);
     }
-    assert.match(descriptions.find(tool => tool.name === 'spar_plan_run').description, /Leave out turns for fast mode/);
+    assert.match(descriptions.find(tool => tool.name === 'spar_plan_run').description, /Otherwise use fast mode/);
     const params = { project, task: 'Answer this ' + secret, players: ['claude', 'claude@second'], turns: 2 };
     assert.equal((await tool('plan_run', params)).error, 'Runs are off for Test project on this connection (Caller). ' +
       'Ask to turn them on with spar_request_run_access, or run: spar runs everywhere "Caller" on');
@@ -467,8 +468,8 @@ module.exports = async function testRuns(ok) {
     ok('run tools expose context options, only tasks allow 32000 characters, and Codex explains its history');
     const plan = await tool('plan_run', allowed);
     if (canRunClaude) {
-      // The opener gets the plain task: no peer has answered yet.
-      assert.equal(plan.disclosures[0].first_prompt, 'Answer this [redacted]' + noTools);
+      assert.match(plan.disclosures[0].first_prompt, /^You are claude\. Turn 1 of 2\. Spoke before you: no one\. Scheduled to speak after you: Claude@second\./);
+      assert.ok(plan.disclosures[0].first_prompt.endsWith('Answer this [redacted]' + noTools));
     } else assert.equal(plan.disclosures[0].first_prompt, 'Answer this [redacted]');
     if (canRunClaude) {
       assert.equal(plan.disclosures[0].system_prompt, offlinePersona);
@@ -517,8 +518,7 @@ module.exports = async function testRuns(ok) {
       assert.deepEqual(require('../lib/agents').claudeConnectorArgs(true), connectorArgs(true).slice(9));
       ok('connector turns launch Claude Code with exactly the pinned no-tool, no-MCP, no-settings arguments');
       {
-        // A finished relay record with CLI players, with times, IDs and local paths stripped. The relay
-        // sign-in and cap code was moved for fast mode, and this record must not change.
+        // A finished relay record with CLI players, with times, IDs and local paths stripped.
         const { matchDetails } = require('../lib/hub/matches');
         const record = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id));
         const strip = JSON.stringify(record, (key, value) => {
@@ -646,7 +646,7 @@ module.exports = async function testRuns(ok) {
       const consultArgs = { project, player: 'gemini', question: 'Review this' };
       assert.equal((await tool('consult', { ...consultArgs, web: false })).error,
         'Gemini cannot turn web search off. Plan with web: true.');
-      const refreshClient = startClient('Caller', { FAKE_AGY_REFRESH: '1' });
+      const refreshClient = startClient('Caller', { FAKE_AGY_REFRESH: '1', FAKE_CONNECTOR_TOOL_ERRORS: '1' });
       await refreshClient.request('initialize', init);
       const refreshTool = refreshClient.tool;
       const peer = path.join(root, '.spar', 'active', `${process.pid}-${randomUUID()}.json`);
@@ -716,9 +716,27 @@ module.exports = async function testRuns(ok) {
       const repeated = await refreshTool('get_run_result', { run_id: debate.plan_id });
       assert.deepEqual(repeated.warnings, result.warnings);
       assert.equal((await refreshTool('get_run_events', { run_id: debate.plan_id })).total, 3);
+      const failures = await refreshTool('get_run', { run_id: debate.plan_id });
+      assert.deepEqual(failures.turns.map(turn => turn.tool_errors), Array(3).fill({ web_search: 1 }));
+      assert.doesNotMatch(JSON.stringify(failures), /synthetic private text/);
       db.prepare("UPDATE connector_runs SET started = '2000-01-01' WHERE id = ?").run(debate.plan_id);
       refreshClient.child.stdin.end();
       await refreshClient.closed;
+      const authClient = startClient('Caller', { FAKE_AGY_AUTH_RETRY: '1' });
+      try {
+        await authClient.request('initialize', init);
+        const retry = await authClient.tool('consult', consultArgs);
+        assert.equal(retry.status, 'completed', JSON.stringify(retry));
+        assert.equal(retry.turns[0].tool_errors, undefined);
+        const row = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(retry.run_id);
+        const attempts = matchDetails(db, row).turns[0].attempts;
+        assert.deepEqual(attempts.map(attempt => [attempt.error_code, attempt.tool_errors]),
+          [['lockdown_unverified', { web_search: 1 }], [undefined, undefined]]);
+      } finally {
+        authClient.child.stdin.end();
+        await authClient.closed;
+      }
+      ok('a Gemini auth failure keeps its tool error on the first attempt and retries with an empty count');
       // A fast plan with web off still says Gemini searches: in its notice and in web_access.
       const fastGemini = await tool('plan_run', { project, task: 'Review this', players: ['gemini', 'claude'], web: false });
       db.prepare('DELETE FROM connector_runs WHERE id = ?').run(fastGemini.plan_id);
@@ -775,7 +793,7 @@ module.exports = async function testRuns(ok) {
       const webPlan = await tool('plan_run', { ...params, web: true });
       assert.deepEqual(webPlan.web_access, params.players.map(player => ({ player, web: 'search only, no URL fetching' })));
       assert.equal(webPlan.disclosures[0].system_prompt, PERSONA.claude);
-      assert.equal(webPlan.disclosures[0].first_prompt, 'Answer this [redacted]');
+      assert.ok(webPlan.disclosures[0].first_prompt.endsWith('Web search is available to you. Roster: Claude (you), Claude@second.\n\nAnswer this [redacted]'));
       assert.equal(match.turns[0].attempts[0].prompt, fs.readFileSync(path.join(root, `prompt-${before + 1}.md`), 'utf8'));
       const searchedAgain = await other.tool('consult', { project, player: 'claude', question: 'Another search question', web: true });
       await until(other.tool, searchedAgain.run_id, 'completed');
@@ -1210,7 +1228,7 @@ module.exports = async function testRuns(ok) {
       const codexPass = { ...pass, provider: 'codex', recipe: recipes.codex.id, version: 'fake-codex 1.0' };
       fs.writeFileSync(passesPath, JSON.stringify([pass, codexPass]));
       setRunsEverywhere(db, account, true);
-      const oneCall = startClient('Caller', { FAKE_CONNECTOR_RELEASE_HOLD: '1' });
+      const oneCall = startClient('Caller', { FAKE_CONNECTOR_RELEASE_HOLD: '1', FAKE_CONNECTOR_TOOL_ERRORS: '1' });
       await oneCall.request('initialize', init);
       try {
         db.exec("INSERT OR IGNORE INTO connector_run_settings VALUES ('approval')");
@@ -1272,6 +1290,10 @@ module.exports = async function testRuns(ok) {
         assert.equal(state.result.player, 'claude');
         assert.match(state.result.reply, /by claude/);
         assert.match(state.label, /Untrusted quoted model output/);
+        const codexSearch = await oneCall.tool('consult', { player: 'codex', question: 'Check Juniper', web: true });
+        assert.equal(codexSearch.status, 'completed', JSON.stringify(codexSearch));
+        assert.deepEqual(codexSearch.turns[0].tool_errors, { web_search: 1 });
+        assert.doesNotMatch(JSON.stringify(codexSearch), /synthetic private text/);
         // Closing stdin ends a wait on a running run at once (the hangup reaches the run tools).
         fs.writeFileSync(hold, '');
         const held = await oneCall.tool('run', { task: 'Held run', wait_seconds: 0 });

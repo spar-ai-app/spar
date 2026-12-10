@@ -110,7 +110,8 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   assert.ok(plan.plan_id, JSON.stringify(plan));
   assert.deepEqual(plan.disclosures[1], { player: fable, provider: 'anthropic', task: 'Compare two options', web: true,
     system_prompt: require('../../lib/openrouter').SYSTEM, via: 'anthropic_api', billing: 'promo_credit',
-    first_prompt: null, peer_output: true });
+    first_prompt: null, peer_output: true,
+    roster: 'The roster is in every prompt for this relay. Names include profiles when needed to tell players apart. If an automatic player is skipped, the run prompt can differ from this preview.' });
   assert.equal(call('start_run', { plan_id: plan.plan_id }).status, 'running');
   let status;
   for (let tries = 0; tries < 300; tries++) {

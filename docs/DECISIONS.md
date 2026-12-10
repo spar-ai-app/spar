@@ -241,3 +241,14 @@ selectors are strings or integer IDs, with a separate folder field for paths.
 Plans bind selectors to indexed files and attempts store references to the
 evidence. Gemini shortens task and peer fields before building and preparing
 the bounded prompt, and the run announces the cut.
+
+## Relay review follow-up (9 Dec 2026)
+
+The maintainer chose to identify each relay speaker by ID and disclose the
+roster in every multiplayer relay prompt. Use profile labels when needed to
+distinguish players. A closer requires named players. Page recorded turns by
+sequence and prefer waiting inside the spar_get_run call.
+
+Count structured tool failures once per tool step, excluding expected lockdown
+denials. Save the counts per attempt so a retry starts empty. Keep relay reply
+freshness independent of closer rotation.

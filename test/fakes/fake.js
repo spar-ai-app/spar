@@ -241,6 +241,11 @@ process.stdin.on('end', async () => {
     if (breach.silent) return;
     if (breach.plain) { process.stdout.write(out); return; }
     const at = events.findIndex(e => e.type === 'stream_event');
+    if (process.env.FAKE_CONNECTOR_TOOL_ERRORS && args.includes('WebSearch')) {
+      events.splice(at, 0, call('WebSearch'), { type: 'user', message: { content: [
+        { type: 'tool_result', tool_use_id: 'toolu-breach', is_error: true, content: 'synthetic private text' }
+      ] } });
+    }
     if (breach.result) events.splice(at, 0, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu-unknown', content: 'file text' }] }, session_id: sid });
     if (breach.orphan) {
       // The CLI exits while something it started keeps the output pipe open and reports a tool later.
@@ -352,7 +357,11 @@ function codexStream(tid, text, lookups = [], web = true) {
     return e;
   });
   const search = { id: 'item-search', type: 'web_search', query: 'best dog names' };
-  if (web) events.splice(events.findIndex(e => e.type === 'item.completed'), 0, { type: 'item.started', item: search }, { type: 'item.completed', item: search });
+  if (web) {
+    const failure = process.env.FAKE_CONNECTOR_TOOL_ERRORS && { status: 'failed', error: 'synthetic private text' };
+    events.splice(events.findIndex(e => e.type === 'item.completed'), 0,
+      { type: 'item.started', item: search }, { type: 'item.completed', item: { ...search, ...failure } });
+  }
   // An MCP tool call item, as the Codex documentation describes it. Not from a recording.
   lookups.forEach((call, i) => {
     const item = { id: `item-recall-${i}`, type: 'mcp_tool_call', server: call.server, tool: call.tool, arguments: call.input, status: 'completed' };

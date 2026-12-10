@@ -187,3 +187,11 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Bind a Gemini refresh to the saved refresh token. Treat candidate expiry as a validity bound and compare the saved digest even with a profile lease.
 
 - Bound prompt fields before serializing JSON, and measure the prepared prompt after adding evidence and provider instructions. A player with no later scheduled turn still has a current reply.
+
+- Page connector replies before the bridge encodes them. Test escaped text and a surrogate pair at the page boundary.
+
+- Classify Codex error items before generic failed statuses. An error item can carry both a message and a failure status.
+
+- Page connector events by their sequence and include the escaped metadata when budgeting reply text. Store structured tool failures on the attempt that reported them so retries keep separate counts.
+
+- When an opener gains a position line, update stand-ins that use the task text to find their fixture files.

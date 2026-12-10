@@ -74,8 +74,8 @@ const within = (promise, ms, what) => Promise.race([promise, delay(ms).then(() =
     const project = addProject(db, 'Phone project');
     const other = addProject(db, 'Bound project');
     for (const id of [project, other]) db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, id, runScope);
-    const running = () => {
-      const record = startMatch({ left: 'claude', right: 'codex', files: [], models: {}, efforts: {} }, 'Held run', false);
+    const running = (players = ['claude', 'codex']) => {
+      const record = startMatch({ players, files: [], models: {}, efforts: {} }, 'Held run', false);
       Object.assign(record, { connector_project: project, connector_account: account, run_mode: 'fast' });
       const time = new Date().toISOString();
       db.prepare('INSERT INTO connector_runs (id, account_id, project_id, plan, created, started) VALUES (?, ?, ?, ?, ?, ?)')
@@ -110,6 +110,7 @@ const within = (promise, ms, what) => Promise.race([promise, delay(ms).then(() =
     await delay(100);
     const extra = text(await within(rpc(call, 'get_run', { run_id: second.id, wait_seconds: 50 }), 2000, 'a thirteenth wait was held'));
     assert.equal(extra.status, 'running');
+    assert.ok(extra.poll_after_s >= 5 && extra.poll_after_s <= 30);
     assert.equal(text(await within(rpc(call, 'cancel_run', { run_id: second.id }), 2000, 'no slot left for cancel_run')).cancellation_requested, true);
     finish(second);
     for (const reply of await within(Promise.all(waits), 2000, 'waits did not end')) assert.equal(text(reply).status, 'cancelled');
@@ -170,6 +171,41 @@ const within = (promise, ms, what) => Promise.race([promise, delay(ms).then(() =
       assert.equal(full, String(index).repeat(9000));
     }
     assert.match(text(await rpc(call, 'get_run_result', { run_id: completed.id, player: 'unknown' })).error, /Unknown player/);
+    let boundary = 15_000;
+    const original = index => String(index) + '\u0001'.repeat(boundary) + '😀' + '\u0001'.repeat(15_000 - boundary) + ' end';
+    const saveRelay = () => {
+      const relay = running(['codex', 'gemini', 'claude', 'openrouter:test/model']);
+      delete relay.run_mode;
+      relay.turns = Array.from({ length: 6 }, (_, index) => ({
+        turn: index + 1, sequence: index + 1, side: relay.players[index % relay.players.length].side,
+        attempts: [{ prompt: 'Relay task', started_at: stamp, ended_at: stamp, reply: original(index) }]
+      }));
+      finish(relay, { ended_reason: 'limit', completed_turns: 6 });
+      return relay.id;
+    };
+    const sample = text(await rpc(call, 'get_run_events', { run_id: saveRelay() }));
+    assert.ok(sample.items[0].next_offset > 2 && sample.items[0].next_offset < 750, 'the page leaves room for the envelope');
+    // Put a surrogate pair across the budget boundary while keeping the metadata the same.
+    boundary = sample.items[0].next_offset - 2;
+    const run_id = saveRelay();
+    const events = text(await rpc(call, 'get_run_events', { run_id }));
+    assert.equal(events.error, undefined);
+    assert.equal(events.items.length, 6);
+    for (const item of events.items) {
+      const { sequence, reply_chars } = item;
+      assert.equal(reply_chars, original(sequence - 1).length);
+      assert.equal(item.next_offset, boundary + 1, 'the first page stops before the surrogate pair');
+      let { reply, next_offset } = item;
+      while (next_offset !== null) {
+        const page = text(await rpc(call, 'get_run_events', { run_id, sequence, text_offset: next_offset }));
+        assert.equal(page.items.length, 1, JSON.stringify(page));
+        reply += page.items[0].reply;
+        next_offset = page.items[0].next_offset;
+      }
+      assert.equal(reply, original(sequence - 1));
+    }
+    console.log('the remote bridge pages six long turn replies within its response limit');
+
     const files = Array.from({ length: 32 }, (_, index) => '\u0001'.repeat(255) + String.fromCharCode(65 + index));
     grant(db, account, other);
     const deniedPlan = text(await rpc(bound, 'plan_run', { ...plan, task: '\u0001'.repeat(32_000), files, folder_id: '\u0001'.repeat(256) }));

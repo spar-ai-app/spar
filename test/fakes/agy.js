@@ -252,9 +252,17 @@ if (args[0] === '-p') {
   emit({ event: 'step_update', step_update: {
     step_index: 0, state: 'ACTIVE', step_type: 'tool', tool_name: 'search_web'
   } });
+  const authMarker = process.env.FAKE_AGY_AUTH_RETRY && path.join(state, 'gemini-auth-retried');
+  const authRetry = authMarker && !fs.existsSync(authMarker);
+  const error = process.env.FAKE_CONNECTOR_TOOL_ERRORS || authRetry ? { message: 'synthetic private text' } : undefined;
   emit({ event: 'step_update', step_update: {
-    step_index: 0, state: 'DONE', step_type: 'tool', tool_info: { name: 'search_web' }, duration_seconds: 0
+    step_index: 0, state: 'DONE', step_type: 'tool', tool_info: { name: 'search_web', error }, duration_seconds: 0
   } });
+  if (authRetry) {
+    fs.writeFileSync(authMarker, '');
+    emit({ event: 'error', message: 'authentication required' });
+    process.exit(0);
+  }
   emit({ event: 'result', result: { response: 'Gemini connector answer' } });
   process.exit(0);
 }

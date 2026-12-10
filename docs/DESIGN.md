@@ -11,6 +11,22 @@ Check the saved digest on every keep and compare timestamps only without a
 live profile lease. Wait up to two seconds for the destination lock. Sync the
 file and directory around the atomic rename. Report unrelated I/O by reason
 code and warn only for rejected changes.
+## 2026-12-09 Relay review fixes
+
+- Identify the current speaker and label repeated appearances in relay prompts. Disclose the roster on each turn and explain how a skipped automatic player can change the preview.
+- Record structured, deduplicated tool failures on their attempts. A new runner attempt starts with fresh counts. Keep status readable for saved records with turn-level counts.
+- Page events by sequence, reserve the remote envelope, and refuse absent sequences and invalid reply offsets. A later scheduled failure or skip marks that player’s earlier reply stale.
+- Rank signed-in players on the requested listing page by usage. Explain a changed opener and prefer an in-call wait.
+- Check multi-round positions, closer replies, attempt counts, fast paging and six turns through the remote bridge with stand-ins.
+
+## 2026-12-09 Connector relay follow-up
+
+- Use explicit relay mode to default to one turn per player. Save the order when a closer rearranges it and warn about omitted players.
+- Share the order between the plan and the runner. Include completed and upcoming speakers and per-player web access in the relay prompt.
+- Page recorded replies with the result slicer and a remote response budget. Record structured CLI tool failures as counts by kind in the existing match record.
+- Keep the 50-second wait below the remote MCP timer, `setTimeout(() => res.destroy(), 55_000)` in [bridge.js](../lib/remote/bridge.js#L335). Local stdio has no equivalent 55-second transport timer. It could hold a 120-second wait if spar raised the shared limit and the client allowed it. The shared limit remains 50 seconds.
+- Test plan defaults and ordering, full reply reconstruction, prompt context and tool failures with fixtures. Historical plans use their existing round-robin order.
+
 ## 2026-12-09 Connector run context and reply fixes
 
 Resolve selectors against the selected project's index during planning. Check

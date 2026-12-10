@@ -15,27 +15,63 @@ Object.assign(process.env, { HOME: root, USERPROFILE: root, FAKE_STATE: root, SP
 require('./connector-notification');
 
 const state = { budget: true, refused: false, signedOut: new Set(), spendAfterPromo: false };
+const { recipes } = require('../../lib/connector-recipes');
+const output = id => ('1234567890😀'.repeat(1400)) + ' final character for ' + id;
 let replies = 0;
 const stand = id => ({
   id,
   signedIn: async (_a, _b, _c, report) => { report('subscription'); return !state.signedOut.has(id); },
-  play: async () => {
+  play: async ({ web, onToolError }) => {
+    if (state.longReplies) {
+      const provider = id === 'gemini' ? 'gemini' : id;
+      const check = recipes[provider].checker(web, () => {}, onToolError);
+      if (id === 'codex') {
+        const failed = { type: 'item.completed', item: { id: 'oak', type: 'web_search', status: 'error' } };
+        check(failed);
+        check(failed);
+        check({ type: 'error', message: 'Tool call failed: synthetic private text' });
+        check({ type: 'item.completed', item: {
+          id: 'birch', type: 'error', status: 'error', message: 'Web search failed: synthetic private text'
+        } });
+      }
+      if (id === 'gemini') {
+        const failed = { event: 'step_update', step_update: {
+          step_index: 0, step_type: 'tool', tool_info: { name: 'search_web', error: { message: 'synthetic private text' } }
+        } };
+        check(failed);
+        check(failed);
+        check({ event: 'step_update', step_update: { step_index: 1, step_type: 'tool',
+          tool_name: 'view_file', error: { message: 'permission check failed for view_file' } } });
+        check({ event: 'step_update', step_update: { step_index: 2, step_type: 'model', error: { message: 'model error' } } });
+      }
+      if (id === 'claude') {
+        check({ type: 'system', subtype: 'init', tools: ['WebSearch'], mcp_servers: [] });
+        check({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'WebSearch', id: 'oak' }] } });
+        const failed = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'oak', is_error: true, content: 'synthetic private text' }] } };
+        check(failed);
+        check(failed);
+      }
+      await delay(10);
+      return { text: output(id) };
+    }
     if (id === fable && state.spendAfterPromo) state.budget = false;
     return { text: `Answer ${++replies} by ${id}` };
   }
 });
 const players = require('../../lib/players');
-players.playerIds = () => ['codex', 'codex@two', 'codex@three', 'codex@four'];
+players.playerIds = () => ['codex', 'codex@two', 'codex@three', 'codex@four', 'gemini', 'claude'];
 players.validPlayer = () => true;
 players.player = id => id.startsWith('openrouter:') ? require('../../lib/openrouter').makePlayer(id.slice('openrouter:'.length)) :
-  { ...stand(id), bin: 'codex', configDir: path.join(process.env.SPAR_HUB_DIR, id) };
+  { ...stand(id), bin: id === 'gemini' ? 'agy' : id === 'claude' ? 'claude' : 'codex', configDir: path.join(process.env.SPAR_HUB_DIR, id) };
 require('../../lib/agents').connectorRefusal = () => null;
 const run = require('../../lib/run');
 run.pinCli = () => '/fake/cli';
 run.cliVersion = () => 'fake 1.0';
 run.managedClaudeSources = () => [];
 require('../../lib/usage').createUsage = () => ({
-  rank: list => [...list], refusal: () => undefined, describe: () => 'unknown', overage: () => false
+  rank: list => state.rankReverse ? [...list].reverse() : [...list],
+  refusal: () => undefined, describe: id => { state.described?.push(id); return 'unknown'; },
+  overage: id => state.overage === id
 });
 const active = require('../../lib/active');
 active.registerMatch = () => ({ release() {} });
@@ -83,6 +119,8 @@ const fable = 'anthropic:claude-fable-5-2';
       for (let tries = 0; tries < 300; tries++) {
         status = await call('get_run', { run_id: id });
         if (status.status !== 'running') break;
+        assert.ok(status.poll_after_s >= 5 && status.poll_after_s <= 30);
+        assert.match(status.next, /^Call spar_get_run with wait_seconds 50.*Do not sleep\./);
         await delay(20);
       }
       assert.equal(status.status, expected, JSON.stringify(status));
@@ -104,11 +142,14 @@ const fable = 'anthropic:claude-fable-5-2';
     const three = ['codex', 'codex@two', 'codex@three'];
     const trio = await plan(three, 4);
     assert.deepEqual(trio.turn_order, [...three, 'codex']);
-    assert.equal(trio.disclosures[0].first_prompt, 'Relay task');
+    assert.match(trio.disclosures[0].first_prompt, /^You are codex\. Turn 1 of 4.*Scheduled to speak after you: Codex@two, Codex@three, Codex (?:@default )?\(you\)\./);
     const trioStatus = await finish(trio.plan_id);
     assert.deepEqual(trioStatus.turns.map(turn => turn.player), [...three, 'codex']);
     const trioRecord = shown(trio.plan_id);
-    assert.equal(trioRecord.turns[0].attempts[0].prompt, 'Relay task');
+    assert.equal(trioRecord.turns[0].attempts[0].prompt, trio.disclosures[0].first_prompt);
+    assert.match(JSON.parse(trioRecord.turns[3].attempts[0].prompt).relay_position,
+      /^You are codex\. Turn 4 of 4.*Spoke before you: Codex \(you\), Codex@two, Codex@three\./);
+    assert.deepEqual(trioRecord.turns.map(turn => turn.round), [1, 1, 1, 2]);
     assert.deepEqual(peers(trioRecord.turns[1]), [{ player: 'codex', answer: reply(trioRecord, 1) }]);
     assert.deepEqual(peers(trioRecord.turns[2]), [{ player: 'codex', answer: reply(trioRecord, 1) },
       { player: 'codex@two', answer: reply(trioRecord, 2) }]);
@@ -119,7 +160,7 @@ const fable = 'anthropic:claude-fable-5-2';
       [['codex', 'left'], ['codex@two', 'right'], ['codex@three', 'p3']]);
     assert.deepEqual((await call('get_run_events', { run_id: trio.plan_id })).items.map(item => item.player), [...three, 'codex']);
     assert.equal((await call('get_run_result', { run_id: trio.plan_id })).reply, reply(trioRecord, 4));
-    console.log('a three-player relay of stand-in players opens with the plain task, sends each turn every other player\'s latest reply, and history lists all three');
+    console.log('a three-player relay of stand-in players explains the speaking order, sends each turn every other player\'s latest reply, and history lists all three');
 
     // Four players: no room for the always-player, and turns five and six see all three peers.
     always(fable);
@@ -131,7 +172,7 @@ const fable = 'anthropic:claude-fable-5-2';
     const quartetRecord = shown(quartet.plan_id);
     assert.deepEqual(quartetRecord.players.map(player => player.side), ['left', 'right', 'p3', 'p4']);
     assert.deepEqual(quartetRecord.turns.map(turn => turn.side), ['left', 'right', 'p3', 'p4', 'left', 'right']);
-    assert.equal(quartetRecord.turns[0].attempts[0].prompt, 'Relay task');
+    assert.equal(quartetRecord.turns[0].attempts[0].prompt, quartet.disclosures[0].first_prompt);
     assert.deepEqual(peers(quartetRecord.turns[4]), [2, 3, 4].map(n => ({ player: four[n - 1], answer: reply(quartetRecord, n) })));
     assert.deepEqual(peers(quartetRecord.turns[5]), [{ player: 'codex', answer: reply(quartetRecord, 5) },
       { player: 'codex@three', answer: reply(quartetRecord, 3) }, { player: 'codex@four', answer: reply(quartetRecord, 4) }]);
@@ -218,6 +259,7 @@ const fable = 'anthropic:claude-fable-5-2';
     always('codex@three');
     const cli = await plan(['codex', 'codex@two'], 4);
     assert.deepEqual(cli.turn_order, ['codex', 'codex@two', 'codex@three', 'codex']);
+    assert.match(cli.disclosures[0].roster, /roster is in every prompt.*automatic player.*skipped/);
     state.signedOut.add('codex@three');
     const cliStatus = await finish(cli.plan_id);
     state.signedOut.clear();
@@ -225,6 +267,7 @@ const fable = 'anthropic:claude-fable-5-2';
       JSON.stringify(cliStatus.notices));
     const cliRecord = shown(cli.plan_id);
     assert.deepEqual(cliRecord.turns.map(turn => [turn.turn, turn.side]), [[1, 'left'], [2, 'right'], [3, 'left']]);
+    assert.doesNotMatch(cliRecord.turns[0].attempts[0].prompt, /Codex@three/);
     console.log('an added CLI always-player that fails its sign-in check at start is skipped with a notice, and the relay goes on');
 
     // An added always-player refused at start (its budget ran out after an approved plan) is skipped
@@ -299,10 +342,85 @@ const fable = 'anthropic:claude-fable-5-2';
       assert.equal(capped.error_code, 'api_cap_unverified', JSON.stringify(capped));
       assert.deepEqual(routerRequests, [['/api/v1/key', 'GET']]);
       console.log('OpenRouter checks the key cap before sending a large evidence prompt');
+
+      state.longReplies = true;
+      globalThis.fetch = async (url, options) => {
+        if (url.endsWith('/key')) {
+          return Response.json({ data: { is_management_key: false, include_byok_in_limit: true,
+            limit_reset: null, limit: 2, limit_remaining: 1 } });
+        }
+        const prompt = JSON.parse(options.body).messages.at(-1).content;
+        assert.match(JSON.parse(prompt).relay_position, /^You are openrouter:fixture\/spruce\. Turn 3 of 4.*Codex, Gemini.*after you: Claude.*unavailable/);
+        return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: output(api) } }] }) + '\n');
+      };
+      const roster = ['codex', 'gemini', 'claude', api];
+      const args = { project, task: 'Compare options', players: roster, mode: 'relay', closer: 'claude', web: true };
+      const mixed = await call('plan_run', args);
+      assert.deepEqual(mixed.turn_order, ['codex', 'gemini', api, 'claude']);
+      assert.match(mixed.disclosures[0].first_prompt, /^You are codex\. Turn 1 of 4.*Spoke before you: no one.*after you: Gemini, OpenRouter, Claude/);
+      const finished = await finish(mixed.plan_id);
+      assert.deepEqual(finished.turns.map(turn => turn.tool_errors),
+        [{ web_search: 1 }, { web_search: 1 }, undefined, { web_search: 1 }]);
+      assert.doesNotMatch(JSON.stringify(finished), /synthetic private text/);
+      const remote = new Map();
+      addRunTools(db, { id: account }, remote, { remote: true });
+      for (const transport of [tools, remote]) {
+        const run_id = mixed.plan_id;
+        const first = await call('get_run_events', { run_id }, transport);
+        assert.equal(first.items.length, 4);
+        assert.match(first.next, /text_offset.*next_offset/);
+        assert.ok(first.items[0].reply.length <= (transport === remote ? 1125 : 5000));
+        for (const item of first.items) {
+          let { sequence, reply, next_offset } = item;
+          assert.equal(item.reply_chars, output(item.player).length);
+          while (next_offset !== null) {
+            const page = await call('get_run_events', { run_id, sequence, text_offset: next_offset }, transport);
+            assert.equal(page.items.length, 1);
+            assert.equal(page.items[0].sequence, sequence);
+            reply += page.items[0].reply;
+            next_offset = page.items[0].next_offset;
+          }
+          assert.equal(reply, output(item.player));
+        }
+      }
+      const direct = await call('run', { ...args, wait_seconds: 10 });
+      assert.equal(direct.status, 'completed', JSON.stringify(direct));
+      assert.deepEqual(direct.turns.map(turn => turn.player), mixed.turn_order);
+      assert.equal(direct.poll_after_s, undefined);
+      const listing = await call('list_players', { project });
+      assert.equal(listing.max_players, 4);
+      const suggested = listing.suggested_players.map(id => listing.items.find(item => item.id === id));
+      assert.ok(suggested.every(item => item.available && item.signed_in === true));
+      assert.equal(new Set(suggested.map(item => item.provider)).size, suggested.length);
+      console.log('four mixed players finish in relay order with tool error counts and lossless local and remote reply pages');
     } finally {
+      state.longReplies = false;
       globalThis.fetch = fetch;
       delete process.env.SPAR_CONNECTOR_OPENROUTER_API_KEY;
     }
+
+    const fourPlayers = ['codex', 'codex@two', 'codex@three', 'codex@four'];
+    const rotated = await call('plan_run', { project, task: 'Review Alder', players: fourPlayers, turns: 6, closer: fourPlayers[3] });
+    assert.deepEqual(rotated.turn_order, [...fourPlayers.slice(2), ...fourPlayers]);
+    assert.match(rotated.notices.join(' '), /changes the opener.*codex@three/);
+    await finish(rotated.plan_id);
+    const latest = (await call('get_run_result', { run_id: rotated.plan_id })).player_replies;
+    assert.deepEqual(latest.map(({ player, turn, stale }) => [player, turn, stale]),
+      fourPlayers.map((player, index) => [player, index + 3, undefined]));
+    assert.deepEqual(shown(rotated.plan_id).turns.map(turn => turn.round), [1, 1, 1, 1, 2, 2]);
+    assert.equal((await call('run', { project, task: 'Review Alder', closer: 'codex' })).error, 'A closer needs named players.');
+    console.log('a rotated six-turn relay names its new opener and reports the latest roster of replies as fresh');
+
+    state.rankReverse = true;
+    state.described = [];
+    state.overage = 'codex@three';
+    const ranked = await call('list_players', { project, limit: 3 });
+    assert.deepEqual(state.described, ['codex', 'codex@two', 'codex@three']);
+    assert.deepEqual(ranked.suggested_players, ['codex@two']);
+    state.rankReverse = false;
+    state.described = null;
+    state.overage = undefined;
+    console.log('player suggestions rank signed-in profiles from the requested page and skip paid overage');
 
     // A caller who has left starts nothing, also with named players and no picking.
     const gone = new AbortController();

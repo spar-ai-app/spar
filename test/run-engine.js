@@ -31,10 +31,28 @@ module.exports = async function testRunEngine(ok) {
 
     const { plan_id: relayId, ...relay } = await planRun({ task: 'Compare two options', players: ['openrouter:a/one', 'openrouter:b/two'], turns: 3 });
     assert.deepEqual(relay.turn_order, ['openrouter:a/one', 'openrouter:b/two', 'openrouter:a/one']);
-    assert.deepEqual(relay.peer_prompt.fields, ['task', 'instructions', 'peer_answers']);
+    assert.deepEqual(relay.peer_prompt.fields, ['relay_position', 'task', 'instructions', 'peer_answers']);
     assert.deepEqual(storedPlan(relayId).player_web, [false, false]);
     assert.equal(storedPlan(relayId).mode, undefined);
     ok('a relay plan discloses round-robin order, peer answers and per-player web access');
+
+    const four = ['openrouter:a/one', 'openrouter:b/two', 'openrouter:c/three', 'openrouter:d/four'];
+    for (const player of four.slice(2)) {
+      db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(player, 'test-provider', 2);
+    }
+    const relayArgs = { task: 'Compare four options', mode: 'relay', players: four };
+    const defaultRelay = await planRun(relayArgs);
+    assert.deepEqual(defaultRelay.turn_order, four);
+    const short = await planRun({ ...relayArgs, turns: 2, closer: four[2] });
+    assert.deepEqual(short.turn_order, [four[0], four[2]]);
+    assert.ok(short.warnings.some(warning => warning.includes(four[1]) && warning.includes(four[3])));
+    const long = await planRun({ ...relayArgs, turns: 6, closer: four[3] });
+    assert.deepEqual(long.turn_order, [four[2], four[3], four[0], four[1], four[2], four[3]]);
+    const pairThree = await planRun({ task: 'Compare two options', mode: 'relay', players: four.slice(0, 2), turns: 3, closer: four[1] });
+    assert.deepEqual(pairThree.turn_order, [four[1], four[0], four[1]]);
+    const pairFour = await planRun({ task: 'Compare two options', mode: 'relay', players: four.slice(0, 2), turns: 4, closer: four[0] });
+    assert.deepEqual(pairFour.turn_order, [four[1], four[0], four[1], four[0]]);
+    ok('relay defaults to the roster size and short and repeated runs place the closer last without back-to-back turns');
 
     // Fast: no turns. The disclosure names the rounds and who receives whose output.
     const fast = await planRun({ task: 'Compare two options', players: ['openrouter:a/one', 'openrouter:b/two'] });
@@ -242,11 +260,25 @@ module.exports = async function testRunEngine(ok) {
       const fellBack = result(closerFailed, { ended_reason: 'limit', completed_turns: 2 });
       assert.deepEqual([fellBack.status, fellBack.reply], ['completed', 'second at low']);
       assert.deepEqual(fellBack.warnings, ['The closing turn by claude gave no answer, so the result is the opening from claude@second.']);
+      const noCloserPage = tools.get('spar_get_run_events').run({ run_id: closerFailed.record.id, sequence: 3 });
+      assert.equal(noCloserPage.next, undefined);
+      assert.equal(noCloserPage.items[0].next_offset, null);
       const long = context([async () => ({ text: 'A'.repeat(4999) + '🐦 done' }), async () => ({ text: 'Peer reply' })]);
       await runFast(long);
+      // The selector still works for a saved record with duplicate display turn numbers.
+      long.record.turns[1].turn = long.record.turns[0].turn;
       const longResult = result(long, { ended_reason: 'limit', completed_turns: 3 });
       assert.deepEqual(longResult.player_replies.map(({ player, turn, next_offset }) => [player, turn, next_offset]),
-        [['claude', 3, 4999], ['claude@second', 2, null]]);
+        [['claude', 3, 4999], ['claude@second', 1, null]]);
+      const events = args => tools.get('spar_get_run_events').run({ run_id: long.record.id, ...args });
+      const firstEvent = events({ limit: 1 }).items[0];
+      assert.equal(firstEvent.sequence, 1);
+      assert.equal(firstEvent.next_offset, 4999);
+      assert.deepEqual(events({ sequence: firstEvent.sequence, text_offset: firstEvent.next_offset }).items.map(item => item.reply),
+        ['🐦 done']);
+      assert.deepEqual(events({ sequence: 2 }).items.map(item => item.reply), ['Peer reply']);
+      assert.throws(() => events({ sequence: 6 }), /No such turn/);
+      assert.throws(() => events({ sequence: 1, text_offset: 9999 }), /No such turn/);
       const page = tools.get('spar_get_run_result').run({ run_id: long.record.id, player: 'claude', offset: 4999 });
       assert.deepEqual(page.player_replies, [{ player: 'claude', turn: 3, round: 2, reply: '🐦 done', next_offset: null }]);
       assert.equal(page.next, null);
@@ -342,15 +374,21 @@ module.exports = async function testRunEngine(ok) {
       await assert.rejects(runFast(unverified), error => error.lockdownUnverified === true);
       await killed(children.at(-1));
       assert.deepEqual(unverified.record.turns[1].attempts.map(attempt => attempt.error_code), ['lockdown_unverified', 'lockdown_unverified']);
-      // One unverified attempt followed by an answer carries on.
+      // One unverified attempt followed by an answer carries on, resetting discarded tool error counts.
       let tried = 0;
       const once = context([answers(10, 'first'), async run => {
-        if (tried++ === 0) throw Object.assign(new Error('unverified'), { lockdownUnverified: true });
+        if (tried++ === 0) {
+          run.onToolError?.('tool');
+          throw Object.assign(new Error('unverified'), { lockdownUnverified: true });
+        }
+        run.onToolError?.('web_search');
         return answers(10, 'second')(run);
       }]);
       await runFast(once);
       assert.deepEqual(once.record.turns[1].attempts.map(attempt => [attempt.error_code, attempt.reply]),
         [['lockdown_unverified', undefined], [undefined, 'second at low']]);
+      assert.deepEqual(once.record.turns[1].attempts.map(attempt => ({ ...attempt.tool_errors })),
+        [{ tool: 1 }, { web_search: 1 }]);
       assert.deepEqual(once.record.result, { sequence: 3, player: 'claude' });
     }
     ok('guarded_stop and a second lockdown_unverified stop a fast run as they stop relay, and one unverified attempt is retried');

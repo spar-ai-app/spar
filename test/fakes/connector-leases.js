@@ -28,7 +28,8 @@ players.player = id => ({
   },
   async play({ prompt, signal, onOutput, watchLease }) {
     // Fast prompts carry the same task in JSON.
-    const task = prompt.startsWith('{') ? JSON.parse(prompt).task : prompt;
+    const task = prompt.startsWith('{') ? JSON.parse(prompt).task
+      : prompt.replace(/^You are [^\n]+\. Turn \d+ of \d+\.[^\n]*\n\n/, '');
     if (task === 'broken-player') throw new Error('Fixture player failed');
     if (task.startsWith('late-cancel')) {
       // The run's last reply (a one-turn relay, or a fast closing turn, whose prompt carries answers)
