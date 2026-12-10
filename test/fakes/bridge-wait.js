@@ -95,7 +95,7 @@ const within = (promise, ms, what) => Promise.race([promise, delay(ms).then(() =
 
     // A get_run wait does not hold the operation lock, so a cancel is answered while it waits.
     const first = running();
-    const waiting = rpc(call, 'get_run', { run_id: first.id, wait_seconds: 50 });
+    const waiting = rpc(call, 'get_run', { run_id: first.id, wait_seconds: 50, progress: false });
     await delay(100);
     assert.equal(held, false, 'The lock is free while a run wait is pending.');
     const cancelled = text(await within(rpc(call, 'cancel_run', { run_id: first.id }), 2000, 'cancel_run waited behind get_run'));
@@ -106,15 +106,45 @@ const within = (promise, ms, what) => Promise.race([promise, delay(ms).then(() =
 
     // Waits are capped below the request limit: past twelve, a call answers at once and a slot stays free.
     const second = running();
-    const waits = Array.from({ length: 12 }, () => rpc(call, 'get_run', { run_id: second.id, wait_seconds: 50 }));
+    const waits = Array.from({ length: 12 }, () => rpc(call, 'get_run', { run_id: second.id, wait_seconds: 50, progress: false }));
     await delay(100);
-    const extra = text(await within(rpc(call, 'get_run', { run_id: second.id, wait_seconds: 50 }), 2000, 'a thirteenth wait was held'));
+    const extra = text(await within(rpc(call, 'get_run', { run_id: second.id, wait_seconds: 50, progress: false }), 2000, 'a thirteenth wait was held'));
     assert.equal(extra.status, 'running');
     assert.ok(extra.poll_after_s >= 5 && extra.poll_after_s <= 30);
     assert.equal(text(await within(rpc(call, 'cancel_run', { run_id: second.id }), 2000, 'no slot left for cancel_run')).cancellation_requested, true);
     finish(second);
     for (const reply of await within(Promise.all(waits), 2000, 'waits did not end')) assert.equal(text(reply).status, 'cancelled');
     console.log('remote run waits keep request slots free for calls that do not wait');
+
+    const maple = running();
+    const mapleArgs = { run_id: maple.id, wait_seconds: 50 };
+    const visible = rpc(call, 'get_run', mapleArgs);
+    let legacyReturned = false;
+    const legacy = rpc(call, 'get_run', { ...mapleArgs, progress: false }).then(reply => {
+      legacyReturned = true;
+      return text(reply);
+    });
+    await delay(100);
+    const mapleTime = new Date().toISOString();
+    maple.turns = [{ turn: 1, sequence: 1, side: maple.players[0].side,
+      attempts: [{ prompt: 'Review Maple Moth', started_at: mapleTime, ended_at: mapleTime, reply: 'Maple Moth found an answer.' }] }];
+    saveMatch(db, maple);
+    const update = text(await within(visible, 2000, 'the first turn did not end the visible wait'));
+    assert.equal(update.status, 'running');
+    assert.match(update.show_now, /^Asking Claude and ChatGPT/);
+    assert.deepEqual(update.turns.map(turn => turn.reply), ['Maple Moth found an answer.']);
+    assert.ok(update.since);
+    assert.ok(update.next.includes(update.since));
+    assert.equal(legacyReturned, false);
+    const following = rpc(call, 'get_run', { ...mapleArgs, since: update.since });
+    finish(maple, { ended_reason: 'limit', completed_turns: 1 });
+    const complete = text(await within(following, 2000, 'the follow-up did not see completion'));
+    assert.equal(complete.status, 'completed');
+    assert.deepEqual(complete.turns, []);
+    const oldStatus = await within(legacy, 2000, 'the timed wait did not see completion');
+    assert.equal(oldStatus.status, 'completed');
+    assert.equal(oldStatus.since, undefined);
+    console.log('an explicit 50-second remote wait shows the first answer while the legacy wait stays open');
 
     // A bound project is the default for a run plan. Without one, two run grants mean naming a project.
     db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run('openrouter:test/model', 'test-provider', 2);

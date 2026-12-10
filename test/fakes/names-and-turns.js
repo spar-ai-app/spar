@@ -264,7 +264,7 @@ const text = reply => {
     saveMatch(db, running);
     db.prepare("INSERT INTO connector_run_leases VALUES (?, 'run', ?, ?, NULL)").run(running.id, JSON.stringify({ ...running, label: 'Phone' }), Date.now());
     audit.length = 0;
-    const optedOut = await rpc(call, 'get_run', { run_id: running.id, wait_seconds: 1 },
+    const optedOut = await rpc(call, 'get_run', { run_id: running.id, wait_seconds: 1, progress: false },
       { token: 'json-only', accept: 'application/json, text/event-stream;q=0' });
     assert.equal(optedOut.headers['Content-Type'], 'application/json');
     assert.equal(text(optedOut).status, 'running');
@@ -275,7 +275,7 @@ const text = reply => {
         undefined, { follow: readSince(undefined, run_id) })).since;
     const follow = rpc(call, 'get_run', { run_id: running.id, since: await initialMarker(running) },
       { token: 'visible', accept: 'application/json, text/event-stream' });
-    const streamed = rpc(call, 'get_run', { run_id: running.id, wait_seconds: 50 }, { token: 'tok-1', accept: 'application/json, text/event-stream; q=0.5' });
+    const streamed = rpc(call, 'get_run', { run_id: running.id, wait_seconds: 50, progress: false }, { token: 'tok-1', accept: 'application/json, text/event-stream; q=0.5' });
     const streamedId = next;
     await delay(400);
     Object.assign(first, { ended_at: new Date().toISOString(), reply: 'First answer' });
@@ -301,7 +301,7 @@ const text = reply => {
     assert.equal(sse.body.id, streamedId);
     assert.equal(text(sse).status, 'completed');
     // Without event-stream in Accept, or without a token, the answer is plain JSON as before.
-    const plain = await rpc(call, 'get_run', { run_id: running.id, wait_seconds: 1 }, { token: 'tok-2', accept: 'application/json' });
+    const plain = await rpc(call, 'get_run', { run_id: running.id, wait_seconds: 1, progress: false }, { token: 'tok-2', accept: 'application/json' });
     assert.equal(plain.headers['Content-Type'], 'application/json');
     assert.equal(text(plain).status, 'completed');
     const noToken = await rpc(call, 'get_run', { run_id: running.id }, { accept: 'application/json, text/event-stream', protocol: '2025-11-25' });

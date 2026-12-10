@@ -210,3 +210,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Exercise the actual start-time sign-in check before listing players. A warmed cache can hide a missing refusal reason or an invalid alternative.
 
 - When reducing a reply page for the bridge response limit, keep its original continuation offset if the page already fits.
+
+- Chat clients may supply a wait maximum on their own. Use a separate explicit opt-out for whole-run waits.

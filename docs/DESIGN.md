@@ -3,7 +3,12 @@
 Claude web and phone can ignore MCP progress notifications. Return visible
 updates in tool results so chat can show finished turns while a run continues.
 
-- Give new starts an eight-second first wait. Keep explicit waits compatible.
+- Return on the first finished turn or within eight seconds on the first wait.
+  Treat explicit wait_seconds as a maximum. Follow-ups with since return on
+  change, with a 45-second default. Scripts can choose the timed wait with
+  progress: false.
+- Keep timed-wait progress notifications for that opt-out in both transports.
+  Test a 50-second first wait with a reply arriving while the run is active.
 - Use a run-bound `since` marker to track observed turn states, delivered replies
   and the poll budget. No database changes.
 - Reuse the authorized wait loop in stdio and the bridge. Return on a state

@@ -114,7 +114,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     system_prompt: require('../../lib/openrouter').SYSTEM, via: 'anthropic_api', billing: 'promo_credit',
     first_prompt: null, peer_output: true, history_scope: "only the run's project",
     roster: 'The roster is in every prompt for this relay. Names include profiles when needed to tell players apart. If an automatic player is skipped, the run prompt can differ from this preview.' });
-  assert.equal(call('start_run', { plan_id: plan.plan_id, wait_seconds: 0 }).status, 'running');
+  assert.equal(call('start_run', { plan_id: plan.plan_id, wait_seconds: 0, progress: false }).status, 'running');
   let status;
   for (let tries = 0; tries < 300; tries++) {
     status = (await callAsync('get_run', { run_id: plan.plan_id })).status;
@@ -191,7 +191,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   const shortReservation = anthropic.reservationFor(fable.split(':')[1], 8192, false);
   configure(['--cap', (spent + shortReservation / 1e9).toFixed(9), '--until', until], () => {});
   const beforeLarge = requests.length;
-  const large = await callAsync('run', { project, task: 'Review Spruce', players: [fable], files: ['spruce.txt'], wait_seconds: 20 });
+  const large = await callAsync('run', { project, task: 'Review Spruce', players: [fable], files: ['spruce.txt'], wait_seconds: 20, progress: false });
   assert.equal(large.error_code, 'api_budget_unavailable', JSON.stringify(large));
   assert.equal(requests.length, beforeLarge);
   console.log('promo reserves the full evidence prompt before sending a request');

@@ -1247,7 +1247,7 @@ module.exports = async function testRuns(ok) {
       assert.match(events.items[0].reply, /by claude/);
       fs.rmSync(breach, { force: true });
       const offlineIndex = launches().length + 1;
-      const offline = await tool('consult', { project, player: 'claude', question: 'Offline question', web: false });
+      const offline = await tool('consult', { project, player: 'claude', question: 'Offline question', web: false, wait_seconds: 50 });
       await until(tool, offline.run_id, 'completed');
       const offlineMatch = readRecord(offline.run_id);
       const offlineAttempt = offlineMatch.turns[0].attempts[0];
@@ -1255,7 +1255,6 @@ module.exports = async function testRuns(ok) {
       assert.equal(offlineAttempt.prompt, fs.readFileSync(path.join(root, `prompt-${offlineIndex}.md`), 'utf8'));
       assert.equal(offlineAttempt.system_prompt, offlinePersona);
       assert.equal(offlineMatch.players[0].cli_version, 'fake-claude 1.0');
-      assert.equal(offline.status, 'completed');
       assert.equal(offline.turns[0].reply, offlineAttempt.reply);
       assert.equal(typeof offline.since, 'string');
       // Fast mode: both Claude accounts answer at once at low effort, then the first closes at medium.
@@ -1265,10 +1264,16 @@ module.exports = async function testRuns(ok) {
       assert.equal(fastPlan.mode, 'fast');
       assert.deepEqual(fastPlan.output_flow, [{ to: 'claude', provider: 'anthropic',
         receives_output_of: [{ player: 'claude@second', provider: 'anthropic' }] }]);
-      const fastStart = await tool('start_run', { plan_id: fastPlan.plan_id });
-      assert.equal(fastStart.status, 'completed', JSON.stringify(fastStart));
-      assert.equal(typeof fastStart.since, 'string');
-      assert.equal(fastStart.turns.length, 3);
+      let fastStatus = await tool('start_run', { plan_id: fastPlan.plan_id, wait_seconds: 50 });
+      const fastTurns = [...fastStatus.turns];
+      for (let checks = 0; checks < 8 && fastStatus.status === 'running'; checks++) {
+        assert.equal(typeof fastStatus.since, 'string');
+        fastStatus = await tool('get_run', { run_id: fastPlan.plan_id, since: fastStatus.since });
+        fastTurns.push(...fastStatus.turns);
+      }
+      assert.equal(fastStatus.status, 'completed', JSON.stringify(fastStatus));
+      assert.equal(typeof fastStatus.since, 'string');
+      assert.deepEqual(fastTurns.map(turn => turn.turn).sort(), [1, 2, 3]);
       const fastEfforts = launches().slice(fastBefore).map(([, used]) => used[used.indexOf('--effort') + 1]);
       assert.deepEqual(fastEfforts.sort(), ['low', 'low', 'medium']);
       // Apart from one --effort flag and its value, a fast launch is exactly the relay lockdown launch,
@@ -1772,7 +1777,7 @@ module.exports = async function testRuns(ok) {
       const pkg = path.join(install, 'package.json');
       fs.writeFileSync(pkg, JSON.stringify({ ...JSON.parse(fs.readFileSync(pkg, 'utf8')), version: '9.9.1' }));
       const beforeSwap = await cancelWait(updating, 'get_run',
-        { run_id: cancelled.run_id, wait_seconds: 50 }, 'before-swap');
+        { run_id: cancelled.run_id, wait_seconds: 50, progress: false }, 'before-swap');
       assert.equal((await updating.tool('get_run', { run_id: cancelled.run_id })).status, 'running');
       assert.equal((await updating.tool('get_run', { run_id: cancelled.run_id })).status, 'running');
       assert.deepEqual(updating.notifications.filter(method => method !== 'notifications/progress'), []);
@@ -1787,7 +1792,7 @@ module.exports = async function testRuns(ok) {
       const nextRun = await updating.tool('consult', consultation);
       assert.equal(nextRun.status, 'running');
       const afterSwap = await cancelWait(updating, 'get_run',
-        { run_id: nextRun.run_id, wait_seconds: 50 }, 'after-swap');
+        { run_id: nextRun.run_id, wait_seconds: 50, progress: false }, 'after-swap');
       assert.equal((await updating.tool('cancel_run', { run_id: nextRun.run_id })).cancellation_requested, true);
       await until(updating.tool, nextRun.run_id, 'cancelled');
       updating.child.stdin.end();
@@ -1864,12 +1869,12 @@ module.exports = async function testRuns(ok) {
 
         fs.writeFileSync(hold, '');
         const firstWait = Date.now();
-        const visible = await oneCall.tool('run', { task: 'Review Maple Moth', players: ['claude'], turns: 1 }, 'visible');
+        const visible = await oneCall.tool('run', { task: 'Review Maple Moth', players: ['claude'], turns: 1, wait_seconds: 50 }, 'visible');
         assert.equal(visible.status, 'running');
         assert.match(visible.show_now, /Claude is thinking/);
         assert.ok(Date.now() - firstWait >= 7500 && Date.now() - firstWait < 10000);
         assert.deepEqual(eventsFor(oneCall, 'visible'), []);
-        const continued = oneCall.tool('get_run', { run_id: visible.run_id, since: visible.since }, 'visible-follow');
+        const continued = oneCall.tool('get_run', { run_id: visible.run_id, since: visible.since, wait_seconds: 50 }, 'visible-follow');
         await delay(50);
         fs.unlinkSync(hold);
         const end = await continued;
@@ -1888,7 +1893,7 @@ module.exports = async function testRuns(ok) {
         fs.writeFileSync(hold, '');
         // spar_run waits until the run ends; a short wait returns the run still going, cursor 0.
         // With no turns it is a fast run: both openings start at once.
-        const started = await oneCall.tool('run', { task: 'Answer in one call', wait_seconds: 1 }, 'opening');
+        const started = await oneCall.tool('run', { task: 'Answer in one call', wait_seconds: 1, progress: false }, 'opening');
         assert.equal(started.status, 'running', JSON.stringify(started));
         assert.equal(started.mode, 'fast');
         assert.deepEqual(started.turns.map(turn => [turn.round, turn.state]), [[1, 'running'], [1, 'running']]);
@@ -1897,11 +1902,12 @@ module.exports = async function testRuns(ok) {
         oneCall.progress.length = 0;
         const args = { run_id: started.run_id, cursor: started.cursor };
         const start = Date.now();
-        const expired = await oneCall.tool('get_run', { ...args, wait_seconds: 1 });
+        const expired = await oneCall.tool('get_run', { ...args, wait_seconds: 1, progress: false });
         assert.equal(expired.cursor, args.cursor);
         assert.ok(Date.now() - start >= 900);
         assert.deepEqual(oneCall.progress, []);
-        const changed = oneCall.tool('get_run', { ...args, wait_seconds: 5, progress: true });
+        const firstView = await oneCall.tool('get_run', { ...args, wait_seconds: 0 });
+        const changed = oneCall.tool('get_run', { ...args, since: firstView.since, wait_seconds: 5, progress: true });
         await delay(50);
         fs.unlinkSync(hold);
         const released = Date.now();
@@ -1911,18 +1917,17 @@ module.exports = async function testRuns(ok) {
         assert.ok(state.cursor > args.cursor);
         // Wait for each observed change until the final reply is persisted.
         while (state.status === 'running') {
-          const cursor = state.cursor;
-          state = await oneCall.tool('get_run', { ...args, cursor, wait_seconds: 5, progress: true });
-          assert.ok(state.cursor > cursor, JSON.stringify(state));
+          state = await oneCall.tool('get_run', { ...args, since: state.since, wait_seconds: 5, progress: true });
         }
         assert.equal(state.status, 'completed', JSON.stringify({ state, launch: launches().at(-1) }));
+        state = await oneCall.tool('get_run', { run_id: started.run_id, progress: false });
         // Two openings, the closing turn and the end of the run.
         assert.equal(state.cursor, 4);
-        // Without progress, one get_run waits for the whole run.
+        // With progress disabled, one get_run waits for the whole run.
         {
           fs.writeFileSync(hold, '');
-          const whole = await oneCall.tool('run', { task: 'Whole run', wait_seconds: 1 });
-          const finishing = oneCall.tool('get_run', { run_id: whole.run_id, cursor: whole.cursor, wait_seconds: 10 });
+          const whole = await oneCall.tool('run', { task: 'Whole run', wait_seconds: 1, progress: false });
+          const finishing = oneCall.tool('get_run', { run_id: whole.run_id, cursor: whole.cursor, wait_seconds: 10, progress: false });
           await delay(50);
           fs.unlinkSync(hold);
           assert.equal((await finishing).status, 'completed');
@@ -1932,13 +1937,13 @@ module.exports = async function testRuns(ok) {
         assert.equal(state.result.player, 'claude');
         assert.match(state.result.reply, /by claude/);
         assert.match(state.label, /Untrusted quoted model output/);
-        const codexSearch = await oneCall.tool('consult', { player: 'codex', question: 'Check Juniper', web: true, wait_seconds: 10 });
+        const codexSearch = await oneCall.tool('consult', { player: 'codex', question: 'Check Juniper', web: true, wait_seconds: 10, progress: false });
         assert.equal(codexSearch.status, 'completed', JSON.stringify(codexSearch));
         assert.deepEqual(codexSearch.turns[0].tool_errors, { web_search: 1 });
         assert.doesNotMatch(JSON.stringify(codexSearch), /synthetic private text/);
         const preview = await oneCall.tool('plan_run', { task: 'Review Alder', players: ['claude'], turns: 1 });
         fs.writeFileSync(hold, '');
-        const startWait = oneCall.tool('start_run', { plan_id: preview.plan_id, wait_seconds: 12 }, 0);
+        const startWait = oneCall.tool('start_run', { plan_id: preview.plan_id, wait_seconds: 12, progress: false }, 0);
         const thinking = await awaitProgress(oneCall, 0, event => /Claude is thinking, turn 1 of 1/.test(event.message));
         const laterProgress = () => eventsFor(oneCall, 0).find(event => event.progress > thinking.progress);
         for (let tries = 0; tries < 210 && !laterProgress(); tries++) await delay(30);
@@ -1957,7 +1962,7 @@ module.exports = async function testRuns(ok) {
         fs.writeFileSync(hold, '');
         const cancelledStart = await cancelWait(oneCall, 'start_run', {
           plan_id: (await oneCall.tool('plan_run', { task: 'Cancel a stored plan wait', players: ['claude'], turns: 1 })).plan_id,
-          wait_seconds: 12
+          wait_seconds: 12, progress: false
         }, 'start-cancel');
         const startProgress = await oneCall.tool('list_players', { project });
         assert.equal(startProgress.active_matches, 1);
@@ -1967,18 +1972,18 @@ module.exports = async function testRuns(ok) {
 
         fs.writeFileSync(hold, '');
         const cancelledRun = await cancelWait(oneCall, 'run',
-          { task: 'Cancel a one-call wait', players: ['claude'], turns: 1, wait_seconds: 12 }, 'run-cancel');
+          { task: 'Cancel a one-call wait', players: ['claude'], turns: 1, progress: false }, 'run-cancel');
         fs.unlinkSync(hold);
         await waitForIdle(oneCall);
         stayedCancelled(oneCall, 'run-cancel', cancelledRun);
 
         fs.writeFileSync(hold, '');
         const consulting = await oneCall.tool('consult',
-          { player: 'claude', question: 'Check Alder', wait_seconds: 1 }, 'consult');
+          { player: 'claude', question: 'Check Alder', wait_seconds: 1, progress: false }, 'consult');
         assert.equal(consulting.status, 'running');
         assertProgressSequence(oneCall, 'consult');
         oneCall.progress.length = 0;
-        const argsForWait = { run_id: consulting.run_id, wait_seconds: 50 };
+        const argsForWait = { run_id: consulting.run_id, wait_seconds: 50, progress: false };
         const keeping = oneCall.tool('get_run', argsForWait, 'keep');
         await awaitProgress(oneCall, 'keep');
         const cancellable = await cancelWait(oneCall, 'get_run', argsForWait, 'cancel');
@@ -1992,23 +1997,23 @@ module.exports = async function testRuns(ok) {
         assertProgressSequence(oneCall, 'cancel');
         assertProgressSequence(oneCall, 'keep');
         assert.ok(eventsFor(oneCall, 'keep').length > 1, 'The other wait should report completion');
-        const afterCancel = await oneCall.tool('get_run', { run_id: consulting.run_id, wait_seconds: 10 });
+        const afterCancel = await oneCall.tool('get_run', { run_id: consulting.run_id, wait_seconds: 10, progress: false });
         assert.equal(afterCancel.status, 'completed');
 
         fs.writeFileSync(hold, '');
         const cancelledConsult = await cancelWait(oneCall, 'consult',
-          { player: 'claude', question: 'Cancel a consultation wait', wait_seconds: 12 }, 'consult-cancel');
+          { player: 'claude', question: 'Cancel a consultation wait', progress: false }, 'consult-cancel');
         fs.unlinkSync(hold);
         await waitForIdle(oneCall);
         stayedCancelled(oneCall, 'consult-cancel', cancelledConsult);
 
         for (const token of ['write-throw', 'write-error']) {
           fs.writeFileSync(hold, '');
-          const result = await oneCall.tool('consult', { player: 'claude', question: 'Write failure', wait_seconds: 1 }, token);
+          const result = await oneCall.tool('consult', { player: 'claude', question: 'Write failure', wait_seconds: 1, progress: false }, token);
           assert.equal(result.status, 'running');
           assert.ok(eventsFor(oneCall, token).every(event => event.progress > 1));
           fs.unlinkSync(hold);
-          assert.equal((await oneCall.tool('get_run', { run_id: result.run_id, wait_seconds: 10 })).status, 'completed');
+          assert.equal((await oneCall.tool('get_run', { run_id: result.run_id, wait_seconds: 10, progress: false })).status, 'completed');
         }
         assert.deepEqual(fs.readFileSync(path.join(root, 'progress-write-failures.log'), 'utf8').trim().split('\n').sort(),
           ['write-error', 'write-throw']);
@@ -2018,7 +2023,7 @@ module.exports = async function testRuns(ok) {
         fs.writeFileSync(hold, '');
         const held = await oneCall.tool('run', { task: 'Held run', wait_seconds: 0 });
         assert.equal(held.status, 'running', JSON.stringify(held));
-        const closeWait = oneCall.tool('get_run', { run_id: held.run_id, cursor: 0, wait_seconds: 50 });
+        const closeWait = oneCall.tool('get_run', { run_id: held.run_id, cursor: 0, wait_seconds: 50, progress: false });
         await delay(50);
         oneCall.child.stdin.end();
         const stopped = await Promise.race([closeWait, delay(2000, null, { ref: false })]);

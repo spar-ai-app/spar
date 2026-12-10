@@ -390,7 +390,7 @@ module.exports = async function testConnectorLeases(ok) {
     assert.equal((await b.start(optional)).status, 'running');
     assert.match((await b.ended(optional)).notices.join(' '), /was skipped.*is busy/);
     mark('picked');
-    const picked = await b.tool('run', { task: 'picked', turns: 2, wait_seconds: 5 });
+    const picked = await b.tool('run', { task: 'picked', turns: 2, wait_seconds: 5, progress: false });
     assert.equal(picked.status, 'completed');
     assert.ok(picked.turns.every(turn => turn.player !== ids[0]));
     mark('used');

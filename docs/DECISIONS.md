@@ -315,3 +315,10 @@ new replies as they arrive, then pauses after eight polls or four minutes
 until the user asks to check. Explicit timed waits keep the previous behavior.
 Claude web and phone still need a live check for whether they display text
 between tool calls.
+
+
+### Connector wait follow-up (maintainer brief, 10 Dec 2026)
+
+An explicit wait_seconds sets a maximum for the visible flow. The first call
+returns on a finished turn or within about eight seconds. Follow-ups with
+since return on change. Scripts can pass progress: false for the timed wait.

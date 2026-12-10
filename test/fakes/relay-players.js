@@ -121,7 +121,8 @@ const fable = 'anthropic:claude-fable-5-2';
         status = await call('get_run', { run_id: id });
         if (status.status !== 'running') break;
         assert.ok(status.poll_after_s >= 5 && status.poll_after_s <= 30);
-        assert.match(status.next, /^Call spar_get_run with wait_seconds 50.*Do not sleep\./);
+        assert.ok(status.since);
+        assert.equal(status.next, `Call spar_get_run with run_id ${id} and since ${status.since}. Leave wait_seconds unset. Do not sleep.`);
         await delay(20);
       }
       assert.equal(status.status, expected, JSON.stringify(status));
@@ -350,7 +351,7 @@ const fable = 'anthropic:claude-fable-5-2';
     const recallStart = await call('start_run', { plan_id: recallPlan.plan_id, wait_seconds: 0 }, runsOnly);
     const deepNotice = 'Recall: deep, with memory and past chats across your projects. To turn it off, ask not to use your memory.';
     assert.deepEqual(recallStart.notices, [deepNotice, 'No relevant memory found.']);
-    const settledRecall = await call('get_run', { run_id: recallPlan.plan_id, wait_seconds: 1 }, runsOnly);
+    const settledRecall = await call('get_run', { run_id: recallPlan.plan_id, wait_seconds: 1, progress: false }, runsOnly);
     assert.equal(settledRecall.status, 'completed');
     const recallResult = await call('get_run_result', { run_id: recallPlan.plan_id }, runsOnly);
     assert.deepEqual(recallResult.notices, [deepNotice, 'No relevant memory found.']);
@@ -369,7 +370,7 @@ const fable = 'anthropic:claude-fable-5-2';
         limit_reset: null, limit: 2, limit_remaining: 0 } });
     };
     try {
-      const capped = await call('run', { project, task: 'Review Spruce', players: [api], files: ['spruce.txt'], wait_seconds: 20 }, routerTools);
+      const capped = await call('run', { project, task: 'Review Spruce', players: [api], files: ['spruce.txt'], wait_seconds: 20, progress: false }, routerTools);
       assert.equal(capped.error_code, 'api_cap_unverified', JSON.stringify(capped));
       assert.deepEqual(routerRequests, [['/api/v1/key', 'GET']]);
       console.log('OpenRouter checks the key cap before sending a large evidence prompt');
@@ -414,7 +415,7 @@ const fable = 'anthropic:claude-fable-5-2';
           assert.equal(reply, output(item.player));
         }
       }
-      const direct = await call('run', { ...args, wait_seconds: 10 });
+      const direct = await call('run', { ...args, wait_seconds: 10, progress: false });
       assert.equal(direct.status, 'completed', JSON.stringify(direct));
       assert.deepEqual(direct.turns.map(turn => turn.player), mixed.turn_order);
       assert.equal(direct.poll_after_s, undefined);

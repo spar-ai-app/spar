@@ -11,10 +11,21 @@ const { spawnSync } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
 
 module.exports = async function testOneCall(ok) {
-  const { summarize, waitForRun, resultReply, readSince, firstWaitSeconds } = require('../lib/hub/run-status');
+  const { summarize, waitForRun, resultReply, readSince, explicitRunWait } = require('../lib/hub/run-status');
   const time = offset => new Date(Date.now() + offset).toISOString();
   const runningRecord = () => ({ started_at: time(-1000), players: [{ side: 'left', id: 'claude' }], turns: [] });
 
+  {
+    const status = summarize({ run_id: 'r', status: 'running', record: runningRecord() });
+    assert.match(status.next, /Call spar_get_run with run_id.*since.*Leave wait_seconds unset/);
+    assert.deepEqual(readSince(status.since, status.run_id).seen, []);
+    for (const tool of ['spar_run', 'spar_consult']) {
+      assert.equal(explicitRunWait({ progress: false }, tool), true);
+      assert.equal(explicitRunWait({ progress: false, wait_seconds: 0 }, tool), false);
+    }
+    assert.equal(explicitRunWait({ progress: false }, 'spar_get_run'), false);
+    ok('active status supplies a follow marker and only run and consult default to a timed wait with progress false');
+  }
   {
     // A planned run is not waited on, has no result block and says how to start it.
     const planned = { run_id: 'plan', status: 'planned' };
@@ -112,7 +123,7 @@ module.exports = async function testOneCall(ok) {
     let status = 'running';
     const details = () => ({ run_id, status, record });
     const wait = (since, options = {}) => waitForRun(details,
-      { wait_seconds: since ? 45 : firstWaitSeconds }, new Set(), () => true, undefined,
+      { wait_seconds: 50 }, new Set(), () => true, undefined,
       { follow: readSince(since, run_id), ...options });
     const first = await wait(undefined, { started: performance.now() - 8000 });
     assert.equal(first.status, 'running');
@@ -120,6 +131,11 @@ module.exports = async function testOneCall(ok) {
     assert.match(first.next, /Show show_now.*maple-moth and since.*Do not ask the user/);
     assert.deepEqual(first.turns, []);
     assert.throws(() => readSince(first.since, 'cedar-wren'), /since marker/);
+    const short = await waitForRun(details, { wait_seconds: 1 }, new Set(), () => true, undefined, {
+      started: performance.now() - 1000, follow: readSince(undefined, run_id),
+      reserve: () => assert.fail('an expired maximum must not use a wait slot')
+    });
+    assert.equal(short.show_now, first.show_now);
     const opening = { started_at: time(0) };
     const followStart = performance.now();
     const started = wait(first.since);
@@ -127,14 +143,19 @@ module.exports = async function testOneCall(ok) {
     const active = await started;
     assert.ok(performance.now() - followStart < 1500);
     assert.equal(active.show_now, 'Claude is thinking.');
+    const initialWaitStarted = performance.now();
+    const initialWait = wait(undefined);
     const following = wait(active.since);
     Object.assign(opening, { ended_at: time(0), reply: 'Maple Moth found the first answer.' });
     const answered = await following;
     assert.deepEqual(answered.turns, [{ player: 'claude', turn: 1, reply: opening.reply, next_offset: null }]);
     assert.equal(answered.show_now, undefined);
-    const firstWithReply = await wait(undefined, { started: performance.now() - 8000 });
+    const firstWithReply = await initialWait;
+    assert.ok(performance.now() - initialWaitStarted < 1500);
     assert.deepEqual(firstWithReply.turns, answered.turns);
-    assert.equal(firstWithReply.show_now, undefined);
+    assert.match(firstWithReply.show_now, /^Asking Claude/);
+    assert.match(firstWithReply.next, /Show show_now.*maple-moth and since/);
+    assert.deepEqual((await wait(firstWithReply.since, { started: performance.now() - 50_000 })).turns, []);
     const unchanged = await wait(answered.since, { started: performance.now() - 50_000 });
     assert.deepEqual(unchanged.turns, []);
     assert.equal(unchanged.show_now, undefined);
