@@ -58,31 +58,50 @@ module.exports = async function testRuns(ok) {
     const child = spawn(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'), '--require', require.resolve('./fakes/connector-notification'), entry, 'mcp', '--as', label], { env: { ...env, ...extraEnv } });
     const closed = new Promise(resolve => child.once('close', resolve));
     children.push({ child, closed });
-    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    const lines = createInterface({ input: child.stdout });
     let id = 0;
     const notifications = [];
-    async function request(method, params) {
-      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }) + '\n');
-      while (true) {
-        const line = await lines.next();
-        assert.equal(line.done, false);
-        const reply = JSON.parse(line.value);
-        if (reply.method) {
-          notifications.push(reply.method);
-          continue;
+    const progress = [];
+    const replies = new Map();
+    const pending = new Map();
+    const cancel = (requestId = id) => child.stdin.write(JSON.stringify({
+      jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId }
+    }) + '\n');
+    lines.on('line', line => {
+      const reply = JSON.parse(line);
+      if (reply.method) {
+        notifications.push(reply.method);
+        if (reply.method === 'notifications/progress') {
+          assert.equal(Object.hasOwn(reply, 'id'), false);
+          progress.push({ ...reply.params, receivedAt: Date.now() });
         }
-        assert.equal(reply.id, id);
-        assert.ok(reply.result);
-        return reply.result;
+        return;
       }
+      replies.set(reply.id, reply);
+      const waiter = pending.get(reply.id);
+      assert.ok(waiter, 'Unexpected MCP reply ID ' + reply.id);
+      pending.delete(reply.id);
+      if (reply.result) waiter.resolve(reply.result);
+      else waiter.reject(new Error(JSON.stringify(reply)));
+    });
+    lines.on('close', () => {
+      for (const waiter of pending.values()) waiter.reject(new Error('MCP stdout closed before the reply'));
+      pending.clear();
+    });
+    function request(method, params) {
+      const requestId = ++id;
+      const result = new Promise((resolve, reject) => pending.set(requestId, { resolve, reject }));
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: requestId, method, params }) + '\n');
+      return result;
     }
-    async function tool(name, args) {
-      const result = await request('tools/call', { name: 'spar_' + name, arguments: args });
+    async function tool(name, args, progressToken) {
+      const result = await request('tools/call', { name: 'spar_' + name, arguments: args,
+        ...(progressToken !== undefined && { _meta: { progressToken } }) });
       const text = result.content[0].text;
       assert.ok(!text.includes(secret));
       return result.isError ? { error: text } : JSON.parse(text);
     }
-    return { child, closed, request, tool, notifications };
+    return { child, closed, request, tool, notifications, progress, replies, cancel, lastId: () => id };
   };
   const until = async (tool, id, status) => {
     for (let tries = 0; tries < 100; tries++) {
@@ -92,6 +111,50 @@ module.exports = async function testRuns(ok) {
       await delay(30);
     }
     assert.fail('Run did not reach ' + status);
+  };
+  const eventsFor = (client, token) => client.progress.filter(event => event.progressToken === token);
+  // Slow CI machines can take several seconds to start a worker behind the front.
+  const awaitProgress = async (client, token, predicate = () => true) => {
+    for (let tries = 0; tries < 500; tries++) {
+      const event = eventsFor(client, token).find(predicate);
+      if (event) return event;
+      await delay(30);
+    }
+    assert.fail('Missing progress for ' + token);
+  };
+  const ping = client => Promise.race([
+    client.request('ping', {}),
+    delay(2000, null, { ref: false })
+  ]);
+  const assertProgressSequence = (client, token) => {
+    const events = eventsFor(client, token);
+    assert.ok(events.length > 0);
+    for (const [index, event] of events.entries()) {
+      assert.equal(event.progress, index + 1);
+      assert.equal(Object.hasOwn(event, 'total'), false);
+    }
+  };
+  const waitForIdle = async client => {
+    for (let tries = 0; tries < 100; tries++) {
+      if ((await client.tool('list_players', { project })).active_matches === 0) return;
+      await delay(30);
+    }
+    assert.fail('The run did not finish');
+  };
+  const cancelWait = async (client, name, args, token) => {
+    const wait = client.tool(name, args, token);
+    const id = client.lastId();
+    // The intentionally unanswered request is rejected by the fixture when stdout closes.
+    void wait.catch(() => {});
+    await awaitProgress(client, token, event => /is thinking/.test(event.message));
+    assert.equal(client.replies.has(id), false);
+    assert.deepEqual(await ping(client), {}, 'The wait must not block another request');
+    client.cancel(id);
+    return { id, count: eventsFor(client, token).length };
+  };
+  const stayedCancelled = (client, token, { id, count }) => {
+    assert.equal(client.replies.has(id), false, 'A cancelled run wait must not return a response');
+    assert.equal(eventsFor(client, token).length, count, 'The cancelled wait must stop reporting');
   };
   try {
     const { request, tool, child, closed } = startClient('Caller');
@@ -1165,24 +1228,36 @@ module.exports = async function testRuns(ok) {
       for (const name of ['package.json', 'bin', 'lib']) {
         fs.cpSync(path.join(__dirname, '..', name), path.join(install, name), { recursive: true });
       }
-      const updating = startClient('Caller', { SPAR_MCP_CHECK_MS: '0', SPAR_MCP_NO_RELOAD: '' }, path.join(install, 'bin', 'spar.js'));
+      const updating = startClient('Caller', { SPAR_MCP_CHECK_MS: '0', SPAR_MCP_WORKER: '', SPAR_MCP_NO_RELOAD: '' }, path.join(install, 'bin', 'spar.js'));
       await updating.request('initialize', init);
       fs.writeFileSync(hold, '');
       const cancelled = await updating.tool('consult', consultation);
       assert.equal(cancelled.status, 'running');
       const pkg = path.join(install, 'package.json');
       fs.writeFileSync(pkg, JSON.stringify({ ...JSON.parse(fs.readFileSync(pkg, 'utf8')), version: '9.9.1' }));
-      // The worker that owns a run is not swapped while it runs, so its status and cancel stay with it.
+      const beforeSwap = await cancelWait(updating, 'get_run',
+        { run_id: cancelled.run_id, wait_seconds: 50 }, 'before-swap');
       assert.equal((await updating.tool('get_run', { run_id: cancelled.run_id })).status, 'running');
       assert.equal((await updating.tool('get_run', { run_id: cancelled.run_id })).status, 'running');
-      assert.deepEqual(updating.notifications, []);
+      assert.deepEqual(updating.notifications.filter(method => method !== 'notifications/progress'), []);
       assert.equal((await updating.tool('cancel_run', { run_id: cancelled.run_id })).cancellation_requested, true);
       await until(updating.tool, cancelled.run_id, 'cancelled');
-      // Once the run has ended, the next request starts the updated worker.
+      // Once the run and the cancelled wait have ended, the front promotes a new worker.
       assert.equal((await updating.tool('get_run', { run_id: cancelled.run_id })).status, 'cancelled');
-      assert.deepEqual(updating.notifications, ['notifications/tools/list_changed']);
+      assert.deepEqual(updating.notifications.filter(method => method !== 'notifications/progress'),
+        ['notifications/tools/list_changed']);
+      stayedCancelled(updating, 'before-swap', beforeSwap);
+
+      const nextRun = await updating.tool('consult', consultation);
+      assert.equal(nextRun.status, 'running');
+      const afterSwap = await cancelWait(updating, 'get_run',
+        { run_id: nextRun.run_id, wait_seconds: 50 }, 'after-swap');
+      assert.equal((await updating.tool('cancel_run', { run_id: nextRun.run_id })).cancellation_requested, true);
+      await until(updating.tool, nextRun.run_id, 'cancelled');
       updating.child.stdin.end();
       assert.equal(await updating.closed, 0);
+      stayedCancelled(updating, 'after-swap', afterSwap);
+      ok('the MCP front forwards progress and cancellation before and after a worker swap');
 
       let providerPid;
       fs.writeFileSync(hold, '');
@@ -1228,7 +1303,10 @@ module.exports = async function testRuns(ok) {
       const codexPass = { ...pass, provider: 'codex', recipe: recipes.codex.id, version: 'fake-codex 1.0' };
       fs.writeFileSync(passesPath, JSON.stringify([pass, codexPass]));
       setRunsEverywhere(db, account, true);
-      const oneCall = startClient('Caller', { FAKE_CONNECTOR_RELEASE_HOLD: '1', FAKE_CONNECTOR_TOOL_ERRORS: '1' });
+      const oneCall = startClient('Caller', {
+        SPAR_MCP_WORKER: '', SPAR_MCP_NO_RELOAD: '', FAKE_CONNECTOR_RELEASE_HOLD: '1', FAKE_CONNECTOR_TOOL_ERRORS: '1',
+        FAKE_PROGRESS_WRITE_FAILURES: '1'
+      });
       await oneCall.request('initialize', init);
       try {
         db.exec("INSERT OR IGNORE INTO connector_run_settings VALUES ('approval')");
@@ -1249,16 +1327,19 @@ module.exports = async function testRuns(ok) {
         fs.writeFileSync(hold, '');
         // spar_run waits until the run ends; a short wait returns the run still going, cursor 0.
         // With no turns it is a fast run: both openings start at once.
-        const started = await oneCall.tool('run', { task: 'Answer in one call', wait_seconds: 1 });
+        const started = await oneCall.tool('run', { task: 'Answer in one call', wait_seconds: 1 }, 'opening');
         assert.equal(started.status, 'running', JSON.stringify(started));
         assert.equal(started.mode, 'fast');
         assert.deepEqual(started.turns.map(turn => [turn.round, turn.state]), [[1, 'running'], [1, 'running']]);
         assert.equal(started.cursor, 0);
+        assert.ok(oneCall.progress.some(event => event.progressToken === 'opening' && /is thinking, turn/.test(event.message)));
+        oneCall.progress.length = 0;
         const args = { run_id: started.run_id, cursor: started.cursor };
         const start = Date.now();
         const expired = await oneCall.tool('get_run', { ...args, wait_seconds: 1 });
         assert.equal(expired.cursor, args.cursor);
         assert.ok(Date.now() - start >= 900);
+        assert.deepEqual(oneCall.progress, []);
         const changed = oneCall.tool('get_run', { ...args, wait_seconds: 5, progress: true });
         await delay(50);
         fs.unlinkSync(hold);
@@ -1294,6 +1375,84 @@ module.exports = async function testRuns(ok) {
         assert.equal(codexSearch.status, 'completed', JSON.stringify(codexSearch));
         assert.deepEqual(codexSearch.turns[0].tool_errors, { web_search: 1 });
         assert.doesNotMatch(JSON.stringify(codexSearch), /synthetic private text/);
+        const preview = await oneCall.tool('plan_run', { task: 'Review Alder', players: ['claude'], turns: 1 });
+        fs.writeFileSync(hold, '');
+        const startWait = oneCall.tool('start_run', { plan_id: preview.plan_id, wait_seconds: 12 }, 0);
+        const thinking = await awaitProgress(oneCall, 0, event => /Claude is thinking, turn 1 of 1/.test(event.message));
+        const laterProgress = () => eventsFor(oneCall, 0).find(event => event.progress > thinking.progress);
+        for (let tries = 0; tries < 210 && !laterProgress(); tries++) await delay(30);
+        const heartbeat = laterProgress();
+        assert.match(heartbeat?.message ?? '', /is thinking/, 'A held turn should send a heartbeat.');
+        assert.ok(heartbeat.receivedAt - thinking.receivedAt >= 4900);
+        assert.ok(heartbeat.receivedAt - thinking.receivedAt < 6000);
+        fs.unlinkSync(hold);
+        const finished = await startWait;
+        assert.equal(finished.status, 'completed');
+        assert.ok(oneCall.progress.some(event => /^Claude finished turn 1 \(\d+ characters\)\.$/.test(event.message)));
+        assertProgressSequence(oneCall, 0);
+        assert.doesNotMatch(JSON.stringify(oneCall.progress), /by claude|Review Alder/);
+        oneCall.progress.length = 0;
+
+        fs.writeFileSync(hold, '');
+        const cancelledStart = await cancelWait(oneCall, 'start_run', {
+          plan_id: (await oneCall.tool('plan_run', { task: 'Cancel a stored plan wait', players: ['claude'], turns: 1 })).plan_id,
+          wait_seconds: 12
+        }, 'start-cancel');
+        const startProgress = await oneCall.tool('list_players', { project });
+        assert.equal(startProgress.active_matches, 1);
+        fs.unlinkSync(hold);
+        await waitForIdle(oneCall);
+        stayedCancelled(oneCall, 'start-cancel', cancelledStart);
+
+        fs.writeFileSync(hold, '');
+        const cancelledRun = await cancelWait(oneCall, 'run',
+          { task: 'Cancel a one-call wait', players: ['claude'], turns: 1, wait_seconds: 12 }, 'run-cancel');
+        fs.unlinkSync(hold);
+        await waitForIdle(oneCall);
+        stayedCancelled(oneCall, 'run-cancel', cancelledRun);
+
+        fs.writeFileSync(hold, '');
+        const consulting = await oneCall.tool('consult',
+          { player: 'claude', question: 'Check Alder', wait_seconds: 1 }, 'consult');
+        assert.equal(consulting.status, 'running');
+        assertProgressSequence(oneCall, 'consult');
+        oneCall.progress.length = 0;
+        const argsForWait = { run_id: consulting.run_id, wait_seconds: 50 };
+        const keeping = oneCall.tool('get_run', argsForWait, 'keep');
+        await awaitProgress(oneCall, 'keep');
+        const cancellable = await cancelWait(oneCall, 'get_run', argsForWait, 'cancel');
+        for (const token of [1.5, { invalid: true }]) {
+          assert.equal((await oneCall.tool('get_run', { ...argsForWait, wait_seconds: 1 }, token)).status, 'running');
+        }
+        fs.unlinkSync(hold);
+        assert.equal((await keeping).status, 'completed');
+        assert.deepEqual([...new Set(oneCall.progress.map(event => event.progressToken))].sort(), ['cancel', 'keep']);
+        stayedCancelled(oneCall, 'cancel', cancellable);
+        assertProgressSequence(oneCall, 'cancel');
+        assertProgressSequence(oneCall, 'keep');
+        assert.ok(eventsFor(oneCall, 'keep').length > 1, 'The other wait should report completion');
+        const afterCancel = await oneCall.tool('get_run', { run_id: consulting.run_id, wait_seconds: 10 });
+        assert.equal(afterCancel.status, 'completed');
+
+        fs.writeFileSync(hold, '');
+        const cancelledConsult = await cancelWait(oneCall, 'consult',
+          { player: 'claude', question: 'Cancel a consultation wait', wait_seconds: 12 }, 'consult-cancel');
+        fs.unlinkSync(hold);
+        await waitForIdle(oneCall);
+        stayedCancelled(oneCall, 'consult-cancel', cancelledConsult);
+
+        for (const token of ['write-throw', 'write-error']) {
+          fs.writeFileSync(hold, '');
+          const result = await oneCall.tool('consult', { player: 'claude', question: 'Write failure', wait_seconds: 1 }, token);
+          assert.equal(result.status, 'running');
+          assert.ok(eventsFor(oneCall, token).every(event => event.progress > 1));
+          fs.unlinkSync(hold);
+          assert.equal((await oneCall.tool('get_run', { run_id: result.run_id, wait_seconds: 10 })).status, 'completed');
+        }
+        assert.deepEqual(fs.readFileSync(path.join(root, 'progress-write-failures.log'), 'utf8').trim().split('\n').sort(),
+          ['write-error', 'write-throw']);
+        ok('stdio waits isolate progress, cancellation, invalid tokens and stdout write failures');
+
         // Closing stdin ends a wait on a running run at once (the hangup reaches the run tools).
         fs.writeFileSync(hold, '');
         const held = await oneCall.tool('run', { task: 'Held run', wait_seconds: 0 });
@@ -1304,6 +1463,9 @@ module.exports = async function testRuns(ok) {
         const stopped = await Promise.race([closeWait, delay(2000, null, { ref: false })]);
         assert.equal(stopped?.status, 'running', 'Closing stdin should stop the wait.');
         await oneCall.closed;
+        for (const { id } of [cancelledStart, cancelledRun, cancellable, cancelledConsult]) {
+          assert.equal(oneCall.replies.has(id), false);
+        }
         fs.rmSync(hold, { force: true });
 
         ok('spar_run picks two providers with only a task, respects approval and reports timed and completed turns');

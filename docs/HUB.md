@@ -242,6 +242,8 @@ args = ["mcp", "--as", "<label>"]
 
 The client needs `spar` on its PATH and a Node version that supports SQLite. Use the same `SPAR_HUB_DIR` as your hub commands if you use a custom database location.
 
+While `spar_run`, `spar_consult`, `spar_start_run`, or `spar_get_run` waits over stdio, a chat app that sends an MCP progress token can show a short status line. spar reports turn starts and finishes as it sees them and sends a heartbeat about every five seconds. The status can include elapsed time and reply length, and keeps reply text private. Pass `wait_seconds` to make `spar_start_run` or `spar_get_run` wait. Cancelling the tool call ends its wait while the run can continue. The remote bridge sends no progress notifications.
+
 ### Updates without restarting the app
 
 `spar mcp` picks up a spar update on its own. The app talks to a small front process, and the front passes each message to a worker process that runs the real server. Before it passes on a request, the front checks whether the installed spar changed since the worker started. It looks at the version in `package.json` and the paths, sizes and timestamps of the `.js` and `.json` files under `bin/` and `lib/`, at most once every 3 seconds. Other files, such as `.DS_Store` or an editor's swap file, do not count. A change must read the same on two checks in a row, so an update that is still being written (a `git pull` in progress, say) is not loaded halfway.

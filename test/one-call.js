@@ -64,6 +64,48 @@ module.exports = async function testOneCall(ok) {
     ok('a fast run with no result has no reply, and an interrupted run stops its clock');
   }
 
+  {
+    const record = runningRecord();
+    record.players[0].id = 42;
+    record.turns.push({ turn: 1, side: 'left', attempts: [{ started_at: time(-500) }] });
+    const status = await waitForRun(() => ({ status: 'running', record }), { wait_seconds: 0.05 },
+      new Set(), () => true, undefined, { onProgress: () => assert.fail('Malformed progress label') });
+    assert.equal(status.status, 'running');
+    ok('a progress formatting failure leaves the run status available');
+  }
+  {
+    const record = runningRecord();
+    record.turn_limit = 2;
+    record.players.push({ side: 'right', id: 'codex' });
+    const first = { started_at: time(-900) };
+    const retry = { started_at: time(-500) };
+    const turn = { turn: 1, side: 'left', attempts: [first] };
+    const second = { started_at: time(-250) };
+    record.turns.push(turn);
+    let poll = 0;
+    const messages = [];
+    const status = await waitForRun(() => {
+      if (++poll === 2) Object.assign(first, { ended_at: time(-600), error_code: 'unverified' });
+      if (poll === 3) turn.attempts.push(retry);
+      if (poll === 4) Object.assign(retry, { ended_at: time(0), reply: 'answer' });
+      if (poll === 5) record.turns.push({ turn: 2, side: 'right', attempts: [second] });
+      if (poll === 6) Object.assign(second, { ended_at: time(0), reply: 'done' });
+      return { status: poll === 6 ? 'completed' : 'running', record };
+    }, { wait_seconds: 5 }, new Set(), () => true, undefined, {
+      onProgress: (...args) => messages.push(args)
+    });
+    assert.equal(status.status, 'completed');
+    assert.equal(status.cursor, 4);
+    assert.ok(messages.every(args => args.length === 1));
+    const [opening, firstDone, closing, secondDone] = messages.map(([message]) => message);
+    assert.equal(messages.length, 4);
+    assert.match(opening, /^Claude is thinking, turn 1 of 2, /);
+    assert.equal(firstDone, 'Claude finished turn 1 (6 characters). ChatGPT is next.');
+    assert.match(closing, /^ChatGPT is thinking, turn 2 of 2, /);
+    assert.equal(secondDone, 'ChatGPT finished turn 2 (4 characters).');
+    ok('relay progress keeps a retry in the same turn and names the next player after success');
+  }
+
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-one-call-'));
   const { openHub, addAccount, addProject } = require('../lib/hub/store');
   const { selectProject, runScope, instructions, initialize, chatsProject } = require('../lib/hub/runs');
@@ -97,7 +139,9 @@ module.exports = async function testOneCall(ok) {
     assert.doesNotMatch(instructions(db, phone), /spar_run/);
     const { backgrounded } = require('../lib/hub/mcp');
     const pending = Promise.resolve({});
-    assert.equal(backgrounded('spar_get_run', pending), true);
+    for (const name of ['spar_get_run', 'spar_run', 'spar_start_run', 'spar_consult']) {
+      assert.equal(backgrounded(name, pending), true);
+    }
     // spar_plan_run can wait on a sign-in check, so it is answered in the background like the other run tools.
     assert.equal(backgrounded('spar_plan_run', pending), true);
     assert.equal(backgrounded('generate_image', pending), false);

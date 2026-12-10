@@ -1,3 +1,16 @@
+## Run wait progress
+
+Waiting stdio run tools report observed turn activity and five-second
+heartbeats. Each token-bearing request has an increasing counter. Turn
+limits appear in message text. Formatting and write failures leave the
+wait result intact. The poll delay is capped by the next heartbeat.
+
+Promises from run tools settle in the background. Cancelled run calls
+end their wait without a reply. The worker tells the front to release the
+request when it settles. The front defers swaps while requests or owned
+runs are active. Stored plans accept an explicit wait, and the remote
+bridge keeps its single JSON response.
+
 ## Gemini connector sign-in refresh
 
 Give each POSIX turn and probe a private 0600 copy of the saved token in

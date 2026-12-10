@@ -252,3 +252,13 @@ sequence and prefer waiting inside the spar_get_run call.
 Count structured tool failures once per tool step, excluding expected lockdown
 denials. Save the counts per attempt so a retry starts empty. Keep relay reply
 freshness independent of closer rotation.
+
+
+## Stdio run wait cancellation (Maintainer, 9 Dec 2026)
+
+Run progress uses a strictly increasing notification count. The turn limit
+appears in the message. Waiting run calls settle in the background. On
+cancellation they send no client reply. The worker reports settlement to the
+front over IPC so the front can reload once calls and runs finish. An already
+running front from an older install needs a client restart to recognize this
+IPC message.

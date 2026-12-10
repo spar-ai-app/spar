@@ -2,6 +2,8 @@
 
 ## 0.1.4 (unreleased)
 
+- Stdio chat apps that send an MCP progress token can show live status while run tools wait. Updates show turn activity and reply lengths without showing reply text. `spar_start_run` accepts an optional `wait_seconds` setting. Cancelling a run tool call ends the wait without a reply. The run can continue.
+
 - Gemini chat-app turns can keep valid sign-in refreshes from their private HOME when the refresh token, email and sign-in method match. Rejected changes and discarded changes after failed turns produce a sign-in warning.
 
 - Chat-app runs accept tasks up to 32,000 characters and can give every player a spar recall brief and verified project file evidence. Run results show recall counts, evidence cuts, and each player's latest reply with paging. Gemini runs disclose when recall or file evidence goes into their web-enabled prompts and report when task or peer text is shortened to fit the prompt cap. File selectors resolve during planning, and stored attempts reference the attached files. Completed runs suggest saving decisions for later recall, and the player list explains what the Codex CLI sees.

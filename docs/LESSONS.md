@@ -195,3 +195,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Page connector events by their sequence and include the escaped metadata when budgeting reply text. Store structured tool failures on the attempt that reported them so retries keep separate counts.
 
 - When an opener gains a position line, update stand-ins that use the task text to find their fixture files.
+
+- Keep zero-wait starts synchronous for existing callers. Background the promise returned by a start with a wait.
+- A heartbeat counter counts notifications. Keep the turn limit in display text.
+- When a worker suppresses a reply, it must still tell the MCP front that the request settled. Test cancellation around a real worker swap.
