@@ -2,6 +2,11 @@
 
 ## 0.1.4 (unreleased)
 
+- Chat-app runs take the player names people say. "ChatGPT", "GPT" or "OpenAI" means Codex, "Google" means Gemini, "Anthropic" means Claude and "Fable" means Fable on promo credit, in any case. spar stores and reports the real player ID, and the player list shows these names. When spar refuses a player it now says why (unknown name, not allowed in chat-app runs, plan limit or promo budget used up, not signed in) and lists the players that work right now.
+- `spar_get_run_result` returns every turn in order as `turns`, including solo runs, so a player that opened and closed shows both replies. Each turn pages on its own. `player_replies` with each player's latest reply stays.
+- `spar remote` can stream live run progress to clients such as claude.ai on the web and phone. When a client asks for progress and declines streaming, spar returns a short status and a poll interval for active runs.
+- A chat-app run with no project that names one of your granted projects in the task ("What is my Lanternfish project about?") recalls from that project and says so. It never reaches a project the connection has no grant for, and naming two projects uses neither.
+
 - Stdio chat apps that send an MCP progress token can show live status while run tools wait. Updates show turn activity and reply lengths without showing reply text. `spar_start_run` accepts an optional `wait_seconds` setting. Cancelling a run tool call ends the wait without a reply. The run can continue.
 - Chat-app runs recall memory by default: approved memory from the run's project and, where the connection is allowed, matching past chats from that project and approved general memory. The calling chat steers it from plain conversation by passing `recall: false` or `recall: "deep"`; tool descriptions tell it when. Task wording can only turn recall off, never on or deeper. Every plan and run says which recall mode it used and how to change it. Plans pin their history scope, and a start refuses if grants widened or the mode was raised. Runs-only connections get no history and no general memory.
 

@@ -88,8 +88,10 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   const setUp = 'Claude API has no budget set. Run spar players budget anthropic --cap <usd> --until <ISO time with timezone>.';
   assert.deepEqual(listed().map(item => [item.id, item.available, item.reason]),
     anthropic.models.map(model => ['anthropic:' + model, false, setUp]));
-  assert.equal((await callAsync('consult', { project, player: 'FaBlE', question: 'Question' })).error,
-    `Claude Fable 5.2 on promo credit is unavailable: ${setUp} Nothing else was started in its place. Ask the user what to do.`);
+  const noBudget = (await callAsync('consult', { project, player: 'FaBlE', question: 'Question' })).error;
+  assert.ok(noBudget.startsWith(`Claude Fable 5.2 on promo credit is unavailable: ${setUp} Nothing else was started in its place. Ask the user what to do. `), noBudget);
+  assert.match(noBudget, /(?:Players that work|No player works) right now/);
+  assert.doesNotMatch(noBudget, /right now: [^.]*(?:anthropic:|\bfable\b)/);
   const until = new Date(Date.now() + 3600000).toISOString();
   configure(['--cap', '100', '--until', until], () => {});
   keyPresent = false;
@@ -103,7 +105,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   promo.resetKeyCache();
   const ready = listed().find(item => item.id === fable);
   assert.deepEqual(ready, { id: fable, provider: 'anthropic', billing: 'promo_api', signed_in: null, usage: 'unknown',
-    available: true, busy: false, budget_left_usd: 100, budget_until: until });
+    available: true, busy: false, budget_left_usd: 100, budget_until: until, aliases: ['fable'] });
   console.log('connector listing shows Claude API players unavailable with the fix command, then available with the budget left');
 
   const plan = await callAsync('plan_run', { project, task: 'Compare two options', players: ['codex', fable], turns: 2, web: true });
@@ -170,7 +172,9 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   const lostKey = await callAsync('consult', { project, player: 'fable', question: 'Check the key' });
   assert.equal(lostKey.status, 'error');
   assert.equal(lostKey.error_code, 'api_budget_unavailable');
-  assert.deepEqual(lostKey.notices, [
+  assert.equal(lostKey.notices.length, 2);
+  assert.match(lostKey.notices[1], /Players that work right now: /);
+  assert.deepEqual([lostKey.notices[0], lostKey.notices[1].split(' Players that work right now: ')[0]], [
     'Recall: on, with approved memory from this project and, where this connection is allowed, matching past chats from this project and approved general memory. To turn it off, ask not to use your memory. To go deeper, ask to dig into your past chats.',
     'Claude Fable 5.2 on promo credit is unavailable: Claude API request failed (HTTP 401). Nothing else was started in its place. Ask the user what to do.'
   ]);

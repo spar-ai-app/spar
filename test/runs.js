@@ -534,7 +534,9 @@ module.exports = async function testRuns(ok) {
       assert.equal(launches, 0, 'Listing launches no processes.');
       const refused = result => {
         assert.equal(result.isError, true);
-        assert.equal(result.content[0].text, reason);
+        // The reason, then the player names that work right now.
+        assert.ok(result.content[0].text.startsWith(reason + ' '), result.content[0].text);
+        assert.match(result.content[0].text.slice(reason.length), /(?:Players that work|No player works) right now/);
       };
       const api = 'openrouter:test/model';
       db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(api, 'test-provider', 2);
@@ -722,12 +724,16 @@ module.exports = async function testRuns(ok) {
       assert.deepEqual(players.items.slice(0, 4).map(item => [item.id, item.available]),
         [['claude', true], ['gemini', false], ['codex', false], ['claude@second', true]]);
       assert.equal(players.items.find(item => item.id === 'claude').signed_in, true);
-    } else {
+    }
+    // A player refusal gives its reason first, then the names that work right now.
+    const refusedWith = (error, reason) => assert.ok(error.startsWith(reason + ' ') &&
+      /(?:Players that work|No player works) right now/.test(error.slice(reason.length)), error);
+    if (!canRunClaude) {
       const claude = players.items.find(item => item.id === 'claude');
       assert.deepEqual([claude.available, claude.reason, claude.signed_in], [false, missingClaude, null]);
       for (const player of ['claude', 'claude@second']) {
-        assert.equal((await tool('plan_run', { ...params, players: [player], turns: 1 })).error, missingClaude);
-        assert.equal((await tool('consult', { project, player, question: 'One question' })).error, missingClaude);
+        refusedWith((await tool('plan_run', { ...params, players: [player], turns: 1 })).error, missingClaude);
+        refusedWith((await tool('consult', { project, player, question: 'One question' })).error, missingClaude);
       }
       assert.ok(!fs.existsSync(path.join(root, 'status.log')));
     }
@@ -742,17 +748,17 @@ module.exports = async function testRuns(ok) {
     for (const refused of refusedDebates) {
       const provider = refused.find(player => player !== 'claude').split('@')[0];
       const { error } = await tool('plan_run', { ...params, players: refused, web: true });
-      if (provider === 'gemini') assert.equal(error, geminiReason);
+      if (provider === 'gemini') refusedWith(error, geminiReason);
       else assert.match(error, /Run spar runs probe codex/);
     }
     for (const web of [false, true]) {
-      assert.equal((await tool('consult', { project, player: 'gemini', question: 'One question', web })).error, geminiReason);
+      refusedWith((await tool('consult', { project, player: 'gemini', question: 'One question', web })).error, geminiReason);
     }
     // Without a budget file a Claude API player is refused before any key lookup or request.
-    assert.equal((await tool('consult', { project, player: 'anthropic:claude-haiku-5-5', question: 'One question' })).error,
+    refusedWith((await tool('consult', { project, player: 'anthropic:claude-haiku-5-5', question: 'One question' })).error,
       'Claude Haiku 5.5 on promo credit is unavailable: Claude API has no budget set. Run spar players budget anthropic --cap <usd> --until <ISO time with timezone>. Nothing else was started in its place. Ask the user what to do.');
-    assert.equal((await tool('consult', { project, player: 'anthropic:claude-unknown', question: 'One question' })).error,
-      'Player unavailable for connector runs.');
+    refusedWith((await tool('consult', { project, player: 'anthropic:claude-unknown', question: 'One question' })).error,
+      '"anthropic:claude-unknown" is not a player name spar knows.');
     assert.match((await tool('consult', { project, player: 'codex', question: 'One question', web: true })).error, /Codex\) is unavailable for connector runs/);
     const directRefusal = spawnSync(process.execPath, ['-e', `
       const assert = require('node:assert/strict');
@@ -781,8 +787,8 @@ module.exports = async function testRuns(ok) {
     }
     assert.match((await tool('plan_run', { ...params, players: ['openrouter:test/model'] })).error, /cannot take more than one turn/);
     // One player with no turns given is a single answer, not a refusal.
-    assert.match((await tool('plan_run', { ...params, turns: undefined, players: ['openrouter:test/model'] })).error, /Player unavailable/);
-    assert.match((await tool('plan_run', { ...params, turns: 1, players: ['openrouter:test/model'] })).error, /Player unavailable/);
+    assert.match((await tool('plan_run', { ...params, turns: undefined, players: ['openrouter:test/model'] })).error, /^openrouter:test\/model is not allowed in connector runs\./);
+    assert.match((await tool('plan_run', { ...params, turns: 1, players: ['openrouter:test/model'] })).error, /^openrouter:test\/model is not allowed in connector runs\./);
     db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(stranger, project, runScope);
     const api = 'openrouter:test/model';
     if (!canRunClaude) db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(api, 'test-provider', 2);
@@ -995,7 +1001,7 @@ module.exports = async function testRuns(ok) {
       const notice = 'Gemini runs with web search on; agy cannot disable it. Search queries are written by the model and sent to Google, and may include text from your prompt. File, command, URL-fetch and MCP tools remain blocked.';
       const geminiArgs = { project, task: 'Review this', players: ['gemini'], turns: 1 };
       const refused = await tool('plan_run', { ...geminiArgs, web: false });
-      assert.equal(refused.error, 'Gemini cannot turn web search off. Plan with web: true.');
+      refusedWith(refused.error, 'Gemini cannot turn web search off. Plan with web: true.');
       // Leaving web out turns it on for Gemini instead of refusing, with the same notice.
       const unset = await tool('plan_run', geminiArgs);
       assert.equal(unset.web, false, JSON.stringify(unset));
@@ -1017,7 +1023,7 @@ module.exports = async function testRuns(ok) {
       assert.deepEqual(mixedWeb.disclosures.map(item => item.web), [true, false]);
       db.prepare('DELETE FROM connector_runs WHERE id = ?').run(mixedWeb.plan_id);
       const consultArgs = { project, player: 'gemini', question: 'Review this' };
-      assert.equal((await tool('consult', { ...consultArgs, web: false })).error,
+      refusedWith((await tool('consult', { ...consultArgs, web: false })).error,
         'Gemini cannot turn web search off. Plan with web: true.');
       const refreshClient = startClient('Caller', { FAKE_AGY_REFRESH: '1', FAKE_CONNECTOR_TOOL_ERRORS: '1' });
       await refreshClient.request('initialize', init);

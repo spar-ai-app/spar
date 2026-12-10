@@ -206,3 +206,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - A heartbeat counter counts notifications. Keep the turn limit in display text.
 - When a worker suppresses a reply, it must still tell the MCP front that the request settled. Test cancellation around a real worker swap.
 - Check whole clauses for recall opt-outs before applying the deep steering window. Count FTS postings by term to avoid a fresh index lookup for every candidate.
+
+- Exercise the actual start-time sign-in check before listing players. A warmed cache can hide a missing refusal reason or an invalid alternative.

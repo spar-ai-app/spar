@@ -9,7 +9,7 @@ Promises from run tools settle in the background. Cancelled run calls
 end their wait without a reply. The worker tells the front to release the
 request when it settles. The front defers swaps while requests or owned
 runs are active. Stored plans accept an explicit wait, and the remote
-bridge keeps its single JSON response.
+bridge can stream progress on a request that accepts SSE.
 
 ## Chat-app recall by default
 
@@ -213,6 +213,15 @@ player lists. Removing the catalog entry would remove the option from both lists
 - Leaving out `turns` gives a fast run, as `plan_run` does. Turns are never defaulted from the player count.
 - Summarize persisted attempts in `lib/hub/run-status.js`. The result is the same reply `get_run_result` returns (the result turn of a fast run). Turns may have no attempts yet. Poll asynchronously until progress, completion, expiry or disconnect. Await tool promises on stdio and the bridge.
 - Keep the existing stored plan format. Test project selection, approval, cursor changes, expiry and final replies with fakes.
+
+## 2026-12-10 Plain player names, every turn, web progress, named projects
+
+From a live test from claude.ai on the web. Keep runs conversational: the user speaks plain words and the calling chat passes them on.
+
+- Player names: `realPlayer` in `lib/hub/run-players.js` maps `chatgpt`, `gpt`, `openai` to `codex`, `google` to `gemini`, `anthropic` to `claude` and `fable` to the Fable promo ID, in any case, keeping a profile suffix. `spar_run`, `spar_plan_run` and `spar_consult` (players and closer, through `makePlan`) and `spar_get_run_result` (player) use it. The plan stores the real ID. Every refusal of a named player (`namedPlayer` in `lib/hub/runs.js`) says why and lists the names that work right now, from cheap checks only (lockdown pass, plan limit, promo budget, the cached sign-in check), so a refusal never starts a CLI. A cached failed sign-in check refuses a named player at plan time, and a failed launch check records a notice in the run. Alternatives respect the requested web setting and run mode.
+- Every turn: `turnReplies` in `lib/hub/run-status.js` lists every turn with a reply in order, including solo runs. `spar_get_run_result` returns it as `turns` next to `player_replies`, pages one turn with `turn` and `offset`, and over the bridge shrinks turn and player pages together to stay under the 38,000-character result cap.
+- Web progress: the bridge streams progress as server-sent events on the tool call's own response, only when the request has a progress token and accepts `text/event-stream` (streamable HTTP). The stream starts with the first message, so a call with no progress still answers with plain JSON. A failure after the stream starts ends it with a JSON-RPC error for the request. A progress request that cannot stream returns an immediate JSON status with a poll interval for active runs.
+- Named project: for a project-less run with standard recall, a task that names exactly one granted project (whole words, any case: a run grant, or on non-runs-only connections a history grant, or any project when runs everywhere is on) makes recall read that project. The plan records `recall_project` and pins it in `history_scope.recall_project`. `spar_start_run` refuses when that grant is gone. Two or more matches use none, with a notice. The run uses Chats where authorized, then the named project if it has a run grant.
 
 ## Connector fast mode (Brief 3)
 

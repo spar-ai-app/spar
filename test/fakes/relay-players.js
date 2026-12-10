@@ -216,7 +216,8 @@ const fable = 'anthropic:claude-fable-5-2';
     const refusal = 'Claude Fable 5.2 on promo credit is unavailable: The Claude API budget is spent. Nothing else was started in its place. Ask the user what to do.';
     state.refused = true;
     const refused = await call('plan_run', { project, task: 'Relay task', players: ['codex', 'FABLE'], turns: 3 });
-    assert.equal(refused.error, refusal);
+    assert.ok(refused.error.startsWith(refusal + ' '), refused.error);
+    assert.match(refused.error, /(?:Players that work|No player works) right now/);
     state.refused = false;
     state.spendAfterPromo = true;
     for (const turns of [4, undefined]) {
@@ -228,7 +229,7 @@ const fable = 'anthropic:claude-fable-5-2';
       assert.equal(namedStatus.result.reply, null);
       assert.equal(namedStatus.next, null);
       assert.equal((await call('get_run_result', { run_id: named.plan_id })).player_replies, undefined);
-      assert.ok(namedStatus.notices.includes(refusal), JSON.stringify(namedStatus));
+      assert.ok(namedStatus.notices.some(notice => notice.startsWith(refusal + ' Players that work right now: ')), JSON.stringify(namedStatus));
       assert.equal(shown(named.plan_id).turns.filter(turn => turn.attempts.some(attempt => attempt.reply)).length, 2);
       state.budget = true;
     }

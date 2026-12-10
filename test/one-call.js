@@ -2,7 +2,7 @@
 
 // Checks for the one-call spar_run review fixes: run status and waits, the default run project,
 // instructions, stdio backgrounding and paid overage. Player picks and the remote bridge run in their
-// own processes (test/fakes/pick-players.js and test/fakes/bridge-wait.js).
+// own processes (test/fakes/pick-players.js, test/fakes/bridge-wait.js and test/fakes/names-and-turns.js).
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -165,7 +165,7 @@ module.exports = async function testOneCall(ok) {
   }
 
   const flags = process.execArgv.filter(arg => arg === '--experimental-sqlite');
-  for (const script of ['pick-players.js', 'bridge-wait.js', 'relay-players.js']) {
+  for (const script of ['pick-players.js', 'bridge-wait.js', 'relay-players.js', 'names-and-turns.js']) {
     const result = spawnSync(process.execPath, [...flags, path.join(__dirname, 'fakes', script)], { encoding: 'utf8', timeout: 60_000 });
     assert.equal(result.status, 0, result.stderr || result.error?.message);
     for (const line of result.stdout.trim().split('\n')) ok(line);
