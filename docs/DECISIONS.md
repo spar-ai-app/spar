@@ -322,3 +322,10 @@ between tool calls.
 An explicit wait_seconds sets a maximum for the visible flow. The first call
 returns on a finished turn or within about eight seconds. Follow-ups with
 since return on change. Scripts can pass progress: false for the timed wait.
+
+### Independent fast answers (maintainer brief, 10 Dec 2026)
+
+A chat requests one parallel round with `closer: false` or `rounds: 1` when
+the user wants each player's own answer. Fast runs otherwise keep a closing
+turn when eligible. A closing reply that matches its player's opening after
+trimming whitespace references that opening in the result.

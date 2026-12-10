@@ -1,3 +1,11 @@
+## Fast runs with independent answers
+
+The run tools accept `closer: false` and `rounds: 1` for a single parallel round. Store the choice in the plan and carry it to the runner and preview. Keep the default fast and named relay closer paths.
+
+The engine compares the closing reply with the closer's opening before saving it. A repeated turn keeps its timing and billing and points to the opening. Connector status, events and results surface that marker. Existing saved runs need no migration.
+
+Check both options, parallel execution, result notices, whitespace-trimmed repeats and the default closing turn.
+
 ## 2026-12-10 Connector turn updates in chat
 
 Claude web and phone can ignore MCP progress notifications. Return visible

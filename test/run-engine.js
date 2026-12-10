@@ -72,6 +72,27 @@ module.exports = async function testRunEngine(ok) {
     assert.equal(storedPlan(single.plan_id).turns, 1);
     ok('a plan without turns is fast and discloses both rounds, efforts, deadlines and which provider receives whose output');
 
+    const independentPlans = [];
+    const independentText = "Pass closer: false (or rounds: 1) when the user wants each player's own answer once, with no combining or final word.";
+    for (const name of ['spar_run', 'spar_plan_run']) {
+      assert.ok(tools.get(name).description.includes(independentText), name);
+    }
+    const { callTool } = require('../lib/hub/mcp');
+    const badRounds = await callTool(tools, { name: 'spar_plan_run', arguments: { project, task: 'What is a signal flag for?', players: four.slice(0, 2), rounds: 2 } });
+    assert.equal(badRounds.isError, true);
+    await assert.rejects(planRun({ task: 'What is a signal flag for?', players: four.slice(0, 2), closer: true }), /Use false or name a closer/);
+    await assert.rejects(planRun({ task: 'What is a signal flag for?', players: four.slice(0, 2), mode: 'relay', closer: false }), /one fast round/);
+    await assert.rejects(planRun({ task: 'What is a signal flag for?', players: four.slice(0, 2), turns: 2, rounds: 1 }), /one fast round/);
+    await assert.rejects(planRun({ task: 'What is a signal flag for?', players: four.slice(0, 2), closer: four[0], rounds: 1 }), /one fast round/);
+    for (const options of [{ mode: 'fast', closer: false }, { closer: false }, { rounds: 1 }]) {
+      const preview = await planRun({ task: 'What is a signal flag for?', players: four.slice(0, 2), ...options });
+      assert.equal(preview.mode, 'fast');
+      assert.deepEqual(preview.rounds.map(round => round.round), [1]);
+      assert.deepEqual(preview.output_flow, []);
+      assert.ok(preview.disclosures.every(item => !item.peer_output && item.efforts.join() === 'low'));
+      independentPlans.push(storedPlan(preview.plan_id));
+    }
+
     const context = (plays, options = {}) => {
       const players = ['claude', 'claude@second', 'claude@third', 'claude@fourth'].slice(0, plays.length);
       const record = startMatch({ players, files: [], models: {}, efforts: {} }, 'Fast task', false);
@@ -263,7 +284,47 @@ module.exports = async function testRunEngine(ok) {
       const noCloserPage = tools.get('spar_get_run_events').run({ run_id: closerFailed.record.id, sequence: 3 });
       assert.equal(noCloserPage.next, undefined);
       assert.equal(noCloserPage.items[0].next_offset, null);
-      const long = context([async () => ({ text: 'A'.repeat(4999) + '🐦 done' }), async () => ({ text: 'Peer reply' })]);
+      for (const plan of independentPlans) {
+        let release;
+        const bothStarted = new Promise(resolve => { release = resolve; });
+        const ctx = context([
+          async () => { await bothStarted; return { text: 'A flag sends a signal.' }; },
+          async () => { release(); return { text: 'A flag conveys a message.' }; }
+        ], { deadlines: { 1: 1000 } });
+        ctx.record.closer = plan.closer;
+        await runFast(ctx);
+        assert.deepEqual(ctx.calls.map(call => [call.index, call.effort]), [[0, 'low'], [1, 'low']]);
+        assert.equal(ctx.record.turns.length, 2);
+        const independent = result(ctx, { ended_reason: 'limit', completed_turns: 2 });
+        assert.deepEqual(independent.turns.map(turn => turn.reply), ['A flag sends a signal.', 'A flag conveys a message.']);
+        assert.deepEqual(independent.notices, ['Each player answered once; no closing turn.']);
+        assert.equal(independent.reply, undefined);
+      }
+
+      const repeated = context([
+        async ({ effort }) => ({ text: effort === 'low' ? 'A flag sends a signal.' : '  A flag sends a signal.\n' }),
+        async () => ({ text: 'A flag conveys a message.' })
+      ]);
+      await runFast(repeated);
+      const repeatResult = result(repeated, { ended_reason: 'limit', completed_turns: 3 });
+      assert.deepEqual(repeatResult.turns.map(({ reply, repeat_of }) => [reply, repeat_of]),
+        [['A flag sends a signal.', undefined], ['A flag conveys a message.', undefined], [undefined, 1]]);
+      assert.equal(repeatResult.reply, undefined);
+      assert.equal(repeatResult.player_replies[0].turn, 1);
+      const repeatEvent = tools.get('spar_get_run_events').run({ run_id: repeated.record.id, sequence: 3 }).items[0];
+      assert.deepEqual([repeatEvent.reply, repeatEvent.repeat_of], [undefined, 1]);
+      const followed = await tools.get('spar_get_run').run({ run_id: repeated.record.id, wait_seconds: 0 });
+      assert.deepEqual(followed.turns.map(({ reply, repeat_of }) => [reply, repeat_of]),
+        [['A flag sends a signal.', undefined], ['A flag conveys a message.', undefined], [undefined, 1]]);
+      const { summarize } = require('../lib/hub/run-status');
+      const { interrupted } = require('../lib/hub/run-leases');
+      const erroredRepeat = summarize({ record: repeated.record, run_id: repeated.record.id, status: 'error', error_code: 'paid_overage', last_output_s: null });
+      assert.deepEqual([erroredRepeat.turns[2].state, erroredRepeat.turns[2].repeat_of, erroredRepeat.turns[2].error_code], ['completed', 1, null]);
+      const reapedRepeat = interrupted(structuredClone({ ...repeated.record, status: 'running', ended_at: null, outcome: null }));
+      assert.equal(reapedRepeat.outcome.completed_turns, 3);
+      ok('independent fast runs play one parallel round, and repeated closers reference their opening without showing its text again');
+
+      const long = context([async ({ effort }) => ({ text: (effort === 'low' ? 'A' : 'B').repeat(4999) + '🐦 done' }), async () => ({ text: 'Peer reply' })]);
       await runFast(long);
       // The selector still works for a saved record with duplicate display turn numbers.
       long.record.turns[1].turn = long.record.turns[0].turn;
@@ -733,7 +794,7 @@ module.exports = async function testRunEngine(ok) {
       };
       const failing = new Map();
       addRunTools(db, { id: account }, failing, { stops });
-      const { plan_id: planId } = await failing.get('spar_plan_run').run({ project, task: 'Scheduling fails', players: ['openrouter:a/one', 'openrouter:b/two'] });
+      const { plan_id: planId } = await failing.get('spar_plan_run').run({ project, task: 'Scheduling fails', players: ['openrouter:a/one', 'openrouter:b/two'], rounds: 1 });
       const { activeMatches } = require('../lib/active');
       const registered = () => activeMatches().filter(match => match.pid === process.pid && match.players.includes('openrouter:a/one')).length;
       const before = registered();
@@ -745,6 +806,7 @@ module.exports = async function testRunEngine(ok) {
       assert.equal(db.prepare('SELECT count(*) AS total FROM connector_run_leases WHERE run_id = ?').get(planId).total, 0);
       const saved = JSON.parse(db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(planId).raw_json);
       assert.deepEqual([saved.status, saved.outcome.ended_reason, saved.outcome.error_code], ['finished', 'error', 'internal_error']);
+      assert.equal(saved.closer, false);
       const shown = await failing.get('spar_get_run').run({ run_id: planId });
       assert.deepEqual([shown.status, shown.error_code], ['error', 'internal_error']);
       assert.equal(stops.size, 0);

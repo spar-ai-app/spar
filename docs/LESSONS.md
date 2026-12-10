@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Fast connector runs need an explicit choice for independent answers. Flag a repeated closing reply before saving progress so the chat can show it once.
 - Check nearby negation before treating task wording as permission to broaden recall.
 - Pin the history scope disclosed by a plan and check for newly granted history at start.
 - Keep pending memory behind its account grant and rank it separately from verified memory.

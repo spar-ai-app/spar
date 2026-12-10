@@ -2,6 +2,8 @@
 
 ## 0.1.4 (unreleased)
 
+- Chat-app fast runs accept `closer: false` or `rounds: 1` for independent answers in one parallel round. A fast closer that repeats its opening is flagged and shown without duplicate text.
+
 - Chat-app runs use short waits by default and return finished answers as they arrive. The chat follows with the same run ID and a marker to avoid repeats. If the chat pauses after eight checks or four minutes, say **check** to resume. `wait_seconds` sets a maximum. The first call returns on a finished turn or within about eight seconds, and follow-ups return on change. Chats leave `wait_seconds` unset on follow-ups. Scripts can set `progress: false` to keep the whole-run timed wait, which defaults to 45 seconds for `spar_run` and `spar_consult`.
 
 - The remote audit logs client initialization and per-call progress negotiation, response format and notification counts.
