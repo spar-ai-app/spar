@@ -11,6 +11,107 @@ request when it settles. The front defers swaps while requests or owned
 runs are active. Stored plans accept an explicit wait, and the remote
 bridge keeps its single JSON response.
 
+## Chat-app recall by default
+
+Resolve recall from the explicit option first, then from the steering rule
+below. An explicit `recall: true` or `recall: "deep"` over an in-task opt-out
+adds a notice. Only an explicit `recall: "deep"` selects deep recall; no
+wording does. Deep recall strips steering words from the query and doubles
+the brief budget. Every plan preview and run result carries one recall
+notice naming the mode used and how to change it in plain words:
+
+- Standard: 'Recall: on, with approved memory from this project and, where
+  this connection is allowed, matching past chats from this project and
+  approved general memory. To turn it off, ask not to use your memory. To go
+  deeper, ask to dig into your past chats.'
+- Deep: 'Recall: deep, with memory and past chats across your projects. To
+  turn it off, ask not to use your memory.'
+- Off from the task wording: 'Recall: off, because the task asks not to use
+  memory or history. To turn it on, ask the chat to use your memory with
+  recall: true.'
+- Off from `recall: false`: 'Recall: off. To turn it on, ask the chat to use
+  your memory.'
+Plans store the recall setting and the disclosed history scope. For standard
+and deep recall the scope snapshots the global grant and the run project's
+history grant, and deep also lists the other granted projects. Start reads
+the grants and the brief in one snapshot and requires a new plan to enable
+recall or widen its scope.
+
+### Recall steering
+
+Wording detection is a backstop. The primary control is the calling chat's
+`recall` argument: the server instructions and the `spar_run`,
+`spar_consult` and `spar_plan_run` descriptions say: 'Recall is on by
+default with approved memory from this project and, where this connection
+is allowed, matching past chats from this project and approved general
+memory. If the user asks in any wording not to use their memory, history or
+past chats, pass recall: false. If the user asks to dig into their memory or
+past chats across projects, pass recall: "deep". If the task wording only
+seems to opt out, pass recall: true to keep recall on.'
+
+Wording can only turn recall off. It never turns recall on or deep.
+`start_run` still refuses to upgrade a plan to deep: that needs a new plan.
+
+One blunt rule over the whole task in `recallSteering` (`lib/hub/recall.js`),
+tested by a phrase table in `test/runs.js`. The schema caps the task, so
+there is no window, paragraph or line split. The task is lower cased and
+curly, acute (´) and grave (`) apostrophes become straight ones.
+
+1. Negation tokens, whole words: not, no, nope, nah, never, nevermind,
+   nor, none, neither, nobody, nothing, nowhere, cannot, without, w/o, off,
+   negative, zero, aside (so set aside), scratch that, instead, rather, stay
+   away, leave ... out and keep ... out (any words between, within one
+   sentence), any word starting with cancel, bypass, suppress, block, avoid,
+   ignor, skip, disabl, stop, exclud, omit, disregard, forget, forbid,
+   prohibit, refus, refrain, quit, disallow, declin, drop, clear, strip,
+   remove, pause or mute, opt out, opt-out, opting out, cut out,
+   memory-free, history-free, recall: false, any word ending in
+   n't, and dont, cant, wont, didnt, doesnt, isnt, arent, wasnt, werent,
+   hasnt, havent, hadnt, shouldnt, wouldnt, couldnt, mustnt, neednt. "Never
+   mind" is covered by never.
+2. Memory nouns: memory, memories, history, checkpoint(s), any word
+   starting with recall or remember, archive, archives, archived, "what we
+   discussed", "what we decided", "what we talked about", "what I told
+   you", chat(s) and conversation(s) on their own, context after prior,
+   previous, past, my, our, saved, project or background, notes after my or
+   previous, runs after previous or earlier, "earlier work" and "other
+   projects"; and chat(s), conversation(s),
+   discussion(s), thread(s), session(s) or message(s) after my, our, past,
+   previous, prior, earlier, older, old, last, recent, other, saved or
+   archived, with up to three words between.
+3. Off: the task has fresh-start phrasing (start fresh, starting fresh, from
+   scratch, clean slate, blank slate, fresh context, "only use what's in
+   this prompt", "based solely on the text below"), or a memory noun and a
+   negation token anywhere, in any order. There is no technical exemption once a negation token is present:
+   "Do not exceed the memory footprint" is off. A technical phrase such as
+   "memory leak" only stays standard when the task has no negation token,
+   which is true of every task without one.
+4. Anything else is standard. Wording never selects deep: "Use my memory:
+   Compass", "Check my history for Compass" and "What did we decide?" are
+   standard, as are quoted labels, pasted documents and technical starts.
+
+The rule fails closed: "I can't recall the name", "dont use my memory",
+"Not urgent, but use my memory" and "Use my memory, actually nevermind" are
+off, with the notice.
+
+Standard recall uses the latest project checkpoint, verified run-project
+memory, matching verified global memory and run-project history. Global
+memory needs the account's global grant, as `spar_search_memory` does, and a
+runs-only connection gets none. Wide history,
+across the run project and individually granted projects, is deep only. Only a
+global grant adds unfiled chat. History excerpts and their titles need a
+history grant on each row's project, the same rule as `spar_search_history`,
+including the run's own project. A connection with only run permission gets
+the checkpoint and approved memory, and no history. Remote accounts never get
+Chats. Source names require a history grant.
+
+Apply distinct-term coverage before limiting ranked candidates. One-term
+queries search the run project. Keep the
+relative BM25 threshold within each category. Pending global memory requires
+deep recall, a full-access local connection and the account's global grant.
+Disclose the possibility in the plan preview. Rank pending entries separately
+and list them after verified entries.
+
 ## Gemini connector sign-in refresh
 
 Give each POSIX turn and probe a private 0600 copy of the saved token in

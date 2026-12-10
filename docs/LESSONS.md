@@ -2,6 +2,12 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Check nearby negation before treating task wording as permission to broaden recall.
+- Pin the history scope disclosed by a plan and check for newly granted history at start.
+- Keep pending memory behind its account grant and rank it separately from verified memory.
+- Apply the distinct-term relevance floor before limiting ranked recall candidates.
+- Resolve recall defaults during planning. An omitted start option preserves the approved setting.
+- Use the archive search grant filter on each recalled conversation. A global grant covers unfiled history.
 - Filter recall at the connector player boundary on every transport.
 - Reuse file selector resolution and tool availability when adding attachments, and page each reply with its own offset.
 - Bound the complete Gemini argument in UTF-8 bytes, including quoted context and peer output.
@@ -199,3 +205,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Keep zero-wait starts synchronous for existing callers. Background the promise returned by a start with a wait.
 - A heartbeat counter counts notifications. Keep the turn limit in display text.
 - When a worker suppresses a reply, it must still tell the MCP front that the request settled. Test cancellation around a real worker swap.
+- Check whole clauses for recall opt-outs before applying the deep steering window. Count FTS postings by term to avoid a fresh index lookup for every candidate.

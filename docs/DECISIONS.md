@@ -202,7 +202,7 @@ Store observations per subscription player ID in private local JSON. A no-histor
 
 43. **Run access, second review of round 3 (maintainer's brief, 6 Dec 2026).**
     - *Images and Chats.* Images from a chat over `spar mcp` are filed under Chats only when the account is local. They still go to Chats when the owner turned runs everywhere off for that account, because an image is not a run and Chats history is already shared with every local account. A remote account used over `spar mcp` cannot read Chats, so its images are filed the same way as `spar image` in a terminal.
-    - *Local providers are an allowlist.* An account counts as local only if its provider is `local`, `claude`, `claude-code`, `chatgpt`, `codex`, `gemini`, `anthropic`, `openai`, `google`, `openrouter`, `grok`, `xai` or `cursor`. These are the providers the docs tell the owner to use, the ones real chat connections are stored under (ChatGPT chats use `chatgpt`), the ones spar adds itself for players, and planned players (`grok`, `xai`, `cursor`). On 6 Dec 2026 every provider in the owner's hub was checked against this list. Any other provider, including `remote` and unknown names, gets the remote rules. This fails closed. An account added with an unlisted provider loses runs everywhere and Chats history on upgrade.
+    - *Local providers are an allowlist.* An account counts as local only if its provider is `local`, `claude`, `claude-code`, `chatgpt`, `codex`, `gemini`, `anthropic`, `openai`, `google`, `openrouter`, `grok`, `xai` or `cursor`. These are the providers the docs tell the owner to use, the ones real chat connections are stored under (ChatGPT chats use `chatgpt`), the ones spar adds itself for players, and planned players (`grok`, `xai`, `cursor`). On 6 Dec 2026 every provider in the owner's hub was checked against this list. Any other provider, including `remote` and unknown names, gets the remote rules. This fails closed. An account added with an unlisted provider loses runs everywhere and its automatic Chats grant on upgrade. Archive search still honors explicitly granted Chats access for non-remote accounts.
     - *Locality is an options object.* `selectProject` takes `{ local: true }` as its last argument, so a stray positional `true` cannot grant local rights. `createTools` treats `remote: true` as winning over `local: true`.
 ## Hub search round 2 (maintainer brief, 6 Dec 2026)
 
@@ -224,7 +224,7 @@ before the old slot table is dropped. A start requires a lease after migration.
 
 ## Connector recall and evidence (maintainer brief, 9 Dec 2026)
 
-A connector run grant permits an opt-in brief for that project and matching
+A connector run grant permits a recall brief for that project and matching
 verified global memories. Evidence requires the project file reader's history
 grant. Every turn gets the same context gathered at the start. Owner approval
 fixes the selected files and recall setting for the plan.
@@ -241,6 +241,48 @@ selectors are strings or integer IDs, with a separate folder field for paths.
 Plans bind selectors to indexed files and attempts store references to the
 evidence. Gemini shortens task and peer fields before building and preparing
 the bounded prompt, and the run announces the cut.
+
+The maintainer made recall automatic for chat-app runs. An explicit tool
+argument takes precedence over task wording, and `recall: true` or
+`recall: "deep"` over an in-task opt-out adds a notice. The maintainer replaced the steering regexes
+with one blunt whole-task rule (DESIGN.md, "Recall steering") that fails
+closed: any memory noun and any negation token anywhere in the task turn
+recall off, with no technical exemption. In the final design change the
+maintainer decided that wording can only turn recall off, never on or deep:
+deep needs an explicit `recall: "deep"` from the calling chat, and
+`start_run` still refuses to upgrade a plan to deep. The tool descriptions
+and server instructions say recall is on by default with approved project
+memory and tell the chat when to pass `recall: false` or `recall: "deep"`.
+Every plan and run result carries one recall notice naming the mode and how
+to change it in plain words. Deep recall
+removes steering words from the history query. Standard and deep plans both
+snapshot the global grant and the run project's history grant, and start
+refuses if either widened.
+
+The maintainer decided that history excerpts need a history grant, as in
+`spar_search_history`, even for the run's project. A run-only connection gets
+approved memory and no history. Standard recall uses run-project history and
+approved memory. Wide cross-project history is deep only.
+
+Keep a match if it has at least half the best eligible BM25 relevance in
+its category. Before limiting candidates, require at least two distinct
+task terms or 40 percent of the terms, whichever is greater. Require all
+terms when the task has one or two. The maintainer restricted one-term
+queries to the run project. The project checkpoint and verified
+run-project memories already have a project scope.
+
+The maintainer limited pending global memories to deep recall on full-access
+local connections with the same account grant needed by memory search.
+Verified and pending entries have separate relevance thresholds. Pending
+entries are labelled unreviewed and listed after verified entries.
+
+Wide history covers the run project and each other project with its own
+history grant. The global grant adds unfiled chats. Remote accounts
+receive approved memories and shareable history excerpts within that scope.
+Remote accounts cannot read Chats. A plan stores the disclosed scope and
+must be recreated to turn recall on or if current grants would widen it.
+Run notices show source names only where the account has the history grant.
+Deep recall reports an empty brief.
 
 ## Relay review follow-up (9 Dec 2026)
 

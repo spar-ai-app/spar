@@ -45,6 +45,7 @@
   "connector_project": "<project>",
   "connector_account": "<account>",
   "notices": [
+    "Recall: on, with approved memory from this project and, where this connection is allowed, matching past chats from this project and approved general memory. To turn it off, ask not to use your memory. To go deeper, ask to dig into your past chats.",
     "1 other match is running and also uses Claude. They share Claude usage limits."
   ],
   "ended_at": "<time>",

@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-relay-'));
@@ -167,7 +168,7 @@ const fable = 'anthropic:claude-fable-5-2';
     const four = [...three, 'codex@four'];
     const quartet = await plan(four, 6);
     assert.deepEqual(quartet.turn_order, [...four, 'codex', 'codex@two']);
-    assert.equal(quartet.notices, undefined);
+    assert.deepEqual(quartet.notices, ['Recall: on, with approved memory from this project and, where this connection is allowed, matching past chats from this project and approved general memory. To turn it off, ask not to use your memory. To go deeper, ask to dig into your past chats.']);
     await finish(quartet.plan_id);
     const quartetRecord = shown(quartet.plan_id);
     assert.deepEqual(quartetRecord.players.map(player => player.side), ['left', 'right', 'p3', 'p4']);
@@ -298,7 +299,7 @@ const fable = 'anthropic:claude-fable-5-2';
     // Starting a plan with existing plan notices and recall across a brief SQLITE_BUSY lock does not
     // duplicate runtime notices or write them back into the stored plan.
     always(fable);
-    const busyPlan = await call('plan_run', { project, task: 'Busy start recall check', players: ['codex', 'codex@two'], turns: 3, recall: true });
+    const busyPlan = await call('plan_run', { project, task: 'Use my memory: Busy start check', players: ['codex', 'codex@two'], turns: 3, recall: 'deep' });
     const beforePlan = storedPlan(busyPlan.plan_id);
     const blocker = openHub(process.env.SPAR_HUB_DIR, { recover: false });
     try {
@@ -306,7 +307,7 @@ const fable = 'anthropic:claude-fable-5-2';
       setTimeout(() => { try { blocker.exec('COMMIT'); } catch {} }, 350);
       const started = await call('start_run', { plan_id: busyPlan.plan_id });
       assert.equal(started.status, 'running', JSON.stringify(started));
-      assert.equal(started.notices.filter(line => line.startsWith('Recall brief:')).length, 1, JSON.stringify(started.notices));
+      assert.equal(started.notices.filter(line => line === 'No relevant memory found.').length, 1, JSON.stringify(started.notices));
       assert.deepEqual(storedPlan(busyPlan.plan_id), beforePlan);
       for (let tries = 0; tries < 300; tries++) {
         if ((await call('get_run', { run_id: busyPlan.plan_id })).status !== 'running') break;
@@ -328,6 +329,35 @@ const fable = 'anthropic:claude-fable-5-2';
     fs.writeFileSync(path.join(shared, 'spruce.txt'), '梟'.repeat(200_000));
     addFolder(db, project, shared);
     scanFiles(db, project);
+    const outside = addProject(db, 'Other project');
+    grant(db, account, outside);
+    grant(db, account, null);
+    const stamp = new Date().toISOString();
+    for (const [where, title, content] of [[project, 'Run project chat', 'Invoice ledger shared note'],
+      [outside, 'Other project chat', 'Invoice ledger outside note']]) {
+      const cid = randomUUID(), sid = randomUUID();
+      db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?, ?)').run(cid, where, title, stamp, stamp);
+      db.prepare('INSERT INTO conversation_segments VALUES (?, ?, ?, ?, NULL, NULL, ?, NULL)').run(sid, cid, account, sid, stamp);
+      db.prepare('INSERT INTO messages (id, segment_id, position, role, content, created_at) VALUES (?, ?, 0, ?, ?, ?)')
+        .run(randomUUID(), sid, 'assistant', content, stamp);
+    }
+    db.prepare(`INSERT INTO memory_entries (id, scope, kind, status, content, created_at, updated_at)
+      VALUES (?, 'global', 'fact', 'pending', 'Invoice ledger pending memory', ?, ?)`).run(randomUUID(), stamp, stamp);
+    const runsOnly = createTools(db, { id: account }, { local: true, runsOnly: true, connector: { stops: new Set() } });
+    const recallPlan = await call('plan_run', { project, players: ['codex'], task: 'Use my memory: Invoice ledger', recall: 'deep' }, runsOnly);
+    assert.equal(recallPlan.disclosures[0].history_scope, 'no history, approved memory only');
+    const recallStart = await call('start_run', { plan_id: recallPlan.plan_id }, runsOnly);
+    const deepNotice = 'Recall: deep, with memory and past chats across your projects. To turn it off, ask not to use your memory.';
+    assert.deepEqual(recallStart.notices, [deepNotice, 'No relevant memory found.']);
+    const settledRecall = await call('get_run', { run_id: recallPlan.plan_id, wait_seconds: 1 }, runsOnly);
+    assert.equal(settledRecall.status, 'completed');
+    const recallResult = await call('get_run_result', { run_id: recallPlan.plan_id }, runsOnly);
+    assert.deepEqual(recallResult.notices, [deepNotice, 'No relevant memory found.']);
+    const recallPrompt = shown(recallPlan.plan_id).turns[0].attempts[0].prompt;
+    assert.doesNotMatch(recallPrompt, /shared note|outside note|pending memory|Run project chat/);
+    db.prepare('DELETE FROM access_grants WHERE provider_account_id = ? AND project_id IS NULL').run(account);
+    console.log('runs-only deep recall quotes no history, even from the run project');
+
     const routerTools = createTools(db, { id: account }, { connector: { stops: new Set() } });
     process.env.SPAR_CONNECTOR_OPENROUTER_API_KEY = 'fake-connector-key';
     const routerRequests = [];

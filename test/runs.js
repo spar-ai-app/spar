@@ -9,14 +9,275 @@ const { createInterface } = require('node:readline');
 const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { openHub, addAccount, addProject, grant, transaction } = require('../lib/hub/store');
-const { initialize, runScope, historyScope, setRunsEverywhere } = require('../lib/hub/runs');
+const { initialize, runScope, historyScope, setRunsEverywhere, chatsProject } = require('../lib/hub/runs');
 
 module.exports = async function testRuns(ok) {
+  const { recallMode } = require('../lib/hub/recall');
+  // The steering rule (docs/DESIGN.md, "Recall steering"), one row per phrase.
+  const steering = [
+    // A negation and a memory noun in one paragraph, in any order: off.
+    ['You cannot use my memory', 'off'],
+    ['Do not, under any circumstances, use my memory', 'off'],
+    ["don't use my memory this time", 'off'],
+    ['never, ever use my memory', 'off'],
+    ['Nobody should check my history', 'off'],
+    ['Skip it, nor check my history', 'off'],
+    ['without using my memories', 'off'],
+    ["You shouldn't use my memory", 'off'],
+    ['won’t check my history', 'off'],
+    ["isn't my memory needed here? fine", 'off'],
+    ['rather than use my memory', 'off'],
+    ['instead of my memory', 'off'],
+    ["I don't want you to go and use my memory", 'off'],
+    ["don't consult my previous conversations", 'off'],
+    ["don't pull from my past chats", 'off'],
+    ['ignore my memory and summarize this', 'off'],
+    ['Do not search my archive', 'off'],
+    ['no memory\nReview this', 'off'],
+    ['disable recall', 'off'],
+    ['turn off recall', 'off'],
+    ['stop using my history', 'off'],
+    ['Use my memory, but never check my history', 'off'],
+    ['Not urgent, but use my memory', 'off'],
+    ["Use my memory and don't hold back", 'off'],
+    // Review: a line break is a space, so wrapped and bulleted opt-outs are off.
+    ["don't\nuse my memory", 'off'],
+    ['Do not:\n- use my memory', 'off'],
+    // Review: full stops inside the sentence do not split it.
+    ['Do not, e.g. to save time, use my memory', 'off'],
+    ["Don't, per README.md, use my memory", 'off'],
+    ['Use my memory to find the vendor. Do not use my history.', 'off'],
+    // Review: any n't word and the added negations.
+    ["You weren't supposed to use my memory", 'off'],
+    ['None of you should check my history', 'off'],
+    ['It is forbidden to use my memory', 'off'],
+    ['Using my memory is prohibited', 'off'],
+    ['Neither check my history nor guess', 'off'],
+    ['Avoid my past chats', 'off'],
+    // Review: negation after the noun, singular nouns, "recall" and a preposition before a technical noun.
+    ['My history must not be used', 'off'],
+    ['Use my memory? No.', 'off'],
+    ["don't use my past chat", 'off'],
+    ['skip the previous conversation', 'off'],
+    ['No recall please', 'off'],
+    ['without recall', 'off'],
+    ["don't use my memory for the file review", 'off'],
+    // Review round 5: apostrophe-less contractions, more negations and inflections are off, never deep.
+    ['dont use my memory', 'off'],
+    ['cant check my history', 'off'],
+    ['shouldnt use my memory', 'off'],
+    ['wont use my memory', 'off'],
+    ['I forbid you to use my memory', 'off'],
+    ['Policy prohibits you to use my memory', 'off'],
+    ['Nothing should check my history', 'off'],
+    ['Use my memory? Nope.', 'off'],
+    ['Use my memory? Nah.', 'off'],
+    ['I refuse to let you use my memory', 'off'],
+    ['Disallow any agent to use my memory', 'off'],
+    ['Recall off. Answer this.', 'off'],
+    ['Memory: off', 'off'],
+    ['History: off', 'off'],
+    ['Memory is disabled', 'off'],
+    ['Recall is turned off', 'off'],
+    ['Skipping my history', 'off'],
+    ['Ignoring my memory', 'off'],
+    ['Avoiding my history', 'off'],
+    ['Disregard my memory', 'off'],
+    ['Forget my history', 'off'],
+    ['Exclude my memory', 'off'],
+    ['Leave out my history', 'off'],
+    ['Answer w/o my memory', 'off'],
+    ["Don't use my chats", 'off'],
+    ["Don't use my conversations", 'off'],
+    ["Don't use prior chats", 'off'],
+    ["Don't use earlier conversations", 'off'],
+    ["Don't use my checkpoint", 'off'],
+    ["Don't use past messages", 'off'],
+    ["Don't read my memory file", 'off'],
+    ["Don't use my history logs", 'off'],
+    // Review round 5: the whole task counts, with no window, paragraph or line split.
+    ['x'.repeat(600) + "don't " + 'use my memory' + ' '.repeat(587), 'off'],
+    ['x'.repeat(650) + "\n\ndon't use my memory\n\n" + 'x'.repeat(650), 'off'],
+    ['Do not:\n\n- use my memory\n- check my history', 'off'],
+    ["Please don't do any of the following:\n\nUse my memory.", 'off'],
+    ["Don't use my memory\nLimit your answer to 3 bullets.", 'off'],
+    ["Don't use my history\nLog your assumptions.", 'off'],
+    ['No memory\nFile this under draft.', 'off'],
+    ['Avoid my history\nTable of tradeoffs:', 'off'],
+    ['Use my memory.\n\n' + 'x'.repeat(1300) + "\n\nDon't check my history.", 'off'],
+    ['x'.repeat(2000) + ' skip my memory ' + 'x'.repeat(2000), 'off'],
+    // Fails closed: ordinary tasks that pair a negation with a memory noun are off, with the notice.
+    ["I can't recall the name", 'off'],
+    ['Users cannot see their order history', 'off'],
+    ['the app does not free memory', 'off'],
+    ['No memory leak in the product recall', 'off'],
+    ['run without my memory limit', 'off'],
+    ["Don't read the history file", 'off'],
+    ["Don't open the history tab or the memory view", 'off'],
+    ['Never grow the memory pool past the history table limit', 'off'],
+    ['no memory\nleak', 'off'],
+    ['no memory\rleak', 'off'],
+    ["Don't use my team's chats", 'off'],
+    ['In my app, there is no memory leak', 'off'],
+    // A negation token directly before the memory noun always counts, even before a technical noun.
+    ['no memory leak', 'off'],
+    ['No memory leak in my app', 'off'],
+    ['There is no memory pressure', 'off'],
+    ['No memory usage, please', 'off'],
+    ['Answer without history usage', 'off'],
+    // Review round 6: more negations, acute and grave apostrophes and more memory nouns.
+    ['Leave my history out of this', 'off'],
+    ['Keep my memory out of this', 'off'],
+    ['Please refrain from using my memory', 'off'],
+    ['Quit using my history', 'off'],
+    ['Stay away from my past chats', 'off'],
+    ['Use my memory? Negative.', 'off'],
+    ['don´t use my memory', 'off'],
+    ['don`t use my memory', 'off'],
+    ["Don't look at older chats", 'off'],
+    ["Don't use our previous discussions", 'off'],
+    ["Don't use the last conversation", 'off'],
+    ["Don't use my discussions", 'off'],
+    ["Don't read past threads", 'off'],
+    ["Don't use prior sessions", 'off'],
+    // A negation token anywhere means off, even before a technical noun: there is no technical exemption.
+    ['Do not exceed the memory footprint', 'off'],
+    ['Never raise the memory limit or the history bandwidth', 'off'],
+    ['Fix the memory leak, do not ship it yet', 'off'],
+    ['Leave the memory leak for later, but log out first', 'off'],
+    ['Disable all memory usage', 'off'],
+    ['Without any history usage, answer this', 'off'],
+    ['Memory usage: off', 'off'],
+    // Review 2A: retractions, more negations and more memory nouns are off.
+    ['Use my memory, actually nevermind.', 'off'],
+    ['Use my memory, actually never mind.', 'off'],
+    ['Use my memory, wait, scratch that.', 'off'],
+    ['Check my history? Cancel that.', 'off'],
+    ['Set aside my history for this', 'off'],
+    ['Put my memory aside', 'off'],
+    ['Leave my history aside', 'off'],
+    ['Bypass my memory for this question', 'off'],
+    ['Suppress my history', 'off'],
+    ['Block memory recall', 'off'],
+    ['Use zero memory for this', 'off'],
+    ['Forgetting my history, answer this', 'off'],
+    ["I'm declining memory recall", 'off'],
+    ["Don't use what we discussed earlier", 'off'],
+    ['Ignore what we decided before', 'off'],
+    ["Don't use my sessions", 'off'],
+    ["Don't look at my threads", 'off'],
+    ["Don't use recent chats", 'off'],
+    ["Don't look at other chats", 'off'],
+    ["Don't use saved chats", 'off'],
+    ['Skip archived chats', 'off'],
+    ["Don't use our earlier project design discussions", 'off'],
+    ["Don't use my other saved chats", 'off'],
+    ["Don't use past Claude or Gemini chats", 'off'],
+    ["Don't search my archives", 'off'],
+    ['Answer without recalling anything', 'off'],
+    ["Don't use anything you remember", 'off'],
+    // Review follow-up: bare or quantified chats, context, notes, runs and earlier work are off.
+    ['no chats', 'off'],
+    ["don't use any chats", 'off'],
+    ['ignore all conversations', 'off'],
+    ["don't check chats", 'off'],
+    ['without stored chats', 'off'],
+    ["don't use any prior context", 'off'],
+    ['no background context', 'off'],
+    ['ignore project context', 'off'],
+    ['without my notes', 'off'],
+    ['ignore previous runs', 'off'],
+    ["don't pull in earlier work", 'off'],
+    ["don't use other projects", 'off'],
+    ['forget what I told you', 'off'],
+    ["don't bring in what we talked about", 'off'],
+    // Fresh-start phrasing is off on its own.
+    ['start fresh', 'off'],
+    ['answer from scratch', 'off'],
+    ['clean slate', 'off'],
+    ['fresh context', 'off'],
+    ["standalone: only use what's in this prompt", 'off'],
+    ['answer based solely on the text below', 'off'],
+    // More opt-out verbs and adjectives.
+    ['opt out of memory', 'off'],
+    ['opt-out of recall', 'off'],
+    ['drop memory', 'off'],
+    ['clear memory', 'off'],
+    ['strip out history', 'off'],
+    ['remove history', 'off'],
+    ['pause memory', 'off'],
+    ['mute recall', 'off'],
+    ['memory-free', 'off'],
+    ['cut out past chats', 'off'],
+    ['recall: false', 'off'],
+    // Non-English opt-outs are not detected: the calling chat passes recall: false.
+    ['sin memoria', 'standard'],
+    ['sans historique', 'standard'],
+    ['ohne Erinnerung', 'standard'],
+    ['不要用记忆', 'standard'],
+    // No negation: standard, including questions about memory and recall.
+    ["What did we decide? Don't be brief.", 'standard'],
+    ['product recall', 'standard'],
+    ['urgent: patient recall data', 'standard'],
+    ['recalling Marble Finch', 'standard'],
+    ['keep this private key in the vault', 'standard'],
+    ['Does spar use my memory?', 'standard'],
+    ['How do I check my history on Safari?', 'standard'],
+    ['How do I check my history for bash commands?', 'standard'],
+    ['Why does Chrome use my memory?', 'standard'],
+    ['How can I use my memory for swap?', 'standard'],
+    ['Does macOS use my memory for compression?', 'standard'],
+    ['If you use my memory to answer, tell me first.', 'standard'],
+    ['Based on this pasted meeting transcript, what did we decide?', 'standard'],
+    ['Help me recall my to-do list', 'standard'],
+    ['Help me recall my on-call rotation', 'standard'],
+    ['Did Honda recall my on-road bike?', 'standard'],
+    ['I want you to use my memory', 'standard'],
+    ['Recall my memories for Compass', 'standard'],
+    ['Compass first.\n\nUse my memory.', 'standard'],
+    ['x'.repeat(1400) + ' from my past chats', 'standard'],
+    ['x'.repeat(190) + ' use my memory', 'standard'],
+    ['Use\nmy  memories well', 'standard'],
+    ['misuse my memory', 'standard'],
+    // Wording never turns recall on or deep: every former deep phrase is standard.
+    ['Use my memory: Compass', 'standard'],
+    ['Use my memory to find the vendor. Recall the name.', 'standard'],
+    ['  "Use my memories for Compass"', 'standard'],
+    ['Look into my memories about the client', 'standard'],
+    ['Check my history for Compass', 'standard'],
+    ['Check my history on GitHub', 'standard'],
+    ['Recall what we decided about Compass', 'standard'],
+    ['Recall what we discussed', 'standard'],
+    ['What did we decide on Compass?', 'standard'],
+    ['What did we discuss last week?', 'standard'],
+    ['From my past chats, list the vendors', 'standard'],
+    ['Use my memory pool', 'standard'],
+    // Review 2B: quoted strings, pasted documents and technical starts are standard, never deep.
+    ['"Check my history" is the button label, shorten it', 'standard'],
+    ['"What did we decide?" Translate this into French', 'standard'],
+    ['What did we decide in the meeting notes pasted below?', 'standard'],
+    ['Recall what we proved in Theorem 2: let G be a finite group', 'standard'],
+    ['Check my history table in Postgres for duplicates', 'standard'],
+    ['Use my memory limit of 4GB to size this container', 'standard']
+  ];
+  assert.ok(steering.length >= 80);
+  for (const [task, expected] of steering) assert.equal(recallMode(task), expected, JSON.stringify(task));
+  assert.equal(recallMode('Use my memories', true), 'standard');
+  assert.equal(recallMode("Don't use my memories", true), 'standard');
+  assert.equal(recallMode('Compass vendors', 'deep'), 'deep');
+  assert.equal(recallMode("Don't use my memories", 'deep'), 'deep');
+  assert.equal(recallMode('Use my memories', false), 'off');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-runs-'));
   const database = path.join(root, 'hub');
   const canRunClaude = process.platform !== 'win32';
   const hold = path.join(root, 'hold');
   const breach = path.join(root, 'breach.json');
+  const noMemory = 'No relevant memory found.';
+  const standardNotice = 'Recall: on, with approved memory from this project and, where this connection is allowed, matching past chats from this project and approved general memory. To turn it off, ask not to use your memory. To go deeper, ask to dig into your past chats.';
+  const deepNotice = 'Recall: deep, with memory and past chats across your projects. To turn it off, ask not to use your memory.';
+  const taskOffNotice = 'Recall: off, because the task asks not to use memory or history. To turn it on, ask the chat to use your memory with recall: true.';
+  const offNotice = 'Recall: off. To turn it on, ask the chat to use your memory.';
+  const recallWeb = "Any recalled text in Gemini's prompt may be included in its web searches.";
   const secret = 'sk-connectorFixtureSecret123456789';
   // A second Claude account, so a debate has two players whose lockdown spar can check.
   fs.mkdirSync(path.join(root, '.spar', 'profiles', 'claude-second'), { recursive: true });
@@ -173,6 +434,10 @@ module.exports = async function testRuns(ok) {
       assert.match(descriptions.find(tool => tool.name === name).description, /project is optional|Leave out the project in a chat with no project/);
     }
     assert.match(descriptions.find(tool => tool.name === 'spar_plan_run').description, /Otherwise use fast mode/);
+    // The chat's recall argument is the primary control, so every run entry point says when to pass it.
+    const recallAsk = /Recall is on by default with approved memory from this project and, where this connection is allowed, matching past chats from this project and approved general memory\. If the user asks in any wording not to use their memory, history or past chats, pass recall: false\. If the user asks to dig into their memory or past chats across projects, pass recall: "deep"\. If the task wording only seems to opt out, pass recall: true to keep recall on\./;
+    assert.match(greeting.instructions, recallAsk);
+    for (const name of ['spar_run', 'spar_consult', 'spar_plan_run']) assert.match(descriptions.find(tool => tool.name === name).description, recallAsk);
     const params = { project, task: 'Answer this ' + secret, players: ['claude', 'claude@second'], turns: 2 };
     assert.equal((await tool('plan_run', params)).error, 'Runs are off for Test project on this connection (Caller). ' +
       'Ask to turn them on with spar_request_run_access, or run: spar runs everywhere "Caller" on');
@@ -511,7 +776,7 @@ module.exports = async function testRuns(ok) {
     assert.match((await tool('plan_run', { ...params, project: 'z'.repeat(4097) })).error, /Invalid value/);
     for (const name of ['spar_run', 'spar_plan_run', 'spar_start_run']) {
       const { properties } = descriptions.find(tool => tool.name === name).inputSchema;
-      assert.equal(properties.recall.type, 'boolean');
+      assert.deepEqual(properties.recall.anyOf, [{ type: 'boolean' }, { type: 'string', enum: ['deep'] }]);
       assert.equal(properties.files.type, 'array');
     }
     assert.match((await tool('plan_run', { ...params, players: ['openrouter:test/model'] })).error, /cannot take more than one turn/);
@@ -530,6 +795,49 @@ module.exports = async function testRuns(ok) {
       /Codex CLI, not the ChatGPT app.*no ChatGPT app chat history.*only when recall is on/);
     ok('run tools expose context options, only tasks allow 32000 characters, and Codex explains its history');
     const plan = await tool('plan_run', allowed);
+    assert.equal(plan.context.recall, true);
+    assert.equal(plan.disclosures[0].history_scope, "only the run's project");
+    assert.ok(plan.notices.includes(standardNotice), JSON.stringify(plan.notices));
+    const discardPlan = db.prepare('DELETE FROM connector_runs WHERE id = ?');
+    // Wording never turns recall deep: only recall: 'deep' does.
+    for (const phrase of ['use my memory', 'use my memories', 'look into my MEMORIES', 'recall what we', 'what did we decide',
+      'what did we discuss', 'check my history', 'from my past chats']) {
+      const steered = await tool('plan_run', { ...allowed, task: `${phrase}: Marble Finch` });
+      assert.equal(steered.context.recall, true);
+      assert.equal(steered.context.deep_recall, undefined);
+      assert.ok(steered.notices.includes(standardNotice));
+      discardPlan.run(steered.plan_id);
+    }
+    for (const phrase of ["don't use my memory", 'do not use my memories', 'without my memory', 'AVOID MY HISTORY', 'no memory']) {
+      const steered = await tool('plan_run', { ...allowed, task: `${phrase}, then recall Marble Finch` });
+      assert.equal(steered.context.recall, false);
+      assert.equal(steered.disclosures[0].history_scope, undefined);
+      assert.ok(steered.notices.includes(taskOffNotice));
+      discardPlan.run(steered.plan_id);
+    }
+    for (const [task, recall, expected] of [["don't use my memory", true, true], ['use my memories', false, false],
+      ['use my memories', true, true], ['recalling Marble Finch', undefined, true]]) {
+      const steered = await tool('plan_run', { ...allowed, task, recall });
+      assert.equal(steered.context.recall, expected);
+      assert.equal(steered.context.deep_recall, undefined);
+      assert.ok(steered.notices.includes(expected ? standardNotice : offNotice));
+      // Explicit recall: true over an in-task opt-out says so.
+      assert.equal((steered.notices ?? []).includes('Recall on: the recall argument overrides the task asking not to use memory.'),
+        task === "don't use my memory");
+      discardPlan.run(steered.plan_id);
+    }
+    for (const [task, overridden] of [['Marble Finch', false], ["don't use my memory", true]]) {
+      const steered = await tool('plan_run', { ...allowed, task, recall: 'deep' });
+      assert.equal(steered.context.recall, true);
+      assert.equal(steered.context.deep_recall, true);
+      assert.ok(steered.notices.includes(deepNotice));
+      assert.equal((steered.notices ?? []).includes('Recall on: the recall argument overrides the task asking not to use memory.'), overridden);
+      discardPlan.run(steered.plan_id);
+    }
+    const edgeTask = 'x'.repeat(560) + ' ' + secret + ' '.repeat(15) + 'use my memory ' + 'z'.repeat(1200);
+    const outsideEdges = await tool('plan_run', { ...allowed, task: edgeTask });
+    assert.equal(outsideEdges.context.deep_recall, undefined);
+    discardPlan.run(outsideEdges.plan_id);
     if (canRunClaude) {
       assert.match(plan.disclosures[0].first_prompt, /^You are claude\. Turn 1 of 2\. Spoke before you: no one\. Scheduled to speak after you: Claude@second\./);
       assert.ok(plan.disclosures[0].first_prompt.endsWith('Answer this [redacted]' + noTools));
@@ -545,7 +853,7 @@ module.exports = async function testRuns(ok) {
     db.exec("DELETE FROM connector_run_settings WHERE key IN ('approval', 'paused'); INSERT INTO connector_run_settings VALUES ('approval')");
     assert.equal((await tool('start_run', { plan_id: plan.plan_id })).status, 'approval_required');
     db.prepare('UPDATE connector_runs SET approved = 1 WHERE id = ?').run(plan.plan_id);
-    assert.match((await tool('start_run', { plan_id: plan.plan_id, recall: true })).error, /Create a new plan/);
+    assert.match((await tool('start_run', { plan_id: plan.plan_id, recall: false })).error, /Create a new plan/);
     const competing = await tool('plan_run', allowed);
     db.prepare('UPDATE connector_runs SET approved = 1 WHERE id = ?').run(competing.plan_id);
     assert.match((await other.tool('start_run', { plan_id: competing.plan_id })).error, /access denied/);
@@ -559,7 +867,7 @@ module.exports = async function testRuns(ok) {
       fs.writeFileSync(peer, JSON.stringify({ pid: process.pid, mode: 'chat', players: ['claude'] }), { mode: 0o600 });
       const started = await tool('start_run', { plan_id: plan.plan_id });
       assert.equal(started.status, 'running');
-      assert.deepEqual(started.notices, [overlap]);
+      assert.deepEqual(started.notices, [standardNotice, overlap]);
       assert.match((await tool('start_run', { plan_id: competing.plan_id })).error, /Player claude is busy/);
       await until(tool, plan.plan_id, 'completed');
       assert.equal((await tool('list_players', { project })).active_matches, 1);
@@ -596,7 +904,7 @@ module.exports = async function testRuns(ok) {
       ok('a finished relay record with CLI players matches its snapshot');
       const result = await tool('get_run_result', { run_id: plan.plan_id });
       assert.equal(result.status, 'completed');
-      assert.deepEqual(result.notices, [overlap]);
+      assert.deepEqual(result.notices, [standardNotice, overlap]);
       assert.match(result.label, /Untrusted quoted/);
       assert.deepEqual(result.billing, ['subscription']);
       const history = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id);
@@ -692,9 +1000,11 @@ module.exports = async function testRuns(ok) {
       const unset = await tool('plan_run', geminiArgs);
       assert.equal(unset.web, false, JSON.stringify(unset));
       assert.equal(unset.disclosures[0].web, true);
-      assert.deepEqual(unset.notices, [notice]);
+      assert.deepEqual(unset.notices, [notice, recallWeb, standardNotice]);
       const recalled = await tool('plan_run', { ...geminiArgs, recall: true });
-      assert.match(recalled.notices.join(' '), /Recalled text is in Gemini's prompt/);
+      assert.match(recalled.notices.join(' '), /Any recalled text in Gemini's prompt/);
+      assert.match(recalled.disclosures[0].history_scope, /only the run's project/);
+      assert.match(recalled.disclosures[0].gemini_web_search, /web searches/);
       const geminiFiles = path.join(root, 'gemini-evidence');
       fs.mkdirSync(geminiFiles);
       fs.writeFileSync(path.join(geminiFiles, 'elm.txt'), '木'.repeat(8000));
@@ -718,10 +1028,10 @@ module.exports = async function testRuns(ok) {
       fs.writeFileSync(peer, JSON.stringify({ pid: process.pid, mode: 'chat', players: ['gemini'] }), { mode: 0o600 });
       const consult = await refreshTool('consult', { ...consultArgs, web: true, wait_seconds: 0 });
       fs.unlinkSync(peer);
-      assert.deepEqual(consult.notices, [notice, overlap]);
+      assert.deepEqual(consult.notices, [notice, recallWeb, standardNotice, overlap]);
       await until(refreshTool, consult.run_id, 'completed');
       const result = await refreshTool('get_run_result', { run_id: consult.run_id });
-      assert.deepEqual(result.notices, [notice, overlap]);
+      assert.deepEqual(result.notices, [notice, recallWeb, standardNotice, overlap]);
       assert.equal(result.reply, 'Gemini connector answer');
       const longGemini = await refreshTool('run', { ...geminiArgs, task: '梟'.repeat(32_000), files: ['elm.txt'], wait_seconds: 0 });
       assert.ok(longGemini.run_id, JSON.stringify(longGemini));
@@ -803,11 +1113,11 @@ module.exports = async function testRuns(ok) {
       // A fast plan with web off still says Gemini searches: in its notice and in web_access.
       const fastGemini = await tool('plan_run', { project, task: 'Review this', players: ['gemini', 'claude'], web: false });
       db.prepare('DELETE FROM connector_runs WHERE id = ?').run(fastGemini.plan_id);
-      assert.deepEqual([fastGemini.mode, fastGemini.web, fastGemini.notices], ['fast', false, [notice]]);
+      assert.deepEqual([fastGemini.mode, fastGemini.web, fastGemini.notices], ['fast', false, [notice, recallWeb, standardNotice]]);
       assert.deepEqual(fastGemini.web_access, [{ player: 'gemini', web: 'search only, no URL fetching' }, { player: 'claude', web: 'none' }]);
       assert.deepEqual(fastGemini.disclosures.map(item => item.web), [true, false]);
       const plan = await tool('plan_run', { ...geminiArgs, web: true });
-      assert.deepEqual(plan.notices, [notice]);
+      assert.deepEqual(plan.notices, [notice, recallWeb, standardNotice]);
       assert.deepEqual(plan.web_access, [{ player: 'gemini', web: 'search only, no URL fetching' }]);
       const updateWeb = db.prepare("UPDATE connector_runs SET plan = json_set(plan, '$.player_web[0]', json(?)) WHERE id = ?");
       updateWeb.run('false', plan.plan_id);
@@ -818,7 +1128,7 @@ module.exports = async function testRuns(ok) {
       await until(tool, plan.plan_id, 'completed');
       const record = require('../lib/hub/matches').matchDetails(db,
         db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id));
-      assert.deepEqual(record.notices, [notice]);
+      assert.deepEqual(record.notices, [notice, recallWeb, standardNotice]);
       assert.equal(record.warnings, undefined);
       assert.equal((await tool('get_run_result', { run_id: plan.plan_id })).warnings, undefined);
       assert.equal(fs.readFileSync(token, 'utf8'), fixtureToken);
@@ -974,24 +1284,48 @@ module.exports = async function testRuns(ok) {
       {
         const stamp = new Date().toISOString();
         const memory = db.prepare(`INSERT INTO memory_entries
-          (id, scope, project_id, kind, status, content, created_at, updated_at)
-          VALUES (?, ?, ?, 'fact', 'verified', ?, ?, ?)`);
-        memory.run(randomUUID(), 'project', project, 'Marble Finch project memory ' + secret, stamp, stamp);
-        memory.run(randomUUID(), 'global', null, 'Marble Finch global memory', stamp, stamp);
-        memory.run(randomUUID(), 'global', null, 'Unrelated global memory', stamp, stamp);
-        memory.run(randomUUID(), 'project', hidden, 'Marble Finch outside memory', stamp, stamp);
+          (id, scope, project_id, kind, status, content, created_at, updated_at, supersedes_id)
+          VALUES (?, ?, ?, 'fact', ?, ?, ?, ?, ?)`);
+        const addMemory = (scope, where, content, status = 'verified', supersedes = null) => {
+          const id = randomUUID();
+          memory.run(id, scope, where, status, content, stamp, stamp, supersedes);
+          return id;
+        };
+        addMemory('project', project, 'Marble Finch project memory ' + secret);
+        const superseded = addMemory('global', null, 'Marble Finch superseded memory', 'pending');
+        addMemory('global', null, 'Marble Finch global memory', 'verified', superseded);
+        const priorPending = addMemory('global', null, 'Marble Finch replaced pending memory', 'pending');
+        addMemory('global', null, 'Marble Finch pending memory', 'pending', priorPending);
+        addMemory('global', null, 'Marble Finch rejected memory', 'rejected');
+        addMemory('global', null, 'Unrelated global memory', 'pending');
+        addMemory('project', hidden, 'Marble Finch outside memory');
+        const chats = chatsProject(db);
+        const withheld = addProject(db, 'Willow Kestrel');
+        const messages = {};
         let artifactMessage;
-        for (const [where, text, source, localOnly] of [[project, 'Marble Finch shared message'], [hidden, 'Marble Finch outside message'],
+        for (const [where, text, source, localOnly] of [[project, 'Marble Finch shared message'], [hidden, 'Marble Finch outside message ' + secret],
+          [null, 'Marble Finch unfiled message'],
+          [chats, 'Marble Finch Chats message'], [withheld, 'Marble Finch withheld message'],
+          [hidden, 'Marble Finch plan turn', 'spar-plan'], [hidden, 'Marble Finch private outside message', null, true],
           [project, 'Marble Finch private message', null, true], [project, 'Marble Finch match artifact', 'spar-match']]) {
           const cid = randomUUID(), sid = randomUUID();
-          db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?, ?)').run(cid, where, 'Fixture chat', stamp, stamp);
+          const title = where === hidden ? `Maple Notes ${secret} ${'Q'.repeat(50)}\nRaven`
+            : where === null ? 'Unfiled fixture' : 'Fixture chat';
+          db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?, ?)').run(cid, where, title, stamp, stamp);
           db.prepare('INSERT INTO conversation_segments VALUES (?, ?, ?, ?, NULL, ?, ?, NULL)')
             .run(sid, cid, account, sid, source ?? null, stamp);
           const messageId = randomUUID();
           db.prepare('INSERT INTO messages (id, segment_id, native_id, position, role, content, created_at) VALUES (?, ?, ?, 0, ?, ?, ?)')
-            .run(messageId, sid, source ? 'artifact:1' : null, 'assistant', text, stamp);
+            .run(messageId, sid, source === 'spar-match' ? 'artifact:1' : null, 'assistant', text, stamp);
           if (localOnly) db.prepare('INSERT INTO local_only_messages VALUES (?)').run(messageId);
-          if (source) artifactMessage = messageId;
+          messages[text] = messageId;
+          if (source === 'spar-plan') {
+            db.prepare('INSERT INTO matches VALUES (?, ?, ?)').run(cid, 'chat', JSON.stringify({
+              id: cid, started_at: stamp, mode: 'chat', kind: 'plan', task: 'Marble Finch',
+              players: [{ id: 'claude', side: 'left' }]
+            }));
+          }
+          if (source === 'spar-match') artifactMessage = messageId;
         }
         const { addFolder, scanFiles } = require('../lib/hub/files');
         const shared = path.join(root, 'shared');
@@ -1005,7 +1339,7 @@ module.exports = async function testRuns(ok) {
         const invoiceId = indexed.find(file => file.relative_path === 'invoice.txt').file_id;
         assert.equal((await tool('read_project_file', { project, file_id: invoiceId })).status, 'ok');
         assert.match((await tool('plan_run', { ...allowed, files: ['invoice.txt', 'invoice.txt'] })).error, /unique/);
-        const options = { project, players: ['claude', 'claude@second'], task: 'Marble Finch', recall: true,
+        const options = { project, players: ['claude', 'claude@second'], task: 'Marble Finch',
           files: ['invoice.txt'], folder_id: folder.id };
         db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, runOnly, runScope);
         assert.match((await tool('plan_run', { ...options, project: runOnly })).error, /Access denied/i);
@@ -1021,11 +1355,23 @@ module.exports = async function testRuns(ok) {
         const noContext = await tool('plan_run', { ...options, recall: undefined, files: undefined, folder_id: undefined });
         const badFile = await tool('start_run', { plan_id: noContext.plan_id, files: ['missing.txt'] });
         assert.match(badFile.error, /Cannot attach project file.*missing/);
+        const owner = (...args) => {
+          const result = spawnSync(process.execPath, [...flags, cli, ...args], { env, encoding: 'utf8' });
+          assert.equal(result.status, 0, result.stderr);
+        };
+        assert.equal(db.prepare('SELECT 1 FROM access_grants WHERE provider_account_id = ? AND project_id IS NULL').get(stranger), undefined);
+        owner('grant', 'Stranger', 'global');
+        assert.equal(db.prepare('SELECT 1 FROM access_grants WHERE provider_account_id = ? AND project_id = ?').get(account, hidden), undefined);
+        owner('grant', 'Caller', 'Another account project');
+        const narrow = await tool('plan_run', { ...options, turns: 1 });
+        assert.equal(narrow.disclosures[0].history_scope, "only the run's project");
+        discardPlan.run(narrow.plan_id);
         const started = await tool('start_run', { plan_id: noContext.plan_id, recall: true, files: options.files, folder_id: folder.id });
         assert.equal(started.status, 'running', JSON.stringify(started));
         await until(tool, started.run_id, 'completed');
         const result = await tool('get_run_result', { run_id: started.run_id });
-        assert.match(result.notices.join(' '), /2 memories and 1 message/);
+        // Another account's global grant does not give this caller global memory.
+        assert.match(result.notices.join(' '), /Used 1 memory and 1 past chat \(from: Test project, Fixture chat\)\./);
         assert.match(result.notices.join(' '), /was cut to 200,000/);
         assert.match(result.next, /spar_propose_memory or spar_create_checkpoint/);
         const attempts = readRecord(started.run_id).turns.map(turn => turn.attempts[0]);
@@ -1038,19 +1384,199 @@ module.exports = async function testRuns(ok) {
         for (const prompt of prompts) {
           assert.match(prompt, /<recalled_context/);
           assert.match(prompt, /Marble Finch project memory \[redacted\]/);
-          assert.match(prompt, /Marble Finch global memory/);
+          assert.doesNotMatch(prompt, /Marble Finch global memory/);
           assert.match(prompt, /Marble Finch shared message/);
           assert.match(prompt, /<project_files>.*Invoice total: 37/s);
-          assert.doesNotMatch(prompt, /outside memory|outside message|private message|match artifact|Unrelated global memory|omitted tail/);
+          assert.doesNotMatch(prompt, /outside memory|outside message|unfiled message|private message|match artifact|Unrelated global memory|omitted tail|pending memory|superseded memory|rejected memory|replaced pending memory/);
           assert.ok(!prompt.includes(secret));
         }
         assert.deepEqual(result.player_replies.map(({ player, turn }) => [player, turn]), [['claude', 3], ['claude@second', 2]]);
-        const relay = await tool('run', { ...options, files: [...(hasColon ? ['notes 10:30.txt'] : []), invoiceId], turns: 2, wait_seconds: 0 });
-        await until(tool, relay.run_id, 'completed');
-        const relayPrompts = launchedPrompts().filter(prompt => hasColon ? prompt.includes('Marble Finch appointment') : true);
-        assert.ok(relayPrompts.length >= 2);
-        assert.ok(relayPrompts.every(prompt => prompt.includes('Marble Finch global memory') && prompt.includes('Invoice total: 37')));
+        owner('grant', 'revoke', 'Stranger', 'global');
+        assert.equal(db.prepare('SELECT 1 FROM access_grants WHERE provider_account_id = ? AND project_id IS NULL').get(account), undefined);
+        const deepArgs = { project, players: ['claude'], task: 'Use my memories: Marble Finch; check my history', turns: 1, recall: 'deep' };
+        const deepPlan = await tool('plan_run', deepArgs);
+        assert.equal(deepPlan.disclosures[0].history_scope, 'accessible projects');
+        assert.ok(!(deepPlan.notices ?? []).includes('Deep recall may include unreviewed memories.'));
+        const deepBefore = launches().length;
+        const deepRun = await tool('start_run', { plan_id: deepPlan.plan_id });
+        await until(tool, deepRun.run_id, 'completed');
+        const deepPrompt = fs.readFileSync(path.join(root, `prompt-${deepBefore + 1}.md`), 'utf8');
+        assert.match(deepPrompt, /Marble Finch outside message/);
+        assert.doesNotMatch(deepPrompt, /Marble Finch pending memory/);
+        assert.doesNotMatch(deepPrompt, /unfiled message|withheld message/);
+        const used = deepRun.notices.find(line => line.startsWith('Used '));
+        assert.match(used, /Maple Notes \[redacted\] Q+…/);
+        assert.match(used, /Another account project/);
+        assert.doesNotMatch(used, /shared message|outside message|Marble Finch|Raven/);
+        assert.ok(!used.includes(secret));
+
+        const offBefore = launches().length;
+        const off = await tool('run', { ...deepArgs, recall: undefined, task: 'Marble Finch, don’t use my memories', wait_seconds: 0 });
+        await until(tool, off.run_id, 'completed');
+        assert.ok(!(off.notices ?? []).some(line => line === noMemory || line.startsWith('Used ')));
+        assert.doesNotMatch(fs.readFileSync(path.join(root, `prompt-${offBefore + 1}.md`), 'utf8'), /<recalled_context/);
+        assert.ok(off.notices.includes(taskOffNotice));
+        assert.ok(deepRun.notices.includes(deepNotice));
+        const approve = async args => {
+          const plan = await tool('plan_run', args);
+          owner('runs', 'approve', plan.plan_id);
+          return plan.plan_id;
+        };
+        const deepApproved = await approve(deepArgs);
+        owner('grant', 'Caller', 'Willow Kestrel');
+        assert.match((await tool('start_run', { plan_id: deepApproved })).error, /scope widened.*new plan/i);
+        owner('grant', 'revoke', 'Caller', 'Willow Kestrel');
+        discardPlan.run(deepApproved);
+
+        const standardArgs = { ...deepArgs, recall: undefined, task: 'Marble Finch' };
+        const narrowApproved = await approve(standardArgs);
+        assert.match((await tool('start_run', { plan_id: narrowApproved, recall: true })).error, /new plan for approval/);
+        discardPlan.run(narrowApproved);
+        const deepUnfiled = await approve(deepArgs);
+        owner('grant', 'Caller', 'global');
+        assert.match((await tool('start_run', { plan_id: deepUnfiled })).error, /scope widened.*new plan/i);
+        discardPlan.run(deepUnfiled);
+        // Standard recall reads global memory under the global grant, so a later grant widens it too.
+        owner('grant', 'revoke', 'Caller', 'global');
+        const standardUnfiled = await approve(standardArgs);
+        owner('grant', 'Caller', 'global');
+        assert.match((await tool('start_run', { plan_id: standardUnfiled })).error, /scope widened.*new plan/i);
+        discardPlan.run(standardUnfiled);
+        // Gaining a history grant on the run's own project widens both standard and deep recall.
+        owner('grant', 'revoke', 'Caller', 'Test project');
+        for (const args of [standardArgs, deepArgs]) {
+          const projectGrant = await approve(args);
+          owner('grant', 'Caller', 'Test project');
+          assert.match((await tool('start_run', { plan_id: projectGrant })).error, /scope widened.*new plan/i);
+          discardPlan.run(projectGrant);
+          owner('grant', 'revoke', 'Caller', 'Test project');
+        }
+        owner('grant', 'Caller', 'Test project');
+        const earlierPrompts = launchedPrompts();
+        let relayPrompts;
+        try {
+          const offPlan = await tool('plan_run', { ...deepArgs, recall: false });
+          assert.match((await tool('start_run', { plan_id: offPlan.plan_id, recall: true })).error, /Recall needs a new plan/);
+          assert.match((await tool('start_run', { plan_id: offPlan.plan_id, recall: 'deep' })).error, /Recall needs a new plan/);
+          discardPlan.run(offPlan.plan_id);
+          const standardPlan = await tool('plan_run', standardArgs);
+          assert.match((await tool('start_run', { plan_id: standardPlan.plan_id, recall: 'deep' })).error, /Deep recall needs a new plan/);
+          discardPlan.run(standardPlan.plan_id);
+          const legacyPlan = await approve({ ...deepArgs, recall: true });
+          db.prepare("UPDATE connector_runs SET plan = json_remove(plan, '$.history_scope') WHERE id = ?").run(legacyPlan);
+          assert.match((await tool('start_run', { plan_id: legacyPlan })).error, /Recall needs a new plan/);
+          discardPlan.run(legacyPlan);
+          const deepGlobalPlan = await tool('plan_run', deepArgs);
+          assert.ok(deepGlobalPlan.notices.includes('Deep recall may include unreviewed memories.'));
+          discardPlan.run(deepGlobalPlan.plan_id);
+          const preview = await tool('plan_run', { ...options, turns: 2 });
+          // Standard recall stays on the run's project even with a global grant. Wide history is deep only.
+          assert.ok(preview.disclosures.every(item => item.history_scope === "only the run's project"));
+          discardPlan.run(preview.plan_id);
+          const relay = await tool('run', { ...options, files: [...(hasColon ? ['notes 10:30.txt'] : []), invoiceId], turns: 2, wait_seconds: 0 });
+          assert.match(relay.notices.join(' '), /Used .*1 past chat\b/);
+          await until(tool, relay.run_id, 'completed');
+          const standardResult = await tool('get_run_result', { run_id: relay.run_id });
+          assert.match(standardResult.notices.join(' '), /Used 2 memories and 1 past chat\b/);
+          relayPrompts = launchedPrompts().filter(prompt => !earlierPrompts.includes(prompt));
+          const pending = await tool('run', { ...deepArgs, wait_seconds: 0 });
+          assert.match(pending.notices.join(' '), /Used 3 memories \(1 unreviewed\)/);
+          await until(tool, pending.run_id, 'completed');
+        } finally {
+          owner('grant', 'revoke', 'Caller', 'global');
+          owner('grant', 'revoke', 'Caller', 'Another account project');
+        }
+        assert.equal(relayPrompts.length, 2);
+        for (const prompt of relayPrompts) {
+          assert.match(prompt, /History that may be relevant:\n- .*Marble Finch shared message/);
+          assert.match(prompt, /Marble Finch global memory/);
+          assert.doesNotMatch(prompt, /outside message|unfiled message|private (?:outside )?message|match artifact|plan turn|withheld message|superseded memory|replaced pending memory|rejected memory/);
+        }
         if (hasColon) assert.ok(relayPrompts.every(prompt => prompt.includes('Marble Finch appointment')));
+
+        // Register a fixture client, then grant history with the same owner command used after OAuth.
+        const remoteId = 'spar_client_' + 'a'.repeat(48);
+        const remoteLabel = 'Juniper Wren';
+        addAccount(db, 'remote', remoteLabel, stamp, remoteId);
+        const setup = spawnSync(process.execPath, [...flags, '-e', `
+          const store = require('./lib/remote/state').storage();
+          store.init();
+          const hub = store.realLocation();
+          const config = store.config();
+          store.saveSetup({ hostname: 'juniper.example.com', name: 'spar-0123456789ab',
+            id: '00000000-0000-4000-8000-000000000000',
+            credentials: require('node:path').join(hub, '00000000-0000-4000-8000-000000000000.json'),
+            port: config.port, hub, hubIdentity: store.realIdentity(hub), allProjects: true,
+            checkpointWrite: false, verified: true, routed: true });
+          config.clients.push({ id: ${JSON.stringify(remoteId)}, name: ${JSON.stringify(remoteLabel)},
+            created: ${JSON.stringify(stamp)}, last_used: null, approved: true, revoked: false,
+            redirects: ['https://juniper.example.com/callback'] });
+          store.saveConfig(config, 'PRIVATE');
+        `], { env, encoding: 'utf8', cwd: path.dirname(path.dirname(cli)) });
+        assert.equal(setup.status, 0, setup.stderr);
+        for (const target of [hidden, chats, 'global']) owner('remote', 'grant', remoteId, target);
+        db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(remoteId, project, runScope);
+        const remoteClient = startClient(remoteLabel);
+        await remoteClient.request('initialize', init);
+        const remote = remoteClient.tool;
+        const searchReply = await remoteClient.request('tools/call', {
+          name: 'spar_search_history', arguments: { query: 'Marble Finch' }
+        });
+        assert.equal(searchReply.isError, undefined);
+        const search = JSON.parse(searchReply.content[0].text);
+        const visible = new Set(search.items.map(item => item.message_id));
+        assert.ok(!visible.has(messages['Marble Finch shared message']));
+        const { searchMessages } = require('../lib/hub/search');
+        const imported = addAccount(db, 'test', 'Imported account');
+        grant(db, imported, chats);
+        for (const reader of [account, imported]) {
+          assert.ok(searchMessages(db, reader, 'Marble Finch').some(item => item.message_id === messages['Marble Finch Chats message']));
+        }
+        const cliSearch = spawnSync(process.execPath,
+          [...flags, cli, 'history', 'search', 'Marble Finch', '--as', 'Imported account'], { env, encoding: 'utf8' });
+        assert.equal(cliSearch.status, 0, cliSearch.stderr);
+        assert.ok(JSON.parse(cliSearch.stdout).some(item => item.message_id === messages['Marble Finch Chats message']));
+        const pinnedDb = require('../lib/hub/store').openHubReadOnly(database);
+        try {
+          const importedAccount = db.prepare('SELECT * FROM provider_accounts WHERE id = ?').get(imported);
+          const pinned = require('../lib/hub/recall').pinRecall(pinnedDb, importedAccount, chats);
+          const pinnedSearch = pinned.tools.get('spar_search_history').run({ query: 'Marble Finch' });
+          assert.ok(pinnedSearch.items.some(item => item.message_id === messages['Marble Finch Chats message']));
+        } finally {
+          pinnedDb.close();
+        }
+        assert.ok(visible.has(messages['Marble Finch unfiled message']));
+        assert.ok(visible.has(messages['Marble Finch outside message ' + secret]));
+        assert.ok(!visible.has(messages['Marble Finch Chats message']));
+        assert.ok(!visible.has(messages['Marble Finch withheld message']));
+        const remoteBefore = launches().length;
+        const remotePlan = await remote('plan_run', deepArgs);
+        assert.equal(remotePlan.context.deep_recall, true);
+        assert.equal(remotePlan.disclosures[0].history_scope, 'accessible projects and unfiled chats');
+        const remoteRun = await remote('start_run', { plan_id: remotePlan.plan_id });
+        assert.ok(remoteRun.run_id, JSON.stringify(remoteRun));
+        const remoteNotice = remoteRun.notices.find(line => line.startsWith('Used '));
+        assert.match(remoteNotice, /Maple Notes/);
+        assert.doesNotMatch(remoteNotice, /Fixture chat|Test project/);
+        assert.ok(!(remotePlan.notices ?? []).includes('Deep recall may include unreviewed memories.'));
+        await until(remote, remoteRun.run_id, 'completed');
+        const remotePrompt = fs.readFileSync(path.join(root, `prompt-${remoteBefore + 1}.md`), 'utf8');
+        // Run permission without a history grant on the run's project: no excerpts from it, as in spar_search_history.
+        assert.doesNotMatch(remotePrompt, /Marble Finch shared message|Fixture chat/);
+        assert.match(remotePrompt, /\[fact, verified\] Marble Finch global memory/);
+        assert.match(remotePrompt, /\[Another account project\].*Marble Finch outside message \[redacted\]/);
+        assert.match(remotePrompt, /\[no project\].*Marble Finch unfiled message/);
+        assert.doesNotMatch(remotePrompt, /pending memory|Chats message|withheld message|plan turn|replaced pending memory|superseded memory|rejected memory/);
+        assert.ok(!remotePrompt.includes(secret));
+        db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(remoteId, withheld, runScope);
+        const emptyBefore = launches().length;
+        const empty = await remote('run', { project: withheld, players: ['claude'], task: 'Tern quartz Marble', turns: 1 });
+        assert.ok(!(empty.notices ?? []).includes(noMemory));
+        await until(remote, empty.run_id, 'completed');
+        const deepEmpty = await remote('run', { project: withheld, players: ['claude'], task: 'Use my memory: Tern quartz Marble', turns: 1, recall: 'deep' });
+        assert.ok(deepEmpty.notices.includes(noMemory));
+        await until(remote, deepEmpty.run_id, 'completed');
+        assert.doesNotMatch(fs.readFileSync(path.join(root, `prompt-${emptyBefore + 1}.md`), 'utf8'), /<recalled_context/);
         const pinned = await tool('plan_run', { ...options, turns: 1 });
         assert.ok(pinned.plan_id, JSON.stringify(pinned));
         const renameIndex = db.prepare('UPDATE project_files SET relative_path = ? WHERE id = ?');
@@ -1065,7 +1591,7 @@ module.exports = async function testRuns(ok) {
         fs.appendFileSync(path.join(shared, 'invoice.txt'), 'changed');
         assert.match((await tool('run', { ...options, turns: 1 })).error, /Cannot attach project file.*changed/);
         db.prepare('DELETE FROM messages WHERE id = ?').run(artifactMessage);
-        ok('stdio connector context excludes local-only messages and artifacts, accepts file IDs and colon names, and bounds evidence');
+        ok('connector recall labels pending memory and widens shareable history with a global grant for the caller, and file evidence remains bounded');
       }
 
       // Date back every completed fixture run before starting more runs.
@@ -1311,8 +1837,10 @@ module.exports = async function testRuns(ok) {
       try {
         db.exec("INSERT OR IGNORE INTO connector_run_settings VALUES ('approval')");
         const approval = await oneCall.tool('run', { task: 'Approve this' });
-        assert.deepEqual(Object.keys(approval).sort(), ['disclosures', 'plan_id', 'status']);
+        assert.deepEqual(Object.keys(approval).sort(), ['context', 'disclosures', 'notices', 'plan_id', 'status']);
+        assert.ok(approval.notices.some(notice => /^Recall: on/.test(notice)));
         assert.equal(approval.status, 'approval_required');
+        assert.equal(approval.context.recall, true);
         assert.equal(approval.disclosures.length, 2);
         db.exec("DELETE FROM connector_run_settings WHERE key = 'approval'");
 

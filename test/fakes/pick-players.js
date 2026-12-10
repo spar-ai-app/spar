@@ -52,7 +52,9 @@ const { callTool } = require('../../lib/hub/mcp');
       const reply = JSON.parse(text);
       assert.equal(reply.status, 'approval_required', text);
       const plan = JSON.parse(db.prepare('SELECT plan FROM connector_runs WHERE id = ?').get(reply.plan_id).plan);
-      return { players: reply.disclosures.map(item => item.player), web: plan.web, notices: reply.notices ?? [] };
+      // Every plan carries one recall notice; this test checks the player-pick notices.
+      assert.equal(reply.notices.filter(line => line.startsWith('Recall: ')).length, 1, text);
+      return { players: reply.disclosures.map(item => item.player), web: plan.web, notices: reply.notices.filter(line => !line.startsWith('Recall: ')) };
     };
     const refusal = /^Two available players from different providers are required/;
 

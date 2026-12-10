@@ -110,7 +110,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   assert.ok(plan.plan_id, JSON.stringify(plan));
   assert.deepEqual(plan.disclosures[1], { player: fable, provider: 'anthropic', task: 'Compare two options', web: true,
     system_prompt: require('../../lib/openrouter').SYSTEM, via: 'anthropic_api', billing: 'promo_credit',
-    first_prompt: null, peer_output: true,
+    first_prompt: null, peer_output: true, history_scope: "only the run's project",
     roster: 'The roster is in every prompt for this relay. Names include profiles when needed to tell players apart. If an automatic player is skipped, the run prompt can differ from this preview.' });
   assert.equal(call('start_run', { plan_id: plan.plan_id }).status, 'running');
   let status;
@@ -171,6 +171,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   assert.equal(lostKey.status, 'error');
   assert.equal(lostKey.error_code, 'api_budget_unavailable');
   assert.deepEqual(lostKey.notices, [
+    'Recall: on, with approved memory from this project and, where this connection is allowed, matching past chats from this project and approved general memory. To turn it off, ask not to use your memory. To go deeper, ask to dig into your past chats.',
     'Claude Fable 5.2 on promo credit is unavailable: Claude API request failed (HTTP 401). Nothing else was started in its place. Ask the user what to do.'
   ]);
   assert.equal(lostKey.result.reply, null);

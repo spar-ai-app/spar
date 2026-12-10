@@ -3,6 +3,7 @@
 ## 0.1.4 (unreleased)
 
 - Stdio chat apps that send an MCP progress token can show live status while run tools wait. Updates show turn activity and reply lengths without showing reply text. `spar_start_run` accepts an optional `wait_seconds` setting. Cancelling a run tool call ends the wait without a reply. The run can continue.
+- Chat-app runs recall memory by default: approved memory from the run's project and, where the connection is allowed, matching past chats from that project and approved general memory. The calling chat steers it from plain conversation by passing `recall: false` or `recall: "deep"`; tool descriptions tell it when. Task wording can only turn recall off, never on or deeper. Every plan and run says which recall mode it used and how to change it. Plans pin their history scope, and a start refuses if grants widened or the mode was raised. Runs-only connections get no history and no general memory.
 
 - Gemini chat-app turns can keep valid sign-in refreshes from their private HOME when the refresh token, email and sign-in method match. Rejected changes and discarded changes after failed turns produce a sign-in warning.
 

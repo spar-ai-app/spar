@@ -316,18 +316,22 @@ module.exports = async function testRunEngine(ok) {
         assert.equal(stoppedResult.player_replies, undefined);
         assert.equal((await tools.get('spar_get_run').run({ run_id: stopped.record.id })).next, null);
       }
-      // Connector remote brief includes project checkpoint and matching global memory without history grants,
+      // Connector remote brief includes the project checkpoint, matching global memory and granted history,
       // and excludes local-only messages and match artifacts.
       const { brief } = require('../lib/hub/recall');
       const runOnlyAccount = randomUUID();
       db.prepare('INSERT INTO provider_accounts VALUES (?, ?, ?, ?)').run(runOnlyAccount, 'remote', 'brief-remote', stamp);
+      // History excerpts need a history grant on the run's project. The checkpoint and project memory do not.
+      // Global memory needs the global grant, as spar_search_memory does.
+      require('../lib/hub/store').grant(db, runOnlyAccount, project);
+      require('../lib/hub/store').grant(db, runOnlyAccount, null);
       db.prepare('INSERT INTO checkpoints VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(randomUUID(), project, 'Audit Cedar Creek', '[]', '[]', '[]', '[]', '[]', '[]', '[]', runOnlyAccount, stamp);
       db.prepare(`INSERT INTO memory_entries (id, scope, project_id, kind, status, content, created_at, updated_at)
         VALUES (?, 'global', NULL, 'fact', 'verified', 'Cedar Creek global fact', ?, ?)`).run(randomUUID(), stamp, stamp);
-      const addMsg = (text, importedFrom, nativeId, localOnly) => {
+      const addMsg = (text, importedFrom = null, nativeId = null, localOnly = false, title = 'Fixture chat', projectId = project) => {
         const cid = randomUUID(), sid = randomUUID(), mid = randomUUID();
-        db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?, ?)').run(cid, project, 'Fixture chat', stamp, stamp);
+        db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?, ?)').run(cid, projectId, title, stamp, stamp);
         db.prepare('INSERT INTO conversation_segments VALUES (?, ?, ?, ?, NULL, ?, ?, NULL)')
           .run(sid, cid, runOnlyAccount, sid, importedFrom, stamp);
         db.prepare('INSERT INTO messages (id, segment_id, native_id, position, role, content, created_at) VALUES (?, ?, ?, 0, ?, ?, ?)')
@@ -352,6 +356,208 @@ module.exports = async function testRunEngine(ok) {
       const stdioBrief = brief(db, { id: project, name: 'Engine' }, runOnlyAccount, 'Check Cedar Creek', null, { connector: true });
       assert.match(stdioBrief.body, /Cedar Creek shared note/);
       assert.doesNotMatch(stdioBrief.body, /local-only note|match artifact|Private conversation checkpoint|Outside project checkpoint/);
+      const weak = 'Juniper Quartz weak ' + 'filler '.repeat(1200);
+      const oneTerm = 'Compass unrelated';
+      addMsg(weak);
+      addMsg(oneTerm);
+      const addGlobal = (content, status = 'verified') => db.prepare(`INSERT INTO memory_entries
+        (id, scope, project_id, kind, status, content, created_at, updated_at)
+        VALUES (?, 'global', NULL, 'fact', ?, ?, ?, ?)`).run(randomUUID(), status, content, stamp, stamp);
+      addGlobal(weak);
+      addGlobal(oneTerm);
+      for (let i = 0; i < 7; i++) {
+        addMsg('Juniper Quartz Compass shared note', null, null, false, `Orchard session ${i}`);
+        addGlobal(`Juniper Quartz Compass confirmed fact ${i}`);
+      }
+      const recall = (task, deep = false) =>
+        brief(db, { id: project, name: 'Engine' }, runOnlyAccount, task, null, { connector: true, deep });
+      const standard = recall('Juniper Quartz Compass');
+      assert.equal(standard.items.memory_ids.length, 4);
+      assert.equal(standard.chats, 3);
+      const deep = recall('Check my history: Juniper Quartz Compass', true);
+      assert.equal(deep.items.memory_ids.length, 7);
+      assert.equal(deep.chats, 6);
+      assert.ok(deep.topics.includes('Engine'));
+      assert.match(deep.body, /confirmed fact/);
+      assert.match(deep.body, /shared note/);
+      assert.doesNotMatch(deep.body, /weak|unrelated/);
+      const unrelated = recall('Juniper Juniper Dovetail Apricot');
+      assert.equal(unrelated.items.memory_ids.length, 0);
+      assert.equal(unrelated.chats, 0);
+      assert.match(unrelated.body, /Audit Cedar Creek/);
+
+      const weakPine = 'Pine Orchard weak ' + 'filler '.repeat(1200);
+      addMsg(weakPine);
+      addGlobal(weakPine);
+      addMsg('Pine Orchard planning note');
+      addGlobal('Pine Orchard confirmed fact');
+      const ranked = recall('Pine Orchard');
+      assert.equal(ranked.items.message_ids.length, 1);
+      assert.equal(ranked.items.memory_ids.length, 1);
+      assert.match(ranked.body, /planning note/);
+      assert.match(ranked.body, /confirmed fact/);
+      assert.doesNotMatch(ranked.body, /weak/);
+      for (const task of ['Sundial', 'Compass Sundial']) {
+        const short = recall(task);
+        assert.equal(short.items.memory_ids.length, 0);
+        assert.equal(short.items.message_ids.length, 0);
+      }
+      addMsg('Product recall notice');
+      const { grant } = require('../lib/hub/store');
+      grant(db, runOnlyAccount, outside);
+      grant(db, runOnlyAccount, null);
+      addMsg('Product recall outside project', null, null, false, 'Outside chat', outside);
+      addMsg('Product recall unfiled', null, null, false, 'Unfiled chat', null);
+      addGlobal('Product recall global memory');
+      const oneTermBrief = brief(db, { id: project, name: 'Engine' }, runOnlyAccount, 'recall', null,
+        { connector: true, scope: { wide: true, unfiled: true } });
+      assert.match(oneTermBrief.body, /Product recall notice/);
+      assert.doesNotMatch(oneTermBrief.body, /outside project|unfiled|global memory/);
+      assert.ok(recall('Use my memory; check my history: Compass', true).chats > 0);
+      assert.ok(recall('Use my memory for Compass, check my history', true).chats > 0);
+      assert.equal(recall('Use my memory for Compass and search my history', true).chats,
+        recall('Use my memory for Compass', true).chats);
+      for (let i = 0; i < 50; i++) {
+        addMsg('Invoice '.repeat(30));
+        addGlobal('Invoice '.repeat(30));
+        addMsg('Ledger '.repeat(30));
+        addGlobal('Ledger '.repeat(30));
+      }
+      addMsg('Invoice ledger planning note ' + 'detail '.repeat(2000));
+      addGlobal('Invoice ledger confirmed fact ' + 'detail '.repeat(2000));
+      for (const index of ['messages_fts', 'memory_entries_fts']) {
+        const top = db.prepare(`SELECT content FROM ${index} WHERE ${index} MATCH ? ORDER BY rank LIMIT 24`)
+          .all('"invoice" OR "ledger"');
+        assert.equal(top.length, 24);
+        assert.ok(top.every(row => !/invoice ledger/i.test(row.content)));
+      }
+      const covered = recall('Invoice Ledger');
+      assert.equal(covered.items.message_ids.length, 1);
+      assert.equal(covered.items.memory_ids.length, 1);
+      const belowFloor = recall('Invoice Ledger Table Column Report Summary');
+      assert.equal(belowFloor.items.message_ids.length, 0);
+      assert.equal(belowFloor.items.memory_ids.length, 0);
+
+      const localAccount = addAccount(db, 'local', 'Local caller');
+      const pendingRecall = (options = {}) => brief(db, { id: project, name: 'Engine' }, localAccount,
+        'Use my memory: Station Schedule', null, { connector: true, deep: true, ...options });
+      addGlobal('Station timetable includes the Schedule ' + 'detail '.repeat(2000));
+      addGlobal('Station Schedule '.repeat(100), 'pending');
+      const scores = db.prepare(`SELECT e.status, rank AS score
+        FROM memory_entries_fts JOIN memory_entries e ON e.rowid = memory_entries_fts.rowid
+        WHERE memory_entries_fts MATCH ? ORDER BY rank`).all('"station" OR "schedule"');
+      assert.equal(scores[0].status, 'pending');
+      assert.ok(scores[1].score > scores[0].score / 2);
+      assert.doesNotMatch(pendingRecall({ local: true }).body, /global memory|Station/);
+      assert.equal(pendingRecall({ local: true }).unreviewed, 0);
+      require('../lib/hub/store').grant(db, localAccount, null);
+      const both = pendingRecall({ local: true });
+      assert.match(both.body, /\[fact, verified\].*Station timetable.*\n- \[fact, unreviewed\]/);
+      assert.equal(both.unreviewed, 1);
+      for (const options of [{}, { local: true, remote: true }, { local: true, runsOnly: true }, { local: true, deep: false }]) {
+        assert.equal(pendingRecall(options).unreviewed, 0);
+      }
+
+      // The full steering table is in test/runs.js. Deep mode strips steering words from the search.
+      const { recallSteering } = require('../lib/hub/recall');
+      const steered = 'Use my memory to find the vendor. Recall the name.';
+      assert.equal(recallSteering(steered).mode, 'standard');
+      const { mode, spans } = recallSteering(steered, 'deep');
+      assert.equal(mode, 'deep');
+      assert.deepEqual(spans.map(span => steered.slice(...span)), ['Use my memory']);
+
+      // History excerpts need a history grant on the row's project, even the run's own project.
+      const ungranted = addAccount(db, 'remote', 'Run permission only');
+      const noGrant = brief(db, { id: project, name: 'Engine' }, ungranted, 'Juniper Quartz Compass', null,
+        { connector: true, remote: true });
+      assert.equal(noGrant.chats, 0);
+      assert.doesNotMatch(noGrant.body, /shared note|Orchard session/);
+      assert.doesNotMatch(noGrant.body, /confirmed fact/);
+      const runsOnlyBrief = brief(db, { id: project, name: 'Engine' }, runOnlyAccount, 'Juniper Quartz Compass', null,
+        { connector: true, runsOnly: true });
+      assert.equal(runsOnlyBrief.chats, 0);
+      assert.deepEqual(runsOnlyBrief.topics, []);
+
+      // Notice titles require a history grant on each row's project, and remote excludes Chats.
+      const { chatsProject } = require('../lib/hub/runs');
+      const { chatsId } = require('../lib/hub/store');
+      const chats = chatsProject(db);
+      addMsg('Orchard Lantern run chat', null, null, false, 'Run title', project);
+      addMsg('Orchard Lantern outside chat', null, null, false, 'Outside title', outside);
+      addMsg('Orchard Lantern chats entry', null, null, false, 'Chats title', chats);
+      const partialAccount = addAccount(db, 'remote', 'Partial history caller');
+      grant(db, partialAccount, outside);
+      grant(db, partialAccount, chats);
+      const partialBrief = brief(db, { id: project, name: 'Engine' }, partialAccount, 'Orchard Lantern', null,
+        { connector: true, remote: true, scope: { wide: true, unfiled: false } });
+      assert.ok(partialBrief.topics.includes('Outside title'));
+      assert.ok(!partialBrief.topics.includes('Run title'));
+      assert.ok(!partialBrief.topics.includes('Engine'));
+      assert.ok(!partialBrief.topics.includes('Chats title'));
+      assert.equal(chats, chatsId);
+
+      // Deep unreviewed preview notice requires local full-access and a global grant; recall:true at start on a recall-off plan needs a new plan.
+      const planCaller = addAccount(db, 'local', 'Plan recall caller');
+      const localTools = new Map();
+      addRunTools(db, { id: planCaller, provider: 'local' }, localTools, { stops: new Set(), local: true });
+      const deepPlanArgs = { project, task: 'Use my memory: Orchard Lantern', players: ['openrouter:a/one', 'openrouter:b/two'], recall: 'deep' };
+      const noGlobalDeep = await localTools.get('spar_plan_run').run(deepPlanArgs);
+      assert.ok(noGlobalDeep.notices.includes('Recall: deep, with memory and past chats across your projects. To turn it off, ask not to use your memory.'));
+      assert.ok(!(noGlobalDeep.notices ?? []).includes('Deep recall may include unreviewed memories.'));
+      grant(db, planCaller, null);
+      const withGlobalDeep = await localTools.get('spar_plan_run').run(deepPlanArgs);
+      assert.ok(withGlobalDeep.notices.includes('Deep recall may include unreviewed memories.'));
+      const runsOnlyTools = new Map();
+      addRunTools(db, { id: planCaller, provider: 'local' }, runsOnlyTools, { stops: new Set(), local: true, runsOnly: true });
+      const runsOnlyDeep = await runsOnlyTools.get('spar_plan_run').run(deepPlanArgs);
+      assert.ok(!(runsOnlyDeep.notices ?? []).includes('Deep recall may include unreviewed memories.'));
+      const remoteTools = new Map();
+      addRunTools(db, { id: planCaller, provider: 'local' }, remoteTools, { stops: new Set(), local: false, remote: true });
+      db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(planCaller, project, runScope);
+      const remoteDeep = await remoteTools.get('spar_plan_run').run(deepPlanArgs);
+      assert.ok(!(remoteDeep.notices ?? []).includes('Deep recall may include unreviewed memories.'));
+      for (const name of ['spar_run', 'spar_plan_run', 'spar_start_run', 'spar_consult']) {
+        assert.deepEqual(localTools.get(name).inputSchema.properties.recall.anyOf,
+          [{ type: 'boolean' }, { type: 'string', enum: ['deep'] }]);
+      }
+      assert.match(localTools.get('spar_run').description, /recall: "deep"/);
+      const discard = id => db.prepare('DELETE FROM connector_runs WHERE id = ?').run(id);
+      const deepOverride = await localTools.get('spar_plan_run').run({ ...deepPlanArgs, task: "Don't use my memory: Orchard Lantern", recall: 'deep' });
+      assert.equal(deepOverride.context.recall, true);
+      assert.equal(deepOverride.context.deep_recall, true);
+      assert.ok(deepOverride.notices.includes('Recall on: the recall argument overrides the task asking not to use memory.'));
+      discard(deepOverride.plan_id);
+      for (const offArgs of [{ ...deepPlanArgs, recall: false }, { ...deepPlanArgs, recall: undefined, task: "Don't use my memory: Orchard Lantern" }]) {
+        const offPlan = await localTools.get('spar_plan_run').run(offArgs);
+        assert.ok(offPlan.notices.includes(offArgs.recall === false
+          ? 'Recall: off. To turn it on, ask the chat to use your memory.'
+          : 'Recall: off, because the task asks not to use memory or history. To turn it on, ask the chat to use your memory with recall: true.'));
+        assert.throws(() => localTools.get('spar_start_run').run({ plan_id: offPlan.plan_id, recall: true }), /Recall needs a new plan/);
+        assert.throws(() => localTools.get('spar_start_run').run({ plan_id: offPlan.plan_id, recall: 'deep' }), /Recall needs a new plan/);
+        discard(offPlan.plan_id);
+      }
+      // Standard recall cannot be upgraded to deep at start, even when the global grant already existed.
+      const standardPlan = await localTools.get('spar_plan_run').run({ ...deepPlanArgs, recall: undefined, task: 'Orchard Lantern' });
+      assert.ok(standardPlan.notices.includes('Recall: on, with approved memory from this project and, where this connection is allowed, matching past chats from this project and approved general memory. To turn it off, ask not to use your memory. To go deeper, ask to dig into your past chats.'));
+      assert.throws(() => localTools.get('spar_start_run').run({ plan_id: standardPlan.plan_id, recall: 'deep' }), /Deep recall needs a new plan/);
+      discard(standardPlan.plan_id);
+      // Gaining a global grant or run-project history grant after planning widens both standard and deep recall.
+      for (const planArgs of [{ ...deepPlanArgs, recall: undefined, task: 'Orchard Lantern' }, deepPlanArgs]) {
+        db.prepare('DELETE FROM access_grants WHERE provider_account_id = ? AND project_id IS NULL').run(planCaller);
+        const globalWide = await localTools.get('spar_plan_run').run(planArgs);
+        grant(db, planCaller, null);
+        assert.throws(() => localTools.get('spar_start_run').run({ plan_id: globalWide.plan_id }), /scope widened.*new plan/i);
+        discard(globalWide.plan_id);
+        db.prepare('DELETE FROM access_grants WHERE provider_account_id = ? AND project_id = ?').run(planCaller, project);
+        const projectWide = await localTools.get('spar_plan_run').run(planArgs);
+        grant(db, planCaller, project);
+        assert.throws(() => localTools.get('spar_start_run').run({ plan_id: projectWide.plan_id }), /scope widened.*new plan/i);
+        discard(projectWide.plan_id);
+      }
+      const legacy = await localTools.get('spar_plan_run').run({ ...deepPlanArgs, recall: true });
+      db.prepare("UPDATE connector_runs SET plan = json_remove(plan, '$.history_scope') WHERE id = ?").run(legacy.plan_id);
+      assert.throws(() => localTools.get('spar_start_run').run({ plan_id: legacy.plan_id }), /Recall needs a new plan/);
+      discard(legacy.plan_id);
     }
     ok('get_run_result returns the named result for one opening and for a failed closer, and no reply for no_answers');
 
