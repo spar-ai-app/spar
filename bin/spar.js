@@ -17,7 +17,7 @@ const { c } = ui;
 const pkg = require('../package.json');
 
 const HELP = `
-  ${c.bold('spar')} · make Claude and ChatGPT argue until the answer is right
+  ${c.bold('spar')} · have AI models check each other's work
 
   ${c.bold('Usage')}
     spar "your question or task"            ask anything; they rally, you steer
@@ -25,7 +25,7 @@ const HELP = `
     cat notes.md | spar "tighten this"      pipe in material
     spar --right openrouter:google/gemini-2.5-pro "..."   any model, your OpenRouter key
     spar image "<prompt>" [--out <file>] [--player codex] [--force]
-    spar doctor                             check both players are ready
+    spar doctor                             check which players are ready
     spar plan "<task>" [--code] [--planner <player>] [--players a,b,c]
               [--prefer type=player] [--use-api-keys] [--json]
                                             split a task into pieces and pick a player
@@ -79,9 +79,10 @@ const HELP = `
     any text   a note for the next turn (it beats everything else)
     d          done: keep the current answer
 
-  Uses your own Claude and ChatGPT plans through the official Claude Code and
-  Codex CLIs. OpenRouter players use your own key; you pay OpenRouter directly.
-  Nothing goes anywhere else.
+  Uses your own Claude, ChatGPT and Gemini plans through the official Claude
+  Code, Codex and Antigravity CLIs. Claude API players use your own key under a
+  local budget cap. OpenRouter players use your own key and bill through
+  OpenRouter.
 `;
 
 function parseArgs(argv) {
