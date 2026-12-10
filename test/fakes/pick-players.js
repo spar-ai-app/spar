@@ -1,7 +1,7 @@
 'use strict';
 
 // Checks which players spar_run picks when none are named. Run in its own process: the player,
-// probe, usage and promo modules are replaced before lib/hub/runs.js loads them. Approval is on,
+// probe, usage and run-players modules are replaced before lib/hub/runs.js loads them. Approval is on,
 // so each call returns its disclosures and no run starts.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -27,9 +27,9 @@ require('../../lib/run').pinCli = () => '/fake/cli';
 require('../../lib/usage').createUsage = () => ({
   rank: list => [...list], refusal: () => undefined, describe: () => 'unknown', overage: id => state.paid.has(id)
 });
-const promo = require('../../lib/hub/run-players');
-promo.promoStatus = () => (state.budget ? { ok: true } : { ok: false, reason: 'No budget.' });
-promo.promoPlayer = id => (state.budget ? { agent: { id, api: true, billing: 'promo_api', precheck: web => web && !state.webBudget ? { ok: false, reason: 'No web budget.' } : promo.promoStatus() } } : { reason: 'No budget.' });
+const runPlayers = require('../../lib/hub/run-players');
+runPlayers.budgetStatus = () => (state.budget ? { ok: true } : { ok: false, reason: 'No budget.' });
+runPlayers.budgetPlayer = id => (state.budget ? { agent: { id, api: true, billing: 'api_budget', precheck: web => web && !state.webBudget ? { ok: false, reason: 'No web budget.' } : runPlayers.budgetStatus() } } : { reason: 'No budget.' });
 
 const { openHub, addAccount, addProject } = require('../../lib/hub/store');
 const { addRunTools, runScope } = require('../../lib/hub/runs');
@@ -64,7 +64,7 @@ const { callTool } = require('../../lib/hub/mcp');
     const task = 'Review this patch';
     const review = await run({ task });
     assert.deepEqual(review.players, [fable, 'codex']);
-    assert.deepEqual(review.notices, ['Picked Fable (promo credit): the task is a review.']);
+    assert.deepEqual(review.notices, ['Picked Fable (Claude API budget): the task is a review.']);
     assert.ok(!state.checked.includes('claude'));
     const plain = await run({ task: 'Implement pagination' });
     assert.deepEqual(plain.players, ['claude', 'codex']);
@@ -75,10 +75,10 @@ const { callTool } = require('../../lib/hub/mcp');
     assert.deepEqual(webReview.notices, []);
     assert.match((await run({ task, web: true, players: ['FaBlE', 'codex'] })).error, /No web budget/);
     state.budget = false;
-    const noPromo = await run({ task });
-    assert.deepEqual(noPromo.players, ['claude', 'codex']);
-    assert.deepEqual(noPromo.notices, []);
-    console.log('spar_run picks Fable first for a review with promo credit and uses CLI players for plain tasks or unavailable credit');
+    const noBudget = await run({ task });
+    assert.deepEqual(noBudget.players, ['claude', 'codex']);
+    assert.deepEqual(noBudget.notices, []);
+    console.log('spar_run picks Fable first for a review with a Claude API budget and uses CLI players for plain tasks or unavailable budgets');
 
     state.budget = true;
     const alias = await run({ players: ['FaBlE', 'codex'] });

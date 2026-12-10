@@ -2,13 +2,12 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Check the filesystem entry type when a sync exclusion marker must be a file.
 - A finished connector record can still hold its player lease. Wait for lease deletion before racing or restarting plans that reuse that player.
 - Keep the short no-output watchdog in the silence cases. Starting a SQLite lock helper can otherwise abort the player before the write-retry test begins.
 - A 50,000-row sync snapshot takes more batches and paced yields when slow writes hit the chunk budget. Observe the locked write attempt and give the full workload a larger CI-only watchdog.
 - Test tree-delete cursor progress with the row budget alone. A wall-clock rollback can split the earlier inserts before the delete starts.
 - Release the paused remote write as soon as the stopper reports lock contention. Read the state file directly so spawning a status command cannot spend the stop retry window.
-
-- Move an export inbox aside before reusing its label in another hub. Publish its owner marker atomically without replacement, and test folder limits with multibyte labels.
 
 - Fast connector runs need an explicit choice for independent answers. Flag a repeated closing reply before saving progress so the chat can show it once.
 - Check nearby negation before treating task wording as permission to broaden recall.
@@ -109,7 +108,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Validate digit strings after numeric conversion. A long agreement version can become Infinity and pass a minimum version check.
 - For a two-turn chat smoke test, check the reported turn count. A failed review can still leave a first answer and exit 0.
 - When changing a prompt marker, check the fake CLIs for code that uses it to distinguish review turns from user replies.
-- Git hooks run with GIT_DIR and GIT_INDEX_FILE set. The kit's pre-commit check passed them on to `npm test`, whose fixture `git init` then re-initialised this repo as bare and moved a branch (1 Dec 2026, repaired). The kit now strips GIT_* before running checks or reviewers.
+- Git hooks run with GIT_DIR and GIT_INDEX_FILE set. Passing them on to `npm test` lets fixture `git init` commands act on the host repository. The kit strips GIT_* before running checks or reviewers.
 - Editing the real `~/.claude/settings.json` changes every running Claude session (it hot-reloads). Use inert marker entries, restore byte for byte, and never put "sandbox off" there.
 - The agent kit picks its reviewer from `Co-Authored-By` trailers; this repo forbids them, so the reviewer is set explicitly in `.agentkit/config.json`.
 - Two code matches started in the same second collided on the branch name. Anything named from a timestamp needs a uniqueness check.
@@ -187,7 +186,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Keep candidate worker output private until promotion, and let only one handoff own recovery when the active worker exits. A newest-file timestamp alone can hide changes to other files.
 - Read approval fixture environment variables in the test harness so a source checkout uses native prompts during normal operation.
 
-- Identify Claude API promo players by their player IDs in listing fixtures. Subscription Claude players share their provider label.
+- Identify Claude API budget players by their player IDs in listing fixtures. Subscription Claude players share their provider label.
 - Time broad FTS queries against large stored payloads. Small fixture rows hide database page-read costs.
 - On MCP stdin close, stop run waits with the hangup signal so image requests can still finish sending their replies.
 - Make stand-ins distinguish a feature enabled by a CLI flag from the same feature explicitly disabled.
@@ -221,10 +220,3 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - When reducing a reply page for the bridge response limit, keep its original continuation offset if the page already fits.
 
 - Chat clients may supply a wait maximum on their own. Use a separate explicit opt-out for whole-run waits.
-- Snapshot inbox entries before moving them, so directory iteration does not depend on how the filesystem handles concurrent renames. Bound each JSON conversation before parsing an export.
-
-- Preserved modification times cannot establish that an inbox copy finished. Bind home-directory inboxes to their hub accounts and limit scratch cleanup to known conversion files.
-
-- A label within the UTF-8 byte limit can still produce an unusable inbox path. Handle folder setup errors per account and surface them in status.
-
-- Read inbox setup status live and keep transient filesystem failures out of the database.

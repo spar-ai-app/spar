@@ -14,7 +14,7 @@ The rulebook for every AI agent working in this repo: Claude Code, Codex and Cur
 
 ## Before you start
 
-1. Read `PROGRESS.md`: what's done, what's next, known issues.
+1. Read your local, git-ignored `PROGRESS.md` (if present): what's done, what's next, known issues.
 2. Read `docs/LESSONS.md`: mistakes already made here. Don't repeat them.
 3. Before changing architecture, the code-mode security design or a past decision, read `docs/DECISIONS.md`.
 4. Read any open review in `docs/reviews/` and deal with BLOCKING and HIGH findings first.
@@ -44,7 +44,7 @@ Small fixes (a typo, a one-line bug) skip planning. Use judgement.
 - Code-mode changes keep the exact-argument tests for both CLIs (`claudeCodeArgs`, `codexCodeArgs` in `test/test.js`) in step with `lib/agents.js`.
 - Anything that depends on real Claude Code or Codex behaviour was checked with the real CLIs, with the raw output saved, or you say plainly that it wasn't.
 - Still works on Node 18. No new runtime dependencies.
-- `PROGRESS.md` is updated; `CHANGELOG.md` too for user-visible changes.
+- Local, git-ignored `PROGRESS.md` is updated for session handoff; `CHANGELOG.md` is updated for user-visible changes.
 
 ## Never
 
@@ -55,7 +55,7 @@ Small fixes (a typo, a one-line bug) skip planning. Use judgement.
 - Never make the maintainer's decisions: naming, licensing, pricing, paid services, anything sent to other people, anything published.
 - Never push, merge to `main`, open a PR, tag or publish to npm without the maintainer's yes for that specific action.
 - Never add AI attribution to commits or PRs (no `Co-Authored-By`, no "Generated with" lines).
-- Never read private preset material kept outside this repo, and never touch signing keys.
+- Never read private material kept outside this repo, and never touch signing keys.
 - Never add a runtime dependency. Node built-ins only.
 
 ## spar rules that must never break
@@ -75,7 +75,7 @@ Small fixes (a typo, a one-line bug) skip planning. Use judgement.
 
 ## Keeping usage low
 
-Both plans have limits (Codex hit its limit mid-review on 1 Dec 2026). Don't paste huge logs or whole files into replies; read only what you need. Prefer one focused pass over many speculative ones.
+Both plans have usage limits. Don't paste huge logs or whole files into replies; read only what you need. Prefer one focused pass over many speculative ones.
 
 ## Running spar from a chat
 

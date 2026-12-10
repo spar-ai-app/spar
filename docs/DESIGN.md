@@ -1,16 +1,6 @@
-## 2026-12-10 Export inbox capture command
+## 2026-12-10 Hub account listing
 
-Add a one-pass export capture command for custom schedules. Route it through the hub CLI to the same inbox function as autocapture. Use the pass result for JSON status and the exit code. The prepare flag only sets up inboxes. Existing drop and database state stays compatible.
-
-Check help and usage and use a temporary home to verify folder ownership, prepare-only behavior, import on the second scan, private output and failure status.
-
-## Export inbox ownership
-
-Compute inbox status from the filesystem on every request. Keep existing import receipts, drop stability and retry bookkeeping. Leave legacy setup rows unused.
-
-Skip and log a failed account mkdir. Publish the fsynced owner ID with a no-replace link only in an empty inbox. Clean marker temps only after verifying ownership. Pin the inbox device and inode, and verify that identity and the exact marker before committing the drop transaction and before moving the drop. Preserve per-conversation rejection with savepoints.
-
-Test live read-only status, isolated mkdir failure, empty and populated unmarked folders, invalid markers, and folder replacement during import.
+The owner command uses the read-only hub opener and selects four account fields in label order. CLI tests cover missing and empty hubs and exact output after two accounts are added in reverse label order.
 
 ## Fast runs with independent answers
 
@@ -166,10 +156,7 @@ Disclose the possibility in the plan preview. Rank pending entries separately
 and list them after verified entries.
 ## Full chat capture, stage 1
 
-- Scan private per-account inboxes on the existing tick. Validate archive paths and limits, read provider JSON without extracting files, and move each drop to done or failed.
-- Normalize Claude and ChatGPT exports to canonical records. Reuse the importer, reconcile existing segments by account and native conversation ID, and preserve native message parents and the current leaf. Use existing import run records for status.
 - Ask history-write clients to resend unconfirmed visible messages. Saving after every reply is an account setting. Deduplicate positioned messages by position, role and content hash, and keep message ID deduplication for older clients.
-- Report import and app-save times in hub status. Test overlapping imports, malformed and unsafe ZIPs, independent accounts, and replayed and reversed deltas.
 
 ## Gemini connector sign-in refresh
 
@@ -244,13 +231,13 @@ to check contention and owner loss. The migration preserves run history.
 ## 2026-12-07 Connector player selection
 
 Use task keywords to give Fable first place on review and reasoning tasks when
-the local promo check passes. Fill the second spot by CLI usage and provider.
+the local Claude API budget check passes. Fill the second spot by CLI usage and provider.
 An explicitly configured always-player keeps its existing roster rules.
 An absent setting means off. Resolve the Fable alias before validating names,
-and surface named promo budget and key refusals in plans and run status.
+and surface named Claude API budget and key refusals in plans and run status.
 Picker and relay fixtures cover the roster, aliases, and refusals.
 
-## 2026-12-06: Claude Sonnet 5.5 promo player
+## 2026-12-06: Claude Sonnet 5.5 API budget player
 
 Add Sonnet to the shared Anthropic catalog so terminal chat and connector runs
 use the same model ID and pricing. Use Opus's 16,000-token turn cap, adaptive
@@ -268,7 +255,7 @@ player lists. Removing the catalog entry would remove the option from both lists
 
 ## 2026-12-06 One-call connector runs
 
-- Reuse plan and start for `spar_run`, preserving grants, approval and player lockdown. Resolve omitted projects from connection scope (named, then bound, then Chats) and pick distinct providers by usage headroom, promo Claude API players included.
+- Reuse plan and start for `spar_run`, preserving grants, approval and player lockdown. Resolve omitted projects from connection scope (named, then bound, then Chats) and pick distinct providers by usage headroom, Claude API budget players included.
 - Leaving out `turns` gives a fast run, as `plan_run` does. Turns are never defaulted from the player count.
 - Summarize persisted attempts in `lib/hub/run-status.js`. The result is the same reply `get_run_result` returns (the result turn of a fast run). Turns may have no attempts yet. Poll asynchronously until progress, completion, expiry or disconnect. Await tool promises on stdio and the bridge.
 - Keep the existing stored plan format. Test project selection, approval, cursor changes, expiry and final replies with fakes.
@@ -277,12 +264,12 @@ player lists. Removing the catalog entry would remove the option from both lists
 
 From a live test from claude.ai on the web. Keep runs conversational: the user speaks plain words and the calling chat passes them on.
 
-- Player names: `realPlayer` in `lib/hub/run-players.js` maps `chatgpt`, `gpt`, `openai` to `codex`, `google` to `gemini`, `anthropic` to `claude` and `fable` to the Fable promo ID, in any case, keeping a profile suffix. `spar_run`, `spar_plan_run` and `spar_consult` (players and closer, through `makePlan`) and `spar_get_run_result` (player) use it. The plan stores the real ID. Every refusal of a named player (`namedPlayer` in `lib/hub/runs.js`) says why and lists the names that work right now, from cheap checks only (lockdown pass, plan limit, promo budget, the cached sign-in check), so a refusal never starts a CLI. A cached failed sign-in check refuses a named player at plan time, and a failed launch check records a notice in the run. Alternatives respect the requested web setting and run mode.
+- Player names: `realPlayer` in `lib/hub/run-players.js` maps `chatgpt`, `gpt`, `openai` to `codex`, `google` to `gemini`, `anthropic` to `claude` and `fable` to the Fable Claude API budget ID, in any case, keeping a profile suffix. `spar_run`, `spar_plan_run` and `spar_consult` (players and closer, through `makePlan`) and `spar_get_run_result` (player) use it. The plan stores the real ID. Every refusal of a named player (`namedPlayer` in `lib/hub/runs.js`) says why and lists the names that work right now, from cheap checks only (lockdown pass, plan limit, Claude API budget, the cached sign-in check), so a refusal never starts a CLI. A cached failed sign-in check refuses a named player at plan time, and a failed launch check records a notice in the run. Alternatives respect the requested web setting and run mode.
 - Every turn: `turnReplies` in `lib/hub/run-status.js` lists every turn with a reply in order, including solo runs. `spar_get_run_result` returns it as `turns` next to `player_replies`, pages one turn with `turn` and `offset`, and over the bridge shrinks turn and player pages together to stay under the 38,000-character result cap.
 - Web progress: the bridge streams progress as server-sent events on the tool call's own response, only when the request has a progress token and accepts `text/event-stream` (streamable HTTP). The stream starts with the first message, so a call with no progress still answers with plain JSON. A failure after the stream starts ends it with a JSON-RPC error for the request. A progress request that cannot stream returns an immediate JSON status with a poll interval for active runs.
 - Named project: for a project-less run with standard recall, a task that names exactly one granted project (whole words, any case: a run grant, or on non-runs-only connections a history grant, or any project when runs everywhere is on) makes recall read that project. The plan records `recall_project` and pins it in `history_scope.recall_project`. `spar_start_run` refuses when that grant is gone. Two or more matches use none, with a notice. The run uses Chats where authorized, then the named project if it has a run grant.
 
-## Connector fast mode (Brief 3)
+## Connector fast mode
 
 - `plan_run` without `turns` stores `mode: 'fast'`. With `turns` the plan, disclosure and run are relay, unchanged. The cap stays at two players, but the engine (`lib/hub/run-engine.js`) works for any number.
 - Round 1: every turn object goes into the record first, in player order. Then each player, at the same time, runs its sign-in check (or the API cap check) and plays the opening (`{ task, instructions }`) at low effort, all inside a 100 s deadline. A failure sets `attempt.error_code` (`sign_in_required`, `player_failed`, `deadline`, or the existing `guarded_stop` and `lockdown_unverified`) and drops that player. A player that never launched has `launched: false`. A lockdown breach, paid overage or a cancel aborts every player and ends the run as relay does.
@@ -319,7 +306,7 @@ Keep launcher locks in agy's state folder. Unsandboxed launches publish one shar
 - Rank name searches by source before match strength, including joined names typed in lowercase.
 - Merge indexed split and joined forms on every ordinary query. Bound spelling candidates and prefer more common corrections.
 - Rank using FTS postings and load excerpts only for the requested page. Keep grants, count, and pagination on the same query.
-- Keep schema 8 and map database reads on macOS. Fixtures cover the three reported searches and time 50,000 indexed messages.
+- Keep schema 8 and map database reads on macOS. Fixtures cover joined, split and fuzzy name searches and time 50,000 indexed messages.
 
 ## 2026-12-06 Hub search and aliases
 
@@ -338,7 +325,7 @@ Keep launcher locks in agy's state folder. Unsandboxed launches publish one shar
 
 ## 2026-12-06 Image generation, round 3
 
-- Run every maker with the maintainer's isolated Codex flags. Gate JSON items and collect validated files only from the announced thread's image folder. Remove that folder on success or failure.
+- Run every maker with isolated Codex flags. Gate JSON items and collect validated files only from the announced thread's image folder. Remove that folder on success or failure.
 - Allow Claude's tool-free reviewer for connectors and keep remote maker and review replies out of the ledger. Keep the existing CLI reviewer selection.
 - Add owner-controlled remote image access per approved account, a persistent 20-start UTC daily cap, and account-scoped start and poll results. Keep preview bytes within the bridge response budget.
 - Use the existing client config and match format. Old clients start with image access off. Bound active work and expire results. Keep existing Codex homes for sign-in.
@@ -366,7 +353,7 @@ Keep launcher locks in agy's state folder. Unsandboxed launches publish one shar
   - API players are skipped without their key. For Anthropic, that is the Keychain item or `~/.spar/anthropic-api-key`, the place the player reads it, not an environment variable. They are never the default planner (`eligible(id, 'plan')`).
   - Two vendors rule: a review that depends on code or writing pieces goes to a different player kind from their writer when another eligible reviewer exists. The reason then says "different player from the writer".
   - Reasons name usage windows as weekly (10080 min, `seven_day`) and 5-hour (300 min, `five_hour`).
-- Round 3 (Fable's review: NOT READY). The orchestrator now has three layers, a versioned schema and a run mode per piece.
+- Orchestrator layers and schema. The orchestrator has three layers, a versioned schema and a run mode per piece.
   - Layers, in order. Who does a piece is decided by the first layer that gives a usable answer:
     1. **Hard filter** (`whyNot` and `eligible`, code only). Code goes only to `CODE_KINDS` (claude, codex) on a subscription. Images go only to `IMAGE_KINDS` (codex). These are hard allowlists that do not read `STRENGTHS`, so editing the table can't open them. A review whose dependencies include a code piece, directly or through other pieces, goes only to claude, codex or gemini and never to an API player. Under `--code`, writing goes only to `CODE_KINDS` and API players leave the pool. Nothing below can get past this layer.
     2. **Locked** assignments from an earlier round (`locked: { p1: 'codex' }`), for the step 5 review round.
@@ -438,7 +425,7 @@ Keep launcher locks in agy's state folder. Unsandboxed launches publish one shar
 - Apply the request deadline alongside caller cancellation, close failed reply bodies, and preserve reservations when usage is uncertain.
 - Verify cost reporting and failure status, private reads, key lookup failures, and reservations through a real loopback fixture. Existing budgets and logs need no migration.
 
-## 2026-12-05 Claude API promo player
+## 2026-12-05 Claude API budget player
 
 - Add a chat-only Messages API player with a fixed model price table and call-time credential lookup. Reject it in code matches and connector runs.
 - Serialize budget commands and requests with an exclusive local lock. Atomically persist the reservation before sending and settle against complete streaming usage. Keep the reservation on an uncertain outcome or interruption.
@@ -472,7 +459,7 @@ Keep launcher locks in agy's state folder. Unsandboxed launches publish one shar
 - Track pending agy calls by step index and preserve process failures. Refuse web-off Gemini launches.
 - Keep search capability informational and fail the probe on confirmed restricted activity in either locked turn.
 - Return web disclosures from consult and result. Cover the changes with stand-in streams and MCP calls.
-- Keep the existing record format and CLI flags. The owner runs the full suite and live checks on the Mac.
+- Keep the existing record format and CLI flags. Live macOS checks run outside the automated suite.
 
 ## 2026-12-05 Gemini connector re-entry
 
@@ -483,7 +470,7 @@ Keep launcher locks in agy's state folder. Unsandboxed launches publish one shar
 - Keep the positive controls. Require file and command denials, zero loopback hits, no MCP marker and no forbidden successes in locked-on. Record the web-off capability canary and fail on confirmed restricted activity.
 - Bump the recipe to `gemini-reentry-22`. Existing passes require a new probe. Stand-ins cover exact tool names, both web settings, canary outcomes and the exact refusal.
 - Gate play on a local pass for the exact CLI version and refuse Windows. Preserve existing passes on incomplete probes.
-- Cover denial, unknown success, other errors, pending tools, timeout, HOME cleanup, notices and pass lifecycle with stand-ins. The maintainer runs the live Mac probe before merge.
+- Cover denial, unknown success, other errors, pending tools, timeout, HOME cleanup, notices and pass lifecycle with stand-ins. Live macOS probe verification runs outside the automated suite.
 
 ## 2026-12-05 Gemini probe sign-in
 
@@ -681,7 +668,7 @@ Use schema 5 and the existing conversation grants, messages and FTS triggers. Sc
 - Share Claude provider environment filtering with login hints, and share credential deny rules between chat and code turns.
 - Validate Codex auth file type, match registry directory names directly, and verify Windows drive paths and the registry parent ACL.
 - Keep existing regular file sign-ins and reuse only checked folders. No data migration.
-- Test synthetic status and turn environments, settings, auth paths, listing and Windows ACL refusal. Claude reviews after this turn.
+- Test synthetic status and turn environments, settings, auth paths, listing and Windows ACL refusal.
 
 ## 2026-12-03 Profile launch hardening
 
@@ -740,7 +727,7 @@ Regression checks cover same-host approvals, expiry and replay, save failure, hu
 
 - Add a lazy remote CLI and a foreground loopback bridge. Keep activation separate from configuration and gate every request on live synthetic state.
 - Reuse hub tools, with synthetic-only acting accounts and project grants. Keep write permission in the synthetic database. Existing hubs need no migration.
-- Adapt the Phase 0 OAuth discovery, registration, consent, PKCE and rotation. Use an explicitly configured HTTPS origin for tunnel testing and keep hashed tokens in memory.
+- Implement OAuth discovery, registration, consent, PKCE and rotation. Use an explicitly configured HTTPS origin for tunnel testing and keep hashed tokens in memory.
 - Refuse overlapping storage paths and unmarked databases. Keep private mode closed pending acceptance and owner approval.
 - The HTTP suite covers OAuth bindings, default deny, isolated writes, client revocation, stop and content-free auditing. Its loopback bind is blocked in the authoring sandbox.
 
@@ -830,4 +817,4 @@ Reject the conflicting flags before match setup in `bin/spar.js`. In `lib/run.js
 - `bin/spar.js`: platform refusal first; CLI pinning and in-repo refusal; managed-policy refusal and `--allow-managed-claude`; web off by default in code mode.
 **Tests:** exact argument lists for all four turn types; hooks never run; config refused at start and mid-match; commondir; git or CLI inside the repo (including `..tools` and other letter cases); submodule filter never runs; staged and nested submodule pointers never committed; pending merge; broken HEAD; subfolder launch; managed policy at start, in `CLAUDE_CONFIG_DIR` and mid-match.
 **Also in scope (frozen):** spar's git reads no global config; Git LFS through a pinned git-lfs, other filters refused (git check-attr); attribute rules a turn added are listed before you merge; a warning line before the first turn.
-**Evidence:** real-CLI release checks and review notes are kept with the maintainer, outside the repo.
+**Evidence:** real-CLI release checks run outside the automated suite.

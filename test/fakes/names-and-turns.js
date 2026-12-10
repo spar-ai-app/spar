@@ -38,7 +38,7 @@ const { attachBridge } = require('../../lib/remote/bridge');
 const { openHub, addAccount, addProject, grant } = require('../../lib/hub/store');
 const { initialize, runScope, chatsProject } = require('../../lib/hub/runs');
 const { startMatch, saveMatch } = require('../../lib/hub/matches');
-const promo = require('../../lib/hub/run-players');
+const runPlayers = require('../../lib/hub/run-players');
 
 const activation = { mode: 'RUNS', run: 'test-run', pid: process.pid, dir: root, port: 1 };
 const audit = [];
@@ -129,7 +129,7 @@ const text = reply => {
 
     // (a) Plain names, in any case, become real ids. Profiles are kept.
     assert.deepEqual(['ChatGPT', ' ChatGPT ', 'gpt', 'OPENAI', 'Google', 'anthropic', 'Fable', 'chatgpt@work', 'Claude', 'claude@second', 'mystery']
-      .map(promo.realPlayer), ['codex', 'codex', 'codex', 'codex', 'gemini', 'claude', 'anthropic:claude-fable-5-2', 'codex@work', 'claude', 'claude@second', 'mystery']);
+      .map(runPlayers.realPlayer), ['codex', 'codex', 'codex', 'codex', 'gemini', 'claude', 'anthropic:claude-fable-5-2', 'codex@work', 'claude', 'claude@second', 'mystery']);
     let refused = text(await rpc(call, 'consult', { player: 'ChatGPT', question: 'One question' }));
     assert.match(refused.error, /^ChatGPT \(Codex\) is unavailable for connector runs\. /);
     assert.match(refused.error, new RegExp(`Players that work right now: [^.]*${api.replace(/[/.]/g, '\\$&')}`));
@@ -139,7 +139,7 @@ const text = reply => {
     refused = text(await rpc(call, 'consult', { player: 'openrouter:other/model', question: 'One question' }));
     assert.match(refused.error, /^openrouter:other\/model is not allowed in connector runs\. The owner can allow it with: spar runs enable-api /);
     refused = text(await rpc(call, 'consult', { player: 'fable', question: 'One question' }));
-    assert.match(refused.error, /^Claude Fable 5\.2 on promo credit is unavailable: Claude API has no budget set\. .*Players that work right now: /);
+    assert.match(refused.error, /^Claude Fable 5\.2 on the Claude API budget is unavailable: Claude API has no budget set\. .*Players that work right now: /);
     lockdown = false;
     // At the usage limit: Claude is refused with its usage reason and left out of the working names.
     const usageEvent = structuredClone(require('../fixtures/player-usage.json').claude);

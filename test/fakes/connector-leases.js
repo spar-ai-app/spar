@@ -82,12 +82,12 @@ require('../../lib/active').registerMatch = () => ({ release() {} });
 const makePlayer = anthropic.makePlayer;
 anthropic.hasKey = () => true;
 anthropic.makePlayer = model => makePlayer(model, {
-  keyReader: () => 'fixture-promo-key',
+  keyReader: () => 'fixture-budget-key',
   fetch: async (_url, { signal, body }) => {
-    if (process.env.FAKE_PROMO_SERVER) return fetch(process.env.FAKE_PROMO_SERVER, { signal, body, method: 'POST' });
+    if (process.env.FAKE_BUDGET_SERVER) return fetch(process.env.FAKE_BUDGET_SERVER, { signal, body, method: 'POST' });
     const task = JSON.parse(body).messages[0].content;
     fs.writeFileSync(path.join(root, task + '.started'), '');
     while (!fs.existsSync(path.join(root, task + '.finish'))) await delay(15, undefined, { signal });
-    return new Response(process.env.FAKE_PROMO_REPLY);
+    return new Response(process.env.FAKE_BUDGET_REPLY);
   }
 });

@@ -22,7 +22,7 @@ async function run(folder) {
     await delay(140);
     return { text: 'Saved reply by ' + id };
   } });
-  require('../lib/hub/run-players').promoPlayer = () => null;
+  require('../lib/hub/run-players').budgetPlayer = () => null;
   require('../lib/agents').connectorRefusal = () => null;
   const runner = require('../lib/run');
   runner.pinCli = () => '/fake/cli';

@@ -1,6 +1,6 @@
 // Claude Code Stop hook: when Claude tries to finish after editing code, run the checks.
 // Failing checks send Claude back to fix them (up to maxBlocks times), then it may stop with a warning.
-// Once checks pass, it reminds Claude once per session to update PROGRESS.md.
+// Once checks pass, it reminds Claude once per session to update the local git-ignored PROGRESS.md.
 import path from 'node:path';
 import { STATE, IN_REVIEW, loadConfig, readStdinJson, readJson, writeJson, isCodeFile, treeFingerprint, runChecks, formatFailures, log } from './lib.mjs';
 
@@ -31,7 +31,7 @@ if (!fp || fp !== g.lastPassFingerprint) {
     out({
       decision: 'block',
       reason: `Automatic checks failed (attempt ${s.blocks} of ${cfg.stopGate.maxBlocks}). Fix the cause; don't weaken or skip tests. ` +
-        `If a failure was already there before your change and is unrelated, say so explicitly to the user and add it to PROGRESS.md under Known issues.\n\n${formatFailures(results)}`,
+        `If a failure was already there before your change and is unrelated, say so explicitly to the user and add it to your local PROGRESS.md under Known issues.\n\n${formatFailures(results)}`,
     });
   }
   writeJson(globalFile, { ...g, lastPassFingerprint: fp, lastPassAt: new Date().toISOString() });
@@ -42,7 +42,7 @@ if (cfg.stopGate.progressReminder && !s.progressNudged && !s.edits.includes('PRO
   s.progressNudged = true; writeJson(sessionFile, s);
   out({
     decision: 'block',
-    reason: 'Checks pass. Before finishing: briefly update PROGRESS.md (Now / Next / Known issues), and add a line to docs/LESSONS.md if you were corrected or hit a wrong assumption this session. Keep it short. Then finish.',
+    reason: 'Checks pass. Before finishing: briefly update your local, git-ignored PROGRESS.md (Now / Next / Known issues), and add a line to docs/LESSONS.md if you were corrected or hit a wrong assumption this session. Keep it short. Then finish.',
   });
 }
 writeJson(sessionFile, s);

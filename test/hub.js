@@ -58,7 +58,19 @@ module.exports = function testHub(ok) {
       assert.equal(result.status, 0, result.stderr + result.stdout);
       return JSON.parse(result.stdout);
     };
+    const missingHub = path.join(dir, 'missing');
+    const missing = spawnSync(process.execPath, [
+      ...sqliteArgs, path.join(__dirname, '../bin/spar.js'), 'account', 'list'
+    ], { env: { ...env, SPAR_HUB_DIR: missingHub }, encoding: 'utf8', timeout: 10000 });
+    assert.equal(missing.status, 2, missing.stderr);
+    assert.equal(missing.stdout, '');
+    assert.match(missing.stderr, /No continuity hub here yet/);
+    assert.equal(fs.existsSync(missingHub), false);
     assert.equal(cli('hub', 'init').schema_version, 9);
+    const empty = command('account', 'list');
+    assert.equal(empty.status, 0, empty.stderr);
+    assert.equal(empty.stdout, '{"accounts":[]}\n');
+    assert.equal(empty.stderr, '');
     const status = cli('hub', 'status');
     assert.equal(status.schema_version, 9);
     assert.equal(status.node_version, process.version);
@@ -97,6 +109,15 @@ module.exports = function testHub(ok) {
     const outsider = cli('account', 'add', 'chatgpt', 'Outsider').id;
     cli('project', 'add', 'X');
     cli('grant', 'Reader', 'X');
+    const listed = command('account', 'list');
+    assert.equal(listed.status, 0, listed.stderr);
+    const accounts = [
+      { id: outsider, label: 'Outsider', provider: 'chatgpt', created_at: accountByLabel(db, 'Outsider').created_at },
+      { id: reader, label: 'Reader', provider: 'codex', created_at: accountByLabel(db, 'Reader').created_at }
+    ];
+    assert.equal(listed.stdout, JSON.stringify({ accounts }) + '\n');
+    assert.equal(listed.stderr, '');
+    ok('hub lists only account metadata in label order and handles empty and missing hubs');
     const date = '2026-11-01T12:00:00.000Z';
     const content = '  A quiet lunar   orchard.\nOriginal spacing stays.  ';
     const raw = '{ "tool_calls": [ { "name": "synthetic" } ] }';

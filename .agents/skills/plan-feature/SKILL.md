@@ -10,7 +10,7 @@ Most bad AI-built software comes from skipping this step. Keep the plan short (o
 ## 1. Understand the real problem
 
 - Restate what the user wants in one sentence, and the pain behind it. If the request is a solution ("add a button that…"), ask yourself what problem it solves; a better solution may exist.
-- Read `PROGRESS.md`, `docs/DECISIONS.md` and `docs/LESSONS.md` for anything this touches.
+- Read your local, git-ignored `PROGRESS.md` (if present), plus `docs/DECISIONS.md` and `docs/LESSONS.md`, for anything this touches.
 - If the user gave a written brief, reread it now. Don't drop or water down parts of it. If you think part of it is a bad idea, say so; don't silently skip it.
 - Look at the existing code this will touch. Reuse what's there before adding anything new.
 

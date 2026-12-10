@@ -1,6 +1,6 @@
 'use strict';
-// Runs in its own process with a throwaway HOME: a connector debate of the fake Codex CLI and a promo
-// Claude API player. The Claude API is an injected fetch, so nothing opens a socket. Prints one line
+// Runs in its own process with a throwaway HOME: a connector debate of the fake Codex CLI and a Claude API budget
+// player. The Claude API is an injected fetch, so nothing opens a socket. Prints one line
 // per passed check for test/anthropic-connector.js.
 const assert = require('node:assert/strict');
 const childProcess = require('node:child_process');
@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const key = 'fixture-promo-connector-key-never-print';
+const key = 'fixture-budget-connector-key-never-print';
 const state = process.env.FAKE_STATE;
 // Record every process spar starts, and any launch that carries the key in its arguments or environment.
 const launches = [];
@@ -23,7 +23,7 @@ for (const method of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 
 }
 
 const anthropic = require('../../lib/anthropic');
-const promo = require('../../lib/hub/run-players');
+const runPlayers = require('../../lib/hub/run-players');
 const { configure } = require('../../lib/anthropic-budget');
 const { openHub, addAccount, addProject, grant } = require('../../lib/hub/store');
 const { initialize, runScope } = require('../../lib/hub/runs');
@@ -33,7 +33,7 @@ const { matchDetails } = require('../../lib/hub/matches');
 const { recipes } = require('../../lib/connector-recipes');
 
 const requests = [];
-const reply = 'Promo answer with search.';
+const reply = 'Budget answer with search.';
 let broken = false;
 let unauthorized = false;
 const fetch = async (url, options) => {
@@ -63,8 +63,8 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   fs.writeFileSync(path.join(os.homedir(), '.spar', 'lockdown-probes.json'), JSON.stringify([{ provider: 'codex',
     platform: process.platform, recipe: recipes.codex.id, version: 'fake-codex 1.0', passed: true }]), { mode: 0o600 });
   const db = openHub(process.env.SPAR_HUB_DIR);
-  const project = addProject(db, 'Promo project', '');
-  const account = addAccount(db, 'test', 'Promo caller');
+  const project = addProject(db, 'Budget project', '');
+  const account = addAccount(db, 'test', 'Budget caller');
   grant(db, account, project);
   initialize(db);
   db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, project, runScope);
@@ -89,29 +89,29 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   assert.deepEqual(listed().map(item => [item.id, item.available, item.reason]),
     anthropic.models.map(model => ['anthropic:' + model, false, setUp]));
   const noBudget = (await callAsync('consult', { project, player: 'FaBlE', question: 'Question' })).error;
-  assert.ok(noBudget.startsWith(`Claude Fable 5.2 on promo credit is unavailable: ${setUp} Nothing else was started in its place. Ask the user what to do. `), noBudget);
+  assert.ok(noBudget.startsWith(`Claude Fable 5.2 on the Claude API budget is unavailable: ${setUp} Nothing else was started in its place. Ask the user what to do. `), noBudget);
   assert.match(noBudget, /(?:Players that work|No player works) right now/);
   assert.doesNotMatch(noBudget, /right now: [^.]*(?:anthropic:|\bfable\b)/);
   const until = new Date(Date.now() + 3600000).toISOString();
   configure(['--cap', '100', '--until', until], () => {});
   keyPresent = false;
-  promo.resetKeyCache();
+  runPlayers.resetKeyCache();
   const noKey = listed().find(item => item.id === fable);
   assert.equal(noKey.available, false);
   assert.equal(noKey.reason, 'No Claude API key is set up. ' + (process.platform === 'darwin'
     ? 'Run security add-generic-password -s spar-anthropic-api -a "$USER" -w and paste the Claude API key when asked.'
     : 'Run (umask 077; cat > ~/.spar/anthropic-api-key), paste the Claude API key, then press Ctrl-D.'));
   keyPresent = true;
-  promo.resetKeyCache();
+  runPlayers.resetKeyCache();
   const ready = listed().find(item => item.id === fable);
-  assert.deepEqual(ready, { id: fable, provider: 'anthropic', billing: 'promo_api', signed_in: null, usage: 'unknown',
+  assert.deepEqual(ready, { id: fable, provider: 'anthropic', billing: 'api_budget', signed_in: null, usage: 'unknown',
     available: true, busy: false, budget_left_usd: 100, budget_until: until, aliases: ['fable'] });
   console.log('connector listing shows Claude API players unavailable with the fix command, then available with the budget left');
 
   const plan = await callAsync('plan_run', { project, task: 'Compare two options', players: ['codex', fable], turns: 2, web: true });
   assert.ok(plan.plan_id, JSON.stringify(plan));
   assert.deepEqual(plan.disclosures[1], { player: fable, provider: 'anthropic', task: 'Compare two options', web: true,
-    system_prompt: require('../../lib/openrouter').SYSTEM, via: 'anthropic_api', billing: 'promo_credit',
+    system_prompt: require('../../lib/openrouter').SYSTEM, via: 'anthropic_api', billing: 'api_budget',
     first_prompt: null, peer_output: true, history_scope: "only the run's project",
     roster: 'The roster is in every prompt for this relay. Names include profiles when needed to tell players apart. If an automatic player is skipped, the run prompt can differ from this preview.' });
   assert.equal(call('start_run', { plan_id: plan.plan_id, wait_seconds: 0, progress: false }).status, 'running');
@@ -125,11 +125,11 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     .get(plan.plan_id)).turns));
   const result = call('get_run_result', { run_id: plan.plan_id });
   assert.equal(result.reply, reply);
-  assert.deepEqual(result.billing, ['promo_api']);
+  assert.deepEqual(result.billing, ['api_budget']);
   const record = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id));
   const [codexTurn, fableTurn] = record.turns.map(turn => turn.attempts.at(-1));
   assert.equal(codexTurn.billing, 'subscription');
-  assert.equal(fableTurn.billing, 'promo_api');
+  assert.equal(fableTurn.billing, 'api_budget');
   assert.equal(fableTurn.cost_usd, cost);
   assert.equal(Math.round(JSON.parse(fs.readFileSync(path.join(os.homedir(), '.spar', 'anthropic-budget.json'), 'utf8')).spent_usd * 1e9),
     Math.round(cost * 1e9));
@@ -138,7 +138,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   assert.equal(requests[0].headers['x-api-key'], key);
   assert.deepEqual(requests[0].body.tools, [{ type: 'web_search_20260209', name: 'web_search', max_uses: 3 }]);
   assert.equal('thinking' in requests[0].body, false);
-  console.log('a connector debate of Codex and Claude Fable completes with promo_api billing and the attempt cost');
+  console.log('a connector debate of Codex and Claude Fable completes with api_budget billing and the attempt cost');
 
   // The fake claude CLI never started, every process that did start was the codex stand-in or a
   // system helper, and no launch carried the key.
@@ -148,9 +148,9 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   assert.ok(launches.length > 0);
   assert.deepEqual(launches.filter(launch => launch.key), []);
   assert.ok(!launches.some(launch => /(?:^|[\\/])claude(?:\.cmd)?$/.test(launch.file)));
-  console.log('the promo run never starts the Claude CLI and no child process sees the key');
+  console.log('the budget run never starts the Claude CLI and no child process sees the key');
 
-  // A failed promo attempt records the cost it left in the budget: here the full reservation.
+  // A failed Claude API budget attempt records the cost it left in the budget: here the full reservation.
   broken = true;
   const budgetFile = path.join(os.homedir(), '.spar', 'anthropic-budget.json');
   const spentBefore = Math.round(JSON.parse(fs.readFileSync(budgetFile, 'utf8')).spent_usd * 1e9);
@@ -167,7 +167,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   const spentAfter = Math.round(JSON.parse(fs.readFileSync(budgetFile, 'utf8')).spent_usd * 1e9);
   assert.ok(failedAttempt.cost_usd > 0);
   assert.equal(Math.round(failedAttempt.cost_usd * 1e9), spentAfter - spentBefore);
-  console.log('a failed promo Claude API attempt records the reservation it left in the budget as its cost');
+  console.log('a failed Claude API budget attempt records the reservation it left in the budget as its cost');
   unauthorized = true;
   const lostKey = await callAsync('consult', { project, player: 'fable', question: 'Check the key' });
   assert.equal(lostKey.status, 'error');
@@ -176,10 +176,10 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   assert.match(lostKey.notices[1], /Players that work right now: /);
   assert.deepEqual([lostKey.notices[0], lostKey.notices[1].split(' Players that work right now: ')[0]], [
     'Recall: on, with approved memory from this project and, where this connection is allowed, matching past chats from this project and approved general memory. To turn it off, ask not to use your memory. To go deeper, ask to dig into your past chats.',
-    'Claude Fable 5.2 on promo credit is unavailable: Claude API request failed (HTTP 401). Nothing else was started in its place. Ask the user what to do.'
+    'Claude Fable 5.2 on the Claude API budget is unavailable: Claude API request failed (HTTP 401). Nothing else was started in its place. Ask the user what to do.'
   ]);
   assert.equal(lostKey.result.reply, null);
-  console.log('a named Fable consult stops when the promo API refuses its key at launch');
+  console.log('a named Fable consult stops when the Claude API refuses its key at launch');
 
   const { addFolder, scanFiles } = require('../../lib/hub/files');
   const shared = path.join(state, 'shared');
@@ -194,6 +194,6 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   const large = await callAsync('run', { project, task: 'Review Spruce', players: [fable], files: ['spruce.txt'], wait_seconds: 20, progress: false });
   assert.equal(large.error_code, 'api_budget_unavailable', JSON.stringify(large));
   assert.equal(requests.length, beforeLarge);
-  console.log('promo reserves the full evidence prompt before sending a request');
+  console.log('Claude API budget reserves the full evidence prompt before sending a request');
   db.close();
 })().catch(error => { console.error(error); process.exitCode = 1; });

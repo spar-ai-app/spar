@@ -30,7 +30,7 @@ const HELP = `
               [--prefer type=player] [--use-api-keys] [--json]
                                             split a task into pieces and pick a player
                                             for each (plan only, nothing is run)
-    spar players budget anthropic           show the Claude API promo budget
+    spar players budget anthropic           show the Claude API budget
     spar players overage <claude player> on|off   control paid extra usage
     spar players list                       show player IDs, sign-in status and usage
     spar players add <claude|codex> <profile>   set up a separate sign-in
@@ -43,9 +43,7 @@ const HELP = `
     spar hub sync now|status|off|on|compact
     spar hub sync restore|rotate <shared-folder>
     spar hub init                           create the local continuity store
-    spar history capture exports [--prepare-only]
-                                            prepare inboxes and import stable exports
-                                            --prepare-only skips scanning and importing
+    spar account list                       list hub account metadata as JSON
 
   ${c.bold('Options')}
     -f, --file <path>          give them a file to work with (repeatable)

@@ -756,7 +756,7 @@ module.exports = async function testRuns(ok) {
     }
     // Without a budget file a Claude API player is refused before any key lookup or request.
     refusedWith((await tool('consult', { project, player: 'anthropic:claude-haiku-5-5', question: 'One question' })).error,
-      'Claude Haiku 5.5 on promo credit is unavailable: Claude API has no budget set. Run spar players budget anthropic --cap <usd> --until <ISO time with timezone>. Nothing else was started in its place. Ask the user what to do.');
+      'Claude Haiku 5.5 on the Claude API budget is unavailable: Claude API has no budget set. Run spar players budget anthropic --cap <usd> --until <ISO time with timezone>. Nothing else was started in its place. Ask the user what to do.');
     refusedWith((await tool('consult', { project, player: 'anthropic:claude-unknown', question: 'One question' })).error,
       '"anthropic:claude-unknown" is not a player name spar knows.');
     assert.match((await tool('consult', { project, player: 'codex', question: 'One question', web: true })).error, /Codex\) is unavailable for connector runs/);

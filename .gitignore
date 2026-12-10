@@ -3,6 +3,7 @@ spar-matches/
 *.log
 .DS_Store
 .agentkit/state/
+PROGRESS.md
 
 *.db-wal
 *.db-shm

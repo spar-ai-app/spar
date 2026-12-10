@@ -1,5 +1,5 @@
 'use strict';
-// Promo Claude API players: request bodies, stream parsing, prices, budget locking and settlement.
+// Claude API budget players: request bodies, stream parsing, prices, budget locking and settlement.
 // Every request goes to an injected fetch. Nothing here opens a socket.
 const assert = require('assert/strict');
 const fs = require('fs');
@@ -11,7 +11,7 @@ const budget = require('../lib/anthropic-budget');
 const { configure } = budget;
 const { SYSTEM } = require('../lib/openrouter');
 
-const key = 'fixture-promo-key-never-print';
+const key = 'fixture-budget-key-never-print';
 const url = 'https://api.anthropic.com/v1/messages';
 const stream = events => new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''));
 const plain = (text, usage = { input_tokens: 50 }, stop = 'end_turn', output = 200) => stream([
@@ -104,7 +104,7 @@ module.exports = async ok => {
   }
   if (!process.getuid) return; // Budget storage requires POSIX ownership and modes.
 
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-promo-api-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-budget-api-'));
   const dir = path.join(home, '.spar');
   const file = path.join(dir, 'anthropic-budget.json');
   const lock = path.join(dir, 'anthropic-budget.lock');
@@ -400,38 +400,39 @@ module.exports = async ok => {
     ok('a live Claude API budget lock is never cleared, and a failed settlement keeps the reservation');
 
     // Availability needs the model's smallest reservation, with search when the run has web on.
-    const promo = require('../lib/hub/run-players');
+    const runPlayers = require('../lib/hub/run-players');
+    const runLeases = require('../lib/hub/run-leases');
     const originalHasKey = anthropic.hasKey;
     let keyChecks = 0, hasKey = true;
     anthropic.hasKey = () => { keyChecks++; return hasKey; };
     try {
-      promo.resetKeyCache();
+      runPlayers.resetKeyCache();
       const fable = 'anthropic:claude-fable-5-2', haiku = 'anthropic:claude-haiku-5-5';
       const sonnet = 'anthropic:claude-sonnet-5-5';
       configure(['--cap', '100', '--until', until()], () => {});
       fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 1 }));
-      assert.equal(promo.promoStatus(fable).ok, true); // $1 covers $0.64 without web.
-      const webStatus = promo.promoStatus(fable, true);
+      assert.equal(runPlayers.budgetStatus(fable).ok, true); // $1 covers $0.64 without web.
+      const webStatus = runPlayers.budgetStatus(fable, true);
       assert.equal(webStatus.ok, false);
       assert.match(webStatus.reason, /^Claude API budget has \$[\d.]+ left, less than the \$1\.87 one turn of this player needs\. Run spar players/);
       fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 0.5 }));
-      assert.equal(promo.promoStatus(fable).ok, false);
-      assert.equal(promo.promoStatus(haiku).ok, true);
-      const listing = promo.promoListing(sonnet, null);
+      assert.equal(runPlayers.budgetStatus(fable).ok, false);
+      assert.equal(runPlayers.budgetStatus(haiku).ok, true);
+      const listing = runPlayers.budgetListing(sonnet, null);
       assert.equal(listing.available, true); // Sonnet needs $0.16 before the prompt without web.
-      assert.equal(listing.billing, 'promo_api');
-      assert.equal(promo.promoStatus(sonnet, true).ok, true); // $0.49 with web.
+      assert.equal(listing.billing, 'api_budget');
+      assert.equal(runPlayers.budgetStatus(sonnet, true).ok, true); // $0.49 with web.
       fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 0.15 }));
-      assert.equal(promo.promoListing(sonnet, null).available, false);
-      assert.equal(promo.promoPlayer(fable).reason, promo.promoStatus(fable).reason);
-      const player = promo.promoPlayer(haiku).agent;
+      assert.equal(runPlayers.budgetListing(sonnet, null).available, false);
+      assert.equal(runPlayers.budgetPlayer(fable).reason, runPlayers.budgetStatus(fable).reason);
+      const player = runPlayers.budgetPlayer(haiku).agent;
       assert.equal(player.precheck(false).ok, true);
       fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 0.01 }));
       assert.equal(player.precheck(false).ok, true); // Haiku needs $0.004 without web.
       assert.equal(player.precheck(true).ok, false); // and about $0.13 with it.
       assert.equal(player.precheck(1).ok, false); // A web value of 1 (as SQLite would store it) counts as web.
       assert.equal(player.precheck(0).ok, true);
-      ok('a promo Claude API player is available only when the budget covers its smallest reservation, with or without web');
+      ok('a Claude API budget player is available only when the budget covers its smallest reservation, with or without web');
 
       // An effort name the Claude API does not accept is dropped for the model default; a valid one is kept.
       configure(['--cap', '100', '--until', until()], () => {});
@@ -442,14 +443,14 @@ module.exports = async ok => {
         return plain('Effort.');
       } });
       try {
-        const opus = promo.promoPlayer('anthropic:claude-opus-5-5').agent;
+        const opus = runPlayers.budgetPlayer('anthropic:claude-opus-5-5').agent;
         assert.equal((await opus.play({ prompt: 'Question', effort: 'minimal' })).text, 'Effort.');
         await opus.play({ prompt: 'Question', effort: 'high' });
         await opus.play({ prompt: 'Question' });
         assert.deepEqual(sent, ['medium', 'high', 'medium']);
         assert.ok(opus.spent > 0);
       } finally { anthropic.makePlayer = originalMake; }
-      ok('a promo Claude API player drops an effort name meant for another CLI and keeps a valid one');
+      ok('a Claude API budget player drops an effort name meant for another CLI and keeps a valid one');
 
       // The turn gets the same web value as the precheck: web 1 searches and is reserved as a web turn.
       const searchedTurns = [];
@@ -458,7 +459,7 @@ module.exports = async ok => {
         return plain('Web.');
       } });
       try {
-        const haikuPlayer = promo.promoPlayer(haiku).agent;
+        const haikuPlayer = runPlayers.budgetPlayer(haiku).agent;
         await haikuPlayer.play({ prompt: 'Question', web: 1 });
         await haikuPlayer.play({ prompt: 'Question', web: 0 });
         assert.deepEqual(searchedTurns, [true, false]);
@@ -468,31 +469,45 @@ module.exports = async ok => {
         await assert.rejects(haikuPlayer.play({ prompt: 'Question', web: 1 }), /exceed the remaining budget/);
         assert.equal(searchedTurns.length, 2);
       } finally { anthropic.makePlayer = originalMake; }
-      ok('a promo Claude API turn and its precheck read the web value the same way');
+      ok('a Claude API budget turn and its precheck read the web value the same way');
 
       // A found key is remembered; a missing key is checked again on the next listing.
-      promo.resetKeyCache();
+      runPlayers.resetKeyCache();
       keyChecks = 0;
       hasKey = false;
-      assert.equal(promo.promoStatus(haiku).ok, false);
+      assert.equal(runPlayers.budgetStatus(haiku).ok, false);
       hasKey = true;
-      assert.equal(promo.promoStatus(haiku).ok, true);
-      assert.equal(promo.promoStatus(haiku).ok, true);
+      assert.equal(runPlayers.budgetStatus(haiku).ok, true);
+      assert.equal(runPlayers.budgetStatus(haiku).ok, true);
       assert.equal(keyChecks, 2);
       ok('the Claude API key check remembers only a found key');
     } finally {
       anthropic.hasKey = originalHasKey;
-      promo.resetKeyCache();
+      runPlayers.resetKeyCache();
     }
 
-    assert.deepEqual(promo.runBilling([{ billing: 'subscription' }]), ['subscription']);
-    assert.deepEqual(promo.runBilling([]), ['subscription']);
-    assert.deepEqual(promo.runBilling([{ billing: 'subscription' }, { billing: 'promo_api' }, { billing: 'promo_api' }]), ['promo_api']);
-    const mixed = promo.runBilling([{ billing: 'api_key' }, { billing: 'subscription' }, { billing: 'promo_api' }]);
-    assert.deepEqual(mixed, ['api_key', 'promo_api']);
+    assert.deepEqual(runPlayers.runBilling([{ billing: 'subscription' }]), ['subscription']);
+    assert.deepEqual(runPlayers.runBilling([]), ['subscription']);
+    assert.deepEqual(runPlayers.runBilling([{ billing: 'subscription' }, { billing: 'api_budget' }, { billing: 'api_budget' }]), ['api_budget']);
+    // Legacy stored values from older hub rows still normalize to api_budget and count toward budget leases.
+    assert.deepEqual(runPlayers.runBilling([{ billing: 'promo_api' }, { billing: 'api_budget' }]), ['api_budget']);
+    assert.equal(runPlayers.normalizeBilling('promo_credit'), 'api_budget');
+    const { summarize } = require('../lib/hub/run-status');
+    const legacySummary = summarize({ run_id: 'legacy-1', status: 'completed', record: {
+      started_at: '2026-12-07T00:00:00.000Z', ended_at: '2026-12-07T00:00:02.000Z',
+      players: [{ side: 'left', id: 'anthropic:claude-fable-5-2' }],
+      turns: [{ turn: 1, side: 'left', attempts: [{ started_at: '2026-12-07T00:00:00.000Z', ended_at: '2026-12-07T00:00:02.000Z', reply: 'ok', billing: 'promo_api' }] }]
+    } });
+    assert.deepEqual(legacySummary.billing, ['api_budget']);
+    assert.equal(legacySummary.turns[0].billing, 'api_budget');
+    const legacyRows = [{ resource: 'player:promo', run_id: 'r1' }, { resource: 'player:budget', run_id: 'r2' }, { resource: 'player:promo', run_id: 'r3' }];
+    assert.equal(runLeases.busy(legacyRows, runLeases.budgetKey)?.run_id, 'r1');
+    assert.equal(runLeases.busy(legacyRows.slice(0, 2), runLeases.budgetKey), null);
+    const mixed = runPlayers.runBilling([{ billing: 'api_key' }, { billing: 'subscription' }, { billing: 'api_budget' }]);
+    assert.deepEqual(mixed, ['api_key', 'api_budget']);
     // Every entry is one kind, so a check for a single kind still matches a run that used two.
-    assert.ok(mixed.includes('promo_api') && mixed.every(kind => !kind.includes('+')));
-    ok('run billing is a list of single kinds, and a run that used OpenRouter and promo Claude API players lists both');
+    assert.ok(mixed.includes('api_budget') && mixed.every(kind => !kind.includes('+')));
+    ok('run billing is a list of single kinds, normalizes legacy stored values, and lists both OpenRouter and Claude API budget players');
   } finally {
     console.error = originalError;
     if (original.HOME === undefined) delete process.env.HOME; else process.env.HOME = original.HOME;

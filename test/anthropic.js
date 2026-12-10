@@ -13,11 +13,11 @@ const { SYSTEM } = require('../lib/openrouter');
 const { agentEnv } = require('../lib/run');
 
 const model = 'claude-haiku-5-5';
-const key = 'fixture-promo-key-never-print';
+const key = 'fixture-budget-key-never-print';
 const bin = path.join(__dirname, '..', 'bin', 'spar.js');
 
 module.exports = async ok => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-promo-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-budget-'));
   const dir = path.join(home, '.spar');
   const file = path.join(dir, 'anthropic-budget.json');
   const log = path.join(dir, 'anthropic-spend.log');
@@ -82,7 +82,7 @@ module.exports = async ok => {
     assert.match(run('--right', 'anthropic:constructor', 'fixture').stderr, allowed);
     const listed = run('players', 'list').stderr;
     for (const id of ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']) {
-      assert.match(listed, new RegExp(`anthropic:${id} .* API player on promo credit .*chat matches and connector runs, not code`));
+      assert.match(listed, new RegExp(`anthropic:${id} .* Claude API budget player .*chat matches and connector runs, not code`));
     }
     assert.doesNotMatch(listed, /chat only/);
     const code = run('--code', '--right', 'anthropic:' + model, 'fixture');
@@ -92,7 +92,7 @@ module.exports = async ok => {
     ok('Claude API players are listed for chat and connector runs, validate model IDs and refuse code matches');
     if (!process.getuid) return; // POSIX ownership and mode are required by this player.
 
-    assert.match(command(), /no budget set/);
+    assert.match(command(), /Claude API budget: not set/);
     await assert.rejects(player.play({ prompt }), /no budget set/);
     command('--cap', '0.000001', '--until', until);
     const budget = readBudget();
@@ -105,7 +105,7 @@ module.exports = async ok => {
     ok('Claude API refuses missing, expired and insufficient budgets before reading the key or sending a request');
 
     command('--cap', '0.1', '--until', until);
-    assert.match(run('doctor').stderr, /Claude API \(promo\): budget \$0.1 left until/);
+    assert.match(run('doctor').stderr, /Claude API budget: \$0.1 left until/);
     assert.equal(fs.statSync(file).mode & 0o777, 0o600);
     process.env.SPAR_TEST_ANTHROPIC_BASE_URL = 'https://example.invalid';
     await assert.rejects(player.play({ prompt }), /test endpoint/);
@@ -195,7 +195,7 @@ module.exports = async ok => {
     }
     assert(!raw.includes(key) && !raw.includes(prompt));
     assert.equal(fs.statSync(log).mode & 0o777, 0o600);
-    assert.match(command('--off'), /no budget set/);
+    assert.match(command('--off'), /Claude API budget: not set/);
     await assert.rejects(player.play({ prompt }), /no budget set/);
     assert.equal(calls, 6);
     command('--until', until, '--cap', '1');
@@ -235,7 +235,7 @@ module.exports = async ok => {
     };
     const match = await runMatch();
     assert.match(match.stderr, /Claude API cost this match: \$0\.0+\d+/);
-    assert.match(match.stderr, /Claude API \(promo\): budget \$.* left until/);
+    assert.match(match.stderr, /Claude API budget: \$.* left until/);
     assert(!match.stderr.includes(key) && !match.stdout.includes(key));
     assert.match(match.stdout, /Answer \[redacted\]/);
     ok('Claude API chat match reports cost and remaining budget without exposing its key');

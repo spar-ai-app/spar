@@ -53,6 +53,7 @@ ok.check = (name, run) => {
   }
 };
 require('./redact')(ok);
+require('./commit-attribution')(ok);
 if (hasSqlite) require('./hub-redact')(ok);
 if (!hasSqlite) console.log('  Hub tests skipped: the hub needs Node 22.13 or later.');
 assert.deepEqual(ok.failed, [], 'redaction review checks failed');
@@ -2663,7 +2664,7 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
     }
     await require('./anthropic-reservation')(ok);
     await require('./anthropic')(ok);
-    await require('./anthropic-promo')(ok);
+    await require('./anthropic-budget')(ok);
     if (hasSqlite) require('./anthropic-connector')(ok);
     await require('./remote')(ok);
     srv = spawn('node', [path.join(__dirname, 'fakes', 'openrouter-server.js'), orState]);

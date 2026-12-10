@@ -276,8 +276,20 @@ module.exports = function testSync(ok) {
       ok('new epoch snapshot recovers a lagging device without the missing batch');
     } finally { lagging.close(); }
 
-    const bad = fs.mkdirSync(path.join(temp, 'private-work', 'dropbox'), { recursive: true });
-    assert.throws(() => sync.init(a, bad, { keystore, rotate: true, replace: true }), /private-work/);
+    const markedRoot = fs.mkdirSync(path.join(temp, 'marked'), { recursive: true });
+    fs.writeFileSync(path.join(markedRoot, '.spar-no-sync'), '');
+    const insideMarked = fs.mkdirSync(path.join(markedRoot, 'dropbox'), { recursive: true });
+    assert.throws(() => sync.init(a, markedRoot, { keystore, rotate: true, replace: true }), /\.spar-no-sync/);
+    assert.throws(() => sync.init(a, insideMarked, { keystore, rotate: true, replace: true }), /\.spar-no-sync/);
+    const containsMarked = fs.mkdirSync(path.join(temp, 'outer', 'nested', 'secret'), { recursive: true });
+    fs.writeFileSync(path.join(containsMarked, '.spar-no-sync'), '');
+    assert.throws(() => sync.init(a, path.join(temp, 'outer'), { keystore, rotate: true, replace: true }), /\.spar-no-sync/);
+    const plainNamed = fs.mkdirSync(path.join(temp, 'private-work', 'dropbox'), { recursive: true });
+    assert.equal(sync.sharedFolder(a, plainNamed), fs.realpathSync.native(plainNamed));
+    const markerDirectory = path.join(plainNamed, '.spar-no-sync');
+    fs.mkdirSync(markerDirectory);
+    assert.equal(sync.sharedFolder(a, plainNamed), fs.realpathSync.native(plainNamed));
+    assert.equal(sync.sharedFolder(a, markerDirectory), fs.realpathSync.native(markerDirectory));
     assert.throws(() => sync.init(a, temp, { keystore, rotate: true, replace: true }), /local hub/);
     const replacement = fs.mkdirSync(path.join(temp, 'replacement'), { recursive: true });
     const rotated = sync.init(a, replacement, { keystore, rotate: true, replace: true });

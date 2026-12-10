@@ -112,7 +112,7 @@ spar --left openrouter:deepseek/deepseek-chat --right openrouter:x-ai/grok-4 "..
 
 Any model on [openrouter.ai/models](https://openrouter.ai/models) can play either side. spar shows roughly what a turn costs before it starts and what the match cost at the end. You pay OpenRouter directly; spar never touches the bill. Web search is off for OpenRouter sides unless you pass `--web`, since it costs extra there.
 
-### Claude API promo budget
+### Claude API budget
 
 On POSIX systems, add the key to macOS Keychain as a generic password with service
 `spar-anthropic-api`, or on Linux save it in `~/.spar/anthropic-api-key` as a regular
@@ -125,7 +125,7 @@ spar players budget anthropic
 spar players budget anthropic --off
 ```
 
-The promo models are Claude Fable 5.2, Claude Opus 5.5, Claude Sonnet 5.5
+The Claude API budget models are Claude Fable 5.2, Claude Opus 5.5, Claude Sonnet 5.5
 (`anthropic:claude-sonnet-5-5`) and Claude Haiku 5.5. Run `spar players list`
 for all model IDs. These players work in terminal chat matches and connector runs.
 Sonnet has a 1M-token context window and supports up to 128K output tokens.

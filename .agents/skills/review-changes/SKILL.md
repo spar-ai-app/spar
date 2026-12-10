@@ -32,7 +32,7 @@ List findings, most serious first, each with a severity and a file:line:
 - **MEDIUM:** edge case, poor error handling, maintainability.
 - **LOW:** nits. Mention only a few.
 
-When reviewing your own work: fix BLOCKING and HIGH now, re-run the checks, and note anything you chose not to fix in `PROGRESS.md` under Known issues. When reviewing someone else's work (or in an automatic review): report only; don't edit files.
+When reviewing your own work: fix BLOCKING and HIGH now, re-run the checks, and note anything you chose not to fix in your local, git-ignored `PROGRESS.md` under Known issues. When reviewing someone else's work (or in an automatic review): report only; don't edit files.
 
 End with one line: `VERDICT: PASS`, `VERDICT: CONCERNS`, or `VERDICT: BLOCKING`.
 

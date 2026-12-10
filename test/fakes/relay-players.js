@@ -1,7 +1,7 @@
 'use strict';
 
 // Relay runs with three and four stand-in players, in their own process. The player, probe, usage,
-// registry and promo modules are replaced before lib/hub/runs.js loads them, so no CLI starts and no
+// registry and run-players modules are replaced before lib/hub/runs.js loads them, so no CLI starts and no
 // API is called. Prints one line per passed check for test/one-call.js.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -15,7 +15,7 @@ Object.assign(process.env, { HOME: root, USERPROFILE: root, FAKE_STATE: root, SP
 // The run start notification on macOS is recorded, not shown.
 require('./connector-notification');
 
-const state = { budget: true, refused: false, signedOut: new Set(), spendAfterPromo: false };
+const state = { budget: true, refused: false, signedOut: new Set(), spendAfterBudget: false };
 const { recipes } = require('../../lib/connector-recipes');
 const output = id => ('1234567890😀'.repeat(1400)) + ' final character for ' + id;
 let replies = 0;
@@ -55,7 +55,7 @@ const stand = id => ({
       await delay(10);
       return { text: output(id) };
     }
-    if (id === fable && state.spendAfterPromo) state.budget = false;
+    if (id === fable && state.spendAfterBudget) state.budget = false;
     return { text: `Answer ${++replies} by ${id}` };
   }
 });
@@ -77,11 +77,11 @@ require('../../lib/usage').createUsage = () => ({
 const active = require('../../lib/active');
 active.registerMatch = () => ({ release() {} });
 active.activeMatches = () => [];
-const promo = require('../../lib/hub/run-players');
+const runPlayers = require('../../lib/hub/run-players');
 const budget = () => (state.budget ? { ok: true } : { ok: false, reason: 'The Claude API budget is spent.' });
-// state.refused: the promo player is refused outright, as getPlayer does at start once the budget is spent.
-promo.promoPlayer = id => state.refused ? { reason: 'The Claude API budget is spent.' }
-  : { agent: { ...stand(id), api: true, billing: 'promo_api', precheck: budget } };
+// state.refused: the Claude API budget player is refused outright, as getPlayer does at start once the budget is spent.
+runPlayers.budgetPlayer = id => state.refused ? { reason: 'The Claude API budget is spent.' }
+  : { agent: { ...stand(id), api: true, billing: 'api_budget', precheck: budget } };
 
 const { openHub, addAccount, addProject, grant } = require('../../lib/hub/store');
 const { addRunTools, runScope } = require('../../lib/hub/runs');
@@ -211,16 +211,16 @@ const fable = 'anthropic:claude-fable-5-2';
     assert.deepEqual(repliesAfterSkip.map(({ player, round, stale }) => [player, round, stale]), [['codex', 2, undefined], ['codex@two', 1, undefined]]);
     assert.deepEqual((await call('get_run_events', { run_id: added.plan_id })).items.map(item => [item.turn, item.player]),
       [[1, 'codex'], [2, 'codex@two'], [3, 'codex']]);
-    // A promo player the caller named still stops the run when its budget runs out.
+    // A Claude API budget player the caller named still stops the run when its budget runs out.
     always('off');
     state.budget = true;
-    const refusal = 'Claude Fable 5.2 on promo credit is unavailable: The Claude API budget is spent. Nothing else was started in its place. Ask the user what to do.';
+    const refusal = 'Claude Fable 5.2 on the Claude API budget is unavailable: The Claude API budget is spent. Nothing else was started in its place. Ask the user what to do.';
     state.refused = true;
     const refused = await call('plan_run', { project, task: 'Relay task', players: ['codex', 'FABLE'], turns: 3 });
     assert.ok(refused.error.startsWith(refusal + ' '), refused.error);
     assert.match(refused.error, /(?:Players that work|No player works) right now/);
     state.refused = false;
-    state.spendAfterPromo = true;
+    state.spendAfterBudget = true;
     for (const turns of [4, undefined]) {
       // Put Fable first so it also closes the fast run.
       const named = await plan(['FaBlE', 'codex'], turns);
@@ -234,8 +234,8 @@ const fable = 'anthropic:claude-fable-5-2';
       assert.equal(shown(named.plan_id).turns.filter(turn => turn.attempts.some(attempt => attempt.reply)).length, 2);
       state.budget = true;
     }
-    state.spendAfterPromo = false;
-    console.log('a named Fable alias refuses at plan time and stops a relay or fast run when a later promo check fails');
+    state.spendAfterBudget = false;
+    console.log('a named Fable alias refuses at plan time and stops a relay or fast run when a later budget check fails');
 
     for (const turns of [4, undefined]) {
       always('off');
@@ -248,12 +248,12 @@ const fable = 'anthropic:claude-fable-5-2';
       db.exec("DELETE FROM connector_run_settings WHERE key = 'approval'");
       // Changing the setting after picking must not change how the saved roster is described.
       always(fable);
-      state.spendAfterPromo = true;
+      state.spendAfterBudget = true;
       const pickedStatus = await finish(picked.plan_id);
       assert.ok(pickedStatus.notices.includes(`Picked player ${fable} was skipped for the rest of this run. The Claude API budget is spent.`),
         JSON.stringify(pickedStatus.notices));
       assert.equal(pickedStatus.result.player, 'codex');
-      state.spendAfterPromo = false;
+      state.spendAfterBudget = false;
       state.budget = true;
     }
     console.log('a task-fit Fable pick skips a later turn in relay and fast runs and keeps its original skip label');

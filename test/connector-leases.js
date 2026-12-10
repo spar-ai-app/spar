@@ -39,17 +39,17 @@ module.exports = async function testConnectorLeases(ok) {
   const children = [];
   const db = openHub(hub);
   const fable = 'anthropic:claude-fable-5-2';
-  const canUsePromo = Boolean(process.getuid);
+  const canUseBudget = Boolean(process.getuid);
   const ids = ['codex@fern', 'codex@juniper', 'codex@spruce', 'claude@mint', 'claude@basil'];
   const reply = [
     { type: 'message_start', message: { usage: { input_tokens: 100 } } },
-    { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Promo reply' } },
+    { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Budget reply' } },
     { type: 'message_delta', usage: { output_tokens: 20 } },
     { type: 'message_stop' }
   ].map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('');
   const leakyToken = 'Lk9xQz2fixtureVaLue7f3a';
   const env = { ...process.env, HOME: root, USERPROFILE: root, SPAR_HUB_DIR: hub,
-    FAKE_STATE: root, SPAR_MCP_NO_RELOAD: '1', FAKE_PROMO_REPLY: reply, FAKE_LEAKY_TOKEN: leakyToken };
+    FAKE_STATE: root, SPAR_MCP_NO_RELOAD: '1', FAKE_BUDGET_REPLY: reply, FAKE_LEAKY_TOKEN: leakyToken };
   const mark = task => fs.writeFileSync(path.join(root, task + '.finish'), '');
   const started = task => fs.existsSync(path.join(root, task + '.started'));
   const until = async (fn, description, timeout = 12_000) => {
@@ -250,12 +250,12 @@ module.exports = async function testConnectorLeases(ok) {
       ok('connector CLI turns report output to the watchdog and pass the lease deadline to the supervisor');
     }
 
-    if (canUsePromo) {
+    if (canUseBudget) {
       // Some sandboxes deny loopback. Use an injected fetch there.
       server.listen(0, '127.0.0.1');
       try {
         await once(server, 'listening');
-        env.FAKE_PROMO_SERVER = `http://127.0.0.1:${server.address().port}`;
+        env.FAKE_BUDGET_SERVER = `http://127.0.0.1:${server.address().port}`;
       } catch (error) {
         if (!['EACCES', 'EPERM'].includes(error.code)) throw error;
       }
@@ -362,30 +362,30 @@ module.exports = async function testConnectorLeases(ok) {
     ok('simultaneous starts take one profile lease and the refused plan can start later');
 
     const cap = await enter(a, 'cap-cli', ids[0]);
-    const rest = canUsePromo ? Array(3).fill(fable) : ids.slice(1, 4);
-    const promos = [];
+    const rest = canUseBudget ? Array(3).fill(fable) : ids.slice(1, 4);
+    const budgetRuns = [];
     for (let i = 0; i < 3; i++) {
       const owner = i === 0 ? a : b;
-      promos.push({ owner, id: await enter(owner, 'cap-' + i, rest[i]) });
+      budgetRuns.push({ owner, id: await enter(owner, 'cap-' + i, rest[i]) });
     }
     const fifth = await b.plan('fifth', [ids[4]]);
     assert.match((await b.start(fifth)).error, /^4 connector runs are active/);
     mark('cap-cli');
     await a.ended(cap);
-    if (canUsePromo) {
+    if (canUseBudget) {
       const budgetFile = () => JSON.parse(fs.readFileSync(path.join(root, '.spar', 'anthropic-budget.json'), 'utf8'));
       const held = budgetFile();
       assert.ok(held.spent_usd >= 1.92 && held.spent_usd <= held.cap_usd);
-      const fourth = await a.plan('promo-fourth', [fable]);
+      const fourth = await a.plan('budget-fourth', [fable]);
       assert.match((await a.start(fourth)).error, /is busy in run/);
-      assert.ok(!started('promo-fourth'));
+      assert.ok(!started('budget-fourth'));
       assert.equal(budgetFile().spent_usd, held.spent_usd);
     }
     for (let i = 0; i < 3; i++) mark('cap-' + i);
-    const replies = await Promise.all(promos.map(({ id, owner }) => owner.ended(id)));
+    const replies = await Promise.all(budgetRuns.map(({ id, owner }) => owner.ended(id)));
     assert.deepEqual(replies.map(run => run.result.reply),
-      rest.map(player => player === fable ? 'Promo reply' : `Reply from ${player}`));
-    ok(canUsePromo ? 'four runs and three promo runs are allowed, with the next start refused' : 'four runs are allowed, with the next start refused');
+      rest.map(player => player === fable ? 'Budget reply' : `Reply from ${player}`));
+    ok(canUseBudget ? 'four runs and three Claude API budget runs are allowed, with the next start refused' : 'four runs are allowed, with the next start refused');
 
     db.prepare('INSERT INTO connector_run_settings VALUES (?)').run('always-player:' + ids[0]);
     const optional = await b.plan('optional', [ids[1], ids[3]]);
@@ -574,11 +574,11 @@ module.exports = async function testConnectorLeases(ok) {
     const emitted = await silence.ended(emitting);
     assert.equal(emitted.status, 'completed');
     assert.ok(emitted.last_output_s >= 0 && emitted.last_output_s < 1);
-    if (canUsePromo) {
+    if (canUseBudget) {
       const api = await enter(silence, 'silent-api', fable);
       assert.equal((await silence.ended(api)).error_code, 'no_output_timeout');
     }
-    ok(canUsePromo ? 'silent CLI and promo players time out while an emitting CLI finishes' : 'a silent CLI times out while an emitting CLI finishes');
+    ok(canUseBudget ? 'silent CLI and Claude API budget players time out while an emitting CLI finishes' : 'a silent CLI times out while an emitting CLI finishes');
 
     const own = await enter(a, 'own-cancel', ids[0]);
     unlock = await lock();
