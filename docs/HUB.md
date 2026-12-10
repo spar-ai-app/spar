@@ -493,7 +493,11 @@ resuming sync from a backup.
 To remove a device or respond to a leaked key, create a new shared folder and
 run `spar hub sync rotate <new-shared-folder>` on a retained device. This starts
 a new group with a new key and a fresh snapshot epoch. Add `--recovery` if you
-want a new paper code. Publish with `now` and pair only the retained devices.
+want a new paper code. Rotate starts publishing the snapshot. If the shared
+folder is unavailable or the worker reaches its time budget, run `spar hub sync
+now` again. Once the new group publishes its initial snapshot, spar removes the
+previous local key unless you passed `--keep-old-key`. Pair only the retained
+devices.
 Use `join --replace` when switching a retained device from the old folder.
 The removed device keeps its old key and data. A leaked key exposes everything
 ever published under that key because Dropbox keeps deleted files and older
@@ -502,7 +506,17 @@ publications may remain recoverable.
 
 `spar hub sync off` pauses Dropbox I/O and leaves the identity, key, local
 history, queued edits, and shared files in place. `sync on` resumes the same
-identity. Use `spar hub sync now` to sync on demand. The history autocapture
+identity.
+
+`spar hub sync leave` removes this device's sync identity and all its recorded
+keys, including keys retained after a rotation. It keeps local history and the
+shared folder intact. Confirm in a terminal or use `--yes` to confirm in a script.
+If a sync worker is active, let it finish and retry. If key deletion fails,
+the output and `sync status` give the location for manual removal. You can
+rerun `leave --yes` to retry failed deletions. Keys orphaned by older versions
+may need manual cleanup if the hub already lost their storage locations.
+
+Use `spar hub sync now` to sync on demand. The history autocapture
 scheduler starts a time-limited sync worker after capture. An on-demand sync
 also uses a separate worker. One worker can sync a hub at a time. A dead
 worker's lease can be taken over, and a worker that stops renewing its

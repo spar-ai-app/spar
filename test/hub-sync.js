@@ -16,7 +16,8 @@ module.exports = function testSync(ok) {
   const b = openHub(path.join(temp, 'b'));
   const c = openHub(path.join(temp, 'c'));
   const keys = new Map();
-  const keystore = { put: ({ device }, key) => keys.set(device, key), get: ({ device }) => keys.get(device) };
+  const keystore = { put: ({ device }, key) => keys.set(device, key), get: ({ device }) => keys.get(device),
+    remove: ({ device }) => keys.delete(device) };
   const tick = db => sync.syncIfEnabled(db, keystore);
   const date = '2026-12-04T00:00:00.000Z';
   const root = path.join(fs.realpathSync.native(shared), 'spar-sync', 'v2');
@@ -297,8 +298,9 @@ module.exports = function testSync(ok) {
     assert.equal(rotated.epoch, 3);
     assert.notEqual(sync.config(a).group_id, group);
     assert.notDeepEqual(keys.get(rotated.device_id), keys.get(device));
-    tick(a);
     const oldKey = keys.get(device);
+    tick(a);
+    assert.equal(keys.has(device), false);
     const snapshot = fs.readFileSync(path.join(sync.journal(replacement, false), rotated.device_id, String(rotated.epoch), '1.bin'));
     assert.throws(() => sync.unseal(oldKey, { ...sync.config(a), head: null }, 1, snapshot));
     assert.ok(fs.existsSync(path.join(root, device, '2', '1.bin')));

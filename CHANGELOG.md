@@ -15,6 +15,7 @@
 - Chat-app runs (`spar_run`, `spar_consult`, `spar_plan_run`, `spar_start_run`) with fast parallel and multi-player relay modes (up to four players), live turn updates, lockdown probes (`spar runs probe`), plain player names and default memory recall.
 - Match recall (`spar --recall`, `spar --recall-project`) giving both players a project brief and Claude Code read-only project search.
 - Encrypted hub sync (`spar hub sync`) across machines through a shared folder such as Dropbox, with terminal fingerprint pairing, snapshots and paper recovery codes.
+- Hub sync can remove a local device and its stored keys. Rotation retires the previous key once the new group publishes.
 - More players and account controls: Gemini through Antigravity CLI, named Claude and Codex profiles (`spar players add`), Claude API budget players (`spar players budget anthropic`), capped OpenRouter connector players and usage/overage tracking (`spar players list`, `spar players overage`).
 - Task planning (`spar plan` with `SPAR.md` directives) and image generation (`spar image` and `generate_image`).
 - Redesigned terminal pong animations (`spar demo animations`), active-match tracking and direct Windows CLI launching without `cmd.exe`.
