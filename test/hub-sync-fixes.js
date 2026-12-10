@@ -577,7 +577,10 @@ module.exports = function testSyncFixes(ok) {
   if (failures.length) throw new Error(`${failures.length} sync regression case(s) failed:\n\n${failures.join('\n\n')}`);
   const result = require('node:child_process').spawnSync(process.execPath,
     [...process.execArgv.filter(arg => arg === '--experimental-sqlite'), path.join(__dirname, 'hub-sync-concurrent.js')],
-    { encoding: 'utf8', timeout: 60000 });
-  assert.equal(result.status, 0, result.stderr || String(result.error));
+    // The 50,000-row snapshot uses two paced yields per batch. Slow CI disks can also
+    // force smaller batches at the 50 ms transaction budget, adding more yields and fsyncs.
+    { encoding: 'utf8', timeout: process.env.CI ? 180_000 : 60_000, killSignal: 'SIGKILL' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
   ok(result.stdout.trim());
 };

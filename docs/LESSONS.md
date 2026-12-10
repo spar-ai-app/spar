@@ -2,6 +2,12 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- A finished connector record can still hold its player lease. Wait for lease deletion before racing or restarting plans that reuse that player.
+- Keep the short no-output watchdog in the silence cases. Starting a SQLite lock helper can otherwise abort the player before the write-retry test begins.
+- A 50,000-row sync snapshot takes more batches and paced yields when slow writes hit the chunk budget. Observe the locked write attempt and give the full workload a larger CI-only watchdog.
+- Test tree-delete cursor progress with the row budget alone. A wall-clock rollback can split the earlier inserts before the delete starts.
+- Release the paused remote write as soon as the stopper reports lock contention. Read the state file directly so spawning a status command cannot spend the stop retry window.
+
 - Move an export inbox aside before reusing its label in another hub. Publish its owner marker atomically without replacement, and test folder limits with multibyte labels.
 
 - Fast connector runs need an explicit choice for independent answers. Flag a repeated closing reply before saving progress so the chat can show it once.

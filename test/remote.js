@@ -602,18 +602,22 @@ async function testRemote(ok = console.log, { http = true } = {}) {
       for (let retry = 0; !fs.existsSync(writePaused) && retry < 100; retry++) await delay(10);
       assert.ok(fs.existsSync(writePaused), 'The tool did not reach the paused write.');
       const stopper = spawn(process.execPath, [...flags, '--require', preload, bin, 'remote', 'stop'],
-        { env, stdio: 'ignore' });
-      const stopped = once(stopper, 'exit');
+        { env, stdio: ['ignore', 'ignore', 'pipe'] });
+      let stopError = '';
+      stopper.stderr.on('data', chunk => { stopError += chunk; });
+      const stopped = once(stopper, 'close');
       for (let retry = 0; !fs.existsSync(stopWaiting) && stopper.exitCode === null && retry < 100; retry++) await delay(10);
       assert.ok(fs.existsSync(stopWaiting), 'Stop did not wait for the operation lock.');
       assert.equal(stopper.exitCode, null);
-      assert.equal(status().mode, 'SYNTHETIC');
+      // A synchronous status child here spends the stopper's lock retry window on process startup.
+      const state = JSON.parse(fs.readFileSync(path.join(root, 'state.json'), 'utf8'));
+      assert.equal(state.mode, 'SYNTHETIC');
       fs.unlinkSync(pauseWrite);
       const [result] = await finished;
       assert.equal(result.status, 'fulfilled', result.reason);
       assert.ok(parse(result.value).id);
       savedConfig = fs.readFileSync(configPath, 'utf8');
-      assert.deepEqual(await stopped, [0, null]);
+      assert.deepEqual(await stopped, [0, null], stopError);
     } finally {
       fs.rmSync(pauseWrite, { force: true });
     }

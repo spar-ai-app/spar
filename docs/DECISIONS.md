@@ -331,3 +331,7 @@ A chat requests one parallel round with `closer: false` or `rounds: 1` when
 the user wants each player's own answer. Fast runs otherwise keep a closing
 turn when eligible. A closing reply that matches its player's opening after
 trimming whitespace references that opening in the result.
+
+## CI triggers (maintainer brief, 10 Dec 2026)
+
+Run the existing nine test checks on pull requests and main pushes. Cancel superseded runs for the same pull request. Keep the required matrix check names.

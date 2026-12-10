@@ -59,13 +59,17 @@ async function run(folder) {
   } finally { db.close(); }
 }
 
-async function worker(folder) {
+async function worker(folder, reportFirstWrite) {
   const key = fs.readFileSync(path.join(folder, 'test-key'));
   let max = 0;
   const state = await sync.workerTick(folder, {
     keystore: { get: () => key },
     onTransaction: ms => {
-            // CI machines (Windows above all) have slow disks; locally the budget is 50 ms with rare small overruns.
+      if (reportFirstWrite) {
+        reportFirstWrite = false;
+        process.send('first write attempted');
+      }
+      // CI machines (Windows above all) have slow disks; locally the budget is 50 ms with rare small overruns.
       assert.ok(ms < (process.env.CI ? 2000 : 250), 'A sync writer transaction took ' + ms + ' ms');
       max = Math.max(max, ms);
     }
@@ -121,9 +125,14 @@ async function test() {
       assert.fail(result.stderr || 'Run exited before playing.');
     })]);
     db.exec('BEGIN IMMEDIATE');
-    const first = launch('worker');
-    try { await delay(150); }
-    finally { db.exec('ROLLBACK'); }
+    const first = launch('blocked-worker');
+    try {
+      // Observe the failed claim while the lock is still held, even on a slow process launch.
+      const [message] = await Promise.race([once(first.child, 'message'), first.done.then(result => {
+        assert.fail(result.stderr || 'Sync exited before attempting the locked write.');
+      })]);
+      assert.equal(message, 'first write attempted');
+    } finally { db.exec('ROLLBACK'); }
     await Promise.race([until(() => sync.config(db).seq >= 1), first.done.then(result => {
       assert.fail(result.stderr || 'Sync exited before publishing.');
     })]);
@@ -177,7 +186,12 @@ async function test() {
 }
 
 const [mode, folder] = process.argv.slice(2);
-(mode === 'run' ? run(folder) : mode === 'worker' ? worker(folder) : test()).catch(error => {
+if (process.send) {
+  // The outer watchdog can kill the fixture while its children still have work or wait on a marker.
+  process.once('disconnect', () => process.exit(1));
+  process.channel.unref();
+}
+(mode === 'run' ? run(folder) : folder ? worker(folder, mode === 'blocked-worker') : test()).catch(error => {
   console.error(error);
   process.exitCode = 1;
 });

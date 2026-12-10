@@ -111,6 +111,8 @@ module.exports = async function testConnectorLeases(ok) {
     await Promise.race([once(child, 'message'), closed.then(() => assert.fail('Write-lock helper exited early'))]);
     return async () => { child.send('release'); await closed; };
   };
+  const released = id => until(() => !db.prepare('SELECT 1 FROM connector_run_leases WHERE run_id = ?').get(id),
+    'Run did not release its leases: ' + id);
   const persisted = id => db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(id)?.raw_json;
   const enter = async (owner, task, player) => {
     const id = await owner.plan(task, [player]);
@@ -341,18 +343,22 @@ module.exports = async function testConnectorLeases(ok) {
     assert.match(persisted(left), /"status":"finished"/);
     ok('cancel_run on a completed or never-started run reports its status, not interrupted');
 
+    // Finished records are visible before the separate lease release commits.
+    await Promise.all([released(left), released(right)]);
     const plans = await Promise.all([a.plan('race-a', [ids[0]]), b.plan('race-b', [ids[0]])]);
     const racers = [a, b];
     const results = await Promise.all(racers.map((owner, index) => owner.start(plans[index])));
     const winner = results.findIndex(result => result.status === 'running');
-    assert.notEqual(winner, -1);
+    assert.notEqual(winner, -1, JSON.stringify(results));
     const loser = 1 - winner;
     assert.match(results[loser].error, /Player codex@fern is busy in run .* \(chat (Rowan|Aster)\)/);
     mark('race-a');
     mark('race-b');
     await racers[winner].ended(plans[winner]);
+    await released(plans[winner]);
     assert.equal((await racers[loser].start(plans[loser])).status, 'running');
     await racers[loser].ended(plans[loser]);
+    await released(plans[loser]);
     ok('simultaneous starts take one profile lease and the refused plan can start later');
 
     const cap = await enter(a, 'cap-cli', ids[0]);
@@ -437,7 +443,8 @@ module.exports = async function testConnectorLeases(ok) {
     assert.ok(!JSON.stringify(leakyEnd).includes(leakyToken));
     ok('the owner answers get_run from memory redacted, as a saved record is');
 
-    const short = await client('Rowan', { retry: 450, ttl: 1600, lost: 1150, silent: 350 });
+    // Starting the lock helper is part of this fixture's setup and can outlast the silence test's timer.
+    const short = await client('Rowan', { retry: 450, ttl: 1600, lost: 1150 });
     const shortPeer = await client('Rowan', { ttl: 1600, lost: 1150 });
     const late = await enter(short, 'late', ids[0]);
     unlock = await lock();
@@ -558,17 +565,18 @@ module.exports = async function testConnectorLeases(ok) {
     await unlock();
     ok('an owner that gives up saving a run drops it from memory');
 
-    const silent = await enter(short, 'silent', ids[0]);
-    assert.equal((await short.ended(silent)).error_code, 'no_output_timeout');
+    const silence = await client('Rowan', { silent: 350 });
+    const silent = await enter(silence, 'silent', ids[0]);
+    assert.equal((await silence.ended(silent)).error_code, 'no_output_timeout');
     const pid = Number(fs.readFileSync(path.join(root, 'silent.started'), 'utf8'));
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
-    const emitting = await enter(short, 'emitting', ids[0]);
-    const emitted = await short.ended(emitting);
+    const emitting = await enter(silence, 'emitting', ids[0]);
+    const emitted = await silence.ended(emitting);
     assert.equal(emitted.status, 'completed');
     assert.ok(emitted.last_output_s >= 0 && emitted.last_output_s < 1);
     if (canUsePromo) {
-      const api = await enter(short, 'silent-api', fable);
-      assert.equal((await short.ended(api)).error_code, 'no_output_timeout');
+      const api = await enter(silence, 'silent-api', fable);
+      assert.equal((await silence.ended(api)).error_code, 'no_output_timeout');
     }
     ok(canUsePromo ? 'silent CLI and promo players time out while an emitting CLI finishes' : 'a silent CLI times out while an emitting CLI finishes');
 

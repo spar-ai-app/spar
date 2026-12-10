@@ -501,6 +501,7 @@ async function testSyncReview(ok) {
     ['should-fix: a slice that stops inside a large tree delete resumes at the delete instead of re-running the slice', () => {
       const g = group();
       const apply = data.apply;
+      const chunkMs = sync.timing.chunkMs;
       try {
         const a = g.hub('a');
         const b = g.hub('b');
@@ -529,7 +530,9 @@ async function testSyncReview(ok) {
           slices.push({ length: slice.length, tombstone: slice[0].row === null });
           return apply(db, local, slice, ...rest);
         };
-        try { tick(b); } finally { data.apply = apply; }
+        // Drive the split with the row budget. The separate overrun case forces the time budget.
+        sync.timing.chunkMs = Infinity;
+        tick(b);
         assert.equal(slices[0].length, 151);
         assert.ok(slices.length >= 3, 'the delete took several passes');
         assert.ok(slices.slice(1).every(slice => slice.length === 1 && slice.tombstone),
@@ -542,6 +545,7 @@ async function testSyncReview(ok) {
         assert.equal(b.prepare("SELECT 1 FROM sync_settings WHERE key = 'receive:' || ?").get(device), undefined, 'the cursor is gone');
       } finally {
         data.apply = apply;
+        sync.timing.chunkMs = chunkMs;
         g.close();
       }
     }],
