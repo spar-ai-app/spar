@@ -598,7 +598,10 @@ module.exports = async function testRuns(ok) {
       await assertGeminiSignIn(false);
       assert.equal(fs.existsSync(geminiHome), false);
       fs.mkdirSync(path.dirname(token), { recursive: true, mode: 0o700 });
-      fs.writeFileSync(token, 'synthetic fixture', { mode: 0o644 });
+      // The shape of agy's file sign-in, with made-up values.
+      const fixtureToken = JSON.stringify({ auth_method: 'oauth', id_token_email: 'pat@example.com',
+        token: { access_token: 'synthetic-access', refresh_token: 'synthetic-refresh', token_type: 'Bearer', expiry: '2030-01-01T00:00:00Z' } });
+      fs.writeFileSync(token, fixtureToken, { mode: 0o644 });
       fs.chmodSync(token, 0o644);
       await assertGeminiSignIn(false);
       fs.chmodSync(token, 0o600);
@@ -632,7 +635,7 @@ module.exports = async function testRuns(ok) {
       const result = await refreshTool('get_run_result', { run_id: consult.run_id });
       assert.deepEqual(result.notices, [notice, overlap]);
       assert.equal(result.reply, 'Gemini connector answer');
-      const warning = 'Gemini refreshed its sign-in during this turn and spar could not keep the new copy.';
+      const warning = 'spar rejected a change to the Gemini sign-in file.';
       assert.equal(result.warnings.length, 1);
       assert.ok(result.warnings[0].startsWith(warning));
       assert.match(result.warnings[0], /agy -p "Reply with the single word PONG\."/);
@@ -669,7 +672,7 @@ module.exports = async function testRuns(ok) {
       assert.deepEqual(record.notices, [notice]);
       assert.equal(record.warnings, undefined);
       assert.equal((await tool('get_run_result', { run_id: plan.plan_id })).warnings, undefined);
-      assert.equal(fs.readFileSync(token, 'utf8'), 'synthetic fixture');
+      assert.equal(fs.readFileSync(token, 'utf8'), fixtureToken);
       assert.equal(record.players[0].cli_version, '1.5.23');
       assert.equal(record.turns[0].attempts[0].reply, 'Gemini connector answer');
       assert.equal(record.turns[0].attempts[0].lockdown_ignored?.search_web, undefined);

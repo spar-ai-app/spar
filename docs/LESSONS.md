@@ -180,3 +180,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Give the POSIX connector supervisor the run lease deadline. It can stop its player while the owner process is suspended.
 
 - Classify player failures at the player call so prompt and other internal errors keep their own status.
+- Give a CLI a private copy of a sign-in file when it can write to that file. A writable symlink lets in-place changes bypass refresh validation.
+- Bind a Gemini refresh to the saved refresh token. Treat candidate expiry as a validity bound and compare the saved digest even with a profile lease.

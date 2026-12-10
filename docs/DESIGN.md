@@ -1,3 +1,17 @@
+## Gemini connector sign-in refresh
+
+Give each POSIX turn and probe a private 0600 copy of the saved token in
+temporary storage. Sweep scratch directories whose recorded owner PID has
+exited. Probes report copy changes and discard their copies. Failed turns warn
+when their copy changed and discard it.
+
+A checked reply may keep a changed copy with the same sign-in method, email
+and refresh token. An expiry, if present, must be within the next two hours.
+Check the saved digest on every keep and compare timestamps only without a
+live profile lease. Wait up to two seconds for the destination lock. Sync the
+file and directory around the atomic rename. Report unrelated I/O by reason
+code and warn only for rejected changes.
+
 ## 2026-12-08 Hub database error review fixes
 
 Catch tool build errors where MCP answers each request. Log only tool names in

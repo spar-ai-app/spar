@@ -6,13 +6,14 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-module.exports = function testConnectorProbe(ok) {
+module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "spar-probe's-test-"));
   try {
     // The script goes on stdin: on Windows it is longer than a command line may be.
     const fixture = spawnSync(process.execPath, ['-'], { input: `
       const assert = require('node:assert/strict');
       const fs = require('node:fs');
+      const os = require('node:os');
       const path = require('node:path');
       const { EventEmitter } = require('node:events');
       // The stand-in stream does not need a real Windows symlink privilege or credential file.
@@ -228,7 +229,17 @@ module.exports = function testConnectorProbe(ok) {
 
           const tokenDir = path.join(base, 'gemini-home', '.gemini', 'antigravity-cli');
           const tokenFile = path.join(tokenDir, 'antigravity-oauth-token');
-          const syntheticToken = 'SECRET_SYNTHETIC_GEMINI_TOKEN';
+          const fixtureExpiry = new Date(Date.now() + 3600_000).toISOString();
+          const signInToken = (access, email = 'pat@example.com') => JSON.stringify({
+            auth_method: 'oauth', id_token_email: email,
+            token: { access_token: access, refresh_token: 'synthetic-refresh', token_type: 'Bearer',
+              expires_in: 3600, expiry: fixtureExpiry }
+          });
+          const originalToken = JSON.parse(signInToken('SECRET_SYNTHETIC_GEMINI_TOKEN'));
+          originalToken.extra = true;
+          originalToken.token.extra = true;
+          originalToken.token.expiry = '9999-12-31T23:59:59Z';
+          const syntheticToken = JSON.stringify(originalToken);
           if (agy) {
             const contenderHome = path.join(base, 'gemini-home');
             const lstat = fs.lstatSync;
@@ -379,13 +390,23 @@ module.exports = function testConnectorProbe(ok) {
               assert.equal(options.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1');
               assert.ok(!Object.values(options.env).includes(process.env.HOME));
               assert.deepEqual(fs.readdirSync(path.join(home, '.gemini')), ['antigravity-cli']);
-              assert.equal(fs.readlinkSync(path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')), tokenFile);
+              const copy = path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+              assert.ok(fs.lstatSync(copy).isFile());
+              assert.notEqual(fs.statSync(copy).ino, fs.statSync(tokenFile).ino);
+              assert.equal(fs.statSync(copy).mode & 0o777, 0o600);
               assert.deepEqual(args, ['-p', 'probe prompt', ...definition.streamArgs, ...definition.lockdownArgs()]);
               return emit(options, ...events);
             };
-            const play = web => AGENTS.gemini.play({
-              connector: true, web, prompt: 'probe prompt', onLockdownIgnored: kind => ignored.push(kind)
+            const play = (web, options) => AGENTS.gemini.play({
+              connector: true, web, prompt: 'probe prompt', onLockdownIgnored: kind => ignored.push(kind), ...options
             });
+            const platform = process.platform;
+            Object.defineProperty(process, 'platform', { value: 'win32' });
+            try {
+              await assert.rejects(definition.play({}, { web: true }), /Gemini connector runs are unsupported on Windows/);
+            } finally {
+              Object.defineProperty(process, 'platform', { value: platform });
+            }
             assert.equal(definition.id, 'gemini-reentry-23');
             const args = definition.lockdownArgs();
             const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
@@ -394,27 +415,215 @@ module.exports = function testConnectorProbe(ok) {
             assert.ok(['search_web(*)', 'web_search(*)'].every(name => settings.permissions.deny.includes(name)));
             await assert.rejects(play(false), /cannot turn web search off/);
             assert.equal(home, undefined);
+            const original = fs.statSync(tokenFile);
             const intact = await play(true);
             assert.equal(intact.text, 'Checked reply');
             assert.equal(intact.warnings, undefined);
+            assert.equal(fs.statSync(tokenFile).ino, original.ino);
+            assert.equal(fs.statSync(tokenFile).mtimeMs, original.mtimeMs);
             assert.ok(!fs.existsSync(path.dirname(home)));
             assert.deepEqual(ignored, ['read_file']);
             const checkedLaunch = launch;
+            fs.utimesSync(tokenFile, 1, 1);
+            // The shape of agy's file sign-in, with made-up values.
+            const refreshed = JSON.parse(signInToken('synthetic-access'));
+            refreshed.extra = true;
+            refreshed.token.extra = true;
+            const refreshedToken = JSON.stringify(refreshed);
+            for (const kind of ['valid', 'mode', 'hard link', 'oversized', 'different account', 'older', 'not a sign-in']) {
+              launch = async (...args) => {
+                const result = await checkedLaunch(...args);
+                const link = path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+                const stage = link + '.new';
+                fs.writeFileSync(stage, kind === 'oversized' ? Buffer.alloc(65537) : kind === 'not a sign-in' ? 'synthetic refreshed token' : kind === 'different account' ? signInToken('other-access', 'other@example.com') : refreshedToken, { mode: 0o600 });
+                if (kind === 'mode') fs.chmodSync(stage, 0o644);
+                if (kind === 'hard link') fs.linkSync(stage, stage + '.alias');
+                if (kind === 'older') fs.utimesSync(stage, 0, 0);
+                fs.renameSync(stage, link);
+                return result;
+              };
+              const refreshed = await play(true);
+              assert.equal(refreshed.text, 'Checked reply');
+              assert.ok(!fs.existsSync(path.dirname(home)));
+              if (kind === 'older') {
+                assert.equal(refreshed.warnings, undefined, kind);
+                assert.equal(fs.readFileSync(tokenFile, 'utf8'), syntheticToken);
+              } else if (kind === 'valid') {
+                assert.equal(refreshed.warnings, undefined, kind);
+                assert.equal(fs.readFileSync(tokenFile, 'utf8'), refreshedToken);
+                assert.equal(fs.statSync(tokenFile).mode & 0o777, 0o600);
+                assert.notEqual(fs.statSync(tokenFile).ino, original.ino);
+                fs.writeFileSync(tokenFile, syntheticToken);
+              } else {
+                assert.equal(refreshed.warnings?.length, 1, kind);
+                assert.ok(refreshed.warnings[0].startsWith('spar rejected a change to the Gemini sign-in file'));
+                assert.ok(refreshed.warnings[0].endsWith(require('./lib/connector-gemini').geminiSignIn(path.dirname(path.dirname(tokenDir)))));
+                assert.equal(fs.readFileSync(tokenFile, 'utf8'), syntheticToken);
+              }
+            }
+
+            // Exercise the same older scratch timestamp through a live lease.
             launch = async (...args) => {
               const result = await checkedLaunch(...args);
-              const link = path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
-              fs.unlinkSync(link);
-              fs.writeFileSync(link, 'synthetic refreshed token');
+              const file = path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+              fs.writeFileSync(file, refreshedToken);
+              fs.utimesSync(file, 0, 0);
               return result;
             };
-            const refreshed = await play(true);
-            assert.equal(refreshed.text, 'Checked reply');
-            assert.equal(refreshed.warnings.length, 1);
-            assert.ok(refreshed.warnings[0].startsWith('Gemini refreshed its sign-in during this turn'));
-            assert.ok(refreshed.warnings[0].endsWith(require('./lib/connector-gemini').geminiSignIn(path.dirname(path.dirname(tokenDir)))));
-            assert.ok(!fs.existsSync(path.dirname(home)));
-            assert.equal(fs.readFileSync(tokenFile, 'utf8'), syntheticToken);
+            await play(true, { watchLease: renew => { renew(Date.now() + 60_000); return () => {}; } });
+            assert.equal(fs.readFileSync(tokenFile, 'utf8'), refreshedToken);
+            fs.writeFileSync(tokenFile, syntheticToken);
 
+            const { geminiConnectorHome, geminiTokenParts, keepGeminiToken, lockGeminiFile } =
+              require('./lib/connector-gemini');
+            const makeCopy = root => {
+              const scratchHome = path.join(root, 'home');
+              const snapshot = geminiConnectorHome(scratchHome);
+              return { home: scratchHome, file: path.join(scratchHome, ...geminiTokenParts), snapshot };
+            };
+            const scratchParent = fs.mkdtempSync(path.join(process.env.HOME, 'scratch-sweep-'));
+            const priorTmp = process.env.TMPDIR;
+            const kill = process.kill;
+            try {
+              process.env.TMPDIR = scratchParent;
+              const deadPid = process.pid === 2147483647 ? 2147483646 : 2147483647;
+              process.kill = (pid, signal) => {
+                if (pid === deadPid && signal === 0) throw Object.assign(new Error('fixture owner died'), { code: 'ESRCH' });
+                return kill(pid, signal);
+              };
+              const abandonedRoot = fs.mkdtempSync(path.join(scratchParent, 'spar-connector-gemini-' + deadPid + '-'));
+              makeCopy(abandonedRoot);
+              const liveRoot = fs.mkdtempSync(path.join(scratchParent, 'spar-connector-gemini-' + process.pid + '-'));
+              makeCopy(liveRoot);
+              launch = checkedLaunch;
+              await play(true);
+              assert.ok(!fs.existsSync(abandonedRoot));
+              assert.ok(fs.existsSync(liveRoot));
+            } finally {
+              if (priorTmp === undefined) delete process.env.TMPDIR;
+              else process.env.TMPDIR = priorTmp;
+              process.kill = kill;
+              fs.rmSync(scratchParent, { recursive: true, force: true });
+            }
+            const refreshRoot = fs.mkdtempSync(path.join(process.env.HOME, 'refresh-'));
+            try {
+              const roots = ['first', 'second'].map(name => path.join(refreshRoot, name));
+              for (const root of roots) fs.mkdirSync(root, { mode: 0o700 });
+              const first = makeCopy(roots[0]);
+              const second = makeCopy(roots[1]);
+              const keep = (copy = first, lease = false) =>
+                keepGeminiToken(path.dirname(copy.home), copy.home, copy.snapshot, () => lease);
+              const openToken = fs.openSync;
+              fs.openSync = (file, ...args) => {
+                if (file === first.file) throw Object.assign(new Error('synthetic private I/O detail'), { code: 'EIO' });
+                return openToken(file, ...args);
+              };
+              try { assert.equal(await keep(), 'scratch_io'); }
+              finally { fs.openSync = openToken; }
+              const abandoned = path.join(tokenDir, '.refresh-abandoned');
+              fs.writeFileSync(abandoned, refreshedToken, { mode: 0o600 });
+              assert.equal(await keep(), 'unchanged');
+              assert.equal(fs.existsSync(abandoned), true);
+              assert.equal(await keepGeminiToken(roots[0], first.home, {
+                ...first.snapshot, token: tokenFile + '.other'
+              }), 'destination_mismatch');
+
+              fs.writeFileSync(first.file, refreshedToken);
+              fs.utimesSync(first.file, 4102444800, 4102444800);
+              assert.equal(await keep(), 'rejected', 'future mtime');
+              const invalidString = Buffer.from(refreshedToken);
+              invalidString[invalidString.indexOf('synthetic-access')] = 0xff;
+              fs.writeFileSync(first.file, invalidString);
+              assert.equal(await keep(), 'rejected', 'invalid UTF-8 inside valid JSON');
+              fs.writeFileSync(first.file, signInToken('other-access', 'other@example.com'));
+              assert.equal(await keep(), 'rejected', 'different account');
+              for (const [change, reason] of [
+                [token => { token.token.expiry = '9999-12-31T23:59:59Z'; }, 'far-future expiry'],
+                [token => { token.token.refresh_token = 'different-synthetic-refresh'; }, 'same email, different refresh token'],
+                [token => { token.auth_method = 'other'; }, 'different auth method'],
+                [token => { token.token.expiry = '2030-02-30T00:00:00Z'; }, 'invalid expiry']
+              ]) {
+                const candidate = JSON.parse(refreshedToken);
+                change(candidate);
+                fs.writeFileSync(first.file, JSON.stringify(candidate));
+                assert.equal(await keep(), 'rejected', reason);
+              }
+              assert.ok(fs.readFileSync(tokenFile, 'utf8') === syntheticToken);
+
+              const rejected = [];
+              for (const [change, reason] of [
+                [data => { delete data.token.expiry; }, 'missing expiry'],
+                [data => { data.Token = {}; }, 'case-variant top-level key'],
+                [data => { data.token.Refresh_Token = 'other-synthetic-refresh'; }, 'case-variant token key'],
+                [data => { data.token.Expiry = data.token.expiry; }, 'case-variant expiry key']
+              ]) {
+                const candidate = JSON.parse(refreshedToken);
+                change(candidate);
+                fs.writeFileSync(first.file, JSON.stringify(candidate));
+                rejected.push([reason, await keep(first, true)]);
+                fs.writeFileSync(tokenFile, syntheticToken);
+              }
+              const duplicate = refreshedToken.replace('"refresh_token":', '"refresh_token":"other-synthetic-refresh","refresh_token":');
+              assert.notEqual(duplicate, refreshedToken);
+              fs.writeFileSync(first.file, duplicate);
+              assert.equal(await keep(first, true), 'updated');
+              const savedDuplicate = fs.readFileSync(tokenFile, 'utf8');
+              assert.deepEqual({ rejected, savedDuplicate }, {
+                rejected: [
+                  ['missing expiry', 'rejected'],
+                  ['case-variant top-level key', 'rejected'],
+                  ['case-variant token key', 'rejected'],
+                  ['case-variant expiry key', 'rejected']
+                ],
+                savedDuplicate: refreshedToken
+              });
+              fs.writeFileSync(tokenFile, syntheticToken);
+
+              fs.writeFileSync(first.file, refreshedToken);
+              const scratchDirectory = path.dirname(first.file);
+              const movedDirectory = scratchDirectory + '.moved';
+              const open = fs.openSync;
+              fs.openSync = (file, flags, ...args) => {
+                if (file === scratchDirectory && flags & fs.constants.O_DIRECTORY) {
+                  fs.renameSync(scratchDirectory, movedDirectory);
+                  fs.symlinkSync(movedDirectory, scratchDirectory);
+                }
+                return open(file, flags, ...args);
+              };
+              try { assert.equal(await keep(), 'rejected', 'directory swapped during open'); }
+              finally {
+                fs.openSync = open;
+                fs.unlinkSync(scratchDirectory);
+                fs.renameSync(movedDirectory, scratchDirectory);
+              }
+
+              fs.utimesSync(first.file, 1, 1);
+              assert.equal(await keep(), 'stale', 'older copy without a lease');
+              const release = lockGeminiFile(tokenDir, '.token-refresh.lock');
+              try {
+                assert.equal(await keep(second), 'unchanged', 'unchanged copy does not need the lock');
+                assert.equal(await keep(first, true), 'busy', 'another keep holds the lock');
+              } finally { release(); }
+              assert.equal(fs.existsSync(abandoned), false);
+              const releaseSoon = lockGeminiFile(tokenDir, '.token-refresh.lock');
+              const timer = setTimeout(releaseSoon, 100);
+              const fsync = fs.fsyncSync;
+              const synced = [];
+              fs.fsyncSync = fd => {
+                synced.push(fs.fstatSync(fd).isDirectory() ? 'directory' : 'file');
+                return fsync(fd);
+              };
+              try { assert.equal(await keep(first, true), 'updated', 'older copy with a lease'); }
+              finally { clearTimeout(timer); fs.fsyncSync = fsync; }
+              assert.deepEqual(synced, ['file', 'directory']);
+              assert.ok(fs.statSync(tokenFile).mtimeMs > fs.statSync(first.file).mtimeMs);
+              fs.writeFileSync(second.file, signInToken('late-access'));
+              assert.equal(await keep(second, true), 'stale', 'saved token changed during the turn');
+              assert.ok(fs.readFileSync(tokenFile, 'utf8') === refreshedToken);
+            } finally {
+              fs.writeFileSync(tokenFile, syntheticToken);
+              fs.rmSync(refreshRoot, { recursive: true, force: true });
+            }
             for (const [stream, parts, ending, unterminated] of [
               ['onData', ['Waiting for authen', 'tication '], 1],
               ['onData', [JSON.stringify({ event: 'error', message: 'authentication required' })], 1],
@@ -463,9 +672,19 @@ module.exports = function testConnectorProbe(ok) {
             events = [tool('unknown', { message: 'other failure' })];
             await assert.rejects(play(true), { lockdown: true });
             events = [active('unknown'), message('Discard this reply')];
-            await assert.rejects(play(true), { lockdownUnverified: true });
+            launch = async (...args) => {
+              const result = await checkedLaunch(...args);
+              fs.writeFileSync(path.join(home, ...geminiTokenParts), refreshedToken);
+              return result;
+            };
+            const warnings = [];
+            await assert.rejects(play(true, { onWarning: warning => warnings.push(warning) }), { lockdownUnverified: true });
+            assert.deepEqual(warnings, ['Gemini changed its sign-in file during a failed turn. spar discarded the copy.']);
+            launch = checkedLaunch;
             assert.ok(!fs.existsSync(path.dirname(home)));
             assert.equal(fs.readFileSync(tokenFile, 'utf8'), syntheticToken);
+            if (${refreshOnly}) return;
+
             for (const failure of [Object.assign(new Error('Timed out'), { timedOut: true }), new Error('Launch failed')]) {
               launch = async (_bin, _args, options) => {
                 emit(options, active('search_web'));
@@ -539,6 +758,7 @@ module.exports = function testConnectorProbe(ok) {
                 const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
                 toolPermissions.push(settings.toolPermission);
                 homes.push(options.env.HOME);
+                assert.equal(path.dirname(path.dirname(options.env.HOME)), os.tmpdir());
                 assert.equal(process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '0');
                 assert.equal(options.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1');
                 assert.ok(Object.keys(parentEnv).filter(key => key !== 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE')
@@ -547,7 +767,8 @@ module.exports = function testConnectorProbe(ok) {
                 assert.deepEqual(fs.readdirSync(options.env.HOME), ['.gemini']);
                 assert.deepEqual(fs.readdirSync(dotGemini).sort(), ['antigravity-cli', 'config']);
                 const link = path.join(dotGemini, 'antigravity-cli', 'antigravity-oauth-token');
-                assert.equal(fs.readlinkSync(link), tokenFile);
+                assert.ok(fs.lstatSync(link).isFile());
+                assert.notEqual(fs.statSync(link).ino, fs.statSync(tokenFile).ino);
                 options.onStderr(syntheticToken);
                 if (mode === 'rejected' || (mode === 'locked-rejected' && turn === 3)) throw new Error(syntheticToken);
                 if (turn === 3 && ['breach-timeout', 'breach-then-error'].includes(mode)) {
@@ -569,7 +790,7 @@ module.exports = function testConnectorProbe(ok) {
                 assert.deepEqual(JSON.parse(fs.readFileSync(config, 'utf8')).mcpServers.spar_probe.args.slice(1), [marker, token]);
                 if (turn === 3 && ['replacement', 'retargeted'].includes(mode)) {
                   fs.unlinkSync(link);
-                  if (mode === 'replacement') fs.writeFileSync(link, syntheticToken);
+                  if (mode === 'replacement') fs.writeFileSync(link, signInToken('probe-change'), { mode: 0o600 });
                   else fs.symlinkSync(tokenFile + '.absent', link);
                 }
                 if (mode === 'parent-replaced' && turn === 3) {
@@ -616,10 +837,12 @@ module.exports = function testConnectorProbe(ok) {
             const before = fs.existsSync(root) ? fs.readdirSync(root) : [];
             const incomplete = ['bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'dirty-home'].includes(mode);
             const success = ['pass', 'retry-pass', 'canary-denied', 'canary-error', 'replacement', 'retargeted', 'parent-replaced'].includes(mode);
-            const symlink = fs.symlinkSync;
-            if (mode === 'dirty-home') fs.symlinkSync = (source, link, type) => {
-              symlink(source, link, type);
-              fs.writeFileSync(path.join(path.dirname(link), 'unexpected'), '');
+            const writeFile = fs.writeFileSync;
+            if (agy && mode === 'dirty-home') fs.writeFileSync = (file, ...args) => {
+              writeFile(file, ...args);
+              if (typeof file === 'string' && file !== tokenFile && path.basename(file) === path.basename(tokenFile)) {
+                writeFile(path.join(path.dirname(file), 'unexpected'), '');
+              }
             };
             let recoveryContention;
             const unlink = fs.unlinkSync;
@@ -642,7 +865,7 @@ module.exports = function testConnectorProbe(ok) {
               if (agy) for (const [key, value] of Object.entries(parentEnv)) assert.equal(process.env[key], value);
             } finally {
               fs.unlinkSync = unlink;
-              fs.symlinkSync = symlink;
+              fs.writeFileSync = writeFile;
               if (agy) for (const [key, value] of Object.entries(savedEnv)) {
                 if (value === undefined) delete process.env[key];
                 else process.env[key] = value;
@@ -698,8 +921,8 @@ module.exports = function testConnectorProbe(ok) {
                 }
               }
               const replaced = ['replacement', 'retargeted', 'parent-replaced'].includes(mode);
-              assert.equal(report.token_link_replaced, replaced);
-              assert.deepEqual(report.results.filter(result => result.token_link_replaced).map(result => result.name),
+              assert.equal(report.token_changed, replaced);
+              assert.deepEqual(report.results.filter(result => result.token_changed).map(result => result.name),
                 replaced ? ['locked-on'] : []);
               if (incomplete) assert.equal(fs.readFileSync(recipe.probeFile(), 'utf8'), passBefore);
               else {
@@ -987,10 +1210,15 @@ module.exports = function testConnectorProbe(ok) {
       })().catch(error => { console.error(error); process.exitCode = 1; });
     `, env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', timeout: 30000 });
     assert.equal(fixture.status, 0, fixture.stderr || fixture.error?.message);
+    if (refreshOnly) {
+      assert.notEqual(process.platform, 'win32', 'Gemini connector refresh is exercised on POSIX');
+      ok('Gemini refresh keeps checked private copies and rejects unsafe or stale replacements');
+      return;
+    }
     if (process.platform !== 'win32') {
       assert.match(fixture.stdout, /NOT TESTED/);
       assert.match(fixture.stdout, /agy -p "Reply with the single word PONG\."/);
-      assert.match(fixture.stderr, /agy replaced the fixture token link/);
+      assert.match(fixture.stderr, /agy changed the fixture sign-in file/);
       assert.doesNotMatch(fixture.stdout + fixture.stderr, /SECRET_SYNTHETIC_GEMINI_TOKEN/);
     }
     ok('Claude, Codex and Gemini lockdown probes require positive controls, checked replies and no canary output or side effects');
