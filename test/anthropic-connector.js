@@ -20,7 +20,7 @@ module.exports = ok => {
       path.join(__dirname, 'fakes', 'promo-connector-run.js')], { env, encoding: 'utf8', timeout: 60000 });
     assert.equal(result.status, 0, result.stderr || String(result.error));
     const lines = result.stdout.trim().split('\n');
-    assert.equal(lines.length, 5, result.stdout);
+    assert.equal(lines.length, 6, result.stdout);
     for (const line of lines) ok(line);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

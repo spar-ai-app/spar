@@ -11,6 +11,15 @@ Check the saved digest on every keep and compare timestamps only without a
 live profile lease. Wait up to two seconds for the destination lock. Sync the
 file and directory around the atomic rename. Report unrelated I/O by reason
 code and warn only for rejected changes.
+## 2026-12-09 Connector run context and reply fixes
+
+Resolve selectors against the selected project's index during planning. Check
+the file reader's grant, verify the scan at start, and store file references in
+attempts. Apply cloud recall filters on every connector and scope checkpoints
+to the run project. Page the result and each player independently. A later
+scheduled failure or skip makes the player's earlier answer stale. Measure
+Gemini prompts after rebuilding any shortened JSON and applying the provider
+instructions. Stand-ins cover stdio recall, remote paging and file selection.
 
 ## 2026-12-08 Hub database error review fixes
 

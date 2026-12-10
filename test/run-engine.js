@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 
 module.exports = async function testRunEngine(ok) {
@@ -237,11 +238,88 @@ module.exports = async function testRunEngine(ok) {
       };
       const one = result(oneOpening, { ended_reason: 'limit', completed_turns: 1 });
       assert.deepEqual([one.status, one.reply], ['completed', 'first at low']);
+      assert.deepEqual(one.player_replies, [{ player: 'claude', turn: 1, round: 1, reply: 'first at low', next_offset: null }]);
       const fellBack = result(closerFailed, { ended_reason: 'limit', completed_turns: 2 });
       assert.deepEqual([fellBack.status, fellBack.reply], ['completed', 'second at low']);
       assert.deepEqual(fellBack.warnings, ['The closing turn by claude gave no answer, so the result is the opening from claude@second.']);
+      const long = context([async () => ({ text: 'A'.repeat(4999) + '🐦 done' }), async () => ({ text: 'Peer reply' })]);
+      await runFast(long);
+      const longResult = result(long, { ended_reason: 'limit', completed_turns: 3 });
+      assert.deepEqual(longResult.player_replies.map(({ player, turn, next_offset }) => [player, turn, next_offset]),
+        [['claude', 3, 4999], ['claude@second', 2, null]]);
+      const page = tools.get('spar_get_run_result').run({ run_id: long.record.id, player: 'claude', offset: 4999 });
+      assert.deepEqual(page.player_replies, [{ player: 'claude', turn: 3, round: 2, reply: '🐦 done', next_offset: null }]);
+      assert.equal(page.next, null);
+      assert.throws(() => tools.get('spar_get_run_result').run({ run_id: long.record.id, player: 'unknown' }), /Unknown player/);
+      assert.equal(longResult.player_replies.find(({ player }) => player === 'claude@second').round, 1);
+      const relay = context([answers(10, 'first'), answers(10, 'other')]);
+      delete relay.record.run_mode;
+      relay.record.turns = ['left', 'right', 'left'].map((side, index) => ({
+        side, turn: index + 1, sequence: index + 1, attempts: [{ prompt: 'Round task', reply: 'Round reply', started_at: stamp, ended_at: stamp }]
+      }));
+      relay.record.skipped_after = { right: 3 };
+      const skipped = result(relay, { ended_reason: 'limit', completed_turns: 3 });
+      assert.deepEqual(skipped.player_replies.map(({ player, stale, round }) => [player, stale, round]),
+        [['claude', undefined, 2], ['claude@second', true, undefined]]);
+      const discarded = context([answers(10, 'first'), answers(10, 'other')]);
+      await runFast(discarded);
+      discarded.record.turns.at(-1).attempts.push({ prompt: 'Retry', started_at: stamp, ended_at: stamp, error_code: 'lockdown_unverified' });
+      const discardedResult = result(discarded, { ended_reason: 'limit', completed_turns: 2 });
+      assert.equal(discardedResult.reply, 'first at medium');
+      assert.equal(discardedResult.player_replies.find(({ player }) => player === 'claude').stale, true);
       const none = result(noAnswers, { ended_reason: 'error', error_code: 'no_answers', completed_turns: 0 });
       assert.deepEqual([none.status, none.error_code, none.reply, none.next_offset], ['error', 'no_answers', undefined, null]);
+      assert.equal((await tools.get('spar_get_run').run({ run_id: noAnswers.record.id })).next, null);
+      // guarded_stop and api_budget_unavailable must not return earlier turns in player_replies or suggest reading them.
+      for (const outcome of [
+        { ended_reason: 'guarded_stop', completed_turns: 1 },
+        { ended_reason: 'error', error_code: 'api_budget_unavailable', completed_turns: 1 },
+        { ended_reason: 'error', error_code: 'tool_lockdown', completed_turns: 1 },
+        { ended_reason: 'error', error_code: 'lockdown_unverified', completed_turns: 1 }
+      ]) {
+        const stopped = context([answers(10, 'partial'), answers(10, 'other')]);
+        await runFast(stopped);
+        const stoppedResult = result(stopped, outcome);
+        assert.equal(stoppedResult.reply, ['tool_lockdown', 'lockdown_unverified'].includes(outcome.error_code) ? 'partial at medium' : undefined);
+        assert.equal(stoppedResult.player_replies, undefined);
+        assert.equal((await tools.get('spar_get_run').run({ run_id: stopped.record.id })).next, null);
+      }
+      // Connector remote brief includes project checkpoint and matching global memory without history grants,
+      // and excludes local-only messages and match artifacts.
+      const { brief } = require('../lib/hub/recall');
+      const runOnlyAccount = randomUUID();
+      db.prepare('INSERT INTO provider_accounts VALUES (?, ?, ?, ?)').run(runOnlyAccount, 'remote', 'brief-remote', stamp);
+      db.prepare('INSERT INTO checkpoints VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(randomUUID(), project, 'Audit Cedar Creek', '[]', '[]', '[]', '[]', '[]', '[]', '[]', runOnlyAccount, stamp);
+      db.prepare(`INSERT INTO memory_entries (id, scope, project_id, kind, status, content, created_at, updated_at)
+        VALUES (?, 'global', NULL, 'fact', 'verified', 'Cedar Creek global fact', ?, ?)`).run(randomUUID(), stamp, stamp);
+      const addMsg = (text, importedFrom, nativeId, localOnly) => {
+        const cid = randomUUID(), sid = randomUUID(), mid = randomUUID();
+        db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?, ?)').run(cid, project, 'Fixture chat', stamp, stamp);
+        db.prepare('INSERT INTO conversation_segments VALUES (?, ?, ?, ?, NULL, ?, ?, NULL)')
+          .run(sid, cid, runOnlyAccount, sid, importedFrom, stamp);
+        db.prepare('INSERT INTO messages (id, segment_id, native_id, position, role, content, created_at) VALUES (?, ?, ?, 0, ?, ?, ?)')
+          .run(mid, sid, nativeId, 'assistant', text, stamp);
+        if (localOnly) db.prepare('INSERT INTO local_only_messages VALUES (?)').run(mid);
+        return cid;
+      };
+      const conversation = addMsg('Cedar Creek shared note', null, null, false);
+      const outside = addProject(db, 'Silver Fen');
+      const checkpoint = db.prepare('INSERT INTO checkpoints VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      checkpoint.run(randomUUID(), conversation, project, 'Private conversation checkpoint',
+        '[]', '[]', '[]', '[]', '[]', '[]', '[]', runOnlyAccount, stamp);
+      checkpoint.run(randomUUID(), null, outside, 'Outside project checkpoint',
+        '[]', '[]', '[]', '[]', '[]', '[]', '[]', runOnlyAccount, stamp);
+      addMsg('Cedar Creek local-only note', null, null, true);
+      addMsg('Cedar Creek match artifact', 'spar-match', 'artifact:1', false);
+      const remoteBrief = brief(db, { id: project, name: 'Engine' }, runOnlyAccount, 'Check Cedar Creek', null, { connector: true, remote: true });
+      assert.match(remoteBrief.body, /Audit Cedar Creek/);
+      assert.match(remoteBrief.body, /Cedar Creek global fact/);
+      assert.match(remoteBrief.body, /Cedar Creek shared note/);
+      assert.doesNotMatch(remoteBrief.body, /local-only note|match artifact|Private conversation checkpoint|Outside project checkpoint/);
+      const stdioBrief = brief(db, { id: project, name: 'Engine' }, runOnlyAccount, 'Check Cedar Creek', null, { connector: true });
+      assert.match(stdioBrief.body, /Cedar Creek shared note/);
+      assert.doesNotMatch(stdioBrief.body, /local-only note|match artifact|Private conversation checkpoint|Outside project checkpoint/);
     }
     ok('get_run_result returns the named result for one opening and for a failed closer, and no reply for no_answers');
 

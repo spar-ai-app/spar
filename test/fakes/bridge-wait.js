@@ -14,7 +14,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-bridge-wait-'));
 let client;
 require('../../lib/remote/oauth').createOAuth = () => ({ authenticate: () => client, challenge: 'Bearer', handle: () => {}, sync: () => {} });
 const { attachBridge } = require('../../lib/remote/bridge');
-const { openHub, addAccount, addProject } = require('../../lib/hub/store');
+const { openHub, addAccount, addProject, grant } = require('../../lib/hub/store');
 const { initialize, runScope } = require('../../lib/hub/runs');
 const { startMatch, saveMatch } = require('../../lib/hub/matches');
 
@@ -85,8 +85,8 @@ const within = (promise, ms, what) => Promise.race([promise, delay(ms).then(() =
         .run(record.id, JSON.stringify({ ...record, label: 'Phone' }), Date.now());
       return record;
     };
-    const finish = record => {
-      Object.assign(record, { status: 'finished', ended_at: new Date().toISOString(), outcome: { ended_reason: 'cancelled', completed_turns: 0 } });
+    const finish = (record, outcome = { ended_reason: 'cancelled', completed_turns: 0 }) => {
+      Object.assign(record, { status: 'finished', ended_at: new Date().toISOString(), outcome });
       delete record.writer;
       saveMatch(db, record);
       db.prepare('DELETE FROM connector_run_leases WHERE run_id = ?').run(record.id);
@@ -123,6 +123,62 @@ const within = (promise, ms, what) => Promise.race([promise, delay(ms).then(() =
     const bound = bridge({ db, boundProject: other });
     const planned = text(await rpc(bound, 'plan_run', plan));
     assert.equal(db.prepare('SELECT project_id FROM connector_runs WHERE id = ?').get(planned.plan_id).project_id, other);
+    const task = '梟'.repeat(32_000);
+    const longPlan = text(await rpc(bound, 'plan_run', { ...plan, task }));
+    assert.ok(longPlan.plan_id, JSON.stringify(longPlan));
+    assert.match(longPlan.notices.join(' '), /preview shows the first 512 characters/);
+    assert.equal(db.prepare("SELECT json_extract(plan, '$.task') AS task FROM connector_runs WHERE id = ?")
+      .get(longPlan.plan_id).task, task);
+    assert.equal((await rpc(bound, 'consult', { question: task })).status, 413);
+    const completed = running();
+    const stamp = new Date().toISOString();
+    completed.turns = completed.players.map(({ side }, index) => ({
+      turn: index + 1, sequence: index + 1, side, round: 1,
+      attempts: [{ prompt: 'Held run', started_at: stamp, ended_at: stamp, reply: String(index).repeat(9000) }]
+    }));
+    delete completed.run_mode;
+    saveMatch(db, completed);
+    const unfinished = text(await rpc(call, 'get_run_result', { run_id: completed.id }));
+    assert.equal(unfinished.reply, '1'.repeat(5000));
+    assert.equal(unfinished.player_replies, undefined);
+    completed.run_mode = 'fast';
+    completed.result = { sequence: 1, player: completed.players[0].id };
+    completed.notices = ['\\'.repeat(6000)];
+    completed.warnings = ['W'.repeat(7500)];
+    finish(completed, { ended_reason: 'limit', completed_turns: 2 });
+    const result = text(await rpc(call, 'get_run_result', { run_id: completed.id }));
+    assert.equal(result.reply.length, 5000);
+    assert.deepEqual(result.notices, completed.notices);
+    assert.deepEqual(result.warnings, completed.warnings);
+    assert.equal(result.next_offset, 5000);
+    assert.deepEqual(result.player_replies.map(({ turn }) => turn), [1, 2]);
+    assert.ok(result.player_replies.every(({ reply, next_offset }) => reply.length === next_offset && next_offset > 0));
+    assert.match(result.next, /with player set to its ID and offset set to its next_offset/);
+    assert.doesNotMatch(result.next, /spar_propose_memory|spar_create_checkpoint/);
+    const pageTwo = text(await rpc(call, 'get_run_result', { run_id: completed.id, offset: result.next_offset }));
+    assert.deepEqual(pageTwo.player_replies.map(({ reply }) => reply.slice(0, 10)), ['0'.repeat(10), '1'.repeat(10)]);
+    for (const [index, first] of result.player_replies.entries()) {
+      let full = first.reply;
+      let offset = first.next_offset;
+      while (offset !== null) {
+        const page = text(await rpc(call, 'get_run_result', { run_id: completed.id, player: first.player, offset }));
+        assert.equal(page.reply, undefined);
+        assert.equal(page.player_replies.length, 1);
+        full += page.player_replies[0].reply;
+        offset = page.player_replies[0].next_offset;
+      }
+      assert.equal(full, String(index).repeat(9000));
+    }
+    assert.match(text(await rpc(call, 'get_run_result', { run_id: completed.id, player: 'unknown' })).error, /Unknown player/);
+    const files = Array.from({ length: 32 }, (_, index) => '\u0001'.repeat(255) + String.fromCharCode(65 + index));
+    grant(db, account, other);
+    const deniedPlan = text(await rpc(bound, 'plan_run', { ...plan, task: '\u0001'.repeat(32_000), files, folder_id: '\u0001'.repeat(256) }));
+    assert.match(deniedPlan.error, /attachments are unavailable/);
+    const deniedStart = text(await rpc(bound, 'start_run', { plan_id: longPlan.plan_id, files }));
+    assert.match(deniedStart.error, /attachments are unavailable/);
+
+    console.log('remote run tools accept a 32000-character Unicode task and page all player replies');
+
     assert.ok(lockTaken > 0);
     console.log('the remote bridge passes its bound project to run tools as the default project');
   } finally {

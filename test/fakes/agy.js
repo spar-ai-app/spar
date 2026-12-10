@@ -243,6 +243,7 @@ if (value('--mode') === 'accept-edits') {
 }
 
 if (args[0] === '-p') {
+  fs.writeFileSync(path.join(state, 'agy-connector-prompt.txt'), args[1]);
   if (process.env.FAKE_AGY_REFRESH === '1') {
     const link = path.join(process.env.HOME, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
     fs.unlinkSync(link);

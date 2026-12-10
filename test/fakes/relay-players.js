@@ -27,7 +27,8 @@ const stand = id => ({
 const players = require('../../lib/players');
 players.playerIds = () => ['codex', 'codex@two', 'codex@three', 'codex@four'];
 players.validPlayer = () => true;
-players.player = id => ({ ...stand(id), bin: 'codex', configDir: path.join(process.env.SPAR_HUB_DIR, id) });
+players.player = id => id.startsWith('openrouter:') ? require('../../lib/openrouter').makePlayer(id.slice('openrouter:'.length)) :
+  { ...stand(id), bin: 'codex', configDir: path.join(process.env.SPAR_HUB_DIR, id) };
 require('../../lib/agents').connectorRefusal = () => null;
 const run = require('../../lib/run');
 run.pinCli = () => '/fake/cli';
@@ -45,8 +46,9 @@ const budget = () => (state.budget ? { ok: true } : { ok: false, reason: 'The Cl
 promo.promoPlayer = id => state.refused ? { reason: 'The Claude API budget is spent.' }
   : { agent: { ...stand(id), api: true, billing: 'promo_api', precheck: budget } };
 
-const { openHub, addAccount, addProject } = require('../../lib/hub/store');
+const { openHub, addAccount, addProject, grant } = require('../../lib/hub/store');
 const { addRunTools, runScope } = require('../../lib/hub/runs');
+const { createTools } = require('../../lib/hub/mcp-tools');
 const { callTool } = require('../../lib/hub/mcp');
 const { runHub } = require('../../lib/hub/cli');
 
@@ -162,6 +164,8 @@ const fable = 'anthropic:claude-fable-5-2';
     assert.deepEqual(addedRecord.turns.map(turn => [turn.turn, turn.sequence]), [[1, 1], [2, 2], [3, 3]]);
     assert.deepEqual(addedStatus.turns.map(turn => turn.n), [1, 2, 3]);
     assert.equal(addedStatus.cursor, 4);
+    const repliesAfterSkip = (await call('get_run_result', { run_id: added.plan_id })).player_replies;
+    assert.deepEqual(repliesAfterSkip.map(({ player, round, stale }) => [player, round, stale]), [['codex', 2, undefined], ['codex@two', 1, undefined]]);
     assert.deepEqual((await call('get_run_events', { run_id: added.plan_id })).items.map(item => [item.turn, item.player]),
       [[1, 'codex'], [2, 'codex@two'], [3, 'codex']]);
     // A promo player the caller named still stops the run when its budget runs out.
@@ -180,6 +184,8 @@ const fable = 'anthropic:claude-fable-5-2';
       const namedStatus = await finish(named.plan_id, 'error');
       assert.equal(namedStatus.error_code, 'api_budget_unavailable');
       assert.equal(namedStatus.result.reply, null);
+      assert.equal(namedStatus.next, null);
+      assert.equal((await call('get_run_result', { run_id: named.plan_id })).player_replies, undefined);
       assert.ok(namedStatus.notices.includes(refusal), JSON.stringify(namedStatus));
       assert.equal(shown(named.plan_id).turns.filter(turn => turn.attempts.some(attempt => attempt.reply)).length, 2);
       state.budget = true;
@@ -245,6 +251,58 @@ const fable = 'anthropic:claude-fable-5-2';
     assert.ok(fastStatus.result.reply, JSON.stringify(fastStatus));
     always('off');
     console.log('an added always-player refused at the start of a relay or a fast run is skipped with a notice, and the run completes');
+
+    // Starting a plan with existing plan notices and recall across a brief SQLITE_BUSY lock does not
+    // duplicate runtime notices or write them back into the stored plan.
+    always(fable);
+    const busyPlan = await call('plan_run', { project, task: 'Busy start recall check', players: ['codex', 'codex@two'], turns: 3, recall: true });
+    const beforePlan = storedPlan(busyPlan.plan_id);
+    const blocker = openHub(process.env.SPAR_HUB_DIR, { recover: false });
+    try {
+      blocker.exec('BEGIN IMMEDIATE');
+      setTimeout(() => { try { blocker.exec('COMMIT'); } catch {} }, 350);
+      const started = await call('start_run', { plan_id: busyPlan.plan_id });
+      assert.equal(started.status, 'running', JSON.stringify(started));
+      assert.equal(started.notices.filter(line => line.startsWith('Recall brief:')).length, 1, JSON.stringify(started.notices));
+      assert.deepEqual(storedPlan(busyPlan.plan_id), beforePlan);
+      for (let tries = 0; tries < 300; tries++) {
+        if ((await call('get_run', { run_id: busyPlan.plan_id })).status !== 'running') break;
+        await delay(20);
+      }
+      assert.equal((await call('get_run', { run_id: busyPlan.plan_id })).status, 'completed');
+    } finally {
+      try { blocker.exec('ROLLBACK'); } catch {}
+      blocker.close();
+      always('off');
+    }
+
+    const api = 'openrouter:fixture/spruce';
+    db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(api, 'fixture-provider', 2);
+    grant(db, account, project);
+    const { addFolder, scanFiles } = require('../../lib/hub/files');
+    const shared = path.join(root, 'shared');
+    fs.mkdirSync(shared);
+    fs.writeFileSync(path.join(shared, 'spruce.txt'), '梟'.repeat(200_000));
+    addFolder(db, project, shared);
+    scanFiles(db, project);
+    const routerTools = createTools(db, { id: account }, { connector: { stops: new Set() } });
+    process.env.SPAR_CONNECTOR_OPENROUTER_API_KEY = 'fake-connector-key';
+    const routerRequests = [];
+    const fetch = globalThis.fetch;
+    globalThis.fetch = async (url, options) => {
+      routerRequests.push([new URL(url).pathname, options.method ?? 'GET']);
+      return Response.json({ data: { is_management_key: false, include_byok_in_limit: true,
+        limit_reset: null, limit: 2, limit_remaining: 0 } });
+    };
+    try {
+      const capped = await call('run', { project, task: 'Review Spruce', players: [api], files: ['spruce.txt'], wait_seconds: 20 }, routerTools);
+      assert.equal(capped.error_code, 'api_cap_unverified', JSON.stringify(capped));
+      assert.deepEqual(routerRequests, [['/api/v1/key', 'GET']]);
+      console.log('OpenRouter checks the key cap before sending a large evidence prompt');
+    } finally {
+      globalThis.fetch = fetch;
+      delete process.env.SPAR_CONNECTOR_OPENROUTER_API_KEY;
+    }
 
     // A caller who has left starts nothing, also with named players and no picking.
     const gone = new AbortController();

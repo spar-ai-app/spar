@@ -442,7 +442,14 @@ module.exports = async function testRuns(ok) {
     const page = await tool('list_projects', { offset: 1, limit: 1 });
     assert.deepEqual(page, { items: [], total: 1, has_more: false });
     assert.match((await tool('plan_run', { ...params, turns: 7 })).error, /Invalid value/);
-    assert.match((await tool('plan_run', { ...params, task: 'z'.repeat(4097) })).error, /Invalid value/);
+    assert.match((await tool('plan_run', { ...params, task: 'z'.repeat(32001) })).error, /Invalid value/);
+    assert.match((await tool('consult', { project, player: 'claude', question: 'z'.repeat(4097) })).error, /Invalid value/);
+    assert.match((await tool('plan_run', { ...params, project: 'z'.repeat(4097) })).error, /Invalid value/);
+    for (const name of ['spar_run', 'spar_plan_run', 'spar_start_run']) {
+      const { properties } = descriptions.find(tool => tool.name === name).inputSchema;
+      assert.equal(properties.recall.type, 'boolean');
+      assert.equal(properties.files.type, 'array');
+    }
     assert.match((await tool('plan_run', { ...params, players: ['openrouter:test/model'] })).error, /cannot take more than one turn/);
     // One player with no turns given is a single answer, not a refusal.
     assert.match((await tool('plan_run', { ...params, turns: undefined, players: ['openrouter:test/model'] })).error, /Player unavailable/);
@@ -451,6 +458,13 @@ module.exports = async function testRuns(ok) {
     const api = 'openrouter:test/model';
     if (!canRunClaude) db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(api, 'test-provider', 2);
     const allowed = canRunClaude ? params : { ...params, players: [api], turns: 1 };
+    const fullTask = 'z'.repeat(31_996) + ' tail';
+    const longPlan = await tool('plan_run', { ...allowed, task: fullTask.slice(1) });
+    assert.equal(longPlan.error, undefined);
+    assert.equal(JSON.parse(db.prepare('SELECT plan FROM connector_runs WHERE id = ?').get(longPlan.plan_id).plan).task, fullTask.slice(1));
+    assert.match((await tool('list_players', { project })).items.find(item => item.id === 'codex').description,
+      /Codex CLI, not the ChatGPT app.*no ChatGPT app chat history.*only when recall is on/);
+    ok('run tools expose context options, only tasks allow 32000 characters, and Codex explains its history');
     const plan = await tool('plan_run', allowed);
     if (canRunClaude) {
       // The opener gets the plain task: no peer has answered yet.
@@ -467,6 +481,7 @@ module.exports = async function testRuns(ok) {
     db.exec("DELETE FROM connector_run_settings WHERE key IN ('approval', 'paused'); INSERT INTO connector_run_settings VALUES ('approval')");
     assert.equal((await tool('start_run', { plan_id: plan.plan_id })).status, 'approval_required');
     db.prepare('UPDATE connector_runs SET approved = 1 WHERE id = ?').run(plan.plan_id);
+    assert.match((await tool('start_run', { plan_id: plan.plan_id, recall: true })).error, /Create a new plan/);
     const competing = await tool('plan_run', allowed);
     db.prepare('UPDATE connector_runs SET approved = 1 WHERE id = ?').run(competing.plan_id);
     assert.match((await other.tool('start_run', { plan_id: competing.plan_id })).error, /access denied/);
@@ -615,6 +630,16 @@ module.exports = async function testRuns(ok) {
       assert.equal(unset.web, false, JSON.stringify(unset));
       assert.equal(unset.disclosures[0].web, true);
       assert.deepEqual(unset.notices, [notice]);
+      const recalled = await tool('plan_run', { ...geminiArgs, recall: true });
+      assert.match(recalled.notices.join(' '), /Recalled text is in Gemini's prompt/);
+      const geminiFiles = path.join(root, 'gemini-evidence');
+      fs.mkdirSync(geminiFiles);
+      fs.writeFileSync(path.join(geminiFiles, 'elm.txt'), '木'.repeat(8000));
+      const { addFolder, scanFiles } = require('../lib/hub/files');
+      addFolder(db, project, geminiFiles);
+      scanFiles(db, project);
+      const filesPlan = await tool('plan_run', { ...geminiArgs, files: ['elm.txt'] });
+      assert.match(filesPlan.notices.join(' '), /Project file evidence is in Gemini's prompt/);
       const mixedWeb = await tool('plan_run', { ...geminiArgs, players: ['gemini', 'claude'], turns: 2 });
       assert.deepEqual(mixedWeb.disclosures.map(item => item.web), [true, false]);
       db.prepare('DELETE FROM connector_runs WHERE id = ?').run(mixedWeb.plan_id);
@@ -635,6 +660,49 @@ module.exports = async function testRuns(ok) {
       const result = await refreshTool('get_run_result', { run_id: consult.run_id });
       assert.deepEqual(result.notices, [notice, overlap]);
       assert.equal(result.reply, 'Gemini connector answer');
+      const longGemini = await refreshTool('run', { ...geminiArgs, task: '梟'.repeat(32_000), files: ['elm.txt'], wait_seconds: 0 });
+      assert.ok(longGemini.run_id, JSON.stringify(longGemini));
+      await until(refreshTool, longGemini.run_id, 'completed');
+      const { matchDetails } = require('../lib/hub/matches');
+      const geminiRecord = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(longGemini.run_id));
+      const bounded = fs.readFileSync(path.join(root, 'agy-connector-prompt.txt'), 'utf8');
+      assert.ok(Buffer.byteLength(bounded) <= 112 * 1024);
+      assert.match(bounded, /^Answer as Gemini in a chat\./);
+      assert.match(bounded, /Prompt shortened.*<project_files>.*elm.txt/s);
+      assert.match(geminiRecord.notices.join(' '), /Prompt shortened/);
+      const stored = geminiRecord.turns[0].attempts[0];
+      assert.deepEqual(stored.project_files.map(file => file.name), ['elm.txt']);
+      assert.doesNotMatch(stored.prompt, /<project_files>|木/);
+      if (canRunClaude) {
+        const relay = await refreshTool('run', { ...geminiArgs, players: ['claude', 'gemini'], turns: 2,
+          task: '梟'.repeat(32_000), files: ['elm.txt'], wait_seconds: 0 });
+        await until(refreshTool, relay.run_id, 'completed');
+        const prompt = fs.readFileSync(path.join(root, 'agy-connector-prompt.txt'), 'utf8');
+        assert.ok(Buffer.byteLength(prompt) <= 112 * 1024);
+        const [prepared, json, marker, evidence] = prompt.split('\n\n');
+        assert.match(prepared, /^Answer as Gemini in a chat\./);
+        const review = JSON.parse(json);
+        assert.ok(review.task.length < 32_000);
+        assert.match(review.instructions, /Review and revise/);
+        assert.equal(review.peer_answers[0].player, 'claude');
+        assert.ok(review.peer_answers[0].answer);
+        assert.match(marker, /Prompt shortened/);
+        assert.match(evidence, /<project_files>.*elm.txt/s);
+      }
+      // Fast mode: the opener's task is plain text and the closer's is JSON; both shorten without a parse error.
+      const { promptFor } = require('../lib/hub/runs');
+      const agy = { bin: 'agy', preparePrompt: text => 'Answer as Gemini in a chat.\n\n' + text };
+      let shortened = 0;
+      const opener = promptFor(agy, '梟'.repeat(60_000), undefined, true, '', () => shortened++, true);
+      assert.ok(Buffer.byteLength(opener) <= 112 * 1024);
+      assert.match(opener, /Prompt shortened/);
+      const closer = promptFor(agy, JSON.stringify({ task: '梟'.repeat(60_000), answers: [{ player: 'codex', answer: '木'.repeat(60_000) }] }),
+        undefined, true, '', () => shortened++, true);
+      assert.ok(Buffer.byteLength(closer) <= 112 * 1024);
+      assert.equal(JSON.parse(closer.split('\n\n')[1]).answers[0].player, 'codex');
+      assert.equal(shortened, 2);
+      require('../lib/hub/files').removeFolder(db, project, geminiFiles);
+
       const warning = 'spar rejected a change to the Gemini sign-in file.';
       assert.equal(result.warnings.length, 1);
       assert.ok(result.warnings[0].startsWith(warning));
@@ -822,6 +890,103 @@ module.exports = async function testRuns(ok) {
       assert.equal(fastAudit.status, 0, fastAudit.stderr);
       assert.deepEqual(JSON.parse(fastAudit.stdout).match.turns.map(turn => typeof turn.seconds), ['number', 'number', 'number']);
       ok('a fast connector run passes effort to the fake Claude CLI, closes with the first player and shows per-turn seconds in the audit');
+      {
+        const stamp = new Date().toISOString();
+        const memory = db.prepare(`INSERT INTO memory_entries
+          (id, scope, project_id, kind, status, content, created_at, updated_at)
+          VALUES (?, ?, ?, 'fact', 'verified', ?, ?, ?)`);
+        memory.run(randomUUID(), 'project', project, 'Marble Finch project memory ' + secret, stamp, stamp);
+        memory.run(randomUUID(), 'global', null, 'Marble Finch global memory', stamp, stamp);
+        memory.run(randomUUID(), 'global', null, 'Unrelated global memory', stamp, stamp);
+        memory.run(randomUUID(), 'project', hidden, 'Marble Finch outside memory', stamp, stamp);
+        let artifactMessage;
+        for (const [where, text, source, localOnly] of [[project, 'Marble Finch shared message'], [hidden, 'Marble Finch outside message'],
+          [project, 'Marble Finch private message', null, true], [project, 'Marble Finch match artifact', 'spar-match']]) {
+          const cid = randomUUID(), sid = randomUUID();
+          db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?, ?)').run(cid, where, 'Fixture chat', stamp, stamp);
+          db.prepare('INSERT INTO conversation_segments VALUES (?, ?, ?, ?, NULL, ?, ?, NULL)')
+            .run(sid, cid, account, sid, source ?? null, stamp);
+          const messageId = randomUUID();
+          db.prepare('INSERT INTO messages (id, segment_id, native_id, position, role, content, created_at) VALUES (?, ?, ?, 0, ?, ?, ?)')
+            .run(messageId, sid, source ? 'artifact:1' : null, 'assistant', text, stamp);
+          if (localOnly) db.prepare('INSERT INTO local_only_messages VALUES (?)').run(messageId);
+          if (source) artifactMessage = messageId;
+        }
+        const { addFolder, scanFiles } = require('../lib/hub/files');
+        const shared = path.join(root, 'shared');
+        fs.mkdirSync(shared);
+        fs.writeFileSync(path.join(shared, 'invoice.txt'), 'Invoice total: 37\n' + 'x'.repeat(200_010) + ' omitted tail');
+        const folder = addFolder(db, project, shared);
+        const hasColon = process.platform !== 'win32';
+        if (hasColon) fs.writeFileSync(path.join(shared, 'notes 10:30.txt'), 'Marble Finch appointment');
+        scanFiles(db, project);
+        const indexed = (await tool('list_project_files', { project })).items;
+        const invoiceId = indexed.find(file => file.relative_path === 'invoice.txt').file_id;
+        assert.equal((await tool('read_project_file', { project, file_id: invoiceId })).status, 'ok');
+        assert.match((await tool('plan_run', { ...allowed, files: ['invoice.txt', 'invoice.txt'] })).error, /unique/);
+        const options = { project, players: ['claude', 'claude@second'], task: 'Marble Finch', recall: true,
+          files: ['invoice.txt'], folder_id: folder.id };
+        db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, runOnly, runScope);
+        assert.match((await tool('plan_run', { ...options, project: runOnly })).error, /Access denied/i);
+        db.prepare('DELETE FROM connector_permissions WHERE project_id = ?').run(runOnly);
+        assert.match((await tool('plan_run', { ...options, files: ['missing.txt'] })).error, /Cannot attach project file.*missing/);
+        assert.match((await tool('plan_run', { ...options, files: ['../invoice.txt'] })).error, /Invalid relative path/);
+        const otherFolder = path.join(root, 'other-evidence');
+        fs.mkdirSync(otherFolder);
+        fs.writeFileSync(path.join(otherFolder, 'invoice.txt'), 'Maple Kite invoice');
+        addFolder(db, project, otherFolder);
+        scanFiles(db, project);
+        assert.match((await tool('plan_run', { ...options, folder_id: undefined })).error, /Supply folder_id/);
+        const noContext = await tool('plan_run', { ...options, recall: undefined, files: undefined, folder_id: undefined });
+        const badFile = await tool('start_run', { plan_id: noContext.plan_id, files: ['missing.txt'] });
+        assert.match(badFile.error, /Cannot attach project file.*missing/);
+        const started = await tool('start_run', { plan_id: noContext.plan_id, recall: true, files: options.files, folder_id: folder.id });
+        assert.equal(started.status, 'running', JSON.stringify(started));
+        await until(tool, started.run_id, 'completed');
+        const result = await tool('get_run_result', { run_id: started.run_id });
+        assert.match(result.notices.join(' '), /2 memories and 1 message/);
+        assert.match(result.notices.join(' '), /was cut to 200,000/);
+        assert.match(result.next, /spar_propose_memory or spar_create_checkpoint/);
+        const attempts = readRecord(started.run_id).turns.map(turn => turn.attempts[0]);
+        assert.ok(attempts.every(attempt => attempt.project_files[0].file_id === invoiceId &&
+          !attempt.prompt.includes('Invoice total: 37')));
+        const launchedPrompts = () => fs.readdirSync(root).filter(name => /^prompt-[0-9]+\.md$/.test(name))
+          .map(name => fs.readFileSync(path.join(root, name), 'utf8')).filter(prompt => prompt.includes('Invoice total: 37'));
+        const prompts = launchedPrompts();
+        assert.equal(prompts.length, 3);
+        for (const prompt of prompts) {
+          assert.match(prompt, /<recalled_context/);
+          assert.match(prompt, /Marble Finch project memory \[redacted\]/);
+          assert.match(prompt, /Marble Finch global memory/);
+          assert.match(prompt, /Marble Finch shared message/);
+          assert.match(prompt, /<project_files>.*Invoice total: 37/s);
+          assert.doesNotMatch(prompt, /outside memory|outside message|private message|match artifact|Unrelated global memory|omitted tail/);
+          assert.ok(!prompt.includes(secret));
+        }
+        assert.deepEqual(result.player_replies.map(({ player, turn }) => [player, turn]), [['claude', 3], ['claude@second', 2]]);
+        const relay = await tool('run', { ...options, files: [...(hasColon ? ['notes 10:30.txt'] : []), invoiceId], turns: 2, wait_seconds: 0 });
+        await until(tool, relay.run_id, 'completed');
+        const relayPrompts = launchedPrompts().filter(prompt => hasColon ? prompt.includes('Marble Finch appointment') : true);
+        assert.ok(relayPrompts.length >= 2);
+        assert.ok(relayPrompts.every(prompt => prompt.includes('Marble Finch global memory') && prompt.includes('Invoice total: 37')));
+        if (hasColon) assert.ok(relayPrompts.every(prompt => prompt.includes('Marble Finch appointment')));
+        const pinned = await tool('plan_run', { ...options, turns: 1 });
+        assert.ok(pinned.plan_id, JSON.stringify(pinned));
+        const renameIndex = db.prepare('UPDATE project_files SET relative_path = ? WHERE id = ?');
+        renameIndex.run('displaced.txt', invoiceId);
+        try {
+          const reselected = await tool('start_run', { plan_id: pinned.plan_id });
+          assert.match(reselected.error, /changed identity/);
+        } finally {
+          renameIndex.run('invoice.txt', invoiceId);
+        }
+
+        fs.appendFileSync(path.join(shared, 'invoice.txt'), 'changed');
+        assert.match((await tool('run', { ...options, turns: 1 })).error, /Cannot attach project file.*changed/);
+        db.prepare('DELETE FROM messages WHERE id = ?').run(artifactMessage);
+        ok('stdio connector context excludes local-only messages and artifacts, accepts file IDs and colon names, and bounds evidence');
+      }
+
       // Date back every completed fixture run before starting more runs.
       db.prepare("UPDATE connector_runs SET started = '2000-01-01T00:00:00.000Z' WHERE started IS NOT NULL").run();
       {

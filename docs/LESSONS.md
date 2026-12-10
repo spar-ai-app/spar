@@ -2,6 +2,9 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Filter recall at the connector player boundary on every transport.
+- Reuse file selector resolution and tool availability when adding attachments, and page each reply with its own offset.
+- Bound the complete Gemini argument in UTF-8 bytes, including quoted context and peer output.
 - Build tools inside the request error handler, including for image calls, access calls and tool lists.
 - Check tool names before logging them and build test stacks with the private text in the original error message.
 - Give busy waits the disconnect signal and keep the first-launch hangup check separate from run cancellation.
@@ -182,3 +185,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Classify player failures at the player call so prompt and other internal errors keep their own status.
 - Give a CLI a private copy of a sign-in file when it can write to that file. A writable symlink lets in-place changes bypass refresh validation.
 - Bind a Gemini refresh to the saved refresh token. Treat candidate expiry as a validity bound and compare the saved digest even with a profile lease.
+
+- Bound prompt fields before serializing JSON, and measure the prepared prompt after adding evidence and provider instructions. A player with no later scheduled turn still has a current reply.

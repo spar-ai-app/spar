@@ -221,3 +221,23 @@ Leases expire after 90 seconds. Players stop by 60 seconds without a saved
 heartbeat. Run records keep replies in memory when writes are blocked and try
 to save them again for up to 30 minutes. An older running worker can finish
 before the old slot table is dropped. A start requires a lease after migration.
+
+## Connector recall and evidence (maintainer brief, 9 Dec 2026)
+
+A connector run grant permits an opt-in brief for that project and matching
+verified global memories. Evidence requires the project file reader's history
+grant. Every turn gets the same context gathered at the start. Owner approval
+fixes the selected files and recall setting for the plan.
+
+The maintainer's fix round applies shareable-history and match-artifact filters
+on every connector, including stdio. The run uses project-level checkpoints.
+File attachments require the same tool availability, project grant and scan as
+file reads. Each result offset advances one stream.
+
+In round 3 the maintainer kept the existing result reply conditions and
+limited the stricter gate to per-player replies. An earlier reply is stale
+only after a failed or skipped later turn scheduled for that player. File
+selectors are strings or integer IDs, with a separate folder field for paths.
+Plans bind selectors to indexed files and attempts store references to the
+evidence. Gemini shortens task and peer fields before building and preparing
+the bounded prompt, and the run announces the cut.
