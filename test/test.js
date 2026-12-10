@@ -35,6 +35,7 @@ if (hasSqlite) {
   assert.equal(review.status, 0, review.stderr || String(review.error));
   for (const line of review.stdout.trim().split('\n')) ok(line);
   require('./hub-sync')(ok);
+  require('./hub-sync-keys')(ok);
   const pair = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
     path.join(__dirname, 'hub-sync-pair.js')], { encoding: 'utf8', timeout: 15000 });
   assert.equal(pair.status, 0, pair.stderr || String(pair.error));

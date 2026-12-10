@@ -14,13 +14,27 @@ const sync = require('../lib/hub/sync');
 async function run(folder) {
   require('./fakes/connector-notification');
   const players = require('../lib/players');
+  const { timings } = require('../lib/hub/run-leases');
+  let runId;
+  const replies = [];
+  const checkSaved = () => {
+    if (!replies.length) return;
+    const row = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(runId);
+    const record = require('../lib/hub/matches').matchDetails(db, row);
+    const saved = record.turns.flatMap(turn => turn.attempts.map(attempt => attempt.reply).filter(Boolean));
+    assert.deepEqual(saved, replies.map(reply => reply.text));
+    assert.ok(performance.now() - replies.at(-1).ready < timings.retry, 'A turn save exceeded its retry deadline.');
+  };
   players.playerIds = () => ['codex', 'codex@two'];
   players.validPlayer = () => true;
   players.player = id => ({ id, bin: 'codex', signedIn: async (_a, _b, _c, report) => { report('subscription'); return true; }, play: async () => {
     if (!fs.existsSync(path.join(folder, 'playing'))) fs.writeFileSync(path.join(folder, 'playing'), '');
     while (!fs.existsSync(path.join(folder, 'play'))) await delay(20);
+    checkSaved();
     await delay(140);
-    return { text: 'Saved reply by ' + id };
+    const text = 'Saved reply ' + (replies.length + 1) + ' by ' + id;
+    replies.push({ text, ready: performance.now() });
+    return { text };
   } });
   require('../lib/hub/run-players').budgetPlayer = () => null;
   require('../lib/agents').connectorRefusal = () => null;
@@ -44,13 +58,13 @@ async function run(folder) {
     const plan = await call('plan_run', { project, task: 'Save each reply during sync', players: players.playerIds(), turns: 4 });
     const started = await call('start_run', { plan_id: plan.plan_id, wait_seconds: 0 });
     assert.equal(started.status, 'running', JSON.stringify(started));
+    runId = started.run_id;
     for (let i = 0; i < 300; i++) {
       const state = await call('get_run', { run_id: started.run_id });
       if (state.status !== 'running') {
         assert.equal(state.status, 'completed', JSON.stringify(state));
-        const row = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(started.run_id);
-        const record = require('../lib/hub/matches').matchDetails(db, row);
-        assert.equal(record.turns.filter(turn => turn.attempts[0].reply.startsWith('Saved reply by ')).length, 4);
+        assert.equal(replies.length, 4);
+        checkSaved();
         return;
       }
       await delay(20);
@@ -62,8 +76,26 @@ async function run(folder) {
 async function worker(folder, reportFirstWrite) {
   const key = fs.readFileSync(path.join(folder, 'test-key'));
   let max = 0;
+  const pauses = { active: 0, idle: 0, retry: 0 };
+  if (reportFirstWrite) {
+    const link = fs.linkSync;
+    fs.linkSync = (...args) => {
+      fs.linkSync = link;
+      throw Object.assign(new Error('Temporary journal contention.'), { code: 'EBUSY' });
+    };
+  }
   const state = await sync.workerTick(folder, {
     keystore: { get: () => key },
+    onPause({ active, backoff, delay, elapsed }) {
+      const minimum = active ? 250 : 25;
+      assert.equal(delay, Math.max(backoff ?? 0, minimum));
+      assert.ok(elapsed >= minimum - 2, `Expected a ${minimum} ms pause, got ${elapsed.toFixed(1)} ms`);
+      if (active && backoff !== undefined) {
+        pauses.retry++;
+        process.send('paced active retry');
+      }
+      if (backoff === undefined) pauses[active ? 'active' : 'idle']++;
+    },
     onTransaction: ms => {
       if (reportFirstWrite) {
         reportFirstWrite = false;
@@ -74,7 +106,7 @@ async function worker(folder, reportFirstWrite) {
       max = Math.max(max, ms);
     }
   });
-  process.send({ state, max });
+  process.send({ state, max, pauses });
 }
 
 async function test() {
@@ -133,13 +165,14 @@ async function test() {
       })]);
       assert.equal(message, 'first write attempted');
     } finally { db.exec('ROLLBACK'); }
-    await Promise.race([until(() => sync.config(db).seq >= 1), first.done.then(result => {
+    let pacedRetry = false;
+    first.child.on('message', message => { if (message === 'paced active retry') pacedRetry = true; });
+    await Promise.race([until(() => pacedRetry && sync.config(db).seq >= 1), first.done.then(result => {
       assert.fail(result.stderr || 'Sync exited before publishing.');
     })]);
     const rival = await launch('worker').done;
     assert.equal(rival.code, 1, rival.stderr);
     assert.match(rival.stderr, /Another sync is active/);
-    fs.writeFileSync(path.join(folder, 'play'), '');
     await until(() => sync.config(db).seq >= 2);
     assert.equal(first.child.kill('SIGKILL'), true);
     const killed = await first.done;
@@ -151,11 +184,14 @@ async function test() {
     await until(() => cursor() !== saved);
     const advanced = cursor();
     if (advanced !== null) assert.ok(advanced > saved, 'Restart rewound the snapshot cursor.');
+    fs.writeFileSync(path.join(folder, 'play'), '');
     const played = await connector.done;
     assert.equal(played.code, 0, played.stderr);
     const finished = await resumed.done;
     assert.equal(finished.code, 0, finished.stderr);
     assert.equal(finished.result.state.waiting, undefined);
+    assert.ok(finished.result.pauses.active > 0);
+    assert.ok(finished.result.pauses.idle > 0);
     const settings = sync.config(db);
     const journal = path.join(sync.journal(shared, false), settings.device, String(settings.epoch));
     let head = null;

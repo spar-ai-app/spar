@@ -41,7 +41,9 @@ const HELP = `
     spar hub sync init|join <shared-folder>  set up encrypted history sync
     spar hub sync pair <request-id>        approve a device in a terminal
     spar hub sync now|status|off|on|compact
-    spar hub sync restore|rotate <shared-folder>
+    spar hub sync leave [--yes]            remove this device and its keys
+    spar hub sync restore <shared-folder>
+    spar hub sync rotate <new-shared-folder> [--keep-old-key]
     spar hub init                           create the local continuity store
     spar account list                       list hub account metadata as JSON
 

@@ -1,3 +1,9 @@
+## 2026-12-10 Hub sync leave and worker pacing
+
+Record key selectors in existing local sync settings when configuring an identity or replacing an older one. After a rotated identity publishes, remove its predecessor unless explicitly retained. Keep failed removals available for retry. Leave confirms first, claims the worker lease, clears the identity, and removes the recorded keys. Local history and shared journals stay in place.
+
+Test the three key stores with stand-ins, interrupted publication and cleanup, and a 50,000-row worker run that checks both pacing intervals and all connector turn saves. Older orphan keys whose selectors were already discarded require manual cleanup.
+
 ## 2026-12-10 Hub account listing
 
 The owner command uses the read-only hub opener and selects four account fields in label order. CLI tests cover missing and empty hubs and exact output after two accounts are added in reverse label order.
