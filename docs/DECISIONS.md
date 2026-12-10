@@ -304,3 +304,14 @@ cancellation they send no client reply. The worker reports settlement to the
 front over IPC so the front can reload once calls and runs finish. An already
 running front from an older install needs a client restart to recognize this
 IPC message.
+
+
+## Visible connector turns (maintainer brief, 10 Dec 2026)
+
+The maintainer approved the Codex and Fable design for showing answers between
+tool calls. Starts wait up to eight seconds by default. A follow-up uses the
+run ID and a marker and waits up to 45 seconds for a change. The chat shows
+new replies as they arrive, then pauses after eight polls or four minutes
+until the user asks to check. Explicit timed waits keep the previous behavior.
+Claude web and phone still need a live check for whether they display text
+between tool calls.

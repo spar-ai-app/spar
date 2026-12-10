@@ -11,7 +11,7 @@ const { spawnSync } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
 
 module.exports = async function testOneCall(ok) {
-  const { summarize, waitForRun, resultReply } = require('../lib/hub/run-status');
+  const { summarize, waitForRun, resultReply, readSince, firstWaitSeconds } = require('../lib/hub/run-status');
   const time = offset => new Date(Date.now() + offset).toISOString();
   const runningRecord = () => ({ started_at: time(-1000), players: [{ side: 'left', id: 'claude' }], turns: [] });
 
@@ -104,6 +104,67 @@ module.exports = async function testOneCall(ok) {
     assert.match(closing, /^ChatGPT is thinking, turn 2 of 2, /);
     assert.equal(secondDone, 'ChatGPT finished turn 2 (4 characters).');
     ok('relay progress keeps a retry in the same turn and names the next player after success');
+  }
+
+  {
+    const record = runningRecord();
+    const run_id = 'maple-moth';
+    let status = 'running';
+    const details = () => ({ run_id, status, record });
+    const wait = (since, options = {}) => waitForRun(details,
+      { wait_seconds: since ? 45 : firstWaitSeconds }, new Set(), () => true, undefined,
+      { follow: readSince(since, run_id), ...options });
+    const first = await wait(undefined, { started: performance.now() - 8000 });
+    assert.equal(first.status, 'running');
+    assert.equal(first.show_now, 'Asking Claude. The run is in progress.');
+    assert.match(first.next, /Show show_now.*maple-moth and since.*Do not ask the user/);
+    assert.deepEqual(first.turns, []);
+    assert.throws(() => readSince(first.since, 'cedar-wren'), /since marker/);
+    const opening = { started_at: time(0) };
+    const followStart = performance.now();
+    const started = wait(first.since);
+    record.turns.push({ turn: 1, side: 'left', attempts: [opening] });
+    const active = await started;
+    assert.ok(performance.now() - followStart < 1500);
+    assert.equal(active.show_now, 'Claude is thinking.');
+    const following = wait(active.since);
+    Object.assign(opening, { ended_at: time(0), reply: 'Maple Moth found the first answer.' });
+    const answered = await following;
+    assert.deepEqual(answered.turns, [{ player: 'claude', turn: 1, reply: opening.reply, next_offset: null }]);
+    assert.equal(answered.show_now, undefined);
+    const firstWithReply = await wait(undefined, { started: performance.now() - 8000 });
+    assert.deepEqual(firstWithReply.turns, answered.turns);
+    assert.equal(firstWithReply.show_now, undefined);
+    const unchanged = await wait(answered.since, { started: performance.now() - 50_000 });
+    assert.deepEqual(unchanged.turns, []);
+    assert.equal(unchanged.show_now, undefined);
+    let current = answered;
+    for (let poll = 3; poll <= 8; poll++) {
+      current = await wait(current.since, { reserve: () => null });
+      assert.equal(current.show_now, poll === 8 ? 'Still running. Say check to continue.' : undefined);
+      assert.deepEqual(current.turns, []);
+    }
+    assert.match(current.next, /Stop calling tools.*When the user says check.*maple-moth/);
+    const resumed = wait(current.since);
+    const closing = { started_at: time(0), ended_at: time(0), reply: 'Maple Moth found the final answer.' };
+    record.turns.push({ turn: 2, side: 'left', attempts: [closing] });
+    record.ended_at = time(0);
+    status = 'completed';
+    const completed = await resumed;
+    assert.equal(completed.status, 'completed');
+    assert.deepEqual(completed.turns.map(turn => turn.reply), [closing.reply]);
+    assert.equal(completed.result.reply, closing.reply);
+    assert.deepEqual((await wait(completed.since)).turns, []);
+    ok('visible run waits report changes promptly, cap eight polls, and resume without repeating finished turns');
+
+    status = 'running';
+    const clock = Date.now;
+    try {
+      Date.now = () => clock() + 241_000;
+      const timedCap = await wait(first.since);
+      assert.equal(timedCap.show_now, 'Still running. Say check to continue.');
+    } finally { Date.now = clock; }
+    ok('visible run waits cap the chain at four minutes');
   }
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-one-call-'));

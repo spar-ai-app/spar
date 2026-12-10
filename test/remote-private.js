@@ -450,7 +450,7 @@ async function privateSession(write, runsOnly) {
     const pending = JSON.parse((await tool('get_run', { run_id: plan, cursor: 0, wait_seconds: 1 })).content[0].text);
     assert.equal(pending.status, 'planned');
     assert.equal(pending.cursor, 0);
-    assert.equal(JSON.parse((await tool('start_run', { plan_id: plan })).content[0].text).run_id, plan);
+    assert.equal(JSON.parse((await tool('start_run', { plan_id: plan, wait_seconds: 0 })).content[0].text).run_id, plan);
     let state;
     for (let attempt = 0; attempt < 20; attempt++) {
       state = JSON.parse((await tool('get_run', { run_id: plan })).content[0].text);

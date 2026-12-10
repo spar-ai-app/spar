@@ -208,3 +208,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Check whole clauses for recall opt-outs before applying the deep steering window. Count FTS postings by term to avoid a fresh index lookup for every candidate.
 
 - Exercise the actual start-time sign-in check before listing players. A warmed cache can hide a missing refusal reason or an invalid alternative.
+
+- When reducing a reply page for the bridge response limit, keep its original continuation offset if the page already fits.

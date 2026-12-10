@@ -1,3 +1,19 @@
+## 2026-12-10 Connector turn updates in chat
+
+Claude web and phone can ignore MCP progress notifications. Return visible
+updates in tool results so chat can show finished turns while a run continues.
+
+- Give new starts an eight-second first wait. Keep explicit waits compatible.
+- Use a run-bound `since` marker to track observed turn states, delivered replies
+  and the poll budget. No database changes.
+- Reuse the authorized wait loop in stdio and the bridge. Return on a state
+  change or after 45 seconds, with existing reply paging for long answers.
+- Stop the chat loop after eight polls or four minutes. Keep the run active and
+  give the chat a marker that resumes without repeating turns.
+- Test first wait, turn starts, new replies, completion, paging, cap and resume
+  with fixtures. Check both transports. Real web and phone rendering still needs
+  a client check.
+
 ## Remote progress audit
 
 Record progress negotiation and the number of events written on each remote

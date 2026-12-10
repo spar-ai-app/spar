@@ -42,7 +42,7 @@ async function run(folder) {
     db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, project, runScope);
     const call = (name, args) => tools.get('spar_' + name).run(args);
     const plan = await call('plan_run', { project, task: 'Save each reply during sync', players: players.playerIds(), turns: 4 });
-    const started = await call('start_run', { plan_id: plan.plan_id });
+    const started = await call('start_run', { plan_id: plan.plan_id, wait_seconds: 0 });
     assert.equal(started.status, 'running', JSON.stringify(started));
     for (let i = 0; i < 300; i++) {
       const state = await call('get_run', { run_id: started.run_id });

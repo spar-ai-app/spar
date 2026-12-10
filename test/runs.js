@@ -871,7 +871,7 @@ module.exports = async function testRuns(ok) {
       const overlap = '1 other match is running and also uses Claude. They share Claude usage limits.';
       fs.mkdirSync(active, { recursive: true, mode: 0o700 });
       fs.writeFileSync(peer, JSON.stringify({ pid: process.pid, mode: 'chat', players: ['claude'] }), { mode: 0o600 });
-      const started = await tool('start_run', { plan_id: plan.plan_id });
+      const started = await tool('start_run', { plan_id: plan.plan_id, wait_seconds: 0 });
       assert.equal(started.status, 'running');
       assert.deepEqual(started.notices, [standardNotice, overlap]);
       assert.match((await tool('start_run', { plan_id: competing.plan_id })).error, /Player claude is busy/);
@@ -1090,7 +1090,7 @@ module.exports = async function testRuns(ok) {
       assert.deepEqual(status.notices, result.notices);
       assert.deepEqual(status.warnings, result.warnings);
       const debate = await refreshTool('plan_run', { ...geminiArgs, players: ['gemini', 'claude'], turns: 3, web: true });
-      assert.equal((await refreshTool('start_run', { plan_id: debate.plan_id })).status, 'running');
+      assert.equal((await refreshTool('start_run', { plan_id: debate.plan_id, wait_seconds: 0 })).status, 'running');
       await until(refreshTool, debate.plan_id, 'completed');
       const repeated = await refreshTool('get_run_result', { run_id: debate.plan_id });
       assert.deepEqual(repeated.warnings, result.warnings);
@@ -1130,7 +1130,7 @@ module.exports = async function testRuns(ok) {
       assert.equal((await tool('start_run', { plan_id: plan.plan_id })).error,
         'Player web access changed. Create a new plan.');
       updateWeb.run('true', plan.plan_id);
-      assert.equal((await tool('start_run', { plan_id: plan.plan_id })).status, 'running');
+      assert.equal((await tool('start_run', { plan_id: plan.plan_id, wait_seconds: 0 })).status, 'running');
       await until(tool, plan.plan_id, 'completed');
       const record = require('../lib/hub/matches').matchDetails(db,
         db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id));
@@ -1255,6 +1255,9 @@ module.exports = async function testRuns(ok) {
       assert.equal(offlineAttempt.prompt, fs.readFileSync(path.join(root, `prompt-${offlineIndex}.md`), 'utf8'));
       assert.equal(offlineAttempt.system_prompt, offlinePersona);
       assert.equal(offlineMatch.players[0].cli_version, 'fake-claude 1.0');
+      assert.equal(offline.status, 'completed');
+      assert.equal(offline.turns[0].reply, offlineAttempt.reply);
+      assert.equal(typeof offline.since, 'string');
       // Fast mode: both Claude accounts answer at once at low effort, then the first closes at medium.
       db.prepare("UPDATE connector_runs SET started = '2000-01-01T00:00:00.000Z' WHERE started IS NOT NULL").run();
       const fastBefore = launches().length;
@@ -1263,8 +1266,9 @@ module.exports = async function testRuns(ok) {
       assert.deepEqual(fastPlan.output_flow, [{ to: 'claude', provider: 'anthropic',
         receives_output_of: [{ player: 'claude@second', provider: 'anthropic' }] }]);
       const fastStart = await tool('start_run', { plan_id: fastPlan.plan_id });
-      assert.equal(fastStart.status, 'running', JSON.stringify(fastStart));
-      await until(tool, fastPlan.plan_id, 'completed');
+      assert.equal(fastStart.status, 'completed', JSON.stringify(fastStart));
+      assert.equal(typeof fastStart.since, 'string');
+      assert.equal(fastStart.turns.length, 3);
       const fastEfforts = launches().slice(fastBefore).map(([, used]) => used[used.indexOf('--effort') + 1]);
       assert.deepEqual(fastEfforts.sort(), ['low', 'low', 'medium']);
       // Apart from one --effort flag and its value, a fast launch is exactly the relay lockdown launch,
@@ -1372,7 +1376,7 @@ module.exports = async function testRuns(ok) {
         const narrow = await tool('plan_run', { ...options, turns: 1 });
         assert.equal(narrow.disclosures[0].history_scope, "only the run's project");
         discardPlan.run(narrow.plan_id);
-        const started = await tool('start_run', { plan_id: noContext.plan_id, recall: true, files: options.files, folder_id: folder.id });
+        const started = await tool('start_run', { plan_id: noContext.plan_id, wait_seconds: 0, recall: true, files: options.files, folder_id: folder.id });
         assert.equal(started.status, 'running', JSON.stringify(started));
         await until(tool, started.run_id, 'completed');
         const result = await tool('get_run_result', { run_id: started.run_id });
@@ -1404,7 +1408,7 @@ module.exports = async function testRuns(ok) {
         assert.equal(deepPlan.disclosures[0].history_scope, 'accessible projects');
         assert.ok(!(deepPlan.notices ?? []).includes('Deep recall may include unreviewed memories.'));
         const deepBefore = launches().length;
-        const deepRun = await tool('start_run', { plan_id: deepPlan.plan_id });
+        const deepRun = await tool('start_run', { plan_id: deepPlan.plan_id, wait_seconds: 0 });
         await until(tool, deepRun.run_id, 'completed');
         const deepPrompt = fs.readFileSync(path.join(root, `prompt-${deepBefore + 1}.md`), 'utf8');
         assert.match(deepPrompt, /Marble Finch outside message/);
@@ -1559,7 +1563,7 @@ module.exports = async function testRuns(ok) {
         const remotePlan = await remote('plan_run', deepArgs);
         assert.equal(remotePlan.context.deep_recall, true);
         assert.equal(remotePlan.disclosures[0].history_scope, 'accessible projects and unfiled chats');
-        const remoteRun = await remote('start_run', { plan_id: remotePlan.plan_id });
+        const remoteRun = await remote('start_run', { plan_id: remotePlan.plan_id, wait_seconds: 0 });
         assert.ok(remoteRun.run_id, JSON.stringify(remoteRun));
         const remoteNotice = remoteRun.notices.find(line => line.startsWith('Used '));
         assert.match(remoteNotice, /Maple Notes/);
@@ -1607,7 +1611,7 @@ module.exports = async function testRuns(ok) {
         // unverified turn, and a cancel written to the database mid-run.
         const fastRun = async () => {
           const planned = await tool('plan_run', { project, task: 'Fast stop question', players: ['claude', 'claude@second'] });
-          assert.equal((await tool('start_run', { plan_id: planned.plan_id })).status, 'running');
+          assert.equal((await tool('start_run', { plan_id: planned.plan_id, wait_seconds: 0 })).status, 'running');
           return planned.plan_id;
         };
         const waitForHold = async () => {
@@ -1691,7 +1695,7 @@ module.exports = async function testRuns(ok) {
       db.exec(`CREATE TRIGGER refuse_turn_write BEFORE UPDATE OF raw_json ON matches
         WHEN NEW.id = '${unsaved.plan_id}' AND json_extract(NEW.raw_json, '$.status') = 'running' AND json_extract(NEW.raw_json, '$.revision') >= 3
         BEGIN SELECT RAISE(ABORT, 'ledger write refused'); END`);
-      assert.equal((await tool('start_run', { plan_id: unsaved.plan_id })).status, 'running');
+      assert.equal((await tool('start_run', { plan_id: unsaved.plan_id, wait_seconds: 0 })).status, 'running');
       const kept = await settle(unsaved.plan_id);
       db.exec('DROP TRIGGER refuse_turn_write');
       await guard('a failed turn write hides a lockdown breach', () => assert.deepEqual([kept.status, kept.error_code], ['error', 'tool_lockdown']));
@@ -1742,7 +1746,7 @@ module.exports = async function testRuns(ok) {
       db.exec(`CREATE TRIGGER refuse_final_write BEFORE UPDATE OF raw_json ON matches
         WHEN NEW.id = '${stuck.plan_id}' AND json_extract(NEW.raw_json, '$.status') = 'finished'
         BEGIN SELECT RAISE(ABORT, 'ledger write refused'); END`);
-      assert.equal((await tool('start_run', { plan_id: stuck.plan_id })).status, 'running');
+      assert.equal((await tool('start_run', { plan_id: stuck.plan_id, wait_seconds: 0 })).status, 'running');
       await until(tool, stuck.plan_id, 'error');
       db.exec('DROP TRIGGER refuse_final_write');
       const next = await tool('consult', { project, player: 'claude', question: 'After the failed write', wait_seconds: 0 });
@@ -1859,6 +1863,29 @@ module.exports = async function testRuns(ok) {
         assert.equal('result' in unstarted, false);
 
         fs.writeFileSync(hold, '');
+        const firstWait = Date.now();
+        const visible = await oneCall.tool('run', { task: 'Review Maple Moth', players: ['claude'], turns: 1 }, 'visible');
+        assert.equal(visible.status, 'running');
+        assert.match(visible.show_now, /Claude is thinking/);
+        assert.ok(Date.now() - firstWait >= 7500 && Date.now() - firstWait < 10000);
+        assert.deepEqual(eventsFor(oneCall, 'visible'), []);
+        const continued = oneCall.tool('get_run', { run_id: visible.run_id, since: visible.since }, 'visible-follow');
+        await delay(50);
+        fs.unlinkSync(hold);
+        const end = await continued;
+        if (end.status === 'running') {
+          const final = await oneCall.tool('get_run', { run_id: visible.run_id, since: end.since });
+          assert.equal(final.status, 'completed');
+          assert.deepEqual(final.turns, []);
+        } else {
+          assert.equal(end.status, 'completed');
+        }
+        assert.equal(end.turns.length, 1);
+        assert.match(end.turns[0].reply, /by claude/);
+        assert.deepEqual(eventsFor(oneCall, 'visible-follow'), []);
+        ok('stdio starts with an eight-second visible wait and follows the answer without progress notifications');
+
+        fs.writeFileSync(hold, '');
         // spar_run waits until the run ends; a short wait returns the run still going, cursor 0.
         // With no turns it is a fast run: both openings start at once.
         const started = await oneCall.tool('run', { task: 'Answer in one call', wait_seconds: 1 }, 'opening');
@@ -1905,7 +1932,7 @@ module.exports = async function testRuns(ok) {
         assert.equal(state.result.player, 'claude');
         assert.match(state.result.reply, /by claude/);
         assert.match(state.label, /Untrusted quoted model output/);
-        const codexSearch = await oneCall.tool('consult', { player: 'codex', question: 'Check Juniper', web: true });
+        const codexSearch = await oneCall.tool('consult', { player: 'codex', question: 'Check Juniper', web: true, wait_seconds: 10 });
         assert.equal(codexSearch.status, 'completed', JSON.stringify(codexSearch));
         assert.deepEqual(codexSearch.turns[0].tool_errors, { web_search: 1 });
         assert.doesNotMatch(JSON.stringify(codexSearch), /synthetic private text/);
@@ -2020,7 +2047,7 @@ module.exports = async function testRuns(ok) {
       const relay = await replacement.tool('plan_run', { ...params, turns: 4 });
       assert.deepEqual(relay.turn_order, [...roster, roster[0]]);
       assert.match(relay.notices[0], /Added always-player claude@third/);
-      const started = await replacement.tool('start_run', { plan_id: relay.plan_id });
+      const started = await replacement.tool('start_run', { plan_id: relay.plan_id, wait_seconds: 0 });
       assert.equal(started.status, 'running', JSON.stringify(started));
       await until(replacement.tool, relay.plan_id, 'completed');
       const listed = owner('history', 'matches');

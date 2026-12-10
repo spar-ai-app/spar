@@ -98,7 +98,7 @@ module.exports = async function testConnectorLeases(ok) {
       assert.ok(result.plan_id, JSON.stringify(result));
       return result.plan_id;
     };
-    const start = plan_id => tool('start_run', { plan_id });
+    const start = plan_id => tool('start_run', { plan_id, wait_seconds: 0 });
     const get = run_id => tool('get_run', { run_id });
     const ended = runId => until(async () => {
       const result = await get(runId);

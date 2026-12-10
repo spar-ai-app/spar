@@ -269,11 +269,23 @@ const text = reply => {
     assert.equal(optedOut.headers['Content-Type'], 'application/json');
     assert.equal(text(optedOut).status, 'running');
     assert.match(text(optedOut).message, /run is still going/i);
+    const { readSince, waitForRun } = require('../../lib/hub/run-status');
+    const initialMarker = async (record, run_id = record.id) =>
+      (await waitForRun(() => ({ record, run_id, status: 'running' }), {}, new Set(), () => true,
+        undefined, { follow: readSince(undefined, run_id) })).since;
+    const follow = rpc(call, 'get_run', { run_id: running.id, since: await initialMarker(running) },
+      { token: 'visible', accept: 'application/json, text/event-stream' });
     const streamed = rpc(call, 'get_run', { run_id: running.id, wait_seconds: 50 }, { token: 'tok-1', accept: 'application/json, text/event-stream; q=0.5' });
     const streamedId = next;
     await delay(400);
     Object.assign(first, { ended_at: new Date().toISOString(), reply: 'First answer' });
     saveMatch(db, running);
+    const delta = await follow;
+    assert.equal(delta.headers['Content-Type'], 'application/json');
+    const newReply = text(delta);
+    assert.equal(newReply.status, 'running');
+    assert.deepEqual(newReply.turns.map(turn => turn.reply), ['First answer']);
+    assert.equal(newReply.show_now, undefined);
     await delay(600);
     Object.assign(running, { status: 'finished', ended_at: new Date().toISOString(), outcome: { ended_reason: 'limit', completed_turns: 1 } });
     delete running.writer;
@@ -301,6 +313,7 @@ const text = reply => {
     assert.deepEqual(audit.map(({ progress_token, accept, protocol_version, response, progress_sent }) =>
       [progress_token, accept, protocol_version, response, progress_sent]), [
       [true, 'json', '2025-06-18', 'json', 0],
+      [true, 'json+sse', '2025-06-18', 'json', 0],
       [true, 'json+sse', '2025-06-18', 'sse', progress.length],
       [true, 'json', '2025-06-18', 'json', 0],
       [false, 'json+sse', '2025-11-25', 'json', 0],
@@ -311,6 +324,18 @@ const text = reply => {
       assert.ok(!JSON.stringify(audit).includes(value));
     }
     console.log('the remote bridge sends strictly increasing run progress as server-sent events when the caller accepts them, and plain JSON otherwise');
+
+    const complete = text(await rpc(call, 'get_run', { run_id: running.id, since: newReply.since }));
+    assert.equal(complete.status, 'completed');
+    assert.deepEqual(complete.turns, []);
+    assert.equal(complete.result.reply, 'First answer');
+    const longDelta = text(await rpc(call, 'get_run', { run_id: longRelay.id, since: await initialMarker(undefined, longRelay.id) }));
+    assert.equal(longDelta.turns.length, 6);
+    assert.equal(longDelta.result.reply.length, longDelta.result.next_offset);
+    const page = longDelta.turns[0];
+    const more = text(await rpc(call, 'get_run_events', { run_id: longRelay.id, sequence: page.turn, text_offset: page.next_offset }));
+    assert.equal(page.reply + more.items[0].reply, '0'.repeat(9000));
+    console.log('the remote bridge accepts since markers, returns new turn pages as JSON and skips replies already delivered');
 
     // (d) A project named in the task is used for recall when the connection can run in it.
     const lanternfish = addProject(db, 'Lanternfish');

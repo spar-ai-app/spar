@@ -114,7 +114,7 @@ const fable = 'anthropic:claude-fable-5-2';
       return planned;
     };
     const finish = async (id, expected = 'completed') => {
-      const started = await call('start_run', { plan_id: id });
+      const started = await call('start_run', { plan_id: id, wait_seconds: 0 });
       assert.equal(started.status, 'running', JSON.stringify(started));
       let status;
       for (let tries = 0; tries < 300; tries++) {
@@ -306,7 +306,7 @@ const fable = 'anthropic:claude-fable-5-2';
     try {
       blocker.exec('BEGIN IMMEDIATE');
       setTimeout(() => { try { blocker.exec('COMMIT'); } catch {} }, 350);
-      const started = await call('start_run', { plan_id: busyPlan.plan_id });
+      const started = await call('start_run', { plan_id: busyPlan.plan_id, wait_seconds: 0 });
       assert.equal(started.status, 'running', JSON.stringify(started));
       assert.equal(started.notices.filter(line => line === 'No relevant memory found.').length, 1, JSON.stringify(started.notices));
       assert.deepEqual(storedPlan(busyPlan.plan_id), beforePlan);
@@ -347,7 +347,7 @@ const fable = 'anthropic:claude-fable-5-2';
     const runsOnly = createTools(db, { id: account }, { local: true, runsOnly: true, connector: { stops: new Set() } });
     const recallPlan = await call('plan_run', { project, players: ['codex'], task: 'Use my memory: Invoice ledger', recall: 'deep' }, runsOnly);
     assert.equal(recallPlan.disclosures[0].history_scope, 'no history, approved memory only');
-    const recallStart = await call('start_run', { plan_id: recallPlan.plan_id }, runsOnly);
+    const recallStart = await call('start_run', { plan_id: recallPlan.plan_id, wait_seconds: 0 }, runsOnly);
     const deepNotice = 'Recall: deep, with memory and past chats across your projects. To turn it off, ask not to use your memory.';
     assert.deepEqual(recallStart.notices, [deepNotice, 'No relevant memory found.']);
     const settledRecall = await call('get_run', { run_id: recallPlan.plan_id, wait_seconds: 1 }, runsOnly);
