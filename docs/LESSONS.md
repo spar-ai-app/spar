@@ -2,6 +2,8 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Move an export inbox aside before reusing its label in another hub. Publish its owner marker atomically without replacement, and test folder limits with multibyte labels.
+
 - Fast connector runs need an explicit choice for independent answers. Flag a repeated closing reply before saving progress so the chat can show it once.
 - Check nearby negation before treating task wording as permission to broaden recall.
 - Pin the history scope disclosed by a plan and check for newly granted history at start.
@@ -213,3 +215,10 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - When reducing a reply page for the bridge response limit, keep its original continuation offset if the page already fits.
 
 - Chat clients may supply a wait maximum on their own. Use a separate explicit opt-out for whole-run waits.
+- Snapshot inbox entries before moving them, so directory iteration does not depend on how the filesystem handles concurrent renames. Bound each JSON conversation before parsing an export.
+
+- Preserved modification times cannot establish that an inbox copy finished. Bind home-directory inboxes to their hub accounts and limit scratch cleanup to known conversion files.
+
+- A label within the UTF-8 byte limit can still produce an unusable inbox path. Handle folder setup errors per account and surface them in status.
+
+- Read inbox setup status live and keep transient filesystem failures out of the database.

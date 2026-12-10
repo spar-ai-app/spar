@@ -1,3 +1,11 @@
+## Export inbox ownership
+
+Compute inbox status from the filesystem on every request. Keep existing import receipts, drop stability and retry bookkeeping. Leave legacy setup rows unused.
+
+Skip and log a failed account mkdir. Publish the fsynced owner ID with a no-replace link only in an empty inbox. Clean marker temps only after verifying ownership. Pin the inbox device and inode, and verify that identity and the exact marker before committing the drop transaction and before moving the drop. Preserve per-conversation rejection with savepoints.
+
+Test live read-only status, isolated mkdir failure, empty and populated unmarked folders, invalid markers, and folder replacement during import.
+
 ## Fast runs with independent answers
 
 The run tools accept `closer: false` and `rounds: 1` for a single parallel round. Store the choice in the plan and carry it to the runner and preview. Keep the default fast and named relay closer paths.
@@ -150,6 +158,12 @@ relative BM25 threshold within each category. Pending global memory requires
 deep recall, a full-access local connection and the account's global grant.
 Disclose the possibility in the plan preview. Rank pending entries separately
 and list them after verified entries.
+## Full chat capture, stage 1
+
+- Scan private per-account inboxes on the existing tick. Validate archive paths and limits, read provider JSON without extracting files, and move each drop to done or failed.
+- Normalize Claude and ChatGPT exports to canonical records. Reuse the importer, reconcile existing segments by account and native conversation ID, and preserve native message parents and the current leaf. Use existing import run records for status.
+- Ask history-write clients to resend unconfirmed visible messages. Saving after every reply is an account setting. Deduplicate positioned messages by position, role and content hash, and keep message ID deduplication for older clients.
+- Report import and app-save times in hub status. Test overlapping imports, malformed and unsafe ZIPs, independent accounts, and replayed and reversed deltas.
 
 ## Gemini connector sign-in refresh
 

@@ -85,7 +85,7 @@ module.exports = function testMigrations(dir, ok) {
       } else {
         const upgraded = openHub(folder);
         try {
-          assert.deepEqual(upgraded.prepare('SELECT version FROM migrations ORDER BY version').all().map(row => row.version), [1, 2, 3, 4, 5, 6, 7, 8]);
+          assert.deepEqual(upgraded.prepare('SELECT version FROM migrations ORDER BY version').all().map(row => row.version), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
           assert.deepEqual(snapshot(upgraded, columns), expected);
           for (const table of ['project_folders', 'project_files', 'project_files_fts']) {
             assert.equal(upgraded.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0);
@@ -157,7 +157,7 @@ module.exports = function testMigrations(dir, ok) {
     }
     const upgraded = new DatabaseSync(file, { readOnly: true });
     try {
-      assert.equal(upgraded.prepare('SELECT max(version) AS version FROM migrations').get().version, 8);
+      assert.equal(upgraded.prepare('SELECT max(version) AS version FROM migrations').get().version, 9);
       assert.equal(upgraded.prepare('SELECT count(*) AS n FROM provider_accounts').get().n, 1);
     } finally {
       upgraded.close();

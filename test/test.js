@@ -41,6 +41,7 @@ if (hasSqlite) {
   for (const line of pair.stdout.trim().split('\n')) ok(line);
   require('./hub')(ok);
   require('./autocapture')(ok);
+  require('./chat-capture')(ok);
 }
 // The redaction review checks run to the end, so one run names every check that fails.
 ok.failed = [];

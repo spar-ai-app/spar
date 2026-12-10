@@ -14,7 +14,10 @@ module.exports = function testSearch(db, cli, mcp, reader, date, ok, dir) {
     DROP TABLE aliases;
     DROP TABLE messages_vocab;
     DROP TABLE memory_entries_vocab;
-    DELETE FROM migrations WHERE version = 8;
+    DROP INDEX IF EXISTS conversation_segments_account_source;
+    DROP INDEX IF EXISTS messages_segment_created;
+    DROP INDEX IF EXISTS import_runs_format_status;
+    DELETE FROM migrations WHERE version >= 8;
   `);
   const indexPages = () => db.prepare("SELECT name, rootpage FROM sqlite_schema WHERE name GLOB '*_fts_*' ORDER BY name").all();
   const pages = indexPages();

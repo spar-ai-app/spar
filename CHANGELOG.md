@@ -2,6 +2,8 @@
 
 ## 0.1.4 (unreleased)
 
+- Hub status checks export inboxes live. Capture logs account folder creation failures and continues with the other accounts. It claims only empty inboxes and aborts an import if the inbox or its owner changes before commit.
+
 - Chat-app fast runs accept `closer: false` or `rounds: 1` for independent answers in one parallel round. A fast closer that repeats its opening is flagged and shown without duplicate text.
 
 - Chat-app runs use short waits by default and return finished answers as they arrive. The chat follows with the same run ID and a marker to avoid repeats. If the chat pauses after eight checks or four minutes, say **check** to resume. `wait_seconds` sets a maximum. The first call returns on a finished turn or within about eight seconds, and follow-ups return on change. Chats leave `wait_seconds` unset on follow-ups. Scripts can set `progress: false` to keep the whole-run timed wait, which defaults to 45 seconds for `spar_run` and `spar_consult`.
@@ -15,6 +17,7 @@
 
 - Stdio chat apps that send an MCP progress token can show live status during timed waits with `progress: false`. Updates show turn activity and reply lengths without showing reply text. `spar_start_run` accepts an optional `wait_seconds` setting. Cancelling a run tool call ends the wait without a reply. The run can continue.
 - Chat-app runs recall memory by default: approved memory from the run's project and, where the connection is allowed, matching past chats from that project and approved general memory. The calling chat steers it from plain conversation by passing `recall: false` or `recall: "deep"`; tool descriptions tell it when. Task wording can only turn recall off, never on or deeper. Every plan and run says which recall mode it used and how to change it. Plans pin their history scope, and a start refuses if grants widened or the mode was raised. Runs-only connections get no history and no general memory.
+- Autocapture imports Claude and ChatGPT exports from private account inboxes after drops stay unchanged across two ticks, with account-bound folders and exclusive inbox locking, positioned ZIP reads, provider account identity pinning, partial imports on bad conversations, hidden ChatGPT message filtering, branch preservation, and credential redaction. History-granted chat connectors support per-account `spar runs save-every-reply <account> on|off` (default off for new accounts, migrated on once for existing history-write grants) and deduplication by position, role and content for saves with positions. `spar hub status` shows export and app save times with home-path export reminders and indexed status queries.
 
 - Gemini chat-app turns can keep valid sign-in refreshes from their private HOME when the refresh token, email and sign-in method match. Rejected changes and discarded changes after failed turns produce a sign-in warning.
 
