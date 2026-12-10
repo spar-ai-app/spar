@@ -563,9 +563,15 @@ async function testRemote(ok = console.log, { http = true } = {}) {
     const auditPath = path.join(root, 'audit.jsonl');
     const audit = fs.readFileSync(auditPath, 'utf8');
     const entries = audit.trim().split('\n').map(JSON.parse);
+    assert.ok(entries.some(entry => entry.client_id === a && entry.event === 'initialize' &&
+      entry.client_name === b && entry.client_version === null && entry.capabilities_declared === false));
     assert.ok(entries.some(entry => entry.client_id === b && entry.tool === 'spar_create_checkpoint' &&
       entry.project === 'fake-harbor' && entry.result === 'ok' && entry.bytes > 0));
-    for (const entry of entries) assert.deepEqual(Object.keys(entry), ['time', 'client_id', 'tool', 'project', 'result', 'bytes']);
+    for (const entry of entries) {
+      assert.deepEqual(Object.keys(entry), entry.event === 'initialize'
+        ? ['time', 'client_id', 'event', 'client_name', 'client_version', 'capabilities_declared', 'capabilities']
+        : ['time', 'client_id', 'tool', 'project', 'result', 'bytes', 'progress_token', 'accept', 'protocol_version', 'response', 'progress_sent']);
+    }
     if (process.platform !== 'win32') assert.equal(fs.statSync(auditPath).mode & 0o777, 0o600);
     const configPath = path.join(root, 'config.json');
     const config = fs.readFileSync(configPath, 'utf8');

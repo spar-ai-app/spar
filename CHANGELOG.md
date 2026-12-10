@@ -2,6 +2,8 @@
 
 ## 0.1.4 (unreleased)
 
+- The remote audit logs client initialization and per-call progress negotiation, response format and notification counts.
+
 - Chat-app runs take the player names people say. "ChatGPT", "GPT" or "OpenAI" means Codex, "Google" means Gemini, "Anthropic" means Claude and "Fable" means Fable on promo credit, in any case. spar stores and reports the real player ID, and the player list shows these names. When spar refuses a player it now says why (unknown name, not allowed in chat-app runs, plan limit or promo budget used up, not signed in) and lists the players that work right now.
 - `spar_get_run_result` returns every turn in order as `turns`, including solo runs, so a player that opened and closed shows both replies. Each turn pages on its own. `player_replies` with each player's latest reply stays.
 - `spar remote` can stream live run progress to clients such as claude.ai on the web and phone. When a client asks for progress and declines streaming, spar returns a short status and a poll interval for active runs.

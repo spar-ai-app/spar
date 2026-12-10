@@ -1,3 +1,13 @@
+## Remote progress audit
+
+Record progress negotiation and the number of events written on each remote
+tool call. A successful initialize records client identity and capability keys
+and remembers the negotiated version for that authenticated client. The bridge
+is stateless over HTTP, so initialize marks the start of a logical session.
+The audit appends JSON lines to the existing file without a migration. The
+names-and-turns fixture checks JSON and SSE audit rows against wire responses.
+Reverting the bridge change restores the old row format for future entries.
+
 ## Run wait progress
 
 Waiting stdio run tools report observed turn activity and five-second

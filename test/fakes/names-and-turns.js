@@ -41,9 +41,10 @@ const { startMatch, saveMatch } = require('../../lib/hub/matches');
 const promo = require('../../lib/hub/run-players');
 
 const activation = { mode: 'RUNS', run: 'test-run', pid: process.pid, dir: root, port: 1 };
+const audit = [];
 const store = {
   state: () => ({ ...activation }), lock: work => work(), config: () => ({ clients: [client] }),
-  saveConfig() {}, audit() {}, checkSynthetic() {}
+  saveConfig() {}, audit(entry) { audit.push(entry); }, checkSynthetic() {}
 };
 
 function bridge(db, mode = 'RUNS') {
@@ -52,10 +53,10 @@ function bridge(db, mode = 'RUNS') {
   const activeStore = { ...store, state: () => ({ ...active }) };
   attachBridge(server, { activation: active, db, identity: null, store: activeStore, issuer: 'https://bridge.test', local: 'http://127.0.0.1:1',
     print() {}, checkRuns() {}, checkPrivate() {}, stops: new Set() });
-  return (body, accept) => new Promise(resolve => {
+  return (body, accept, protocol) => new Promise(resolve => {
     const req = Readable.from([Buffer.from(JSON.stringify(body))]);
     Object.assign(req, { url: '/mcp', method: 'POST', complete: true, headers: { host: 'bridge.test',
-      'content-type': 'application/json', authorization: 'Bearer test', ...(accept && { accept }) } });
+      'content-type': 'application/json', authorization: 'Bearer test', ...(accept && { accept }), ...(protocol && { 'mcp-protocol-version': protocol }) } });
     const res = new EventEmitter();
     let status;
     let headers;
@@ -83,8 +84,8 @@ function bridge(db, mode = 'RUNS') {
 }
 
 let next = 0;
-const rpc = (call, name, args, { token, accept } = {}) => call({ jsonrpc: '2.0', id: ++next, method: 'tools/call',
-  params: { name: 'spar_' + name, arguments: args, ...(token !== undefined && { _meta: { progressToken: token } }) } }, accept);
+const rpc = (call, name, args, { token, accept, protocol } = {}) => call({ jsonrpc: '2.0', id: ++next, method: 'tools/call',
+  params: { name: 'spar_' + name, arguments: args, ...(token !== undefined && { _meta: { progressToken: token } }) } }, accept, protocol);
 const text = reply => {
   assert.equal(reply.status, 200, JSON.stringify(reply));
   const result = reply.body.result;
@@ -101,6 +102,28 @@ const text = reply => {
     const allow = project => db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, project, runScope);
     allow(chats);
     const call = bridge(db);
+    // Before initialize, protocol_version is null and a missing Accept header logs "none".
+    await rpc(call, 'get_run', { run_id: 'missing' });
+    assert.deepEqual(audit.splice(0).map(({ progress_token, accept, protocol_version, response, progress_sent }) =>
+      [progress_token, accept, protocol_version, response, progress_sent]), [
+      [false, 'none', null, 'json', 0]
+    ]);
+    await call({ jsonrpc: '2.0', id: ++next, method: 'initialize', params: { protocolVersion: '2025-11-25' } });
+    assert.deepEqual(audit.splice(0), [{
+      client_id: account, event: 'initialize', client_name: null, client_version: null,
+      capabilities_declared: false, capabilities: []
+    }]);
+    const initialized = await call({ jsonrpc: '2.0', id: ++next, method: 'initialize', params: {
+      protocolVersion: '2025-06-18', clientInfo: { name: 'Moonkite Desk', version: '1.2.3' },
+      capabilities: { experimental: { privateValue: 'hidden-capability-value' } }
+    } });
+    assert.equal(initialized.body.result.protocolVersion, '2025-06-18');
+    const initAudit = audit.splice(0);
+    assert.deepEqual(initAudit, [{
+      client_id: account, event: 'initialize', client_name: 'Moonkite Desk', client_version: '1.2.3',
+      capabilities_declared: true, capabilities: ['experimental']
+    }]);
+    assert.ok(!JSON.stringify(initAudit).includes('hidden-capability-value'));
     const api = 'openrouter:test/model';
     db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(api, 'test-provider', 2);
 
@@ -240,6 +263,7 @@ const text = reply => {
       .run(running.id, account, chats, '{}', stamp, stamp);
     saveMatch(db, running);
     db.prepare("INSERT INTO connector_run_leases VALUES (?, 'run', ?, ?, NULL)").run(running.id, JSON.stringify({ ...running, label: 'Phone' }), Date.now());
+    audit.length = 0;
     const optedOut = await rpc(call, 'get_run', { run_id: running.id, wait_seconds: 1 },
       { token: 'json-only', accept: 'application/json, text/event-stream;q=0' });
     assert.equal(optedOut.headers['Content-Type'], 'application/json');
@@ -268,8 +292,24 @@ const text = reply => {
     const plain = await rpc(call, 'get_run', { run_id: running.id, wait_seconds: 1 }, { token: 'tok-2', accept: 'application/json' });
     assert.equal(plain.headers['Content-Type'], 'application/json');
     assert.equal(text(plain).status, 'completed');
-    const noToken = await rpc(call, 'get_run', { run_id: running.id }, { accept: 'application/json, text/event-stream' });
+    const noToken = await rpc(call, 'get_run', { run_id: running.id }, { accept: 'application/json, text/event-stream', protocol: '2025-11-25' });
     assert.equal(noToken.headers['Content-Type'], 'application/json');
+    const noEvents = await rpc(call, 'get_run', { run_id: running.id }, { token: 0, accept: 'Text/Event-Stream' });
+    assert.equal(noEvents.headers['Content-Type'], 'application/json');
+    const otherAccept = await rpc(call, 'get_run', { run_id: running.id }, { token: null, accept: 'text/plain', protocol: 'secret-proto-header' });
+    assert.equal(otherAccept.headers['Content-Type'], 'application/json');
+    assert.deepEqual(audit.map(({ progress_token, accept, protocol_version, response, progress_sent }) =>
+      [progress_token, accept, protocol_version, response, progress_sent]), [
+      [true, 'json', '2025-06-18', 'json', 0],
+      [true, 'json+sse', '2025-06-18', 'sse', progress.length],
+      [true, 'json', '2025-06-18', 'json', 0],
+      [false, 'json+sse', '2025-11-25', 'json', 0],
+      [true, 'sse', '2025-06-18', 'json', 0],
+      [false, 'other', '2025-06-18', 'json', 0]
+    ]);
+    for (const value of ['tok-1', 'tok-2', 'json-only', 'text/event-stream', 'text/plain', 'secret-proto-header']) {
+      assert.ok(!JSON.stringify(audit).includes(value));
+    }
     console.log('the remote bridge sends strictly increasing run progress as server-sent events when the caller accepts them, and plain JSON otherwise');
 
     // (d) A project named in the task is used for recall when the connection can run in it.
