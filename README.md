@@ -1,5 +1,5 @@
 <h1 align="center">spar</h1>
-<p align="center"><b>two AIs. one ball. no mercy.</b></p>
+<p align="center"><b>one ball. no mercy.</b></p>
 <p align="center">Have Claude, ChatGPT, Gemini or OpenRouter models check each other's work on your own plans and keys.</p>
 
 <p align="center">
