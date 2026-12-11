@@ -58,7 +58,7 @@ No account with us. With your plans, your prompts go to the selected providers t
 
 ### Windows
 
-On Windows, spar runs Node-script npm shims with its own Node (`process.execPath`) even when a `node.exe` sits beside the shim.
+Terminal matches work on Windows. Code matches are macOS only for now, and some players are not yet available for runs started from a chat on Windows (see [Ask spar from a chat](#ask-spar-from-a-chat)).
 
 ## Play
 
@@ -248,6 +248,10 @@ spar --recall-project Garden "what did we decide on weeks?"  # or name the proje
 
 Recall is off unless you ask for it. It is tested with stand-in CLIs, and one live match against the real Claude Code and Codex with a synthetic hub: Claude searched the recalled project only, and the lookups were recorded. If your organisation manages Claude Code with its own policy, that policy still applies. Details are in [docs/HUB.md](docs/HUB.md#recall-during-a-match).
 
+## Private remote connector
+
+Use `spar remote setup` for a named Cloudflare Tunnel or `spar remote setup --tailscale` for Tailscale Funnel on a signed-in device with MagicDNS, HTTPS certificates and Funnel enabled. Setup verifies public HTTPS with fictional data before you select a project. Add `--all-projects` to make all projects and global history eligible for explicit client grants. Then run `spar remote start --private`. Every client needs local OAuth approval and its own grants. See [remote connector setup](docs/REMOTE.md).
+
 ## Want more?
 
 The [local continuity hub](docs/HUB.md) requires Node 22.13 or later. Use the current Node LTS. The core CLI still supports Node 18 for now, although Node 18 has reached end of life. The desktop app uses Electron’s bundled Node, so Electron must ship Node 22.13 or later for the hub.
@@ -258,9 +262,4 @@ The [local continuity hub](docs/HUB.md) requires Node 22.13 or later. Use the cu
 
 Apache 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). "spar" is a trademark; forks need their own name.
 
-Not affiliated with Anthropic or OpenAI.
-
-
-## Private remote connector
-
-Use `spar remote setup` for a named Cloudflare Tunnel or `spar remote setup --tailscale` for Tailscale Funnel on a signed-in device with MagicDNS, HTTPS certificates and Funnel enabled. Setup verifies public HTTPS with fictional data before you select a project. Add `--all-projects` to make all projects and global history eligible for explicit client grants. Then run `spar remote start --private`. Every client needs local OAuth approval and its own grants. See [remote connector setup](docs/REMOTE.md).
+Not affiliated with Anthropic, OpenAI, Google or OpenRouter.
