@@ -6,6 +6,9 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Exercise single-player relay prompts separately. They have no roster position and are also used by consults.
 - When raising an output allowance, check the stream timeout, budget expiry window and interrupted-stream settlement together.
 - Stop Claude API continuations when a pass adds no visible text. Preserve earlier text and usage if a continuation fails.
+- Canonical JSONL embeds attachment bytes on one line. Parse its metadata separately so a large binary payload never has to fit in a V8 string.
+
+- Resolve a canonical import conversation against its provider account and native segment before creating a hub conversation.
 
 - Apply connector-aware sync pacing to retry yields too. A journal retry used its 25 ms backoff while a connector run held a live lease.
 

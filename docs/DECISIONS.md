@@ -392,3 +392,6 @@ The budget expiry check uses the total deadline.
 
 Chat openings again allow up to 3 lines on the approach. Resumed turns use the
 guidance already in the session.
+## History import sizes (Maintainer, 10 Dec 2026)
+
+Apply no application size cap to imported history, including attachments.

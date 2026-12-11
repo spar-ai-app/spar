@@ -32,6 +32,9 @@ approach.” Resumed reviews omit shared guidance.
 ## 2026-12-10 Full player messages
 
 Send complete task materials, committed diffs, selected recall records and relay replies. Move Gemini connector prompts to the existing stdin event format and require a new lockdown probe for that launch recipe. Claude API calls reserve the full model output allowance and each continuation gets its own reservation. A failed continuation reports the total spend for the turn. Keep grant checks, recall relevance selection, and file, request and display safeguards. Verify large attachments and diffs at the receiving player and exercise repeated Claude API continuations with stand-in requests.
+## 2026-12-10: Stream canonical attachment imports
+
+Read attachment payloads from JSONL in byte chunks, decode and hash into private staging, and parse the remaining JSON with the existing validator. Store large binary payloads as ordered SQLite chunks inside the existing conversation transaction and stream those chunks on export. Text up to 4 MiB is redacted as one string as before. Larger text is redacted in 4 MiB windows that end at a line break where one exists, then stored as chunks. A credential that crosses a window edge with no line break nearby can be missed. Test a generated 300 MiB base64 payload, peak RSS, retry, and rollback on malformed input. Existing rows need no migration.
 
 ## GitHub installation
 
