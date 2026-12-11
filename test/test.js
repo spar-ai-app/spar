@@ -497,7 +497,7 @@ require('./audit')(ok, { sqlite: hasSqlite });
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
-const { ANSWER_GUIDANCE, asksUser, parse, serve, volley } = require('../lib/prompts');
+const { ANSWER_GUIDANCE, codeFindings, asksUser, parse, serve, volley } = require('../lib/prompts');
 for (const code of [false, true]) {
   for (const resumed of [false, true]) {
     const prompt = volley({
@@ -534,6 +534,20 @@ for (const code of [false, true]) {
   }
 }
 assert.match(ANSWER_GUIDANCE, /Keep the reasoning, evidence, numbers, code, caveats and disagreements.*Go as long as the task truly needs/);
+const reviewTurn = { task: 'Add a larch.', me: 'Linden', other: 'Alder', user: 'Sorrel', code: true };
+for (const resumed of [false, true]) {
+  const prompt = volley({ ...reviewTurn, resumed, fixRounds: 1 });
+  assert.match(prompt, /Check only earlier BLOCKING findings and regressions. Fix only BLOCKING findings in the files./);
+  assert.match(prompt, /LATER: <what> \| <where> \| <why it matters>/);
+}
+assert.match(volley({ ...reviewTurn, fixRounds: 2 }), /The two fix rounds are over. Leave the files alone/);
+assert.match(serve(reviewTurn), /Start every bug fix with a failing test that reproduces it/);
+assert.deepStrictEqual(codeFindings('- **BLOCKING:** Missing larch\n- LATER: Improve label | app.js | Easier to scan\nNO BLOCKING'),
+  { blocking: true, noBlocking: false, later: ['Improve label | app.js | Easier to scan'] });
+assert.equal(codeFindings('LATER: Malformed row').noBlocking, false);
+for (const empty of ['- BLOCKING: none', '**BLOCKING:** None found.', 'BLOCKING: n/a']) {
+  assert.deepStrictEqual(codeFindings(empty), { blocking: false, noBlocking: true, later: [] }, empty);
+}
 ok('fresh and resumed chat and code prompts enclose peer output and neutralise peer tags');
 
 let r = run(['--auto', 'name my dog'], { pass: 3 });
@@ -1077,6 +1091,61 @@ for (const who of ['claude', 'codex']) {
   }
 }
 ok('code match sign-in checks and turns strip provider credentials from both CLIs');
+
+{
+  const start = g(['rev-parse', 'HEAD']).stdout.trim();
+  const later = 'LATER: Improve label | app.js | Easier to scan';
+  const review = (replies, env) => run(['--code', '--auto', '--turns', '6', 'Add a larch'], {
+    cwd: repo, env: { FAKE_CODE_REVIEWS: JSON.stringify(replies), ...env },
+  });
+  const branch = () => g(['branch', '--show-current']).stdout.trim();
+  const bugs = path.join(repo, 'BUGS.md');
+  const line = () => `Improve label | app.js | Easier to scan | ${branch()}`;
+
+  let result = review([later]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /2 turns/);
+  assert.match(result.stderr, /Claude's version stood/);
+  assert.ok(result.stderr.includes(line()), result.stderr);
+  assert.equal(fs.readFileSync(bugs, 'utf8'), line() + '\n');
+  ok('LATER-only review ends the match and creates the root bug list');
+
+  fs.unlinkSync(bugs);
+  g(['checkout', '--detach', start]);
+  result = review([later], { FAKE_EXISTING_BUG: later.slice(7) });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(bugs, 'utf8'), line() + '\n');
+  ok('bug list preserves an exact line already on disk without appending a duplicate');
+  g(['checkout', '--detach', start]);
+  fs.writeFileSync(bugs, 'Existing | app.js | Keep this entry | spar/older');
+  g(['add', 'BUGS.md']);
+  g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'existing bug list']);
+  const blocking = `BLOCKING: Missing larch\n${later}\nVERDICT: PASS`;
+  result = review([blocking, blocking, blocking]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /4 turns/);
+  assert.match(result.stderr, /The spec or split must change/);
+  assert.match(result.prompt(3), /Check only earlier BLOCKING findings and regressions/);
+  assert.match(result.prompt(4), /Leave the files alone/);
+  assert.equal(fs.readFileSync(bugs, 'utf8'), `Existing | app.js | Keep this entry | spar/older\n${line()}\n`);
+  ok('two fix rounds stop on remaining BLOCKING findings and record repeated LATER findings once');
+
+  g(['checkout', '-f', '--detach', start]);
+  const outside = path.join(os.tmpdir(), 'outside-bug-list');
+  fs.writeFileSync(outside, 'untouched');
+  for (const link of [fs.symlinkSync, fs.linkSync]) {
+    link(outside, bugs);
+    g(['add', 'BUGS.md']);
+    g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'unsafe bug list']);
+    result = review([later]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stderr.includes(line()), result.stderr);
+    assert.match(result.stderr, /Could not update BUGS.md/);
+    assert.equal(fs.readFileSync(outside, 'utf8'), 'untouched');
+    g(['checkout', '-f', '--detach', start]);
+  }
+  ok('bug list refuses symlinks and hard links while keeping findings in the report');
+}
 
 fs.writeFileSync(path.join(repo, 'dirty.txt'), 'x');
 r = run(['--code', '--auto', 'x'], { cwd: repo });

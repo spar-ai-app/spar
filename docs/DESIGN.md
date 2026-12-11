@@ -1,3 +1,11 @@
+## 2026-12-10 Code match build rules
+
+- Share the seven rules with code authors, reviewers and planners. Give reviewers a line format and tell the final review to verify the two fix rounds.
+- Use reported severities to end a code match or ask for a revised spec. Keep verdict-only replies compatible.
+- Collect valid LATER lines across completed reviews. Report them and append unique lines to the root BUGS.md with the match branch as source. Leave this local list in the working tree and report unsafe or failed writes.
+- Use fake turns to check agreement, the two-round limit, report and file output, duplicates and unsafe file targets. Preserve the existing prompt and CLI argument checks.
+- No migration. Removing the new behavior leaves existing bug lists intact.
+
 ## 2026-12-10: Spending and prompt review follow-up
 
 OpenRouter preflight checks the key before a match. Terminal, relay and fast

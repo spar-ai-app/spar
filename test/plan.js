@@ -498,6 +498,8 @@ module.exports = function checkPlan(ok, run) {
 
   // The planner prompt asks for ids, a brief and a proposed player, and shows the roster and SPAR.md notes.
   const prompt = plan.plannerTask('do it', { code: true, roster: plan.rosterLines(['claude', or], { code: true }), context: 'Keep it short.' });
+  assert.match(prompt, /Keep the full scope. Split oversized work into shippable steps/);
+  assert.match(prompt, /Start with the brief's acceptance criteria/);
   assert.match(prompt, /"id": "p1"/);
   assert.match(prompt, /"brief": "<instructions and acceptance criteria/);
   assert.match(prompt, /"player": /);
