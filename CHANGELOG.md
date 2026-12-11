@@ -15,7 +15,7 @@
 - Player instructions ask for direct, efficient answers that keep the evidence and reasoning the task needs.
 - Players receive full diffs, attachments, piped input, planner notes, relay replies and selected recall text. Claude API continues replies that reach the model output limit. OpenRouter uses its model output limit. Gemini connector users need to rerun their lockdown probe.
 - Claude API budgets reserve $0.064 to $6.35 per request before prompt costs and need at least 90 minutes left. A $1 cap cannot cover Sonnet, Opus or Fable.
-- Claude API keeps partial replies and estimates output from streamed text and thinking when final usage is missing. Claude API and OpenRouter warn when a reply could not finish.
+- Claude API keeps partial replies and keeps the full reservation when final usage is missing, instead of estimating from streamed characters. Claude API and OpenRouter warn when a reply could not finish.
 - Install or try spar directly from GitHub.
 - Updated public copy and CLI help to describe the current players, connector runs and local hub.
 - Sandboxed `--code` matches on macOS for Claude Code, Codex and probed Gemini, with hardened git, network off by default and managed-policy checks.
