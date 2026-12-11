@@ -4,7 +4,7 @@ The rulebook for every AI agent working in this repo: Claude Code, Codex and Cur
 
 ## About this project
 
-**spar** (`npx spar-ai`, npm package `spar-ai`): make Claude and ChatGPT argue until the answer is right. An open-source, dependency-free Node CLI (Node 18 or later, macOS, Linux and Windows) that runs the official Claude Code and Codex CLIs on the plans people already pay for. In `--code` mode the two agents take turns editing a git repo, each turn committed on its own `spar/…` branch. Public repo: <https://github.com/spar-ai-app/spar>. The maintainer makes the product decisions.
+**spar** (`npx github:spar-ai-app/spar`): make Claude and ChatGPT argue until the answer is right. An open-source, dependency-free Node CLI (Node 18 or later, macOS, Linux and Windows) that runs the official Claude Code and Codex CLIs on the plans people already pay for. In `--code` mode the two agents take turns editing a git repo, each turn committed on its own `spar/…` branch. Public repo: <https://github.com/spar-ai-app/spar>. The maintainer makes the product decisions.
 
 ## Commands
 

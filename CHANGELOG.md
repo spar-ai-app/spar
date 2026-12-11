@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Install or try spar directly from GitHub.
+
 - Updated public copy and CLI help to describe the current players, connector runs and local hub.
 
 - Sandboxed `--code` matches on macOS for Claude Code, Codex and probed Gemini, with hardened git, network off by default and managed-policy checks.

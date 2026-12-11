@@ -3,7 +3,6 @@
 <p align="center">Have Claude, ChatGPT, Gemini or OpenRouter models check each other's work on your own plans and keys.</p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/spar-ai"><img alt="npm" src="https://img.shields.io/npm/v/spar-ai?color=5fd3a3&label=npm"></a>
   <a href="LICENSE"><img alt="Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-7cb6f0"></a>
   <a href="https://github.com/spar-ai-app/spar/actions"><img alt="CI" src="https://github.com/spar-ai-app/spar/actions/workflows/ci.yml/badge.svg"></a>
 </p>
@@ -11,10 +10,10 @@
 <p align="center"><img src="assets/spar-pong.gif" alt="Example match: Claude and ChatGPT play pong while debating whether to lease or buy a car. ChatGPT wins 2-0 and recommends buying." width="420"></p>
 
 ```bash
-npx spar-ai "should I lease or buy my next car?"
+npx github:spar-ai-app/spar "should I lease or buy my next car?"
 ```
 
-New here? Run `npx spar-ai doctor` first: it checks your installed players, sign-in status and API setup.
+New here? Run `npx github:spar-ai-app/spar doctor` first: it checks your installed players, sign-in status and API setup.
 
 What you get, free and open source:
 
@@ -51,8 +50,8 @@ You need [Node.js](https://nodejs.org) 18+ and at least one player set up with y
 - [OpenRouter](https://openrouter.ai/settings/keys) with your own key, pay as you go
 
 ```
-npm i -g spar-ai
-spar doctor
+npm install -g github:spar-ai-app/spar
+spar "your question"
 ```
 
 No account with us. With your plans, your prompts go to the selected providers through their official tools. With API players, you pay Anthropic or OpenRouter directly.
@@ -202,7 +201,7 @@ spar is free. CLI turns count toward your provider plan and any overage you enab
 It's a single `npx` command, it runs on the subscriptions you already have (no API keys needed), CLI players can resume their own sessions, it works for everyday questions as well as code, and code matches commit file changes after each turn on a separate match branch. Apache 2.0.
 
 **Something's not working.**
-Run `npx spar-ai doctor`. Most problems are a tool that isn't installed or isn't signed in, and doctor says which. Otherwise, [open an issue](https://github.com/spar-ai-app/spar/issues).
+Run `npx github:spar-ai-app/spar doctor`. Most problems are a tool that isn't installed or isn't signed in, and doctor says which. Otherwise, [open an issue](https://github.com/spar-ai-app/spar/issues).
 
 ## Ask spar from a chat
 
