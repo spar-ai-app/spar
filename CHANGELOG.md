@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Removed the animated demos from the README and landing page.
+
 - Install or try spar directly from GitHub.
 
 - Updated public copy and CLI help to describe the current players, connector runs and local hub.
