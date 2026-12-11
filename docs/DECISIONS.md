@@ -407,3 +407,9 @@ original secret and ledger so older spar versions share the same lock. Removal
 records a tombstone and keeps the ledger for settlement. Connector turns retain
 legacy billing. Automatic selection, connector key choice and shared inventory
 are Match 2.
+
+### Connector key selection (Maintainer, 11 Dec 2026)
+
+Connector runs use the terminal default and accept explicit Claude API aliases.
+The selected key pays for requests and continuations. Connector availability
+checks its budget and secret, and connector results identify the alias used.
