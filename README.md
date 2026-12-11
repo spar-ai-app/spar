@@ -152,9 +152,9 @@ price tier.
 The budget must have at least 90 minutes left when a request starts, matching the
 total request timeout. Two minutes without data ends the request. Connector
 runs can have shorter turn deadlines. If a stream breaks or is cancelled, spar
-uses final usage when available. Otherwise it uses reported input and estimates
-output from the text and thinking received. A sent request without enough data
-for that estimate keeps its reservation. Changing or disabling the budget
+uses final usage when available. Otherwise the request keeps its full
+reservation, because streamed text and summarised thinking can be far shorter
+than the tokens billed. Any partial reply is still shown. Changing or disabling the budget
 preserves recorded spend. The cap controls reservations on this computer.
 For a provider-wide spending ceiling, set a limit with Anthropic too.
 

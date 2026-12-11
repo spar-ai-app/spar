@@ -183,10 +183,9 @@ module.exports = async ok => {
     const truncated = await player.play({ prompt });
     assert.equal(truncated.text, 'Answer [redacted]');
     assert.match(truncated.warnings[0], /could not finish/);
-    // The refusal settles at zero, and the truncated reply settles from message_start and streamed text.
-    // The transport failure and stream error have no usage and keep their reservations.
-    const estimatedOutput = Math.ceil(Buffer.byteLength('Answer ' + key) / 4);
-    const truncatedCost = (100 * 100 + 100 * 10 + 10 * 125 + estimatedOutput * 500) / 1e9;
+    // The refusal settles at zero. The transport failure, stream error and truncated reply have no final
+    // usage and keep their reservations.
+    const truncatedCost = reservation;
     assert.equal(Math.round(readBudget().spent_usd * 1e9),
       Math.round(cost * 1e9) * 2 + Math.round(reservation * 1e9) * 2 + Math.round(truncatedCost * 1e9));
     const raw = fs.readFileSync(log, 'utf8');
@@ -201,8 +200,8 @@ module.exports = async ok => {
       assert.equal(entry.input_tokens, null);
       assert.equal(entry.output_tokens, null);
     }
-    assert.equal(entries[5].input_tokens, 210);
-    assert.equal(entries[5].output_tokens, estimatedOutput);
+    assert.equal(entries[5].input_tokens, null);
+    assert.equal(entries[5].output_tokens, null);
     assert.equal(entries[5].cost_usd, truncatedCost);
     assert(!raw.includes(key) && !raw.includes(prompt));
     assert.equal(fs.statSync(log).mode & 0o777, 0o600);
@@ -213,7 +212,7 @@ module.exports = async ok => {
     assert.equal(readBudget().calls, 6);
     assert.equal(Math.round(readBudget().spent_usd * 1e9),
       Math.round(cost * 1e9) * 2 + Math.round(reservation * 1e9) * 2 + Math.round(truncatedCost * 1e9));
-    ok('Claude API records one private line per request, returns the reservation for an HTTP refusal, settles truncated replies from usage and preserves spend through off and re-enable');
+    ok('Claude API records one private line per request, returns the reservation for an HTTP refusal, keeps the reservation for truncated replies and preserves spend through off and re-enable');
     mode = 'long';
     const longPrompt = 'x'.repeat(300001);
     const longReservation = ((Buffer.byteLength(SYSTEM + longPrompt, 'utf8') + 80) * 500 + 128000 * 2500) / 1e9;

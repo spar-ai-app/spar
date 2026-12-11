@@ -219,11 +219,13 @@ module.exports = async ok => {
 
     const interrupted = launch('lab');
     await waitForDispatch();
-    assertHeld(requests.at(-1), 18000);
-    requests.at(-1).resolve(response(labKey, 100, { interrupted: true }));
+    const cut = requests.at(-1);
+    assertHeld(cut, 18000);
+    cut.resolve(response(labKey, 100, { interrupted: true }));
     const partial = await interrupted;
-    const estimatedOutput = Math.ceil(Buffer.byteLength('Fixture ' + labKey) / 4);
-    const estimatedCost = (100 * 100 + estimatedOutput * 500) / budget.scale;
+    // Without final usage an interrupted request keeps its full reservation on this key's ledger.
+    const estimatedCost = reservationFor(model, Buffer.byteLength(SYSTEM) + cut.body.messages.reduce(
+      (sum, message) => sum + Buffer.byteLength(message.content) + 16, 64), false) / budget.scale;
     assert.equal(partial.text, 'Fixture [redacted]');
     assert.match(partial.warnings[0], /could not finish/);
     assert.equal(partial.cost, estimatedCost);

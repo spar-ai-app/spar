@@ -358,6 +358,25 @@ module.exports = async ok => {
     assert.equal(broken.message, 'Claude API stopped before returning a complete reply.');
     assert.equal(nano(broken.cost), brokenCost);
     assert.equal(nano(readBudget().spent_usd), nano(beforeBroken.spent_usd) + brokenCost);
+    // Summarised thinking streams far fewer characters than the thinking tokens billed, so a stream that
+    // ends without final usage keeps the full reservation instead of an estimate from characters.
+    const beforeSummarised = readBudget();
+    respond = () => stream([
+      { type: 'message_start', message: { usage: { input_tokens: 50, output_tokens: 1 } } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'Weighed the Blue Lake Supply options.' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'Cedar.' } },
+    ]);
+    const summarised = await make('claude-opus-5-5').play({ prompt: 'Summarised' });
+    const summarisedReservation = anthropic.reservationFor('claude-opus-5-5', Buffer.byteLength(SYSTEM + 'Summarised') + 80, false);
+    assert.equal(summarised.text, 'Cedar.');
+    assert.match(summarised.warnings[0], /could not finish/);
+    assert.equal(nano(summarised.cost), summarisedReservation);
+    assert.equal(nano(readBudget().spent_usd), nano(beforeSummarised.spent_usd) + summarisedReservation);
+    assert.equal(JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n').pop()).cost_usd, summarisedReservation / 1e9);
+    ok('a Claude API stream that ends with thinking but no final usage keeps the full reservation and the partial text');
     respond = () => stream([
       { type: 'message_start', message: { usage: { input_tokens: 50, output_tokens: 1 } } },
       { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'Think for a moment.' } },
@@ -366,7 +385,8 @@ module.exports = async ok => {
     const startedReply = await make('claude-haiku-5-5').play({ prompt: 'Interrupted' });
     assert.equal(startedReply.text, 'Spruce.');
     assert.match(startedReply.warnings[0], /could not finish/);
-    assert.equal(nano(startedReply.cost), 50 * 100 + 7 * 500);
+    assert.equal(nano(startedReply.cost),
+      anthropic.reservationFor('claude-haiku-5-5', Buffer.byteLength(SYSTEM + 'Interrupted') + 80, false));
     ok('a refused Claude API request settles at zero, a broken stream settles from usage, and the error carries the cost');
 
     const beforeBudgetRefusal = readBudget();
