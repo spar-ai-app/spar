@@ -7,8 +7,6 @@
   <a href="https://github.com/spar-ai-app/spar/actions"><img alt="CI" src="https://github.com/spar-ai-app/spar/actions/workflows/ci.yml/badge.svg"></a>
 </p>
 
-<p align="center"><img src="assets/spar-pong.gif" alt="Example match: Claude and ChatGPT play pong while debating whether to lease or buy a car. ChatGPT wins 2-0 and recommends buying." width="420"></p>
-
 ```bash
 npx github:spar-ai-app/spar "should I lease or buy my next car?"
 ```
@@ -92,9 +90,7 @@ avoid: openrouter:*
 
 Code pieces only ever go to Claude Code or Codex, and images only to Codex. A line that asks for something else is refused, and the plan says why. Paid API players are used only if you list them in `--players` or nobody else can do a piece. `spar plan` exits 3 when a piece has no player or the split fell back to one piece.
 
-<p align="center"><img src="assets/demo.svg" alt="Example match report: Claude proposes buying a car, ChatGPT flags two problems, and Claude finds no further issues." width="860"></p>
-
-In this Claude Code and Codex example:
+When Claude Code and Codex play:
 
 - **Each side keeps its own conversation.** Claude continues one Claude conversation and ChatGPT one ChatGPT conversation, so each remembers what it said and only gets what's new.
 - **You see what each one is doing as it happens:** "Searching the web for…", "Running npm test", "Writing · 212 words", next to a little animated mark for each side.

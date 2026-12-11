@@ -13,9 +13,9 @@
 @font-face{font-family:"Geist Mono";src:url("fonts/GeistMono-Variable.woff2") format("woff2");font-weight:100 900;font-display:swap}
 </style>
 <style>
-:root{--bg:#0b0f19;--panel:#121927;--line:#1f2a3e;--line2:#2b3954;--ink:#f2f4f8;--ink2:#c3cad6;--muted:#8a94a8;--claude:#f0a27a;--gpt:#5fd3a3;--shadow:0 30px 80px -30px rgba(0,0,0,.7)}
-:root[data-theme="light"]{--bg:#fbfbfd;--panel:#ffffff;--line:#e6e8ee;--line2:#d2d7e1;--ink:#111521;--ink2:#2e3747;--muted:#6e7686;--claude:#c9683e;--gpt:#1f9d6c;--shadow:0 30px 80px -30px rgba(17,21,33,.35)}
-@media (prefers-color-scheme:light){:root:not([data-theme="dark"]){--bg:#fbfbfd;--panel:#ffffff;--line:#e6e8ee;--line2:#d2d7e1;--ink:#111521;--ink2:#2e3747;--muted:#6e7686;--claude:#c9683e;--gpt:#1f9d6c;--shadow:0 30px 80px -30px rgba(17,21,33,.35)}}
+:root{--bg:#0b0f19;--panel:#121927;--line:#1f2a3e;--line2:#2b3954;--ink:#f2f4f8;--ink2:#c3cad6;--muted:#8a94a8;--claude:#f0a27a;--gpt:#5fd3a3}
+:root[data-theme="light"]{--bg:#fbfbfd;--panel:#ffffff;--line:#e6e8ee;--line2:#d2d7e1;--ink:#111521;--ink2:#2e3747;--muted:#6e7686;--claude:#c9683e;--gpt:#1f9d6c}
+@media (prefers-color-scheme:light){:root:not([data-theme="dark"]){--bg:#fbfbfd;--panel:#ffffff;--line:#e6e8ee;--line2:#d2d7e1;--ink:#111521;--ink2:#2e3747;--muted:#6e7686;--claude:#c9683e;--gpt:#1f9d6c}}
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 "Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
 a{color:inherit}
@@ -38,9 +38,6 @@ h1{font-size:clamp(44px,8.5vw,92px);line-height:1;letter-spacing:-.045em;font-we
 .cmd button{flex:none;font:600 14px "Geist",ui-sans-serif,system-ui,sans-serif;border:0;background:var(--ink);color:var(--bg);border-radius:999px;padding:9px 18px;cursor:pointer;min-width:84px}
 .cmd button:active{transform:scale(.97)}
 
-.demo{display:flex;justify-content:center;padding:24px 0 120px}
-.demo img{width:min(100%,480px);height:auto;aspect-ratio:4/5;border-radius:24px;display:block;box-shadow:var(--shadow);background:#080a16}
-
 .facts{display:grid;grid-template-columns:repeat(3,1fr);gap:40px;padding:0 0 120px;margin:0;list-style:none;text-align:center}
 .facts b{display:block;font-size:24px;letter-spacing:-.02em;font-weight:600;margin-bottom:6px}
 .facts span{color:var(--muted);font-size:16px}
@@ -56,7 +53,6 @@ footer a{text-decoration:none}footer a:hover{color:var(--ink)}
   .hero{padding:56px 0 40px}
   .cmd{font-size:14px;gap:10px;padding-left:16px}
   .cmd code{white-space:normal;overflow-wrap:anywhere}
-  .demo{padding-bottom:80px}
   .cmd button{min-width:0;padding:9px 14px}
   .facts{grid-template-columns:1fr;gap:28px;padding-bottom:80px}
 }
@@ -75,10 +71,6 @@ footer a{text-decoration:none}footer a:hover{color:var(--ink)}
     <p class="lede">Have Claude, ChatGPT, Gemini or OpenRouter models check each other's work.</p>
     <div class="cmd"><code id="cmd">npx github:spar-ai-app/spar "your question"</code><button type="button" id="copy" aria-live="polite">Copy</button></div>
   </header>
-
-  <section class="demo" aria-label="Demo">
-    <img src="spar-pong.gif" width="480" height="600" alt="Example match: Claude and ChatGPT rally on a question in the terminal until one concedes">
-  </section>
 
   <ul class="facts">
     <li><b>Free.</b><span>Open source, Apache 2.0.</span></li>
