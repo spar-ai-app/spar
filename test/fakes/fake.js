@@ -104,12 +104,19 @@ process.stdin.on('end', async () => {
   else if (/You serve first|You go first/.test(prompt)) {
     if (code) {
       fs.appendFileSync('notes.txt', `${who} ${n}\n`);
+      if (process.env.FAKE_EXISTING_BUG) {
+        const branch = require('child_process').execFileSync('git', ['branch', '--show-current'], { encoding: 'utf8' }).trim();
+        fs.writeFileSync('BUGS.md', `${process.env.FAKE_EXISTING_BUG} | ${branch}\n`);
+      }
       if (process.env.FAKE_LARGE_DIFF) fs.appendFileSync('notes.txt', 'Juniper\n'.repeat(6250));
     }
     // A turn that plants a fake "codex" in a relative PATH folder, for the CLI pinning test.
     if (code && process.env.FAKE_PLANT === who) { fs.mkdirSync('tools', { recursive: true }); fs.writeFileSync('tools/codex', `#!/bin/sh\necho ran > "${state}/planted-ran"\nexit 1\n`); fs.chmodSync('tools/codex', 0o755); }
     out = code ? `- added notes.txt (${who})` : `Approach: short.\n<answer>Version 1 by ${who}</answer>`;
     if (code && process.env.FAKE_CODE_ANSWER) out += '\n<answer>Peer code answer</answer>';
+  } else if (code && process.env.FAKE_CODE_REVIEWS) {
+    out = JSON.parse(process.env.FAKE_CODE_REVIEWS)[n - 2];
+    if (/^BLOCKING:/m.test(out) && n <= 3) fs.appendFileSync('notes.txt', `${who} fix ${n}\n`);
   } else if (pass) out = 'It holds up.\nVERDICT: PASS';
   else {
     if (code && process.env.FAKE_QUIET !== who) fs.appendFileSync('notes.txt', `${who} ${n}\n`);
