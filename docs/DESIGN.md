@@ -1,3 +1,38 @@
+## 2026-12-10: Spending and prompt review follow-up
+
+OpenRouter preflight checks the key before a match. Terminal, relay and fast
+turns check credit again using the prompt they will send. Claude API settles
+from final usage or a streamed-output estimate and keeps visible partial text
+when a stream breaks. Budget expiry uses the 90-minute total deadline.
+
+The opening chat prompt used to end with “Put your complete answer inside
+`<answer></answer>`.” It now adds “Before it you may add up to 3 lines on your
+approach.” Resumed reviews omit shared guidance.
+
+## 2026-12-10 OpenRouter key limits and efficient replies
+
+- Check the terminal key before every OpenRouter completion. Refuse missing limits, unavailable estimates and insufficient credit. Keep the connector policy in place.
+- Use OpenRouter model prices and the advertised maximum output. Show likely and maximum estimates before play and use the current conversation for the per-turn check.
+- Share the answer guidance across match and connector prompts. Plans use match prompts. Preserve structured reply formats and existing bullet guidance.
+- Test mocked key and model responses, including credit falling between turns, and check the prompts that players receive.
+- A failed key or price lookup stops the paid turn.
+- Prompt example. Replace “Keep the answer the length the task actually needs”
+  with specific guidance such as “Lead with the answer or verdict” and “Use a
+  file:line reference or a short quote when it is enough,” while explicitly
+  preserving the reasoning and evidence the reader needs.
+
+## 2026-12-10 Full player message review fixes
+
+- Preserve partial Claude API replies and account for streamed usage. Continue at the model limit while each pass adds visible text and the budget allows another request.
+- Allow a longer Claude API request and use the same window for budget expiry checks. Keep connector turn deadlines in place.
+- Correct the connector fallback, scan markup incrementally, report omitted recall entries and preserve boundaries in planner and recall text.
+- Exercise normal continuation, no progress, failed and cancelled continuations, stream settlement, and full materials on both sides. Verify raw diffs and the empty commit case with the existing match tests.
+- No data migration. The patch can be reverted independently of stored budgets and conversations.
+
+## 2026-12-10 Full player messages
+
+Send complete task materials, committed diffs, selected recall records and relay replies. Move Gemini connector prompts to the existing stdin event format and require a new lockdown probe for that launch recipe. Claude API calls reserve the full model output allowance and each continuation gets its own reservation. A failed continuation reports the total spend for the turn. Keep grant checks, recall relevance selection, and file, request and display safeguards. Verify large attachments and diffs at the receiving player and exercise repeated Claude API continuations with stand-in requests.
+
 ## GitHub installation
 
 Public install examples and CLI hints use the GitHub package spec while the registry release is outdated. The CLI regression test runs spar from an npx-style path.
@@ -210,9 +245,7 @@ Resolve selectors against the selected project's index during planning. Check
 the file reader's grant, verify the scan at start, and store file references in
 attempts. Apply cloud recall filters on every connector and scope checkpoints
 to the run project. Page the result and each player independently. A later
-scheduled failure or skip makes the player's earlier answer stale. Measure
-Gemini prompts after rebuilding any shortened JSON and applying the provider
-instructions. Stand-ins cover stdio recall, remote paging and file selection.
+scheduled failure or skip makes the player's earlier answer stale. Stand-ins cover stdio recall, remote paging and file selection.
 
 ## 2026-12-08 Hub database error review fixes
 
@@ -257,8 +290,8 @@ Picker and relay fixtures cover the roster, aliases, and refusals.
 ## 2026-12-06: Claude Sonnet 5.5 API budget player
 
 Add Sonnet to the shared Anthropic catalog so terminal chat and connector runs
-use the same model ID and pricing. Use Opus's 16,000-token turn cap, adaptive
-thinking and medium default effort. Apply a single price tier at all prompt lengths.
+use the same model ID and pricing. Use adaptive thinking and medium default
+effort. Apply a single price tier at all prompt lengths.
 Keep the existing budget and key checks, including the larger reserve for web.
 Verify request bodies with injected fetch, both reservation paths, and both
 player lists. Removing the catalog entry would remove the option from both lists.
@@ -383,14 +416,14 @@ Keep launcher locks in agy's state folder. Unsandboxed launches publish one shar
     - Two vendors: a review goes to a different vendor from its writer when one can. When none can, the reason says "same player as the writer, no other reviewer available".
     - A large piece does not go to a player over 85% used when another eligible player has room. Unknown usage counts as `USED_UNKNOWN` (50).
   - Schema `version: 1`. Each piece has these fields:
-    - `id` ("p1", "p2" and so on, stable), `title`, `type`, `size`, `brief` (instructions and acceptance criteria, up to 600 characters) and `depends` (ids). The planner may still give 0-based indexes; they are converted to ids.
+    - `id` ("p1", "p2" and so on, stable), `title`, `type`, `size`, `brief` (instructions and acceptance criteria) and `depends` (ids). The planner may still give 0-based indexes; they are converted to ids.
     - `player`, `source` (`locked`, `directive`, `players` or `table`), `billing` (`subscription` or `paid`), `mode`, `cost_estimate` (small 1, medium 3, large 8, relative), `score`, `score_breakdown` (strength, usage, spread, total), `runners_up` (up to 2, with scores), `proposed`, `refused` and `reason`.
     - Titles and briefs refuse bidi, zero-width and separator characters (U+200B-U+200F, U+2028-U+202E, U+2066-U+2069, U+FEFF).
   - **Mode is the enforcement point for later steps.** `code` pieces are `code-worktree` and everything else is `chat`. The run step (3 and 4) must give write access, a worktree and repo content only to `code-worktree` pieces. It must run every other piece in chat mode, whatever its title or type label says. The filter above does not trust the planner's label, and this rule means a mislabelled piece still can't write.
   - Directives come from `SPAR.md` in the current folder (project level) and from `--prefer type=player`, which is repeatable and applies to one run. Both apply to that plan only. They never change `STRENGTHS`, the weights or any saved setting. Format:
 
     ````markdown
-    Prose here goes to the planner as project notes (up to 2000 characters).
+    Prose here goes to the planner as project notes.
 
     ```spar-players
     review: codex          # a piece type, then a player ID or a prefix pattern
@@ -587,12 +620,12 @@ Use a private file-backed sign-in under the spar data directory and validate eve
 ## 2026-12-04 Player recall
 
 - `--recall` (or `--recall-project <name>`) lets both players read one hub project during a match. Default off. The project is the named one, or the one this folder is filed under. spar refuses before anything starts when there is no hub, no project, or a player's hub account holds no grant for it. Global scope and other projects are never read, whatever else an account was granted.
-- The brief is built before the first turn on a read-only connection: the latest checkpoint, verified project memory that nothing supersedes, and up to three history excerpts that share words with the task. It is redacted like match history, bounded to about 4,400 characters, and placed in each side's first prompt as a labelled quoted block. Resumed turns do not repeat it.
+- The brief is built before the first turn on a read-only connection: the latest checkpoint, verified project memory that nothing supersedes, and up to three full history messages that share words with the task. It is redacted like match history and placed in each side's first prompt as a labelled quoted block. Resumed turns do not repeat it.
 - On-demand search is `spar mcp --recall <project> --as <label>`: the hub opened read-only, `access_grants` shadowed by one pinned grant, six read tools, every result wrapped as untrusted quoted data. Only Claude Code gets it, in chat matches: `--mcp-config` with `--strict-mcp-config`, `--setting-sources ''`, `--tools` limited to WebSearch when enabled, and explicit denies for file, shell, agent and related tools, plus WebFetch. Nothing is written to its configuration. Codex, Gemini and OpenRouter players get the brief only.
 - Code matches get the brief only, so the pinned launch arguments stay byte for byte. Search is refused there: its server would run outside both agents' sandboxes, and Claude's `mcp__*` deny would have to be dropped. Recall is refused when the hub sits in the checkout or a temp folder.
 - The match is filed under the recalled project. The ledger records the project, the exact brief, the checkpoint, memory and message IDs behind it, which sides could search, and every lookup the server answered (tool, arguments, returned IDs, size). The server notes a lookup in a private file spar made for the match before it returns anything, and refuses the lookup if it cannot.
 - Tests use the fake CLIs and a synthetic hub. The fakes start the real recall server from their launch arguments and call it. The Windows launcher check also verifies that empty arguments stay quoted.
-- Hardening after the independent review, same day. Codex lost search: its chat launch loads your Codex configuration and its read-only sandbox can read the hub's files, and no flag that could be verified closes that. `SPAR_HUB_DIR` is removed from every player's environment when recall is on. The read-only hub connection also sets `PRAGMA query_only`, since Node 22.5 to 22.11 ignores `readOnly`, and it checks the WAL sidecars without changing them. Excerpts in the brief and in search results are cut from text that was redacted whole. The server bounds page size (20), query length (512), answer size (64 KB) and lookups per launch (100). Lookup notes go only to a regular file with one link, with redacted arguments, are read incrementally, and are drained when a match is interrupted. Project names and conversation IDs are flattened to one line before they are quoted. The server also uses private, temporary fingerprints to match credential values known to the match. On Windows, each Claude launch uses a fresh private MCP config. The fingerprint file shares the match’s private lookup-log directory. Left open after the review is a run with the real CLIs.
+- Hardening after the independent review, same day. Codex lost search: its chat launch loads your Codex configuration and its read-only sandbox can read the hub's files, and no flag that could be verified closes that. `SPAR_HUB_DIR` is removed from every player's environment when recall is on. The read-only hub connection also sets `PRAGMA query_only`, since Node 22.5 to 22.11 ignores `readOnly`, and it checks the WAL sidecars without changing them. Search excerpts are cut from text that was redacted whole. The server bounds page size (20), query length (512), answer size (64 KB) and lookups per launch (100). Lookup notes go only to a regular file with one link, with redacted arguments, are read incrementally, and are drained when a match is interrupted. Project names and conversation IDs are flattened to one line before they are quoted. The server also uses private, temporary fingerprints to match credential values known to the match. On Windows, each Claude launch uses a fresh private MCP config. The fingerprint file shares the match’s private lookup-log directory. Left open after the review is a run with the real CLIs.
 
 Prompt change in `lib/prompts.js` (the first prompt of each side; a chat serve is shown, the other first prompts get the same splice).
 

@@ -13,6 +13,7 @@ module.exports = async function testRunEngine(ok) {
   const { openHub, addAccount, addProject } = require('../lib/hub/store');
   const { addRunTools, initialize, runScope } = require('../lib/hub/runs');
   const { startMatch, saveMatch, matchDetails } = require('../lib/hub/matches');
+  const { ANSWER_GUIDANCE } = require('../lib/prompts');
   const { runFast, openingPrompt, FAST } = require('../lib/hub/run-engine');
   const db = openHub(path.join(root, 'hub'));
   const children = [];
@@ -32,6 +33,8 @@ module.exports = async function testRunEngine(ok) {
     const { plan_id: relayId, ...relay } = await planRun({ task: 'Compare two options', players: ['openrouter:a/one', 'openrouter:b/two'], turns: 3 });
     assert.deepEqual(relay.turn_order, ['openrouter:a/one', 'openrouter:b/two', 'openrouter:a/one']);
     assert.deepEqual(relay.peer_prompt.fields, ['relay_position', 'task', 'instructions', 'peer_answers']);
+    assert.ok(relay.peer_prompt.instructions.endsWith(ANSWER_GUIDANCE));
+    assert.ok(relay.disclosures[0].first_prompt.includes(ANSWER_GUIDANCE));
     assert.deepEqual(storedPlan(relayId).player_web, [false, false]);
     assert.equal(storedPlan(relayId).mode, undefined);
     ok('a relay plan discloses round-robin order, peer answers and per-player web access');
@@ -57,6 +60,7 @@ module.exports = async function testRunEngine(ok) {
     // Fast: no turns. The disclosure names the rounds and who receives whose output.
     const fast = await planRun({ task: 'Compare two options', players: ['openrouter:a/one', 'openrouter:b/two'] });
     assert.equal(fast.mode, 'fast');
+    assert.ok(fast.rounds.every(round => round.instructions.endsWith(ANSWER_GUIDANCE)));
     assert.deepEqual(fast.rounds.map(({ round, effort, deadline_seconds: seconds }) => [round, effort, seconds]), [[1, 'low', 100], [2, 'medium', 70]]);
     assert.deepEqual(fast.rounds[0].players, ['openrouter:a/one', 'openrouter:b/two']);
     assert.equal(fast.rounds[1].closer, 'openrouter:a/one');
@@ -70,6 +74,8 @@ module.exports = async function testRunEngine(ok) {
     assert.equal('turns' in storedPlan(fast.plan_id), false);
     const single = await planRun({ task: 'One player', players: ['openrouter:a/one'] });
     assert.equal(storedPlan(single.plan_id).turns, 1);
+    const consult = await planRun({ task: 'Describe a spruce.', players: ['openrouter:a/one'], turns: 1 });
+    assert.equal(consult.disclosures[0].first_prompt, ANSWER_GUIDANCE + '\n\nDescribe a spruce.');
     ok('a plan without turns is fast and discloses both rounds, efforts, deadlines and which provider receives whose output');
 
     const independentPlans = [];
@@ -820,7 +826,7 @@ module.exports = async function testRunEngine(ok) {
       const gemini = connectorCommand('gemini', 'Question', [...recipes.gemini.lockdownArgs(), ...recipes.gemini.effortArgs('medium')]).args;
       assert.deepEqual(gemini.slice(-2), ['--effort', 'medium']);
       assert.deepEqual([recipes.codex.effortArgs(undefined), recipes.gemini.effortArgs(undefined)], [[], []]);
-      assert.deepEqual([recipes.codex.id, recipes.gemini.id], ['codex-exec-readonly-2', 'gemini-reentry-23']);
+      assert.deepEqual([recipes.codex.id, recipes.gemini.id], ['codex-exec-readonly-2', 'gemini-reentry-24']);
     }
     ok('Codex and Gemini connector commands carry the effort the way CLI matches do, and both recipes are bumped');
   } finally {

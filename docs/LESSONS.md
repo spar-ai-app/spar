@@ -2,6 +2,11 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Check OpenRouter credit in both fast and relay launches. Give fake API players model listings as well as key responses.
+- Exercise single-player relay prompts separately. They have no roster position and are also used by consults.
+- When raising an output allowance, check the stream timeout, budget expiry window and interrupted-stream settlement together.
+- Stop Claude API continuations when a pass adds no visible text. Preserve earlier text and usage if a continuation fails.
+
 - Apply connector-aware sync pacing to retry yields too. A journal retry used its 25 ms backoff while a connector run held a live lease.
 
 - Coalesce remote worker recovery when an update probe and the worker close event observe the same exit.
@@ -230,3 +235,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - A simulated Keychain still writes to the host filesystem. Keep Windows publication on its native path so it skips the POSIX directory flush. Use an always-expired deadline to stop after one batch when testing partial rotation.
 
 - Keep the reload handoff deadline separate from worker shutdown so swapping new requests never cancels work the old worker still owns.
+- When removing recall length caps, preserve the line structure of record labels and the full body of each selected record.

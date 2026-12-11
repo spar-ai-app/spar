@@ -66,18 +66,18 @@ module.exports = async ok => {
     // cumulative over up to four sampling passes: the prompt 4 times, search results 1 + 2 + 3 = 6 times at
     // 25,000 tokens each, and three search fees, all at the top tier.
     assert.equal(anthropic.searchInput, 25000);
-    assert.equal(anthropic.reservationFor('claude-fable-5-2', 1000, false), 1000 * 8000 + 16000 * 40000);
-    assert.equal(anthropic.reservationFor('claude-fable-5-2', 1000, true), 4 * 1000 * 8000 + 6 * 25000 * 8000 + 16000 * 40000 + 3 * 1e7);
-    assert.equal(anthropic.reservationFor('claude-fable-5-2', 0, true), 1870000000); // $1.87 before the prompt.
-    assert.equal(anthropic.reservationFor('claude-opus-5-5', 1000, true), 4 * 1000 * 4000 + 6 * 25000 * 4000 + 16000 * 20000 + 3 * 1e7);
-    assert.equal(anthropic.reservationFor('claude-sonnet-5-5', 1000, false), 1000 * 2000 + 16000 * 10000);
-    assert.equal(anthropic.reservationFor('claude-sonnet-5-5', 1000, true), 4 * 1000 * 2000 + 6 * 25000 * 2000 + 16000 * 10000 + 3 * 1e7);
-    assert.equal(anthropic.reservationFor('claude-haiku-5-5', 1000, false), 1000 * 100 + 8000 * 500);
-    assert.equal(anthropic.reservationFor('claude-haiku-5-5', 1000, true), 4 * 1000 * 500 + 6 * 25000 * 500 + 8000 * 2500 + 3 * 1e7);
+    assert.equal(anthropic.reservationFor('claude-fable-5-2', 1000, false), 1000 * 8000 + 128000 * 40000);
+    assert.equal(anthropic.reservationFor('claude-fable-5-2', 1000, true), 4 * 1000 * 8000 + 6 * 25000 * 8000 + 128000 * 40000 + 3 * 1e7);
+    assert.equal(anthropic.reservationFor('claude-fable-5-2', 0, true), 6350000000); // $6.35 before the prompt.
+    assert.equal(anthropic.reservationFor('claude-opus-5-5', 1000, true), 4 * 1000 * 4000 + 6 * 25000 * 4000 + 128000 * 20000 + 3 * 1e7);
+    assert.equal(anthropic.reservationFor('claude-sonnet-5-5', 1000, false), 1000 * 2000 + 128000 * 10000);
+    assert.equal(anthropic.reservationFor('claude-sonnet-5-5', 1000, true), 4 * 1000 * 2000 + 6 * 25000 * 2000 + 128000 * 10000 + 3 * 1e7);
+    assert.equal(anthropic.reservationFor('claude-haiku-5-5', 1000, false), 1000 * 100 + 128000 * 500);
+    assert.equal(anthropic.reservationFor('claude-haiku-5-5', 1000, true), 4 * 1000 * 500 + 6 * 25000 * 500 + 128000 * 2500 + 3 * 1e7);
     // A Fable history long enough to be priced near the old reservation is still covered by the new one:
     // four passes over a 200,000-token prompt with three full results each time.
     const history = 200000;
-    const worst = anthropic.usageCost('claude-fable-5-2', { input_tokens: 4 * history + 6 * 25000, output_tokens: 16000,
+    const worst = anthropic.usageCost('claude-fable-5-2', { input_tokens: 4 * history + 6 * 25000, output_tokens: 128000,
       server_tool_use: { web_search_requests: 3 } }).cost;
     assert.ok(anthropic.reservationFor('claude-fable-5-2', history, true) >= worst);
     assert.deepEqual(Object.fromEntries(anthropic.models.map(model => [model, anthropic.catalog[model].name])),
@@ -113,7 +113,7 @@ module.exports = async ok => {
   const nano = value => Math.round(value * 1e9);
   const original = { HOME: process.env.HOME, base: process.env.SPAR_TEST_ANTHROPIC_BASE_URL };
   const originalError = console.error;
-  const until = () => new Date(Date.now() + 3600000).toISOString();
+  const until = () => new Date(Date.now() + 2 * 3600000).toISOString();
   let ns = '';
   if (process.platform === 'linux') ns = fs.readlinkSync('/proc/self/ns/pid');
   const scope = [os.hostname(), process.platform, ns].join(' ');
@@ -140,7 +140,7 @@ module.exports = async ok => {
     const make = model => anthropic.makePlayer(model, { keyReader, fetch });
 
     for (const model of anthropic.models) {
-      const maxTokens = model === 'claude-haiku-5-5' ? 8000 : 16000;
+      const maxTokens = 128000;
       const thinking = model === 'claude-opus-5-5' || model === 'claude-sonnet-5-5';
       for (const web of [false, true]) {
         await make(model).play({ prompt: 'Question', web });
@@ -180,10 +180,99 @@ module.exports = async ok => {
       { role: 'assistant', content: 'Final answer.' }, { role: 'user', content: 'Follow-up' }]);
     respond = searched;
     ok('a Claude API reply shows its Sources list but keeps it out of the conversation history');
-    respond = () => plain('Cut short', undefined, 'max_tokens');
-    const cut = await make('claude-haiku-5-5').play({ prompt: 'Question' });
-    assert.equal(cut.text, 'Cut short');
-    assert.deepEqual(cut.warnings, ['Claude Haiku 5.5 reached its 8000-token output limit, so its reply may be cut short.']);
+    const continuation = make('claude-haiku-5-5');
+    const parts = ['Juniper ', 'Orchard ', 'Station'];
+    const beforeContinuation = requests.length;
+    respond = () => {
+      const part = requests.length - beforeContinuation - 1;
+      return plain(parts[part], undefined, part < 2 ? 'max_tokens' : 'end_turn');
+    };
+    const continued = await continuation.play({ prompt: 'Question' });
+    assert.ok(continued.text === parts.join(''), 'all continuation text reaches the caller');
+    assert.equal(continued.warnings, undefined);
+    assert.equal(nano(continued.cost), 3 * (50 * 100 + 200 * 500));
+    assert.deepEqual(requests.slice(beforeContinuation).map(request => request.body.messages.map(msg => msg.role)),
+      [['user'], ['user', 'assistant', 'user'], ['user', 'assistant', 'user', 'assistant', 'user']]);
+    assert.equal(requests.at(-2).body.messages[1].content, parts[0]);
+    assert.match(requests.at(-1).body.messages.at(-1).content, /continue/i);
+    respond = () => plain('Next answer');
+    await continuation.play({ prompt: 'Next question', resume: continued.session });
+    assert.deepEqual(requests.at(-1).body.messages.map(msg => msg.content), ['Question', parts.join(''), 'Next question']);
+    let continuationCalls = 0;
+    respond = () => ++continuationCalls === 1
+      ? plain('Juniper ', undefined, 'max_tokens') : new Response('', { status: 429 });
+    const partial = await continuation.play({ prompt: 'Continue despite a temporary error' });
+    assert.equal(partial.text, 'Juniper');
+    assert.match(partial.warnings[0], /could not finish/);
+    assert.equal(nano(partial.cost), 50 * 100 + 200 * 500);
+    respond = () => plain('Next answer');
+    await continuation.play({ prompt: 'Next question', resume: partial.session });
+    assert.deepEqual(requests.at(-1).body.messages.map(msg => msg.content),
+      ['Continue despite a temporary error', 'Juniper ', 'Next question']);
+
+    let brokenCalls = 0;
+    const brokenPass = () => stream([
+      { type: 'message_start', message: { usage: { input_tokens: 50, output_tokens: 1 } } },
+      { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Grove' } },
+      { type: 'message_delta', usage: { output_tokens: 10 } },
+    ]);
+    respond = () => ++brokenCalls === 1 ? plain('Juniper ', undefined, 'max_tokens') : brokenPass();
+    const incomplete = await continuation.play({ prompt: 'Continue through a broken stream' });
+    assert.equal(incomplete.text, 'Juniper Grove');
+    assert.match(incomplete.warnings[0], /could not finish/);
+    assert.equal(nano(incomplete.cost), 100 * 100 + 210 * 500);
+
+    let abortCalls = 0;
+    const controller = new AbortController();
+    respond = () => {
+      if (++abortCalls === 1) return plain('Juniper ', undefined, 'max_tokens');
+      return brokenPass();
+    };
+    await assert.rejects(continuation.play({
+      prompt: 'Cancel the continuation',
+      signal: controller.signal,
+      onOutput: () => {
+        if (abortCalls === 2) controller.abort();
+      },
+    }), error => {
+      assert.equal(nano(error.cost), 100 * 100 + 210 * 500);
+      return true;
+    });
+    // An empty end_turn continuation keeps the text already received instead of throwing it away.
+    let boundaryCalls = 0;
+    respond = () => ++boundaryCalls === 1
+      ? plain('Finished right at the boundary.', undefined, 'max_tokens')
+      : stream([
+          { type: 'message_start', message: { usage: { input_tokens: 50, output_tokens: 1 } } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } },
+          { type: 'message_stop' },
+        ]);
+    const boundary = await make('claude-haiku-5-5').play({ prompt: 'Boundary question' });
+    assert.equal(boundary.text, 'Finished right at the boundary.');
+    assert.equal(boundary.warnings, undefined);
+    // Citations across continuations merge into one deduplicated Sources list.
+    let citedCalls = 0;
+    respond = () => ++citedCalls === 1
+      ? stream([
+          { type: 'message_start', message: { usage: { input_tokens: 50, output_tokens: 1 } } },
+          { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+          { type: 'content_block_delta', index: 0, delta: { type: 'citations_delta', citation: { url: 'https://juniper.example/a', title: 'Juniper A' } } },
+          { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'First half ' } },
+          { type: 'message_delta', delta: { stop_reason: 'max_tokens' }, usage: { output_tokens: 200 } },
+          { type: 'message_stop' },
+        ])
+      : stream([
+          { type: 'message_start', message: { usage: { input_tokens: 50, output_tokens: 1 } } },
+          { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+          { type: 'content_block_delta', index: 0, delta: { type: 'citations_delta', citation: { url: 'https://juniper.example/a', title: 'Duplicate' } } },
+          { type: 'content_block_delta', index: 0, delta: { type: 'citations_delta', citation: { url: 'https://orchard.example/b', title: 'Orchard B' } } },
+          { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'second half.' } },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 200 } },
+          { type: 'message_stop' },
+        ]);
+    const citedContinued = await make('claude-haiku-5-5').play({ prompt: 'Cited question', web: true });
+    assert.equal(citedContinued.text,
+      'First half second half.\n\nSources:\n- Juniper A: https://juniper.example/a\n- Orchard B: https://orchard.example/b');
     respond = () => plain('Partial', undefined, 'pause_turn');
     assert.deepEqual((await make('claude-opus-5-5').play({ prompt: 'Question' })).warnings,
       ['Claude Opus 5.5 paused before finishing its turn, so its reply may be incomplete.']);
@@ -195,7 +284,7 @@ module.exports = async ok => {
     ]);
     await assert.rejects(make('claude-opus-5-5').play({ prompt: 'Question' }),
       { message: 'Claude API stopped before returning a complete reply (stop reason: pause_turn).' });
-    ok('Claude API streams keep only text through thinking, signature, search, result and citation events, and report max_tokens and pause_turn');
+    ok('Claude API streams keep only text through thinking, signature, search, result and citation events, and continue max_tokens and report pause_turn');
 
     // Text before and after a search is split by a new line. Text blocks that follow each other (a
     // citation splits a sentence into blocks) join with nothing added. Cited URLs are listed once each,
@@ -233,18 +322,25 @@ module.exports = async ok => {
       ['Claude Fable 5.2 stopped for an unexpected reason (stop reason: model_context_window_exceeded), so its reply may be incomplete.']);
     respond = () => plain('Bounded.', undefined, 'stop_sequence');
     assert.equal((await make('claude-fable-5-2').play({ prompt: 'Question' })).warnings, undefined);
-    respond = () => stream([
-      { type: 'message_start', message: { usage: { input_tokens: 50, output_tokens: 1 } } },
-      { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'thought until the limit' } },
-      { type: 'message_delta', delta: { stop_reason: 'max_tokens' }, usage: { output_tokens: 16000 } },
-      { type: 'message_stop' },
-    ]);
-    await assert.rejects(make('claude-fable-5-2').play({ prompt: 'Question' }),
-      { message: 'Claude API stopped before returning a complete reply (stop reason: max_tokens).' });
-    ok('Claude API warns on refusal and other unexpected stop reasons, and an empty reply names its stop reason');
+    let thinkingCalls = 0;
+    respond = () => {
+      assert.equal(++thinkingCalls, 1, 'a thinking-only pass must not be retried');
+      return stream([
+        { type: 'message_start', message: { usage: { input_tokens: 50, output_tokens: 1 } } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'thought until the limit' } },
+        { type: 'message_delta', delta: { stop_reason: 'max_tokens' }, usage: { output_tokens: 128000 } },
+        { type: 'message_stop' },
+      ]);
+    };
+    await assert.rejects(make('claude-fable-5-2').play({ prompt: 'Question' }), error => {
+      assert.match(error.message, /stop reason: max_tokens/);
+      assert.equal(nano(error.cost), 50 * 8000 + 128000 * 40000);
+      return true;
+    });
+    assert.equal(thinkingCalls, 1);
+    ok('Claude API warns on refusals and unexpected stops and stops a thinking-only output limit');
 
-    // A refused request (429, 529) gives the reservation back, while a broken stream keeps it. The error
-    // carries the cost the attempt left in the budget.
+    // A refused request settles at zero. A broken stream settles from the latest usable usage.
     for (const status of [429, 529]) {
       const beforeRefused = readBudget();
       respond = () => new Response('{"type":"error"}', { status });
@@ -258,17 +354,38 @@ module.exports = async ok => {
     const beforeBroken = readBudget();
     respond = () => stream([{ type: 'message_start', message: { usage: { input_tokens: 50, output_tokens: 1 } } }]);
     const broken = await make('claude-haiku-5-5').play({ prompt: 'Broken' }).catch(error => error);
-    const brokenReservation = anthropic.reservationFor('claude-haiku-5-5', Buffer.byteLength(SYSTEM + 'Broken', 'utf8') + 16 + 64, false);
+    const brokenCost = anthropic.reservationFor('claude-haiku-5-5', Buffer.byteLength(SYSTEM + 'Broken') + 80, false);
     assert.equal(broken.message, 'Claude API stopped before returning a complete reply.');
-    assert.equal(nano(broken.cost), brokenReservation);
-    assert.equal(nano(readBudget().spent_usd), nano(beforeBroken.spent_usd) + brokenReservation);
-    ok('a refused Claude API request settles at zero, a broken stream keeps its reservation, and the error carries the cost');
+    assert.equal(nano(broken.cost), brokenCost);
+    assert.equal(nano(readBudget().spent_usd), nano(beforeBroken.spent_usd) + brokenCost);
+    respond = () => stream([
+      { type: 'message_start', message: { usage: { input_tokens: 50, output_tokens: 1 } } },
+      { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'Think for a moment.' } },
+      { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Spruce.' } },
+    ]);
+    const startedReply = await make('claude-haiku-5-5').play({ prompt: 'Interrupted' });
+    assert.equal(startedReply.text, 'Spruce.');
+    assert.match(startedReply.warnings[0], /could not finish/);
+    assert.equal(nano(startedReply.cost), 50 * 100 + 7 * 500);
+    ok('a refused Claude API request settles at zero, a broken stream settles from usage, and the error carries the cost');
+
+    const beforeBudgetRefusal = readBudget();
+    fs.writeFileSync(file, JSON.stringify({ ...beforeBudgetRefusal, cap_usd: beforeBudgetRefusal.spent_usd + 0.0641 }));
+    const beforeBudgetCalls = requests.length;
+    respond = () => plain('Juniper.', undefined, 'max_tokens');
+    const budgetPartial = await continuation.play({ prompt: 'Question' });
+    assert.equal(requests.length, beforeBudgetCalls + 1);
+    assert.equal(budgetPartial.text, 'Juniper.');
+    assert.match(budgetPartial.warnings[0], /could not finish/);
+    assert.equal(nano(budgetPartial.cost), 50 * 100 + 200 * 500);
+    fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: beforeBudgetRefusal.cap_usd }));
+    ok('Claude API keeps the partial reply and cost when the budget refuses a continuation');
 
     const fetches = requests.length;
     fs.writeFileSync(file, JSON.stringify({ ...readBudget(), until: '2000-01-01T00:00:00.000Z' }));
     await assert.rejects(make('claude-fable-5-2').play({ prompt: 'Question' }), /budget has expired/);
-    fs.writeFileSync(file, JSON.stringify({ ...readBudget(), until: until(), cap_usd: readBudget().spent_usd + 0.5 }));
-    // Without web the Fable reservation is $0.64 plus the prompt, so $0.50 left is not enough.
+    fs.writeFileSync(file, JSON.stringify({ ...readBudget(), until: until(), cap_usd: readBudget().spent_usd + 2 }));
+    // Without web the Fable reservation is $5.12 plus the prompt, so $2 left is not enough.
     await assert.rejects(make('claude-fable-5-2').play({ prompt: 'Question' }), /exceed the remaining budget/);
     assert.equal(requests.length, fetches);
     ok('an expired or exceeded Claude API budget makes no request');
@@ -410,26 +527,26 @@ module.exports = async ok => {
       const fable = 'anthropic:claude-fable-5-2', haiku = 'anthropic:claude-haiku-5-5';
       const sonnet = 'anthropic:claude-sonnet-5-5';
       configure(['--cap', '100', '--until', until()], () => {});
-      fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 1 }));
-      assert.equal(runPlayers.budgetStatus(fable).ok, true); // $1 covers $0.64 without web.
+      fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 6 }));
+      assert.equal(runPlayers.budgetStatus(fable).ok, true); // $6 covers $5.12 without web.
       const webStatus = runPlayers.budgetStatus(fable, true);
       assert.equal(webStatus.ok, false);
-      assert.match(webStatus.reason, /^Claude API budget has \$[\d.]+ left, less than the \$1\.87 one turn of this player needs\. Run spar players/);
-      fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 0.5 }));
+      assert.match(webStatus.reason, /^Claude API budget has \$[\d.]+ left, less than the \$6\.35 one turn of this player needs\. Run spar players/);
+      fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 2 }));
       assert.equal(runPlayers.budgetStatus(fable).ok, false);
       assert.equal(runPlayers.budgetStatus(haiku).ok, true);
       const listing = runPlayers.budgetListing(sonnet, null);
-      assert.equal(listing.available, true); // Sonnet needs $0.16 before the prompt without web.
+      assert.equal(listing.available, true); // Sonnet needs $1.28 before the prompt without web.
       assert.equal(listing.billing, 'api_budget');
-      assert.equal(runPlayers.budgetStatus(sonnet, true).ok, true); // $0.49 with web.
+      assert.equal(runPlayers.budgetStatus(sonnet, true).ok, true); // $1.61 with web.
       fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 0.15 }));
       assert.equal(runPlayers.budgetListing(sonnet, null).available, false);
       assert.equal(runPlayers.budgetPlayer(fable).reason, runPlayers.budgetStatus(fable).reason);
       const player = runPlayers.budgetPlayer(haiku).agent;
       assert.equal(player.precheck(false).ok, true);
-      fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 0.01 }));
-      assert.equal(player.precheck(false).ok, true); // Haiku needs $0.004 without web.
-      assert.equal(player.precheck(true).ok, false); // and about $0.13 with it.
+      fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 0.1 }));
+      assert.equal(player.precheck(false).ok, true); // Haiku needs $0.064 without web.
+      assert.equal(player.precheck(true).ok, false); // and $0.425 with it.
       assert.equal(player.precheck(1).ok, false); // A web value of 1 (as SQLite would store it) counts as web.
       assert.equal(player.precheck(0).ok, true);
       ok('a Claude API budget player is available only when the budget covers its smallest reservation, with or without web');
@@ -463,8 +580,8 @@ module.exports = async ok => {
         await haikuPlayer.play({ prompt: 'Question', web: 1 });
         await haikuPlayer.play({ prompt: 'Question', web: 0 });
         assert.deepEqual(searchedTurns, [true, false]);
-        // With $0.01 left, the web turn the precheck refuses is also refused when it is charged.
-        fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 0.01 }));
+        // With $0.10 left, the web turn the precheck refuses is also refused when it is charged.
+        fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 0.1 }));
         assert.equal(haikuPlayer.precheck(1).ok, false);
         await assert.rejects(haikuPlayer.play({ prompt: 'Question', web: 1 }), /exceed the remaining budget/);
         assert.equal(searchedTurns.length, 2);

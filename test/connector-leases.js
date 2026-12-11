@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { ANSWER_GUIDANCE } = require('../lib/prompts');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -130,7 +131,7 @@ module.exports = async function testConnectorLeases(ok) {
   const server = http.createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
-    const task = JSON.parse(body).messages[0].content;
+    const task = JSON.parse(body).messages[0].content.split(ANSWER_GUIDANCE + '\n\n').at(-1);
     fs.writeFileSync(path.join(root, task + '.started'), '');
     while (!res.destroyed && !fs.existsSync(path.join(root, task + '.finish'))) await delay(15);
     if (!res.destroyed) res.end(reply);
@@ -262,7 +263,7 @@ module.exports = async function testConnectorLeases(ok) {
       fs.mkdirSync(path.join(root, '.spar'), { mode: 0o700 });
       // Keep the parent's actual home outside the fixture.
       const budgetSetup = track(fork(path.join(__dirname, '../bin/spar.js'), ['players', 'budget', 'anthropic', '--cap', '100', '--until',
-        new Date(Date.now() + 3600_000).toISOString()], { env, silent: true }));
+        new Date(Date.now() + 2 * 3600_000).toISOString()], { env, silent: true }));
       assert.deepEqual(await budgetSetup.closed, [0, null]);
     }
 

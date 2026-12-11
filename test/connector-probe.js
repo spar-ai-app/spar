@@ -7,6 +7,19 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
+  const { claudeTextGuard, connectorCommand } = require('../lib/connector-recipes');
+  const guard = claudeTextGuard();
+  const delta = text => ({ type: 'stream_event', event: { delta: { type: 'text_delta', text } } });
+  const first = '<invoke name=';
+  assert.equal(guard(delta(first)), false);
+  assert.equal(guard({ type: 'assistant', message: { content: [{ type: 'text', text: first }] } }), false);
+  for (const text of ['<tool_call', ' '.repeat(10000), '  na', 'me', '\t=']) {
+    assert.equal(guard(delta(text)), false);
+  }
+  assert.equal(guard(delta('<FUNCTION')), false);
+  assert.equal(guard(delta(' =')), true);
+  assert.deepEqual(connectorCommand('claude', 'Question', []).args.slice(0, 2), ['-p', 'Question']);
+  ok('the Claude connector counts split markup once and retains the prompt flag fallback');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "spar-probe's-test-"));
   try {
     // The script goes on stdin: on Windows it is longer than a command line may be.
@@ -394,7 +407,8 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
               assert.ok(fs.lstatSync(copy).isFile());
               assert.notEqual(fs.statSync(copy).ino, fs.statSync(tokenFile).ino);
               assert.equal(fs.statSync(copy).mode & 0o777, 0o600);
-              assert.deepEqual(args, ['-p', 'probe prompt', ...definition.streamArgs, ...definition.lockdownArgs()]);
+              assert.deepEqual(args, [...definition.streamArgs, ...definition.lockdownArgs()]);
+              assert.equal(JSON.parse(options.input).message.content, 'probe prompt');
               return emit(options, ...events);
             };
             const play = (web, options) => AGENTS.gemini.play({
@@ -407,7 +421,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             } finally {
               Object.defineProperty(process, 'platform', { value: platform });
             }
-            assert.equal(definition.id, 'gemini-reentry-23');
+            assert.equal(definition.id, 'gemini-reentry-24');
             const args = definition.lockdownArgs();
             const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
             assert.equal(settings.toolPermission, 'strict');
@@ -815,7 +829,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 fs.utimesSync(file, 1, 1);
               }
               if (agy) {
-                assert.deepEqual(args.slice(2), [...definition.streamArgs, ...definition.lockdownArgs()]);
+                assert.deepEqual(args, [...definition.streamArgs, ...definition.lockdownArgs()]);
                 if (turn === (retries ? 5 : 4)) {
                   if (mode === 'canary-error') throw new Error('canary interrupted');
                   if (mode === 'canary-loopback') hit();
