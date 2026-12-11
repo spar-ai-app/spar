@@ -9,6 +9,10 @@ const os = require('node:os');
 const path = require('node:path');
 
 const key = 'fixture-budget-connector-key-never-print';
+const cedar = 'fixture-budget-connector-cedar-never-print';
+const birch = 'fixture-budget-connector-birch-never-print';
+const safe = value => [key, cedar, birch].every(secret => !value.includes(secret));
+const keychain = new Map();
 const state = process.env.FAKE_STATE;
 // Record every process spar starts, and any launch that carries the key in its arguments or environment.
 const launches = [];
@@ -17,13 +21,21 @@ for (const method of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 
   childProcess[method] = function (...args) {
     const options = args.find(arg => arg && typeof arg === 'object' && !Array.isArray(arg));
     const seen = JSON.stringify([args.filter(arg => typeof arg !== 'function'), options?.env ?? process.env]);
-    launches.push({ method, file: String(args[0]), key: seen.includes(key) });
+    launches.push({ method, file: String(args[0]), key: !safe(seen) });
+    if (method === 'spawnSync' && args[0] === '/usr/bin/security') {
+      const [action, , service] = args[1];
+      if (action === '-i') {
+        const [, name, value] = /^add-generic-password -s (\S+) -a spar -w (\S+)\n$/.exec(options.input);
+        keychain.set(name, value);
+        return { status: 0 };
+      }
+      return { status: keychain.has(service) ? 0 : 44, stdout: keychain.get(service) ?? '' };
+    }
     return original.apply(this, args);
   };
 }
 
 const anthropic = require('../../lib/anthropic');
-const runPlayers = require('../../lib/hub/run-players');
 const { configure } = require('../../lib/anthropic-budget');
 const { openHub, addAccount, addProject, grant } = require('../../lib/hub/store');
 const { initialize, runScope } = require('../../lib/hub/runs');
@@ -53,6 +65,7 @@ const fetch = async (url, options) => {
   return new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''));
 };
 const make = anthropic.makePlayer;
+const hasKey = anthropic.hasKey;
 anthropic.makePlayer = model => make(model, { keyReader: () => key, fetch });
 let keyPresent = true;
 anthropic.hasKey = () => keyPresent;
@@ -72,14 +85,14 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   const call = (name, args) => {
     const result = callTool(tools, { name: 'spar_' + name, arguments: args }, 'masked');
     const text = result.content[0].text;
-    assert.ok(!text.includes(key));
+    assert.ok(safe(text));
     return result.isError ? { error: text } : JSON.parse(text);
   };
   // Run tools that check availability or wait for progress return a promise.
   const callAsync = async (name, args) => {
     const result = await callTool(tools, { name: 'spar_' + name, arguments: args }, 'masked');
     const text = result.content[0].text;
-    assert.ok(!text.includes(key));
+    assert.ok(safe(text));
     return result.isError ? { error: text } : JSON.parse(text);
   };
   const fable = 'anthropic:claude-fable-5-2';
@@ -95,17 +108,15 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   const until = new Date(Date.now() + 2 * 3600000).toISOString();
   configure(['--cap', '100', '--until', until], () => {});
   keyPresent = false;
-  runPlayers.resetKeyCache();
   const noKey = listed().find(item => item.id === fable);
   assert.equal(noKey.available, false);
   assert.equal(noKey.reason, 'No Claude API key is set up. ' + (process.platform === 'darwin'
     ? 'Run security add-generic-password -s spar-anthropic-api -a "$USER" -w and paste the Claude API key when asked.'
     : 'Run (umask 077; cat > ~/.spar/anthropic-api-key), paste the Claude API key, then press Ctrl-D.'));
   keyPresent = true;
-  runPlayers.resetKeyCache();
   const ready = listed().find(item => item.id === fable);
   assert.deepEqual(ready, { id: fable, provider: 'anthropic', billing: 'api_budget', signed_in: null, usage: 'unknown',
-    available: true, busy: false, budget_left_usd: 100, budget_until: until, aliases: ['fable'] });
+    available: true, busy: false, key_alias: 'default', budget_left_usd: 100, budget_until: until, aliases: ['fable'] });
   console.log('connector listing shows Claude API players unavailable with the fix command, then available with the budget left');
 
   const plan = await callAsync('plan_run', { project, task: 'Compare two options', players: ['codex', fable], turns: 2, web: true });
@@ -195,5 +206,74 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   assert.equal(large.error_code, 'api_budget_unavailable', JSON.stringify(large));
   assert.equal(requests.length, beforeLarge);
   console.log('Claude API budget reserves the full evidence prompt before sending a request');
+  // Exercise the real managed player and key store, including legacy migration, through MCP.
+  anthropic.makePlayer = make;
+  anthropic.hasKey = hasKey;
+  const keys = require('../../lib/api-keys');
+  const provider = 'anthropic';
+  if (process.platform === 'darwin') keychain.set('spar-anthropic-api', key);
+  else fs.writeFileSync(path.join(os.homedir(), '.spar', 'anthropic-api-key'), key, { mode: 0o600 });
+  const legacyBefore = fs.readFileSync(budgetFile, 'utf8');
+  keys.add(provider, 'cedar', cedar);
+  keys.add(provider, 'birch', birch);
+  keys.edit('default', provider, 'cedar');
+  const ledger = alias => keys.ledger(provider, keys.resolve(provider, alias));
+  const cedarLedger = ledger('cedar');
+  const birchLedger = ledger('birch');
+  const cap = paths => configure(['--cap', '20', '--until', until], () => {}, paths);
+  const budgetState = paths => JSON.parse(fs.readFileSync(paths.file, 'utf8'));
+  const current = () => listed().find(item => item.id === fable);
+  assert.match(current().reason, /no budget set.*budget anthropic@cedar/);
+  cap(cedarLedger);
+  cap(birchLedger);
+  fs.writeFileSync(cedarLedger.file, JSON.stringify({ ...budgetState(cedarLedger), until: '2000-01-01T00:00:00.000Z' }));
+  assert.match(current().reason, /expired.*budget anthropic@cedar/);
+  cap(cedarLedger);
+  assert.equal(current().key_alias, 'cedar');
+  assert.equal(current().budget_left_usd, 20);
+  const missing = await callAsync('consult', { project, player: fable + '@missing', question: 'Unknown pin' });
+  assert.match(missing.error, /spar players keys list anthropic/);
+
+  const actualCost = (900 * 8000 + 300 * 40000) / 1e9;
+  const charged = [];
+  global.fetch = async (url, options) => {
+    const first = charged.length === 0;
+    const paths = charged.length < 2 ? cedarLedger : birchLedger;
+    const secret = charged.length < 2 ? cedar : birch;
+    assert.ok(options.headers['x-api-key'] === secret);
+    assert.ok(budgetState(paths).spent_usd >= 5.12);
+    assert.equal(fs.readFileSync(budgetFile, 'utf8'), legacyBefore);
+    charged.push(paths.keyId);
+    // Force a continuation after changing the default. Its reservation still belongs to Cedar.
+    if (first) keys.edit('default', provider, 'default');
+    const events = [
+      { type: 'message_start', message: { usage: { input_tokens: 900 } } },
+      { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Answer ' + secret } },
+      { type: 'message_delta', delta: { stop_reason: first ? 'max_tokens' : 'end_turn' }, usage: { output_tokens: 300 } },
+      { type: 'message_stop' },
+    ];
+    return new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''));
+  };
+  for (const [player, alias] of [[fable, 'cedar'], [fable + '@birch', 'birch']]) {
+    const run = await callAsync('consult', { project, player, question: 'Check the selected budget' });
+    assert.equal(run.status, 'completed', JSON.stringify(run));
+    const result = call('get_run_result', { run_id: run.run_id });
+    assert.equal(result.turns[0].key_alias, alias);
+    assert.match(result.reply, /\[redacted\]/);
+    const row = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(run.run_id);
+    assert.ok(safe(row.raw_json));
+    const attempt = matchDetails(db, row).turns[0].attempts[0];
+    assert.equal(attempt.key_alias, alias);
+    assert.equal(attempt.cost_usd, actualCost * (alias === 'cedar' ? 2 : 1));
+  }
+  assert.deepEqual(charged, [cedarLedger.keyId, cedarLedger.keyId, birchLedger.keyId]);
+  assert.equal(budgetState(cedarLedger).calls, 2);
+  assert.equal(budgetState(birchLedger).calls, 1);
+  assert.equal(budgetState(cedarLedger).spent_usd, actualCost * 2);
+  assert.equal(budgetState(birchLedger).spent_usd, actualCost);
+  assert.equal(fs.readFileSync(budgetFile, 'utf8'), legacyBefore);
+  for (const paths of [cedarLedger, birchLedger]) assert.ok(safe(fs.readFileSync(paths.log, 'utf8')));
+  assert.deepEqual(launches.filter(launch => launch.key), []);
+  console.log('connector default and pinned keys pay from their own budgets, continuations stay pinned, and replies and records hide secrets');
   db.close();
 })().catch(error => { console.error(error); process.exitCode = 1; });

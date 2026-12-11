@@ -89,11 +89,19 @@ module.exports = async ok => {
       provider, model: 'family/model:version', alias: 'studio',
     });
     assert.equal(keys.parseSelector('anthropic:model@Studio'), null);
+    const connector = require('../lib/hub/run-players');
+    const connectorId = provider + ':' + model;
     const legacy = budget.legacyPaths();
     assert.equal(hasKey(), true);
     assert.equal(fs.existsSync(path.join(home, '.spar', 'api-keys')), false);
     budget.configure(['--cap', '1', '--until', fixtureExpiry], line => lines.push(line));
     const oldOutput = lines.pop();
+    const legacyTurn = connector.budgetPlayer(connectorId).agent.play({ prompt: 'Legacy connector' });
+    await waitForDispatch();
+    assert.ok(requests[0].key === priorKey);
+    requests.shift().resolve(response(priorKey, 0));
+    await legacyTurn;
+    assert.equal(state(legacy).calls, 1);
     await run('budget', 'anthropic');
     assert.equal(lines.pop(), oldOutput);
     assert.deepEqual(keys.inventory(provider), [{ alias: 'default', default: true, auto: true, left_usd: 1, until: fixtureExpiry }]);
@@ -134,6 +142,17 @@ module.exports = async ok => {
     ok('Claude API rejects duplicate aliases and secrets, unknown aliases and missing or expired budgets');
 
     await run('keys', 'default', provider, 'studio');
+    assert.equal(connector.budgetListing(connectorId).budget_left_usd, 2);
+    assert.equal(connector.budgetListing(connectorId).key_alias, 'studio');
+    const studioService = 'spar-api/anthropic/' + studio.keyId;
+    const storedStudio = installed.get(studioService);
+    installed.delete(studioService);
+    assert.equal(hasKey(), false);
+    assert.match(connector.budgetListing(connectorId).reason, /key unavailable/);
+    installed.set(studioService, storedStudio);
+    assert.equal(hasKey(), true);
+    assert.equal(connector.budgetListing(connectorId + '@lab').budget_left_usd, 3);
+    assert.match(connector.budgetPlayer(connectorId + '@missing').reason, /spar players keys list/);
     const player = makePlayer(model, { cli: true });
     const pendingStudio = player.play({ prompt: 'Studio turn' });
     const pendingLab = launch('lab', 'Lab turn');

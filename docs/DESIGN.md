@@ -1,3 +1,10 @@
+## 2026-12-11 Connector Claude API key selection
+
+- Use the same default and explicit aliases as terminal matches. Preflight and requests use the selected key and its ledger. Continuations retain the key ID.
+- Check the selected budget and secret, and name the alias with balances and recorded costs.
+- Keep the legacy path for old installs and use existing registry and ledger storage.
+- Fake MCP runs verify defaults, pins, unavailable budgets, continuation charges and redaction.
+
 ## 2026-12-10 Code match build rules
 
 - Share the seven rules with code authors, reviewers and planners. Give reviewers a line format and tell the final review to verify the two fix rounds.

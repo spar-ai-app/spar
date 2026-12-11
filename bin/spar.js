@@ -788,7 +788,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     return refuse('named_profile_api_keys', 2);
   }
   let L, R;
-  try { L = player(o.left, { cli: true }); R = player(o.right, { cli: true }); }
+  try { L = player(o.left); R = player(o.right); }
   catch (e) { ui.say(c.red(`  ${e.message}`)); return refuse(e.message, 2); }
 
   const materials = [];

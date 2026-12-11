@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Connector chats use the default Claude API key and its budget. Pin a different key with `anthropic:<model>@<alias>`.
+
 - Canonical history imports stream large binary attachments and preserve their bytes on export.
 
 - Large imported text now redacts a credential that crosses a redaction window edge on a long line.

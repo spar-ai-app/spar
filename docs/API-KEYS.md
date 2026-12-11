@@ -1,6 +1,6 @@
 # Claude API keys
 
-Use aliases to choose which Claude API key pays for a terminal chat match.
+Use aliases to choose which Claude API key pays for a match.
 
 ```sh
 spar keys add anthropic studio
@@ -34,7 +34,8 @@ budget or default designation, and with auto-pick off.
 
 A player keeps the key it first reserves against for the duration of the
 match. Renaming it and changing the default leave outstanding charges on the
-original ledger. Connector runs continue using the original single-key setup.
+original ledger. Chats use the default Claude API key and its budget. Pin a different key with
+a player ID such as `anthropic:claude-haiku-5-5@research`.
 
 Spar keeps the registry and per-key ledgers under `~/.spar/api-keys/` on your
 computer. macOS stores new keys in Keychain, Windows uses DPAPI and other

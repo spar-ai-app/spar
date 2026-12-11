@@ -543,7 +543,6 @@ module.exports = async ok => {
     let keyChecks = 0, hasKey = true;
     anthropic.hasKey = () => { keyChecks++; return hasKey; };
     try {
-      runPlayers.resetKeyCache();
       const fable = 'anthropic:claude-fable-5-2', haiku = 'anthropic:claude-haiku-5-5';
       const sonnet = 'anthropic:claude-sonnet-5-5';
       configure(['--cap', '100', '--until', until()], () => {});
@@ -608,19 +607,18 @@ module.exports = async ok => {
       } finally { anthropic.makePlayer = originalMake; }
       ok('a Claude API budget turn and its precheck read the web value the same way');
 
-      // A found key is remembered; a missing key is checked again on the next listing.
-      runPlayers.resetKeyCache();
+      // Availability reflects a missing, added or deleted secret on the next listing.
       keyChecks = 0;
       hasKey = false;
       assert.equal(runPlayers.budgetStatus(haiku).ok, false);
       hasKey = true;
       assert.equal(runPlayers.budgetStatus(haiku).ok, true);
-      assert.equal(runPlayers.budgetStatus(haiku).ok, true);
-      assert.equal(keyChecks, 2);
-      ok('the Claude API key check remembers only a found key');
+      hasKey = false;
+      assert.equal(runPlayers.budgetStatus(haiku).ok, false);
+      assert.equal(keyChecks, 3);
+      ok('the Claude API key check reflects secret changes on the next listing');
     } finally {
       anthropic.hasKey = originalHasKey;
-      runPlayers.resetKeyCache();
     }
 
     assert.deepEqual(runPlayers.runBilling([{ billing: 'subscription' }]), ['subscription']);
