@@ -25,6 +25,18 @@ process.env.SPAR_ERROR_LOG = path.join(TEST_TEMP, 'logs', 'mcp-errors.log');
 process.env.TMPDIR = process.env.TMP = process.env.TEMP = TEST_TEMP;
 process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }));
 
+{
+  const { codeFindings } = require('../lib/prompts');
+  const found = (text, source) => codeFindings(text, source).later;
+  assert.deepEqual(found('LATER: Blue Lake Supply typo', 'spar/x'), ['Blue Lake Supply typo | spar/x']);
+  assert.deepEqual(found('LATER: typo | docs/a.md | confusing', 'spar/x'), ['typo | docs/a.md | confusing | spar/x']);
+  assert.deepEqual(found('LATER: typo | docs/a.md | confusing | review-1', 'spar/x'), ['typo | docs/a.md | confusing | review-1']);
+  assert.deepEqual(found('- LATER: a | b | c | d | e', 'spar/x'), ['a | b | c | d | e']);
+  assert.deepEqual(found('LATER: none\nLATER: None.\nlater: NONE', 'spar/x'), []);
+  assert.equal(codeFindings('BLOCKING: broken loop').blocking, true);
+  ok('LATER findings with 1, 3, 4 and 5 fields are recorded, "LATER: none" records nothing');
+}
+
 // The hub needs node:sqlite with SQL functions (Node 22.13 or later), as lib/hub/store.js checks.
 const hasSqlite = Boolean(require('../lib/hub/store').sqlite());
 if (hasSqlite) {
@@ -544,7 +556,7 @@ assert.match(volley({ ...reviewTurn, fixRounds: 2 }), /The two fix rounds are ov
 assert.match(serve(reviewTurn), /Start every bug fix with a failing test that reproduces it/);
 assert.deepStrictEqual(codeFindings('- **BLOCKING:** Missing larch\n- LATER: Improve label | app.js | Easier to scan\nNO BLOCKING'),
   { blocking: true, noBlocking: false, later: ['Improve label | app.js | Easier to scan'] });
-assert.equal(codeFindings('LATER: Malformed row').noBlocking, false);
+assert.equal(codeFindings('LATER: Malformed row | | empty middle field').noBlocking, false);
 for (const empty of ['- BLOCKING: none', '**BLOCKING:** None found.', 'BLOCKING: n/a']) {
   assert.deepStrictEqual(codeFindings(empty), { blocking: false, noBlocking: true, later: [] }, empty);
 }
