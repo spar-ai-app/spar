@@ -376,13 +376,21 @@ const fable = 'anthropic:claude-fable-5-2';
       console.log('OpenRouter checks the key cap before sending a large evidence prompt');
 
       state.longReplies = true;
+      let fast = false, credit = 1, completions = 0;
       globalThis.fetch = async (url, options) => {
         if (url.endsWith('/key')) {
           return Response.json({ data: { is_management_key: false, include_byok_in_limit: true,
-            limit_reset: null, limit: 2, limit_remaining: 1 } });
+            limit_reset: null, limit: 2, limit_remaining: credit } });
         }
-        const prompt = JSON.parse(options.body).messages.at(-1).content;
-        assert.match(JSON.parse(prompt).relay_position, /^You are openrouter:fixture\/spruce\. Turn 3 of 4.*Codex, Gemini.*after you: Claude.*unavailable/);
+        if (url.endsWith('/models')) return Response.json({ data: [{ id: 'fixture/spruce',
+          context_length: 64000, top_provider: { max_completion_tokens: 12000 },
+          pricing: { prompt: '0.000001', completion: '0.000002' } }] });
+        const body = JSON.parse(options.body);
+        completions++;
+        assert.equal(body.max_tokens, 12000);
+        assert.equal(body.plugins, undefined);
+        const prompt = body.messages.at(-1).content;
+        if (!fast) assert.match(JSON.parse(prompt).relay_position, /^You are openrouter:fixture\/spruce\. Turn 3 of 4.*Codex, Gemini.*after you: Claude.*unavailable/);
         return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: output(api) } }] }) + '\n');
       };
       const roster = ['codex', 'gemini', 'claude', api];
@@ -419,6 +427,16 @@ const fable = 'anthropic:claude-fable-5-2';
       assert.equal(direct.status, 'completed', JSON.stringify(direct));
       assert.deepEqual(direct.turns.map(turn => turn.player), mixed.turn_order);
       assert.equal(direct.poll_after_s, undefined);
+      fast = true;
+      const fastArgs = { project, task: 'Compare spruce and alder', players: [api, 'codex'],
+        mode: 'fast', rounds: 1, wait_seconds: 10, progress: false };
+      const before = completions;
+      credit = 0.001;
+      await call('run', fastArgs);
+      assert.equal(completions, before, 'fast mode must refuse a key with insufficient remaining credit');
+      credit = 1;
+      await call('run', fastArgs);
+      assert.equal(completions, before + 1, 'fast mode must launch an affordable turn');
       const listing = await call('list_players', { project });
       assert.equal(listing.max_players, 4);
       const suggested = listing.suggested_players.map(id => listing.items.find(item => item.id === id));

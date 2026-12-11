@@ -44,7 +44,7 @@ module.exports = function checkPlan(ok, run) {
   assert.equal(withIndexes[0].brief, 'Do a.\nTests pass.');
   assert.equal(withIndexes[0].proposed, 'codex');
   assert.equal(withIndexes[1].proposed, null, 'an invalid proposed player is dropped');
-  assert.equal(withIndexes[2].brief.length, 600);
+  assert.equal(withIndexes[2].brief.length, 700);
   assert.throws(() => plan.parsePieces(JSON.stringify([piece('a', 'code'), { ...piece('b', 'code'), brief: 7 }])), /brief that is not text/);
   assert.throws(() => plan.parsePieces(JSON.stringify([{ ...piece('a', 'code'), brief: 'a\u0007b' }])), /brief with control characters/);
   assert.throws(() => plan.parsePieces(JSON.stringify([{ ...piece('a', 'code'), brief: `a${RLO}b` }])), /brief with invisible/);
@@ -53,7 +53,7 @@ module.exports = function checkPlan(ok, run) {
   assert.equal(plan.parsePieces(JSON.stringify([{ ...piece('a', 'code'), brief: `a${ZWJ}b${ZWSP}c` }]))[0].brief, 'abc');
   assert.throws(() => plan.parsePieces(JSON.stringify([piece('a', 'code'), piece('b', 'code', 'small', ['p2'])])), /earlier pieces \(p1 to p1\)/);
   assert.throws(() => plan.parsePieces(JSON.stringify([piece('a', 'code'), piece('b', 'code', 'small', [0, 'p1'])])), /dependency twice/);
-  ok('plan: pieces get ids p1.., a brief up to 600 characters, depends as ids (indexes still accepted) and a proposed player');
+  ok('plan: pieces get ids p1.., the full brief, depends as ids (indexes still accepted) and a proposed player');
 
   // <answer> first, and prose arrays like "[1]" or "[]" before the plan don't break it.
   const one = JSON.stringify([piece('a', 'code', 'small')]);
@@ -73,7 +73,8 @@ module.exports = function checkPlan(ok, run) {
   }
   assert.deepEqual(plan.parsePieces(JSON.stringify([piece('café', 'code')])), parsedOf([piece('café', 'code')]), 'U+00A0 and up are fine');
   assert.deepEqual(core(plan.fallbackPieces('fix\u0085the\u0007bug\u009b now\u0000', false)), [piece('fix the bug now', 'writing')]);
-  ok('plan: piece 1 cannot depend on anything; C1 controls are rejected in titles and stripped from the fallback');
+  assert.equal(plan.fallbackPieces('fix\u0085the\u0007bug\u009b now\u0000', false)[0].brief, 'fix the bug  now');
+  ok('plan: piece 1 cannot depend on anything; C1 controls are rejected in titles and replaced with spaces in the fallback');
 
   // Bidi, zero-width and separator characters, every one of them, in titles.
   const invisible = [[0x200b, 0x200f], [0x2028, 0x202e], [0x2066, 0x2069], [0xfeff, 0xfeff]];
@@ -87,6 +88,8 @@ module.exports = function checkPlan(ok, run) {
     assert.equal(plan.parsePieces(JSON.stringify([piece(`a${String.fromCodePoint(code)}b`, 'code')]))[0].title.length, 3, code.toString(16));
   }
   assert.equal(plan.fallbackPieces(`fix${RLO}the${ZWSP}bug`, false)[0].title, 'fixthebug');
+  assert.equal(plan.fallbackPieces(`fix${RLO}the${ZWSP}bug\n${'Juniper '.repeat(100)}`, false)[0].brief,
+    `fixthebug\n${'Juniper '.repeat(100)}`.trim());
   ok('plan: titles with bidi or zero-width characters (U+200B-U+200F, U+2028-U+202E, U+2066-U+2069, U+FEFF) are refused');
 
   // strength uses only the kind's own types, not inherited properties.
@@ -595,7 +598,8 @@ module.exports = function checkPlan(ok, run) {
   // SPAR.md and --prefer steer this plan only.
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-plan-md-'));
   try {
-    fs.writeFileSync(path.join(folder, 'SPAR.md'), 'Prefer short pieces.\n\n```spar-players\nresearch: codex\nimage: claude\nbogus line\n```\n');
+    const notes = 'Prefer short pieces.\n' + 'Juniper '.repeat(8500) + 'Orchard notes.';
+    fs.writeFileSync(path.join(folder, 'SPAR.md'), notes + '\n\n```spar-players\nresearch: codex\nimage: claude\nbogus line\n```\n');
     r = run(['plan', '--json', '--players', 'claude,codex', 'build a parser with an icon'], { history: true, cwd: folder, env: { FAKE_REPLY: reply } });
     assert.equal(r.status, 0, r.stderr);
     let steered = JSON.parse(r.stdout);
@@ -604,6 +608,7 @@ module.exports = function checkPlan(ok, run) {
     assert.match(r.stderr, /Piece p2: SPAR\.md asked for claude, refused: player cannot generate images\./);
     assert.match(r.stderr, /SPAR\.md: skipped "bogus line" is not "type: player"/);
     assert.match(r.prompt(1), /Notes from the project \(SPAR\.md\):\nPrefer short pieces\./);
+    assert.ok(r.prompt(1).includes(notes));
     assert.match(r.prompt(1), /Players available/);
     assert.doesNotMatch(r.prompt(1), /spar-players/);
     r = run(['plan', '--json', '--players', 'claude,codex', '--prefer', 'research=claude', 'build a parser with an icon'], { history: true, cwd: folder, env: { FAKE_REPLY: reply } });

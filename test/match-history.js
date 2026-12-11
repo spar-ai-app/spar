@@ -405,7 +405,9 @@ module.exports = function testMatchHistory(run, ok) {
 
     const stub = path.join(home, 'openrouter.cjs');
     fs.writeFileSync(stub, `global.fetch = async (url, opts) => {
-      if (url.endsWith('/models')) return Response.json({ data: [{ id: 'demo/model' }] });
+      if (url.endsWith('/key')) return Response.json({ data: { limit: 1, limit_remaining: 1 } });
+      if (url.endsWith('/models')) return Response.json({ data: [{ id: 'demo/model',
+        pricing: { prompt: '0.000002', completion: '0.00001' }, top_provider: { max_completion_tokens: 32000 } }] });
       if (!url.endsWith('/chat/completions') || !JSON.parse(opts.body).messages.at(-1).content) throw Error('Unexpected request');
       const event = { id: 'gen-fake', model: 'demo/reported', choices: [{ delta: { content: 'It holds up.\\nVERDICT: PASS' } }],
         usage: { prompt_tokens: 7, completion_tokens: 9, cost: 0.001 } };
@@ -429,7 +431,9 @@ module.exports = function testMatchHistory(run, ok) {
     // Settings whose names merely look secret (a token limit, a flag) must not blank out history.
     const hangup = path.join(home, 'hangup.cjs');
     fs.writeFileSync(hangup, `global.fetch = async url => {
-      if (url.endsWith('/models')) return Response.json({ data: [{ id: 'demo/model' }] });
+      if (url.endsWith('/key')) return Response.json({ data: { limit: 1, limit_remaining: 1 } });
+      if (url.endsWith('/models')) return Response.json({ data: [{ id: 'demo/model',
+        pricing: { prompt: '0.000002', completion: '0.00001' }, top_provider: { max_completion_tokens: 32000 } }] });
       process.emit('SIGHUP');
       return new Promise(() => {});
     };`);
@@ -451,7 +455,9 @@ module.exports = function testMatchHistory(run, ok) {
     const store = require.resolve('../lib/hub/store');
     const beforeKill = path.join(home, 'before-kill');
     fs.writeFileSync(killedStub, `global.fetch = async url => {
-      if (url.endsWith('/models')) return Response.json({ data: [{ id: 'demo/model' }] });
+      if (url.endsWith('/key')) return Response.json({ data: { limit: 1, limit_remaining: 1 } });
+      if (url.endsWith('/models')) return Response.json({ data: [{ id: 'demo/model',
+        pricing: { prompt: '0.000002', completion: '0.00001' }, top_provider: { max_completion_tokens: 32000 } }] });
       const db = require(${JSON.stringify(store)}).openHub();
       const row = db.prepare("SELECT id, raw_json FROM matches WHERE json_extract(raw_json, '$.task') = 'abrupt interruption'").get();
       if (JSON.parse(row.raw_json).status !== 'running' ||

@@ -253,7 +253,7 @@ async function runPlan(args) {
   // Project directives: SPAR.md in this folder. They apply to this plan only and change no setting.
   let spar = { directives: [], context: '', problems: [] };
   let sparText = null;
-  try { sparText = fs.readFileSync(path.join(process.cwd(), 'SPAR.md'), 'utf8').slice(0, 65536); } catch { /* no SPAR.md */ }
+  try { sparText = fs.readFileSync(path.join(process.cwd(), 'SPAR.md'), 'utf8'); } catch { /* no SPAR.md */ }
   if (sparText !== null) {
     spar = plan.parseSparFile(sparText);
     for (const problem of spar.problems) ui.say(c.yellow(`  SPAR.md: skipped ${problem}`));
@@ -765,7 +765,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   for (const f of o.files) {
     try {
       const bytes = fs.readFileSync(f);
-      materials.push({ name: path.basename(f), text: bytes.toString('utf8').slice(0, 200000) });
+      materials.push({ name: path.basename(f), text: bytes.toString('utf8') });
       if (history) {
         const artifact = require('../lib/hub/artifacts').fileArtifact(f, bytes);
         if (artifact) (history.artifacts ||= []).push(artifact);
@@ -773,7 +773,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     }
     catch { ui.say(c.red(`  Can't read ${f}`)); return refuse(`Can't read attachment ${path.basename(f)}`, 2); }
   }
-  if (piped) { const s = await readStdin(); if (s.trim()) materials.push({ name: 'piped input', text: s.slice(0, 200000) }); }
+  if (piped) { const s = await readStdin(); if (s.trim()) materials.push({ name: 'piped input', text: s }); }
 
   const installed = new Map();
   for (const a of [L, R]) {
@@ -881,8 +881,15 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   if (L.name === R.name) R.name += ' 2';
   // Before spending anyone's money: what an OpenRouter turn will roughly cost.
   for (const a of [L, R].filter(x => x.id === 'openrouter')) {
-    const est = await openrouter.estimateTurn(a.model);
-    if (est != null) ui.say(c.dim(`  ${a.name} via OpenRouter, your key: about $${est < 0.01 ? est.toFixed(4) : est.toFixed(2)} a turn.`));
+    const web = Boolean(o.web && o.webExplicit);
+    let est;
+    try {
+      est = await openrouter.preflight(a.model, { web });
+    } catch (error) {
+      ui.say(c.red(`  ${error.message}`));
+      return refuse('openrouter_preflight_failed');
+    }
+    ui.say(c.dim(`  ${a.name} via OpenRouter: likely ${openrouter.dollars(est.likely)}, est. max ${openrouter.dollars(est.maximum)} per turn ${web ? 'with web search' : 'at 4k input tokens'}.`));
   }
 
   const live = recall && recallForMatch(o, recall, { left: L, right: R }, history);

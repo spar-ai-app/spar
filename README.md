@@ -116,7 +116,9 @@ spar --right openrouter:google/gemini-2.5-pro "..."  # Claude (your plan) vs Gem
 spar --left openrouter:deepseek/deepseek-chat --right openrouter:x-ai/grok-4 "..."
 ```
 
-Any model on [openrouter.ai/models](https://openrouter.ai/models) can play either side. spar shows roughly what a turn costs before it starts and what the match cost at the end. You pay OpenRouter directly; spar never touches the bill. Web search is off for OpenRouter sides unless you pass `--web`, since it costs extra there.
+OpenRouter models can play either side when their [model listing](https://openrouter.ai/models) includes prices and a maximum output length. Set a positive credit limit for your key at [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys). spar checks the key before each OpenRouter turn and stops if the remaining credit cannot cover the estimated maximum for that turn.
+
+Before play, spar shows likely and maximum estimated costs at 4,000 input tokens. The likely estimate assumes up to 1,500 output tokens. The maximum uses OpenRouter's advertised model output limit. The per-turn check includes the prompt and conversation so far. You pay OpenRouter directly. spar shows the reported cost at the end. Web search is off unless you pass `--web` and can add provider charges.
 
 ### Claude API budget
 
@@ -125,7 +127,7 @@ On POSIX systems, add the key to macOS Keychain as a generic password with servi
 file you own with mode `0600`. Then set a cap and a future expiry.
 
 ```sh
-spar players budget anthropic --cap 1 --until 2027-01-01T00:00:00Z
+spar players budget anthropic --cap 10 --until 2027-01-01T00:00:00Z
 spar --right anthropic:claude-haiku-5-5 "What should I build next?"
 spar players budget anthropic
 spar players budget anthropic --off
@@ -134,13 +136,25 @@ spar players budget anthropic --off
 The Claude API budget models are Claude Fable 5.2, Claude Opus 5.5, Claude Sonnet 5.5
 (`anthropic:claude-sonnet-5-5`) and Claude Haiku 5.5. Run `spar players list`
 for all model IDs. These players work in terminal chat matches and connector runs.
-Sonnet has a 1M-token context window and supports up to 128K output tokens.
-spar caps each Sonnet turn at 16,000 output tokens and uses adaptive thinking.
+Each supported model has a 128,000-token output allowance per request. When a
+request reaches that limit after producing visible text, spar asks the model to
+continue and joins the replies. If a continuation fails, spar returns the text
+received so far with a warning. Opus and Sonnet use adaptive thinking.
 
-spar reserves estimated input plus the
-maximum output before each request and records actual usage when available. A
-failed call without usable usage keeps the reservation. Changing or disabling the
-budget preserves recorded spend. The cap controls reservations on this computer.
+Each request, including a continuation, needs enough remaining budget for
+estimated input and the full output allowance. Before input, the minimums are
+$5.12 for Fable, $2.56 for Opus, $1.28 for Sonnet and $0.064 for Haiku.
+With web enabled, those minimums rise to $6.35, $3.19, $1.61 and $0.425
+respectively, plus estimated prompt cost. Long Haiku prompts can use a higher
+price tier.
+
+The budget must have at least 90 minutes left when a request starts, matching the
+total request timeout. Two minutes without data ends the request. Connector
+runs can have shorter turn deadlines. If a stream breaks or is cancelled, spar
+uses final usage when available. Otherwise it uses reported input and estimates
+output from the text and thinking received. A sent request without enough data
+for that estimate keeps its reservation. Changing or disabling the budget
+preserves recorded spend. The cap controls reservations on this computer.
 For a provider-wide spending ceiling, set a limit with Anthropic too.
 
 
@@ -195,7 +209,7 @@ A model reviewing its own answer tends to agree with itself. A different model, 
 Both get the same short house rules: be right, not agreeable; no flattery; say `PASS` rather than make busywork changes; mark anything uncertain `[CHECK]`; never invent sources.
 
 **What does it cost?**
-spar is free. CLI turns count toward your provider plan and any overage you enable. A match is usually 2 to 6 turns. With OpenRouter, spar shows roughly what a turn costs before it starts. Claude API players reserve each request against the local budget you set.
+spar is free. CLI turns count toward your provider plan and any overage you enable. A match is usually 2 to 6 turns. OpenRouter terminal matches require a key with a credit limit and display likely and maximum turn estimates. Claude API players reserve each request against the local budget you set.
 
 **How is it different from other "make the models debate" tools?**
 It's a single `npx` command, it runs on the subscriptions you already have (no API keys needed), CLI players can resume their own sessions, it works for everyday questions as well as code, and code matches commit file changes after each turn on a separate match branch. Apache 2.0.
@@ -237,12 +251,12 @@ spar --recall "why does the parser drop leap days?"          # the hub project t
 spar --recall-project Garden "what did we decide on weeks?"  # or name the project
 ```
 
-- **A short brief goes into each side's first prompt:** the project's latest checkpoint, its verified memory, and up to three excerpts from its history that share words with your task.
+- **A recall brief goes into each side's first prompt.** It includes the project's latest checkpoint, selected verified memory and up to three full messages from its history that share words with your task.
 - **Claude can also search the project during its turns.** spar starts its own read-only MCP server for that launch only, and nothing is added to your Claude Code configuration. For that launch Claude Code runs with none of your own Claude settings, no other MCP server and none of its file tools, so the server is its only way into the hub. That also means Claude cannot open files in your folder during a recall match. Pass the files it needs with `-f`. A search answer holds at most 20 items and about 64,000 characters, and one launch gets 100 lookups.
 - **ChatGPT gets the brief only.** In a chat match Codex loads your own Codex settings and has a shell that can read any file you can. spar cannot hold it to one project, so it starts no search server for Codex and says so when the match starts. What Codex can reach by itself in a chat match is the same with recall on or off. Gemini and OpenRouter players get the brief only too.
 - **No player is told where the hub is.** With recall on, spar removes `SPAR_HUB_DIR` from the environment of every player it starts.
 - **One project, read-only.** Recall never reads another project or history outside a project, and no turn can change the hub through it. A player reads the project only if its hub account already holds a grant for it. If a grant is missing, spar stops and prints the command, for example `spar grant "codex" "Garden"`.
-- **History is quoted, not obeyed.** Everything recalled is wrapped and labelled as untrusted reference data, with the same best-effort credential redaction as match history. The whole text is redacted before an excerpt is cut from it.
+- **History is quoted, not obeyed.** Everything recalled is wrapped and labelled as untrusted reference data, with the same best-effort credential redaction as match history. Search excerpts come from the redacted text.
 - **Code matches get the brief only.** The search server would run outside the agents' sandboxes, so it stays off there and spar says so.
 - **It is recorded.** The match record keeps the exact brief, what it was built from, and each lookup a player made. A match that recalls is filed under the project it read.
 

@@ -1,4 +1,5 @@
 'use strict';
+const { ANSWER_GUIDANCE } = require('../../lib/prompts');
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -29,7 +30,7 @@ players.player = id => ({
   async play({ prompt, signal, onOutput, watchLease }) {
     // Fast prompts carry the same task in JSON.
     const task = prompt.startsWith('{') ? JSON.parse(prompt).task
-      : prompt.replace(/^You are [^\n]+\. Turn \d+ of \d+\.[^\n]*\n\n/, '');
+      : prompt.split(ANSWER_GUIDANCE + '\n\n').at(-1);
     if (task === 'broken-player') throw new Error('Fixture player failed');
     if (task.startsWith('late-cancel')) {
       // The run's last reply (a one-turn relay, or a fast closing turn, whose prompt carries answers)
@@ -85,7 +86,7 @@ anthropic.makePlayer = model => makePlayer(model, {
   keyReader: () => 'fixture-budget-key',
   fetch: async (_url, { signal, body }) => {
     if (process.env.FAKE_BUDGET_SERVER) return fetch(process.env.FAKE_BUDGET_SERVER, { signal, body, method: 'POST' });
-    const task = JSON.parse(body).messages[0].content;
+    const task = JSON.parse(body).messages[0].content.split(ANSWER_GUIDANCE + '\n\n').at(-1);
     fs.writeFileSync(path.join(root, task + '.started'), '');
     while (!fs.existsSync(path.join(root, task + '.finish'))) await delay(15, undefined, { signal });
     return new Response(process.env.FAKE_BUDGET_REPLY);
