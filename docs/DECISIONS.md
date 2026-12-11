@@ -332,3 +332,10 @@ trimming whitespace references that opening in the result.
 ## CI triggers (Maintainer, 10 Dec 2026)
 
 Run the existing nine test checks on pull requests and main pushes. Cancel superseded runs for the same pull request. Keep the required matrix check names.
+
+## Remote worker retirement (Maintainer, 10 Dec 2026)
+
+After a reload, the old worker keeps its in-flight requests and runs until
+they finish, even if retire IPC fails. The front reaps known idle workers
+after a configurable grace period and preserves workers that may still have
+active work. Status, events and cancellation continue through the shared hub.

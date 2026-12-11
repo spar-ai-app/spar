@@ -88,6 +88,22 @@ Refresh tokens rotate on every use. If an old refresh token is used again, SPAR 
 
 The bridge saves sign-ins in `~/.spar/remote/private-tokens.json` with mode 0600. The file holds SHA-256 digests of refresh tokens, never the tokens themselves, plus the client ID, scope, resource, expiry and revoked state. Access tokens stay in memory only. Delete the file to sign every private client out. Synthetic and runs-only modes keep sign-ins in memory only.
 
+### Updating while running
+
+`spar remote start` runs a small front process that owns the local HTTP listener, the Cloudflare Tunnel or Tailscale Funnel, and all OAuth sessions and tokens. MCP tool requests are served by a worker process loaded from the installed spar folder.
+
+When spar's `.js` or `.json` files on disk change (for example after `git pull`) and read the same on two consecutive checks, the front starts a fresh worker with the new code and routes new MCP requests to it. The listener, tunnel or Funnel, and active OAuth sessions and tokens stay intact. Clients with an open `GET /mcp` SSE stream receive `notifications/tools/list_changed` right away; clients that accept `text/event-stream` on `POST /mcp` receive it on their next request.
+
+If a connector run is active, the swap waits until active runs finish (up to 15 minutes by default, configurable with `SPAR_REMOTE_MAX_WAIT_MS`) before switching new requests to the updated worker. Existing requests and runs continue in the old worker until they finish. If the new code fails to load, the front logs the error on stderr and keeps serving the existing worker until the code changes again.
+
+After a swap, `spar_get_run` and `spar_get_run_events` read the run's saved state from the shared hub. `spar_cancel_run` records the cancellation there so the worker running it can act on it. The same account and project permissions apply.
+
+Set `SPAR_REMOTE_RETIRE_MS` on the bridge to change the grace period before it checks whether to stop a retired worker that has yet to exit. The default is 60,000 milliseconds and the minimum is 100. The bridge stops confirmed idle workers and reaps workers that miss two checks when their last reports establish they were idle. Each check can take up to two seconds, and a stop allows up to three more seconds before a forced kill. Current workers report when each request settles and keep draining pending requests or active runs, including after an IPC disconnect. For a legacy worker that predates per-request settlement messages, each new request invalidates the cached run count because it can start background work. A zero count is cached only after all request responses have reached the bridge. A legacy worker that closes its IPC channel after receiving the retire message signals that it has drained. If it lingers after disconnecting, the bridge logs the stop and reaps it. If any requests remain unanswered after the larger of `SPAR_REMOTE_MAX_WAIT_MS` and twice `SPAR_REMOTE_RETIRE_MS`, the bridge stops the worker and logs the stop once a probe confirms zero active runs. If a legacy worker stops answering probes while its run count is unknown or positive, or while requests remain unanswered, the bridge leaves it draining because it may still own a run. Restart the bridge to load changes to the front process itself.
+
+If the serving worker loses IPC but stays alive, MCP requests can return HTTP 503 until it finishes draining and exits. A worker that stays alive indefinitely can require a bridge restart. A retired worker that still reports pending requests can stay alive past the retirement grace period. Its work count includes both pending requests and active runs, so the bridge keeps it alive to protect any runs it may hold.
+
+While the bridge is running, `spar remote status` includes `version` (the code version currently served by the worker) and `update_waiting` (whether an on-disk update is waiting to swap in). Set `SPAR_REMOTE_NO_RELOAD=1` to run the MCP handler directly inside the front process without spawning a worker.
+
 ## Try a Cloudflare quick tunnel
 
 1. In one terminal, run `cloudflared tunnel --url http://127.0.0.1:8787`. Keep it running and copy the HTTPS origin it prints.

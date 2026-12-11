@@ -3,6 +3,11 @@
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
 - Apply connector-aware sync pacing to retry yields too. A journal retry used its 25 ms backoff while a connector run held a live lease.
+
+- Coalesce remote worker recovery when an update probe and the worker close event observe the same exit.
+- Invalidate a legacy worker’s cached run count on dispatch, and let retirement tests exercise the real post-drain disconnect.
+- Check legacy retirement with missed probes after a positive run count. The deadline cannot override an active run.
+- Check the saved run reply after a reload. A live worker PID can still hide cancellation, and a missing IPC reply can still hide active work.
 - Check the filesystem entry type when a sync exclusion marker must be a file.
 - A finished connector record can still hold its player lease. Wait for lease deletion before racing or restarting plans that reuse that player.
 - Keep the short no-output watchdog in the silence cases. Starting a SQLite lock helper can otherwise abort the player before the write-retry test begins.
@@ -223,3 +228,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Chat clients may supply a wait maximum on their own. Use a separate explicit opt-out for whole-run waits.
 
 - A simulated Keychain still writes to the host filesystem. Keep Windows publication on its native path so it skips the POSIX directory flush. Use an always-expired deadline to stop after one batch when testing partial rotation.
+
+- Keep the reload handoff deadline separate from worker shutdown so swapping new requests never cancels work the old worker still owns.

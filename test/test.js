@@ -2661,6 +2661,7 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
       await require('./run-access')(ok);
       require('./remote-private')(ok);
       await require('./remote-oauth')(ok);
+      await require('./remote-reload')(ok);
       await require('./hub-gemini')(ok);
     }
     await require('./anthropic-reservation')(ok);

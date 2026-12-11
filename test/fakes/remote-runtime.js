@@ -11,6 +11,7 @@ const { EventEmitter } = require('node:events');
 const { Readable } = require('node:stream');
 
 const home = os.homedir();
+if (process.env.SPAR_REMOTE_NO_RELOAD === undefined) process.env.SPAR_REMOTE_NO_RELOAD = '1';
 const certDir = path.join(home, '.cloudflared');
 const log = path.join(home, 'cloudflared-log');
 const tailscaleLog = path.join(home, 'tailscale-log');
@@ -120,7 +121,8 @@ childProcess.spawn = (file, args, options) => {
   const fakePlayers = ['codex', 'claude'].flatMap(name => [
     path.join(fakeBin, name), path.join(__dirname, name + '-cli.js'),
   ]);
-  if ([file, args[guarded ? 1 : 0]].some(arg => fakePlayers.includes(arg))) {
+  if ([file, args[guarded ? 1 : 0]].some(arg => fakePlayers.includes(arg)) ||
+      args.some(arg => typeof arg === 'string' && arg.endsWith(path.join('lib', 'remote', 'worker.js')))) {
     return spawn(file, args, options);
   }
   if (file === '/usr/bin/osascript') {
