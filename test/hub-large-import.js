@@ -8,6 +8,8 @@ const { spawnSync } = require('node:child_process');
 const { openHub } = require('../lib/hub/store');
 const { importCanonical } = require('../lib/hub/import');
 const { exportCanonical } = require('../lib/hub/owner');
+const { readRecords, redactWindowChars } = require('../lib/hub/import-payload');
+const { redactor } = require('../lib/hub/redact');
 
 if (require.main === module) {
   const db = openHub(process.argv[3]);
@@ -137,6 +139,52 @@ module.exports = function testLargeImport(ok, dir, records) {
     assert.equal(stored.split('[redacted]').length - 1, 3);
     assert.equal(stored.length, textSize - 3 * (secret.length - '[redacted]'.length));
   } finally { textDb.close(); }
+
+  // A credential on one long line with no line break is redacted wherever it crosses a window edge,
+  // and text without one is stored byte for byte.
+  const edge = redactWindowChars;
+  const fakeKey = 'sk-' + 'BlueLake7Supply'.repeat(2);
+  assert.equal(redactor({ env: {} })(` ${fakeKey} `), ' [redacted] ');
+  const filler = (unit, length) => unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
+  const plain = 'meadow lantern copper fiddles ';
+  const keyAt = (start, total) => filler(plain, start - 1) + ' ' + fakeKey + ' ' + filler(plain, total - start - fakeKey.length - 1);
+  const edgeCases = [edge - fakeKey.length + 1, edge - (fakeKey.length >> 1), edge - 1, edge, edge + 1].map((start, i) => {
+    const text = keyAt(start, edge + 4096);
+    return { id: `edge-key-${i}`, text, expected: text.replace(fakeKey, '[redacted]') };
+  });
+  const unchanged = filler('meadow lantern caf\u00e9 \u{1F3BB} copper fiddles ', edge + 70000);
+  edgeCases.push({ id: 'edge-plain', text: unchanged, expected: unchanged });
+  const edgeFile = path.join(dir, 'edge-text.jsonl');
+  fs.writeFileSync(edgeFile, records.map(row => JSON.stringify(row)).join('\n') + '\n');
+  for (const { id, text } of edgeCases) {
+    fs.appendFileSync(edgeFile, JSON.stringify({ ...textMeta, id, name: id + '.txt',
+      content_base64: Buffer.from(text).toString('base64') }) + '\n');
+  }
+  const edgeDb = openHub(path.join(dir, 'edge-text-hub'));
+  try {
+    const result = importCanonical(edgeDb, edgeFile, null, true);
+    assert.equal(result.status, 'completed', JSON.stringify(result.problems));
+    const wrong = edgeCases.flatMap(({ id, expected }) => {
+      const parts = edgeDb.prepare('SELECT content FROM attachment_chunks WHERE attachment_id = ? ORDER BY position').all(id);
+      const stored = Buffer.concat(parts.map(({ content }) => Buffer.from(content)));
+      return stored.equals(Buffer.from(expected)) ? []
+        : [`${id}: ${stored.includes(fakeKey) ? 'the whole key was stored' : 'part of the key or text changed'}`];
+    });
+    assert.deepEqual(wrong, []);
+  } finally { edgeDb.close(); }
+  fs.unlinkSync(edgeFile);
+
+  // The same at every offset around the edges of small windows, including cuts that step back.
+  const redactSmall = redactor({ env: {} });
+  for (let start = 3300; start < 4300; start++) {
+    const text = keyAt(start, 9000);
+    const line = Buffer.from(JSON.stringify({ content_base64: Buffer.from(text).toString('base64') }));
+    let sent = false;
+    for (const { payload } of readRecords(() => sent ? Buffer.alloc(0) : (sent = true, line))) {
+      const stored = Buffer.concat([...payload.redactedChunks(redactSmall, {}, 4096, 512)]).toString('utf8');
+      assert.equal(stored, text.replace(fakeKey, '[redacted]'), `key at ${start}`);
+    }
+  }
 
   ok(`canonical import streams 300 MiB of base64, verifies its digest, and rolls back bad input (RSS growth ${peakKiB} KiB, ${textRun.peakKiB} KiB for redacted text)`);
 };
