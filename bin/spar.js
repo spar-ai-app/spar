@@ -129,7 +129,7 @@ function parseArgs(argv) {
 }
 
 // How you ran spar, so hints show a command that works for you.
-const SPAR = /[\\/]_npx[\\/]/.test(__dirname) ? 'npx spar-ai' : 'spar';
+const SPAR = /[\\/]_npx[\\/]/.test(__dirname) ? 'npx github:spar-ai-app/spar' : 'spar';
 // What the prompts call you.
 const USER = 'the user';
 

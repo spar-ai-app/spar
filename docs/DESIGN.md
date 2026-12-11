@@ -1,3 +1,7 @@
+## GitHub installation
+
+Public install examples and CLI hints use the GitHub package spec while the registry release is outdated. The CLI regression test runs spar from an npx-style path.
+
 ## 2026-12-10 Hub sync leave and worker pacing
 
 Record key selectors in existing local sync settings when configuring an identity or replacing an older one. After a rotated identity publishes, remove its predecessor unless explicitly retained. Keep failed removals available for retry. Leave confirms first, claims the worker lease, clears the identity, and removes the recorded keys. Local history and shared journals stay in place.

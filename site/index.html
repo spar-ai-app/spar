@@ -55,6 +55,7 @@ footer a{text-decoration:none}footer a:hover{color:var(--ink)}
 @media (max-width:720px){
   .hero{padding:56px 0 40px}
   .cmd{font-size:14px;gap:10px;padding-left:16px}
+  .cmd code{white-space:normal;overflow-wrap:anywhere}
   .demo{padding-bottom:80px}
   .cmd button{min-width:0;padding:9px 14px}
   .facts{grid-template-columns:1fr;gap:28px;padding-bottom:80px}
@@ -72,7 +73,7 @@ footer a{text-decoration:none}footer a:hover{color:var(--ink)}
   <header class="hero">
     <h1>Argue until<br>it's right.</h1>
     <p class="lede">Have Claude, ChatGPT, Gemini or OpenRouter models check each other's work.</p>
-    <div class="cmd"><code id="cmd">npx spar-ai "your question"</code><button type="button" id="copy" aria-live="polite">Copy</button></div>
+    <div class="cmd"><code id="cmd">npx github:spar-ai-app/spar "your question"</code><button type="button" id="copy" aria-live="polite">Copy</button></div>
   </header>
 
   <section class="demo" aria-label="Demo">

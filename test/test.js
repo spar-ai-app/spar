@@ -214,6 +214,18 @@ function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env
   return { ...r, log, prompt, state };
 }
 
+{
+  const install = path.join(TEST_TEMP, '_npx', 'spar');
+  const bin = path.join(install, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.copyFileSync(BIN, path.join(bin, 'spar.js'));
+  fs.copyFileSync(path.join(__dirname, '..', 'package.json'), path.join(install, 'package.json'));
+  fs.symlinkSync(path.join(__dirname, '..', 'lib'), path.join(install, 'lib'), 'junction');
+  const result = spawnSync(process.execPath, [path.join(bin, 'spar.js'), '--unknown-option'], { encoding: 'utf8' });
+  assert.match(result.stderr, /See npx github:spar-ai-app\/spar --help/);
+  ok('npx hints point to the GitHub package');
+}
+
 require('./image')(ok, run, hasSqlite);
 require('./usage')(ok);
 if (process.platform !== 'win32') {
