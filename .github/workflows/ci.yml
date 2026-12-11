@@ -19,6 +19,7 @@ jobs:
         with: { node-version: '${{ matrix.node }}' }
       - run: git config --global user.email ci@example.com && git config --global user.name ci
       - run: npm test
+        timeout-minutes: 12
       # Windows: install tiny local packages and the real @anthropic-ai/claude-code and @openai/codex
       # packages with the real npm, print the .cmd shims it writes, and run windowsLaunch on them
       # (test/npm-shim-ci.js). Local packages are packed first so npm copies them rather than linking.
