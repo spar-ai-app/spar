@@ -1,0 +1,409 @@
+'use strict';
+
+const assert = require('assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const child = require('child_process');
+const { setImmediate: waitForDispatch } = require('timers/promises');
+const { runPlayers } = require('../lib/players');
+const { hasKey, makePlayer, reservationFor } = require('../lib/anthropic');
+const budget = require('../lib/anthropic-budget');
+const keys = require('../lib/api-keys');
+const { store } = require('../lib/api-key-store');
+const { SYSTEM } = require('../lib/openrouter');
+
+const provider = 'anthropic';
+const model = 'claude-haiku-5-5';
+const prefix = 'fixture-credential';
+const priorKey = prefix + '-previous';
+const studioKey = prefix + '-studio-"\\';
+const labKey = prefix + '-lab';
+const fixtureExpiry = new Date(Date.now() + 2 * 3600000).toISOString();
+const credentials = { ANTHROPIC_API_KEY: priorKey, OPENROUTER_API_KEY: labKey, SPAR_TEST_API_KEY: studioKey };
+const outputIsSafe = output => !output.includes(prefix);
+
+function response(key, tokens, { stop = 'end_turn', interrupted = false } = {}) {
+  const events = [
+    { type: 'message_start', message: { usage: { input_tokens: tokens } } },
+    { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Fixture ' + key } },
+    { type: 'message_delta', delta: { stop_reason: stop }, usage: { output_tokens: tokens } },
+    { type: 'message_stop' },
+  ];
+  if (interrupted) events.splice(2);
+  return new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n').join(''));
+}
+
+module.exports = async ok => {
+  if (!process.getuid) return; // The file fixture needs POSIX permissions.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-api-keys-'));
+  const originalHome = process.env.HOME;
+  const originalCredentials = Object.fromEntries(Object.keys(credentials).map(name => [name, process.env[name]]));
+  const originalPlatform = process.platform;
+  const originalSpawn = child.spawnSync;
+  const originalFetch = global.fetch;
+  const installed = new Map([['spar-anthropic-api', priorKey]]);
+  const lines = [];
+  const requests = [];
+  const run = (...args) => runPlayers(args, line => lines.push(line));
+  const launch = (alias, prompt = 'Fixture prompt') => makePlayer(model, { cli: true, alias }).play({ prompt });
+  const select = alias => keys.resolve(provider, alias);
+  const ledger = alias => keys.ledger(provider, select(alias));
+  const state = paths => JSON.parse(fs.readFileSync(paths.file, 'utf8'));
+  const add = async (alias, secret) => {
+    const source = path.join(home, 'input');
+    fs.writeFileSync(source, secret + '\n', { mode: 0o600 });
+    try { await run('keys', 'add', provider, alias, '--from-file', source); }
+    finally { fs.unlinkSync(source); }
+  };
+
+  try {
+    process.env.HOME = home;
+    Object.assign(process.env, credentials);
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    child.spawnSync = (file, args, options) => {
+      assert.equal(file, '/usr/bin/security');
+      assert(outputIsSafe(JSON.stringify(args)));
+      assert.deepEqual(options.env, {});
+      assert.equal(options.shell, false);
+      if (args[0] === '-i') {
+        assert.deepEqual(args, ['-i']);
+        const [, service, value] = /^add-generic-password -s (spar-api\/anthropic\/[0-9a-f-]+) -a spar -w ([A-Za-z0-9+/=]+)\n$/.exec(options.input);
+        installed.set(service, value);
+        return { status: 0, stdout: studioKey, stderr: studioKey };
+      }
+      const service = args[2];
+      if (service !== 'spar-anthropic-api') assert.deepEqual(args.slice(3, 5), ['-a', 'spar']);
+      if (args[0] === 'delete-generic-password') return { status: installed.delete(service) ? 0 : 44 };
+      assert.equal(args[0], 'find-generic-password');
+      return { status: installed.has(service) ? 0 : 44,
+        stdout: args.at(-1) === '-w' ? installed.get(service) + '\n' : '', stderr: studioKey };
+    };
+    global.fetch = async (url, options) => {
+      assert.equal(url, 'https://api.anthropic.com/v1/messages');
+      assert.equal(options.redirect, 'error');
+      const key = options.headers['x-api-key'];
+      return new Promise(resolve => requests.push({ key, resolve, body: JSON.parse(options.body) }));
+    };
+    assert.deepEqual(keys.parseSelector('anthropic:family/model:version@studio'), {
+      provider, model: 'family/model:version', alias: 'studio',
+    });
+    assert.equal(keys.parseSelector('anthropic:model@Studio'), null);
+    const legacy = budget.legacyPaths();
+    assert.equal(hasKey(), true);
+    assert.equal(fs.existsSync(path.join(home, '.spar', 'api-keys')), false);
+    budget.configure(['--cap', '1', '--until', fixtureExpiry], line => lines.push(line));
+    const oldOutput = lines.pop();
+    await run('budget', 'anthropic');
+    assert.equal(lines.pop(), oldOutput);
+    assert.deepEqual(keys.inventory(provider), [{ alias: 'default', default: true, auto: true, left_usd: 1, until: fixtureExpiry }]);
+    assert.equal(ledger('default').file, legacy.file);
+    assert.equal(ledger('default').lock, legacy.lock);
+    assert.equal(ledger('default').log, legacy.log);
+    const oldTurn = launch();
+    await waitForDispatch();
+    assert.equal(requests[0].key, priorKey);
+    requests.shift().resolve(response(priorKey, 10));
+    await oldTurn;
+    assert.equal(state(legacy).spent_usd, 0.000006);
+    ok('Claude API migration preserves the legacy budget output, secret reference, ledger and charge');
+
+    await add('studio', studioKey);
+    await add('lab', labKey);
+    await assert.rejects(add('studio', labKey), /alias already exists/);
+    await assert.rejects(add('spare', studioKey), /already registered/);
+    await assert.rejects(launch('missing'), /spar players keys list/);
+    await assert.rejects(launch('studio'), /no budget.*budget anthropic@studio/);
+    assert.equal(requests.length, 0);
+    await assert.rejects(run('budget', 'anthropic@studio', '--amount', '2', '--expires', '2099-02-30'), /budget anthropic@studio/);
+    await run('budget', 'anthropic@studio', '--amount', '2', '--expires', '2099-01-01');
+    assert.equal(keys.inventory(provider).find(key => key.alias === 'studio').until, '2099-01-01T00:00:00.000Z');
+    await run('budget', 'anthropic@studio', '--amount', '2', '--expires', fixtureExpiry);
+    await run('budget', 'anthropic@lab', '--amount', '3', '--expires', fixtureExpiry);
+    const studio = ledger('studio');
+    const lab = ledger('lab');
+    const expired = { ...state(lab), until: '2000-01-01T00:00:00.000Z' };
+    fs.writeFileSync(lab.file, JSON.stringify(expired));
+    assert.equal(keys.inventory(provider).find(key => key.alias === 'lab').left_usd, 0);
+    await assert.rejects(launch('lab'), /expired.*budget anthropic@lab/);
+    assert.equal(requests.length, 0);
+    await run('budget', 'anthropic@lab', '--amount', '3', '--expires', new Date(Date.now() + 89 * 60000).toISOString());
+    await assert.rejects(launch('lab'), /less than 5400 seconds.*budget anthropic@lab/);
+    assert.equal(requests.length, 0);
+    await run('budget', 'anthropic@lab', '--amount', '3', '--expires', fixtureExpiry);
+    ok('Claude API rejects duplicate aliases and secrets, unknown aliases and missing or expired budgets');
+
+    await run('keys', 'default', provider, 'studio');
+    const player = makePlayer(model, { cli: true });
+    const pendingStudio = player.play({ prompt: 'Studio turn' });
+    const pendingLab = launch('lab', 'Lab turn');
+    await waitForDispatch();
+    assert.deepEqual(requests.map(request => request.key), [studioKey, labKey]);
+    assert(state(studio).spent_usd > 0);
+    assert(state(lab).spent_usd > 0);
+    await run('keys', 'rename', provider, 'studio', 'workshop');
+    await run('keys', 'auto', provider, 'workshop', 'on');
+    assert.equal(keys.inventory(provider).find(key => key.alias === 'workshop').auto, true);
+    await run('keys', 'default', provider, 'lab');
+    const held = state(studio).spent_usd;
+    await run('budget', 'anthropic@workshop', '--amount', '4', '--expires', fixtureExpiry);
+    assert.equal(state(studio).spent_usd, held);
+    const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+    Object.defineProperty(process.stdin, 'isTTY', { value: false, configurable: true });
+    try { await assert.rejects(run('keys', 'remove', provider, 'workshop'), /terminal to confirm/); }
+    finally {
+      if (stdinTty) Object.defineProperty(process.stdin, 'isTTY', stdinTty);
+      else delete process.stdin.isTTY;
+    }
+    assert.equal(select('workshop').id, studio.keyId);
+    keys.edit('remove', provider, 'workshop', undefined, studio.keyId);
+    assert(!installed.has('spar-api/anthropic/' + studio.keyId));
+    requests[1].resolve(response(labKey, 100));
+    requests[0].resolve(response(studioKey, 20));
+    const replies = await Promise.all([pendingStudio, pendingLab]);
+    assert.deepEqual(replies.map(reply => reply.text), ['Fixture [redacted]', 'Fixture [redacted]']);
+    assert.equal(state(studio).spent_usd, 0.000012);
+    assert.equal(state(lab).spent_usd, 0.00006);
+    await assert.rejects(player.play({ prompt: 'No key switch' }), /was removed.*keys list/);
+    const failed = launch('lab');
+    await waitForDispatch();
+    requests.at(-1).resolve(new Response(labKey, { status: 401 }));
+    await assert.rejects(failed, error => /HTTP 401/.test(error.message) && outputIsSafe(error.stack));
+    assert.equal(state(lab).spent_usd, 0.00006);
+    await run('keys', 'default', provider, 'default');
+    const legacyBefore = state(legacy);
+    const labBefore = state(lab);
+    const assertHeld = (request, settled) => {
+      assert.equal(request.key, labKey);
+      assert.equal(request.body.max_tokens, 128000);
+      const input = Buffer.byteLength(SYSTEM) + request.body.messages.reduce(
+        (sum, message) => sum + Buffer.byteLength(message.content) + 16, 64);
+      const reserved = reservationFor(model, input, false);
+      assert.equal(Math.round(state(lab).spent_usd * budget.scale),
+        Math.round(labBefore.spent_usd * budget.scale) + settled + reserved);
+      assert.deepEqual(state(legacy), legacyBefore);
+    };
+    const continued = launch('lab');
+    await waitForDispatch();
+    const opening = requests.at(-1);
+    assertHeld(opening, 0);
+    opening.resolve(response(labKey, 10, { stop: 'max_tokens' }));
+    await waitForDispatch();
+    const continuation = requests.at(-1);
+    assert.notEqual(continuation, opening);
+    assertHeld(continuation, 6000);
+    assert.equal(continuation.body.messages[1].content, 'Fixture [redacted]');
+    continuation.resolve(response(labKey, 20));
+    const joined = await continued;
+    assert.equal(joined.text, 'Fixture [redacted]Fixture [redacted]');
+    assert.equal(joined.cost, 0.000018);
+
+    const interrupted = launch('lab');
+    await waitForDispatch();
+    assertHeld(requests.at(-1), 18000);
+    requests.at(-1).resolve(response(labKey, 100, { interrupted: true }));
+    const partial = await interrupted;
+    const estimatedOutput = Math.ceil(Buffer.byteLength('Fixture ' + labKey) / 4);
+    const estimatedCost = (100 * 100 + estimatedOutput * 500) / budget.scale;
+    assert.equal(partial.text, 'Fixture [redacted]');
+    assert.match(partial.warnings[0], /could not finish/);
+    assert.equal(partial.cost, estimatedCost);
+    assert.equal(state(lab).calls, labBefore.calls + 3);
+    assert.equal(state(lab).spent_usd, labBefore.spent_usd + 0.000018 + estimatedCost);
+    assert.deepEqual(state(legacy), legacyBefore);
+    assert.equal(state(studio).spent_usd, 0.000012);
+    await run('keys', 'default', provider, 'lab');
+    ok('A non-default key reserves the full output per continuation and settles an interrupted stream from its own usage');
+    for (const paths of [studio, lab, legacy]) assert(outputIsSafe(fs.readFileSync(paths.log, 'utf8')));
+    const registry = path.join(home, '.spar', 'api-keys', 'registry.json');
+    assert(outputIsSafe(fs.readFileSync(registry, 'utf8')));
+    assert.equal(fs.statSync(registry).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.dirname(registry)).mode & 0o777, 0o700);
+    assert(lines.every(outputIsSafe));
+    keys.edit('remove', provider, 'lab', undefined, lab.keyId);
+    await assert.rejects(launch(), /No default.*spar players keys default/);
+    keys.edit('remove', provider, 'default', undefined, select('default').id);
+    installed.set('spar-anthropic-api', priorKey);
+    assert.deepEqual(keys.inventory(provider), []);
+    assert.equal(hasKey(), false);
+    ok('parallel reservations settle on their original ledgers through rename, default change, budget edit and removal');
+    ok('Keychain stdin keeps secrets out of argv and env, and provider text, errors, registry and spend logs stay sanitized');
+
+    const disk = path.join(home, 'disk');
+    fs.mkdirSync(disk, { mode: 0o700 });
+    fs.mkdirSync(path.join(disk, provider), { mode: 0o700 });
+    const dir = path.join(disk, provider, 'fixture');
+    fs.mkdirSync(dir, { mode: 0o700 });
+    const fileStore = store(provider, { id: 'fixture', secretRef: 'file' }, dir);
+    const file = path.join(dir, 'secret');
+    fileStore.write(labKey);
+    assert.equal(fileStore.read(), labKey);
+    fs.chmodSync(file, 0o644);
+    assert.throws(() => fileStore.read(), /mode 0600/);
+    fs.chmodSync(file, 0o600);
+    fs.chmodSync(dir, 0o755);
+    assert.throws(() => fileStore.read(), /private directories/);
+    fs.chmodSync(dir, 0o700);
+    fileStore.remove();
+    const target = path.join(home, 'stand-in');
+    fs.writeFileSync(target, studioKey, { mode: 0o600 });
+    fs.symlinkSync(target, file);
+    assert.throws(() => fileStore.read(), { code: 'ELOOP' });
+    fs.renameSync(dir, dir + '-old');
+    fs.symlinkSync(dir + '-old', dir);
+    assert.throws(() => fileStore.read(), /private directories/);
+    ok('Claude API file storage refuses loose permissions and file and directory symlinks');
+  } finally {
+    Object.defineProperty(process, 'platform', { value: originalPlatform });
+    child.spawnSync = originalSpawn;
+    global.fetch = originalFetch;
+    for (const [name, value] of Object.entries(originalCredentials)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    if (originalHome === undefined) delete process.env.HOME;
+    else process.env.HOME = originalHome;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+};
+
+// Run in a fresh process so the Windows helpers capture the fake spawn function.
+function windowsStorage() {
+  const assert = require('assert/strict');
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-api-keys-win-'));
+  const account = 'FIXTURE\\' + os.userInfo().username;
+  const calls = [];
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  process.env.SystemRoot = 'C:\\Windows';
+  require('child_process').spawnSync = (file, args, options) => {
+    const exe = path.win32.basename(file);
+    calls.push({ exe, args, env: options.env });
+    let stdout = '';
+    if (exe === 'whoami.exe') stdout = account + '\r\n';
+    if (exe === 'icacls.exe' && args.length === 1) {
+      stdout = args[0] + ' ' + account + ':(F)\r\n\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n';
+    }
+    if (exe === 'powershell.exe') stdout = args.at(-1).includes('SecureStringToBSTR') ? '66697874757265' : 'encrypted';
+    return { status: 0, stdout, stderr: '' };
+  };
+  try {
+    const { directory, store } = require('./lib/api-key-store');
+    const parent = path.join(root, 'anthropic');
+    const dir = path.join(parent, 'fixture');
+    directory(parent, true);
+    directory(dir, true);
+    const secret = store('anthropic', { id: 'fixture', secretRef: 'dpapi' }, dir);
+    secret.write('fixture');
+    assert.equal(secret.read(), 'fixture');
+    assert(calls.some(({ exe }) => exe === 'whoami.exe'));
+    assert(calls.some(({ exe, args }) => exe === 'icacls.exe' && args[0] === dir && args.includes('/grant:r')));
+    assert(calls.some(({ exe, args }) => exe === 'icacls.exe' && args[0] === path.join(dir, 'secret')));
+    assert.equal(calls.filter(({ exe }) => exe === 'powershell.exe').length, 2);
+    for (const { exe, env } of calls) {
+      assert(env, exe + ' must receive an explicit environment');
+      assert.equal(env.SystemRoot, process.env.SystemRoot);
+      assert.deepEqual(Object.keys(env).sort(), exe === 'powershell.exe'
+        ? ['APPDATA', 'LOCALAPPDATA', 'SystemRoot', 'USERPROFILE'] : ['SystemRoot']);
+      assert(Object.values(env).every(value => !String(value).includes('fixture-credential')));
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+}
+
+module.exports.cli = ok => {
+  if (!process.getuid) return;
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-api-keys-cli-'));
+  const bin = path.join(__dirname, '..', 'bin', 'spar.js');
+  const preload = path.join(__dirname, 'fakes', 'api-keys-cli.js');
+  const result = (args, input = '', extraEnv = {}) => {
+    const r = child.spawnSync(process.execPath, ['--require', preload, bin, ...args], {
+      env: { ...process.env, HOME: home, USERPROFILE: home, SPAR_HUB_DIR: path.join(home, 'hub'), NO_COLOR: '1', ...extraEnv },
+      input, encoding: 'utf8', timeout: 20000,
+    });
+    assert(!r.error, r.error?.message);
+    assert(outputIsSafe(r.stdout + r.stderr));
+    return r;
+  };
+  const run = (args, input) => {
+    const r = result(args, input);
+    assert.equal(r.status, 0, r.stderr);
+    return r;
+  };
+  const match = ['--auto', '--turns', '2', '--no-web'];
+  try {
+    const windows = child.spawnSync(process.execPath, ['-e', '(' + windowsStorage + ')()'], {
+      cwd: path.resolve(__dirname, '..'), env: { ...process.env, ...credentials }, encoding: 'utf8', timeout: 20000,
+    });
+    assert.equal(windows.status, 0, windows.stderr || windows.error?.message);
+    ok('Windows directory and file ACL checks and DPAPI subprocesses get credential-free environments');
+    const saved = result(['players', 'keys', 'add', provider, 'saved', '--stdin'], prefix + '-saved\n',
+      { SPAR_TEST_FAIL_REGISTRY_DIR_SYNC: '1' });
+    assert.equal(saved.status, 0, saved.stderr);
+    assert.match(saved.stderr, /Added anthropic@saved/);
+    assert.match(saved.stderr, /Warning: Claude API key registry saved, but durability could not be confirmed\./);
+    const registryDir = path.join(home, '.spar', 'api-keys');
+    const [key] = JSON.parse(fs.readFileSync(path.join(registryDir, 'registry.json'))).anthropic.keys;
+    assert.equal(key.alias, 'saved');
+    assert.equal(fs.readFileSync(path.join(registryDir, key.ledgerDir, 'secret'), 'utf8'), prefix + '-saved');
+    ok('A directory sync failure after publication reports success with a warning and preserves the saved secret');
+    const savedWithLock = result(['keys', 'add', provider, 'locked', '--stdin'], prefix + '-locked\n',
+      { SPAR_TEST_FAIL_REGISTRY_UNLOCK: '1' });
+    assert.equal(savedWithLock.status, 0, savedWithLock.stderr);
+    assert.match(savedWithLock.stderr, /registry saved, but its lock could not be cleared/);
+    const lockedKey = JSON.parse(fs.readFileSync(path.join(registryDir, 'registry.json'))).anthropic.keys
+      .find(record => record.alias === 'locked');
+    assert.equal(fs.readFileSync(path.join(registryDir, lockedKey.ledgerDir, 'secret'), 'utf8'), prefix + '-locked');
+    fs.rmSync(path.join(registryDir, 'registry.lock'), { recursive: true });
+    ok('Registry lock cleanup failure preserves a published key and reports a warning');
+    for (const alias of ['studio', 'lab']) {
+      run(['keys', 'add', 'anthropic', alias, '--stdin'], prefix + '-' + alias + '\n');
+      run(['players', 'budget', 'anthropic@' + alias, '--amount', '5', '--expires', fixtureExpiry]);
+    }
+    run(['players', 'keys', 'default', 'anthropic', 'lab']);
+    const list = run(['keys', 'list']).stderr;
+    assert.match(list, /anthropic@studio \| auto off \| \$5\.00 left/);
+    assert.match(list, /anthropic@lab \(default\) \| auto off \| \$5\.00 left/);
+    const left = 'anthropic:' + model;
+    const override = run([...match, '--left', left, '--right', left + '@lab', '--key', 'anthropic=studio', 'Fixture match']);
+    assert.match(override.stdout, /Selected studio\. \[redacted\]/);
+    assert.match(override.stderr, /Selected lab\. \[redacted\]/);
+    const defaults = run([...match, '--left', left, '--right', left, 'Fixture default']);
+    assert.match(defaults.stdout, /Selected lab\. \[redacted\]/);
+    assert.doesNotMatch(defaults.stdout, /Selected studio/);
+    const refusal = result([...match, '--code', '--left', left + '@studio', 'Fixture code match']);
+    assert.notEqual(refusal.status, 0);
+    assert.match(refusal.stderr, /Claude API players can only play chat matches/);
+    assert.equal(result(['players', 'keys', 'add', 'anthropic', 'sample', '--key', 'invalid']).status, 2);
+    const nonTtyRemove = result(['players', 'keys', 'remove', 'anthropic', 'studio']);
+    assert.equal(nonTtyRemove.status, 2);
+    assert.match(nonTtyRemove.stderr, /terminal to confirm/);
+
+    const { openHub, sqlite } = require('../lib/hub/store');
+    if (sqlite()) {
+      const db = openHub(path.join(home, 'hub'));
+      try {
+        const records = db.prepare('SELECT raw_json FROM matches WHERE mode = ?').all('chat');
+        assert.equal(records.length, 2);
+        assert(outputIsSafe(JSON.stringify(records)));
+        const first = records.map(row => JSON.parse(row.raw_json)).find(record => record.task === 'Fixture match');
+        assert.deepEqual(first.players.map(player => player.requested_model), [model, model]);
+      } finally { db.close(); }
+    }
+    ok('CLI matches honor explicit aliases, run-level keys and defaults, and refuse Claude API code matches');
+
+    const mixed = result([...match, '--left', 'claude', '--right', left + '@studio',
+      '--use-api-keys', 'Fixture mixed match'], '', {
+      PATH: [path.join(__dirname, 'fakes', 'bin'), path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter),
+      CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
+      FAKE_STATE: home,
+      ANTHROPIC_API_KEY: studioKey,
+      ANTHROPIC_AUTH_TOKEN: labKey,
+    });
+    assert.equal(mixed.status, 0, mixed.stderr);
+    const childKeys = fs.readFileSync(path.join(home, 'keys-claude'), 'utf8');
+    assert.doesNotMatch(childKeys, /ANTHROPIC_(?:API_KEY|AUTH_TOKEN)/);
+    ok('A managed Claude API match keeps Anthropic credentials out of the companion CLI environment');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+};

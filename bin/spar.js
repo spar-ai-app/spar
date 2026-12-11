@@ -8,6 +8,7 @@ const { validPlayer, isNamedPlayer, player, playerIds, playerUsageFallback, runP
 const openrouter = require('../lib/openrouter');
 const anthropic = require('../lib/anthropic');
 const anthropicBudget = require('../lib/anthropic-budget');
+const apiKeys = require('../lib/api-keys');
 const { runCli, cliLaunch, cliVersion, which, agentEnv, geminiEnv, CODE_PLATFORMS, pinCli, pinnedFiles, inside, inWritable, writableConfigDirs, findRepoTop, managedClaudeSources } = require('../lib/run');
 const { probeStatus } = require('../lib/connector-recipes');
 const { play, report } = require('../lib/match');
@@ -30,7 +31,13 @@ const HELP = `
               [--prefer type=player] [--use-api-keys] [--json]
                                             split a task into pieces and pick a player
                                             for each (plan only, nothing is run)
-    spar players budget anthropic           show the Claude API budget
+    spar keys list [anthropic]      show aliases and budgets
+    spar keys add anthropic <alias> [--from-file PATH | --stdin]
+    spar keys rename anthropic <alias> <new-alias>
+    spar keys default anthropic <alias>
+    spar keys auto anthropic <alias> on|off
+    spar keys remove anthropic <alias>
+    spar players budget anthropic[@alias] [--amount <usd> --expires <date>]
     spar players overage <claude player> on|off   control paid extra usage
     spar players list                       show player IDs, sign-in status and usage
     spar players add <claude|codex> <profile>   set up a separate sign-in
@@ -52,8 +59,9 @@ const HELP = `
     -l, --left <player>        who serves first (default: claude)
     -r, --right <player>       who returns (default: the other one of claude/codex)
                                claude, codex, gemini, claude@<profile>, codex@<profile>,
-                               or anthropic:<model> or openrouter:<model>
+                               or anthropic:<model>[@alias] or openrouter:<model>
                                (e.g. openrouter:google/gemini-2.5-pro, with OPENROUTER_API_KEY set)
+        --key anthropic=<alias>  choose the key for unqualified Claude API players
         --swap                 ChatGPT serves, Claude returns
         --code                 code match in the current git repo
     -a, --auto                 no pauses: play until someone concedes
@@ -114,6 +122,13 @@ function parseArgs(argv) {
       case '--no-history': o.noHistory = true; break;
       case '--no-anim': o.noAnim = true; break;
       case '--allow-dirty': o.allowDirty = true; break;
+      case '--key': {
+        const value = val();
+        const alias = value.startsWith('anthropic=') && value.slice('anthropic='.length);
+        if (o.keyAlias || !apiKeys.validAlias(alias)) throw new Error('Use --key anthropic=<alias> once per match.');
+        o.keyAlias = alias;
+        break;
+      }
       case '--use-api-keys': o.keepKeys = true; break;
       case '--allow-managed-claude': o.allowManagedClaude = true; break;
       default:
@@ -550,8 +565,8 @@ async function main() {
     try { return await runPlan(argv.slice(1)); }
     catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
   }
-  if (argv[0] === 'players') {
-    try { return await runPlayers(argv.slice(1), ui.say); }
+  if (argv[0] === 'players' || argv[0] === 'keys') {
+    try { return await runPlayers(argv[0] === 'keys' ? argv : argv.slice(1), ui.say); }
     catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
   }
   if (argv[0] === 'remote') {
@@ -580,6 +595,21 @@ async function main() {
   }
   o.left ??= 'claude';
   o.right ??= /^claude(?:@|$)/.test(o.left) ? 'codex' : 'claude';
+  if (o.keyAlias) {
+    for (const side of ['left', 'right']) {
+      const selector = anthropic.isAnthropic(o[side]) && apiKeys.parseSelector(o[side]);
+      if (selector && selector.alias === undefined) {
+        o[side] += '@' + o.keyAlias;
+      }
+    }
+  }
+  // Terminal Claude API slots authenticate in process. Their shell credentials must
+  // stay out of child processes even if another slot uses --use-api-keys.
+  if ([o.left, o.right].some(anthropic.isAnthropic)) {
+    for (const name of Object.keys(process.env)) {
+      if (/^ANTHROPIC_(?:API_KEY|AUTH_TOKEN)$/i.test(name)) delete process.env[name];
+    }
+  }
   const piped = !process.stdin.isTTY;
   let task = o.rest.join(' ').trim();
   if (!task && !piped && ui.TTY) task = ((await ui.ask(`  ${c.bold('What should they spar about?')} › `)) || '').trim();
@@ -758,7 +788,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     return refuse('named_profile_api_keys', 2);
   }
   let L, R;
-  try { L = player(o.left); R = player(o.right); }
+  try { L = player(o.left, { cli: true }); R = player(o.right, { cli: true }); }
   catch (e) { ui.say(c.red(`  ${e.message}`)); return refuse(e.message, 2); }
 
   const materials = [];

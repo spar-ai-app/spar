@@ -187,6 +187,7 @@ Store observations per subscription player ID in private local JSON. A no-histor
     - *Probe revision 4.* Checks also cover connections to non-443 remote and local TCP ports, copied tools, Git's Keychain credential helper and writes to agy's settings and `~/Library/Caches`. A copy refused with EPERM or EACCES also counts as blocked. Earlier recipe passes expire. All 45 live probe checks passed on macOS with launcher redirection on 6 Dec 2026.
     - *agy 1.5.27 launcher update (8 Dec 2026).* Each code turn gets a scratch folder with two siblings: `tmp`, the turn's writable `TMPDIR`, and `home`, its private `HOME`. The scratch folder itself is not writable. The private home holds a real `bin` folder and links to what exists in the real home: each top-level entry of `~/.gemini/antigravity-cli` except `bin`, each top-level entry of `~/.gemini`, and `~/Library/Keychains` and `~/Library/Preferences/com.apple.security.plist`, because macOS finds the login keychain through `$HOME/Library`. spar does not use `GEMINI_CLI_HOME`. It could not confirm that agy reads it, so it stays stripped and the sign-in check after this change is live. Links resolve to real paths, and the sandbox checks a write against the real path, so the links add reads, never writes. spar makes links only, only for entries that exist, and never creates anything in the real folders. An absent entry has no link, and agy cannot create it in the private home. The profile denies writes to the scratch folder and the private home, then allows only the private `agentapi` and the exact staging name pattern. Both bins are blocked for execution, and the real bin stays protected for the whole turn. spar takes the launcher guard before it prepares the turn and removes the scratch folder before it releases the guard. It leaves an untouched, valid real launcher in place. At startup it removes turn scratch folders a force-killed spar left behind. spar retains the real launcher check and repair. Probe revision 7 checks staging in the real bin, an unlink of the real launcher when it exists, and blocked execution in the private bin.
     - *Listening (live, 6 Dec 2026).* agy needs to listen at startup. The macOS local bind and inbound rules allow LAN devices to connect, so the notice and README disclose that limit.
+
 ## Image generation isolation (Maintainer, 6 Dec 2026)
 
 - On macOS, Codex 0.174 generated an image with `code_mode_host` on and failed with “code-mode host is disabled” when it was off. The live read-only turn exposed only the image tool. A local file and PNG stayed unread and example.com stayed unfetched. With apps enabled, Codex reached the apps MCP web tool. With the viewer enabled, it tried to open a local file.
@@ -204,6 +205,7 @@ Store observations per subscription player ID in private local JSON. A no-histor
     - *Images and Chats.* Images from a chat over `spar mcp` are filed under Chats only when the account is local. They still go to Chats when the owner turned runs everywhere off for that account, because an image is not a run and Chats history is already shared with every local account. A remote account used over `spar mcp` cannot read Chats, so its images are filed the same way as `spar image` in a terminal.
     - *Local providers are an allowlist.* An account counts as local only if its provider is `local`, `claude`, `claude-code`, `chatgpt`, `codex`, `gemini`, `anthropic`, `openai`, `google`, `openrouter`, `grok`, `xai` or `cursor`. These are the providers the docs tell the owner to use, the ones real chat connections are stored under (ChatGPT chats use `chatgpt`), the ones spar adds itself for players, and planned players (`grok`, `xai`, `cursor`). Any other provider, including `remote` and unknown names, gets the remote rules. This fails closed. An account added with an unlisted provider loses runs everywhere and its automatic Chats grant on upgrade. Archive search still honors explicitly granted Chats access for non-remote accounts.
     - *Locality is an options object.* `selectProject` takes `{ local: true }` as its last argument, so a stray positional `true` cannot grant local rights. `createTools` treats `remote: true` as winning over `local: true`.
+
 ## Hub search ranking (Maintainer, 6 Dec 2026)
 
 - Name searches rank chat-app sources before coding sessions and spar matches. Within a source group, literal phrases, exact word matches, and partial word matches precede fuzzy matches. Search merges joined and split spellings using the existing FTS vocabulary.
@@ -392,6 +394,16 @@ The budget expiry check uses the total deadline.
 
 Chat openings again allow up to 3 lines on the approach. Resumed turns use the
 guidance already in the session.
+
 ## History import sizes (Maintainer, 10 Dec 2026)
 
 Apply no application size cap to imported history, including attachments.
+
+## Multiple Claude API keys in terminal matches (Maintainer, 10 Dec 2026)
+
+Terminal players bind to a provider and key ID before reserving. Every request
+and continuation uses that key's ledger. Legacy key records reference the
+original secret and ledger so older spar versions share the same lock. Removal
+records a tombstone and keeps the ledger for settlement. Connector turns retain
+legacy billing. Automatic selection, connector key choice and shared inventory
+are Match 2.
