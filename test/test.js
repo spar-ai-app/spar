@@ -1145,6 +1145,25 @@ ok('code match sign-in checks and turns strip provider credentials from both CLI
     g(['checkout', '-f', '--detach', start]);
   }
   ok('bug list refuses symlinks and hard links while keeping findings in the report');
+
+  // The LATER line spar wrote is committed on the match branch, so the next match starts cleanly.
+  g(['checkout', '-f', '--detach', start]);
+  result = review([later]);
+  assert.equal(result.status, 0, result.stderr);
+  const kept = branch();
+  assert.equal(g(['status', '--porcelain']).stdout, '', 'spar leaves the tree clean');
+  assert.equal(g(['show', 'HEAD:BUGS.md']).stdout, line() + '\n', 'the LATER line is committed on the match branch');
+  result = review([later]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /uncommitted changes/);
+  assert.notEqual(branch(), kept);
+  // Your own edit to BUGS.md still blocks a match.
+  fs.appendFileSync(bugs, 'Mine | app.js | Typed by hand | me\n');
+  result = review([later]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /uncommitted changes/);
+  g(['checkout', '-f', '--detach', start]);
+  ok('a LATER line written to BUGS.md is committed, so the next code match starts; your own edits still block');
 }
 
 fs.writeFileSync(path.join(repo, 'dirty.txt'), 'x');

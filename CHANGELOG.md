@@ -5,6 +5,7 @@
 - Canonical history imports stream large binary attachments and preserve their bytes on export.
 - Reimported history merges chats by provider account and native conversation ID when canonical keys change.
 - Code matches and plans use the seven build rules. Reviews stop on agreement or after two unsuccessful fix rounds and record LATER findings in the match report and project BUGS.md.
+- A code match commits the LATER lines it adds to BUGS.md on its branch, so the next code match is not refused for a dirty tree.
 - Terminal matches support Claude API key aliases, defaults and independent budgets. Legacy setups keep their original secret, budget and spend history. Each continuation uses the same key and ledger as the opening request.
 
 - Removed the animated demos from the README and landing page.
