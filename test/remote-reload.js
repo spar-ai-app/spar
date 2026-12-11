@@ -732,7 +732,80 @@ async function runScenario() {
   }
 }
 
+// Drives the real front with fake workers to replay the Windows ordering where the IPC
+// disconnect event reaches the parent before the retire acknowledgement is handled.
+async function retireWithFakeWorkers(ackFirst) {
+  const childProcess = require('node:child_process');
+  const frontPath = require.resolve('../lib/remote/front');
+  const realSpawn = childProcess.spawn;
+  const children = [];
+  const logs = [];
+  let retireDone = Promise.resolve();
+  const fakeSpawn = () => {
+    const child = new EventEmitter();
+    children.push(child);
+    child.pid = 4000 + children.length;
+    child.connected = true;
+    child.stderr = { setEncoding() { return this; }, on() {} };
+    child.kill = () => {};
+    const close = () => { child.connected = false; child.emit('close', 0); };
+    child.send = (message, callback) => {
+      queueMicrotask(() => callback?.());
+      if (message.type === 'init') {
+        queueMicrotask(() => child.emit('message', { type: 'ready', version: '1.0.0', pid: child.pid, tracksWork: true }));
+      } else if (message.type === 'runs') {
+        queueMicrotask(() => child.emit('message', { type: 'runs', count: 0 }));
+      } else if (message.type === 'retire') {
+        retireDone = new Promise(resolve => queueMicrotask(() => {
+          child.connected = false;
+          child.emit('disconnect');
+          if (ackFirst) child.emit('message', { type: 'drained' });
+          setImmediate(() => { close(); setImmediate(resolve); });
+        }));
+      } else if (message.type === 'stop') {
+        queueMicrotask(close);
+      }
+      return true;
+    };
+    return child;
+  };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-retire-'));
+  const saved = process.env.SPAR_REMOTE_CHECK_MS;
+  process.env.SPAR_REMOTE_CHECK_MS = '0';
+  childProcess.spawn = fakeSpawn;
+  delete require.cache[frontPath];
+  let front;
+  try {
+    const { createRemoteFront } = require(frontPath);
+    childProcess.spawn = realSpawn;
+    fs.mkdirSync(path.join(root, 'lib'));
+    fs.writeFileSync(path.join(root, 'package.json'), '{"version":"1.0.0"}');
+    fs.writeFileSync(path.join(root, 'lib', 'a.js'), '// one\n');
+    front = createRemoteFront({ root, initPayload: {}, onLog: text => logs.push(text), onDetail: () => {} });
+    await front.start();
+    fs.writeFileSync(path.join(root, 'lib', 'a.js'), '// two, a longer update\n');
+    await front.checkNow();
+    await front.checkNow();
+    assert.equal(children.length, 2, 'the update should start a second worker');
+    await retireDone;
+    return logs;
+  } finally {
+    childProcess.spawn = realSpawn;
+    delete require.cache[frontPath];
+    if (saved === undefined) delete process.env.SPAR_REMOTE_CHECK_MS;
+    else process.env.SPAR_REMOTE_CHECK_MS = saved;
+    await front?.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 async function testRemoteReload(ok = console.log) {
+  const clean = await retireWithFakeWorkers(true);
+  assert.ok(!clean.some(line => line.includes('IPC disconnected while retiring')), clean.join('\n'));
+  ok('a retired worker whose IPC disconnect arrives with its acknowledgement retires cleanly');
+  const early = await retireWithFakeWorkers(false);
+  assert.ok(early.some(line => line.includes('IPC disconnected while retiring a remote worker')), early.join('\n'));
+  ok('a retired worker that disconnects before acknowledging is still reported');
   const [major, minor] = process.versions.node.split('.').map(Number);
   if (major < 22 || (major === 22 && minor < 5)) return;
   const { sqlite } = require('../lib/hub/store');
