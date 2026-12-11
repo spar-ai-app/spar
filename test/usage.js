@@ -79,6 +79,41 @@ module.exports = function testUsage(ok) {
     assert.match(result.stderr, /Turn failed after reporting usage[^\n]*\n[^\n]*more turns would bill paid extra usage/);
     ok('a failed match turn prints its error before the usage warning and keeps the error outcome');
 
+    {
+      const repo = path.join(home, 'spec-stop');
+      fs.mkdirSync(repo);
+      const git = (...args) => spawnSync('git', args, { cwd: repo, env: { ...env, GIT_AUTHOR_NAME: 'Blue Lake', GIT_AUTHOR_EMAIL: 'blue@example.invalid',
+        GIT_COMMITTER_NAME: 'Blue Lake', GIT_COMMITTER_EMAIL: 'blue@example.invalid' }, encoding: 'utf8' });
+      assert.equal(git('init', '-q').status, 0);
+      fs.writeFileSync(path.join(repo, 'README.md'), 'Blue Lake Supply\n');
+      assert.equal(git('add', '.').status, 0);
+      assert.equal(git('commit', '-q', '-m', 'start').status, 0);
+      result = script(`
+        const fs = require('node:fs');
+        const assert = require('node:assert/strict');
+        process.chdir(process.env.FAKE_REPO);
+        const { AGENTS } = require('./lib/agents');
+        let calls = 0;
+        const play = who => async ({ usage }) => {
+          calls++;
+          fs.appendFileSync('notes.txt', who + ' ' + calls + '\\n');
+          // The fourth turn is the third review that still has a BLOCKING finding, and it hits the limit.
+          if (calls === 4) usage.observe('claude', JSON.parse(process.env.FAKE_CLAUDE_USAGE));
+          return { text: calls === 1 ? '- added notes.txt' : 'BLOCKING: the notes file is wrong\\nVERDICT: REVISE', session: null };
+        };
+        const left = { ...AGENTS.codex, play: play('left') };
+        const right = { ...AGENTS.claude, play: play('right') };
+        const history = { turns: [], players: [{}, {}], git: {} };
+        require('./lib/match').play({ task: 'Fixture', leftAgent: left, rightAgent: right, models: {}, efforts: {},
+          code: true, cwd: process.env.FAKE_REPO, noHistory: true, noAnim: true, history, persistHistory() {} }).then(res => {
+          assert.equal(res.ended, 'spec');
+        }).catch(error => { console.error(error); process.exitCode = 1; });
+      `, { FAKE_CLAUDE_USAGE: JSON.stringify(claude), FAKE_REPO: repo });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stderr, message);
+      ok('a spec stop in the same turn as a usage stop still shows the usage message');
+    }
+
     result = script(`
       const assert = require('node:assert/strict');
       require('./lib/codex-telemetry').codexTelemetry = async () => { throw new Error('Telemetry close failed'); };
