@@ -24,7 +24,7 @@ module.exports = async ok => {
   const readBudget = () => JSON.parse(fs.readFileSync(file, 'utf8'));
   const original = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE,
     SPAR_TEST_ANTHROPIC_BASE_URL: process.env.SPAR_TEST_ANTHROPIC_BASE_URL };
-  const run = (...args) => spawnSync(process.execPath, [bin, ...args], { encoding: 'utf8',
+  const run = (...args) => spawnSync(process.execPath, ['--require', path.join(__dirname, 'fakes', 'legacy-keychain-empty.js'), bin, ...args], { encoding: 'utf8',
     env: { ...process.env, NO_COLOR: '1', PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + path.dirname(process.execPath) } });
   const command = (...args) => {
     const result = run('players', 'budget', 'anthropic', ...args);

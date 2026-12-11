@@ -5,6 +5,8 @@
 - Canonical history imports stream large binary attachments and preserve their bytes on export.
 - Reimported history merges chats by provider account and native conversation ID when canonical keys change.
 - Code matches and plans use the seven build rules. Reviews stop on agreement or after two unsuccessful fix rounds and record LATER findings in the match report and project BUGS.md.
+- Terminal matches support Claude API key aliases, defaults and independent budgets. Legacy setups keep their original secret, budget and spend history. Each continuation uses the same key and ledger as the opening request.
+
 - Removed the animated demos from the README and landing page.
 - Terminal and connector OpenRouter turns check key credit against the model’s full output allowance. The terminal checks the key and shows likely and maximum estimates before play.
 - Player instructions ask for direct, efficient answers that keep the evidence and reasoning the task needs.

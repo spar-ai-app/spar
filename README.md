@@ -44,7 +44,7 @@ You need [Node.js](https://nodejs.org) 18+ and at least one player set up with y
 - [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) (Claude Pro, Max, Team): `npm i -g @anthropic-ai/claude-code`
 - [Codex](https://github.com/openai/codex) (ChatGPT Plus, Pro, Team): `npm i -g @openai/codex`
 - [Antigravity CLI](https://antigravity.google/docs/cli/tutorial/) (Google AI subscription, optional player for chat, and code matches on macOS after `spar runs probe gemini-code`): install a version with streamed input, then run `agy` to sign in
-- [Claude API](#claude-api-budget) with your own key and local budget on macOS or Linux
+- [Claude API](#claude-api-budget) with your own keys and local budgets
 - [OpenRouter](https://openrouter.ai/settings/keys) with your own key, pay as you go
 
 ```
@@ -118,16 +118,21 @@ Before play, spar shows likely and maximum estimated costs at 4,000 input tokens
 
 ### Claude API budget
 
-On POSIX systems, add the key to macOS Keychain as a generic password with service
-`spar-anthropic-api`, or on Linux save it in `~/.spar/anthropic-api-key` as a regular
-file you own with mode `0600`. Then set a cap and a future expiry.
+Add a Claude API key under an alias and give it its own budget.
 
 ```sh
-spar players budget anthropic --cap 10 --until 2027-01-01T00:00:00Z
-spar --right anthropic:claude-haiku-5-5 "What should I build next?"
-spar players budget anthropic
-spar players budget anthropic --off
+spar keys add anthropic studio
+spar players budget anthropic@studio --amount 10 --expires 2027-01-01
+spar keys default anthropic studio
+spar --right anthropic:claude-haiku-5-5@studio "What should I build next?"
+spar keys list
 ```
+
+The add command hides terminal input and also accepts `--stdin` and
+`--from-file PATH`. Existing single-key setups keep their original secret and
+budget. An unqualified terminal player uses the default key. Pass
+`--key anthropic=studio` to choose a key for every unqualified Claude API slot
+in a match. See [Claude API keys](docs/API-KEYS.md) for storage and commands.
 
 The Claude API budget models are Claude Fable 5.2, Claude Opus 5.5, Claude Sonnet 5.5
 (`anthropic:claude-sonnet-5-5`) and Claude Haiku 5.5. Run `spar players list`

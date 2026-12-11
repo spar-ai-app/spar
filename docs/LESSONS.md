@@ -2,6 +2,8 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Use current request deadlines in ported fixture budgets and test continuation reservations on the selected key.
+- Once the key registry rename succeeds, preserve its secret and treat a directory sync error as a durability warning.
 - Check OpenRouter credit in both fast and relay launches. Give fake API players model listings as well as key responses.
 - Exercise single-player relay prompts separately. They have no roster position and are also used by consults.
 - When raising an output allowance, check the stream timeout, budget expiry window and interrupted-stream settlement together.

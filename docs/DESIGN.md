@@ -6,6 +6,13 @@
 - Use fake turns to check agreement, the two-round limit, report and file output, duplicates and unsafe file targets. Preserve the existing prompt and CLI argument checks.
 - No migration. Removing the new behavior leaves existing bug lists intact.
 
+## 2026-12-11: Port Claude API key aliases
+
+- Port the reviewed registry, secret stores, commands and per-key ledgers. Keep the legacy secret and ledger by reference so older installs share the same lock and balance.
+- Pin each terminal player to an immutable key ID and reuse it for every continuation, reservation and settlement. Preserve the full output allowance, interrupted usage estimate and 90-minute request window.
+- Preserve existing connector and OpenRouter behavior. Keep new keys local and reject unavailable aliases or budgets before sending requests.
+- Run legacy and multi-key tests with fake secrets. Inspect terminal output and verify continuation, interruption, and subprocess credential isolation.
+
 ## 2026-12-10: Spending and prompt review follow-up
 
 OpenRouter preflight checks the key before a match. Terminal, relay and fast
@@ -40,6 +47,7 @@ approach.” Resumed reviews omit shared guidance.
 ## 2026-12-10 Full player messages
 
 Send complete task materials, committed diffs, selected recall records and relay replies. Move Gemini connector prompts to the existing stdin event format and require a new lockdown probe for that launch recipe. Claude API calls reserve the full model output allowance and each continuation gets its own reservation. A failed continuation reports the total spend for the turn. Keep grant checks, recall relevance selection, and file, request and display safeguards. Verify large attachments and diffs at the receiving player and exercise repeated Claude API continuations with stand-in requests.
+
 ## 2026-12-10: Stream canonical attachment imports
 
 Read attachment payloads from JSONL in byte chunks, decode and hash into private staging, and parse the remaining JSON with the existing validator. Store large binary payloads as ordered SQLite chunks inside the existing conversation transaction and stream those chunks on export. Text up to 4 MiB is redacted as one string as before. Larger text is redacted in 4 MiB windows that end at a line break where one exists, then stored as chunks. A credential that crosses a window edge with no line break nearby can be missed. Test a generated 300 MiB base64 payload, peak RSS, retry, and rollback on malformed input. Existing rows need no migration.
@@ -217,6 +225,7 @@ relative BM25 threshold within each category. Pending global memory requires
 deep recall, a full-access local connection and the account's global grant.
 Disclose the possibility in the plan preview. Rank pending entries separately
 and list them after verified entries.
+
 ## Full chat capture, stage 1
 
 - Ask history-write clients to resend unconfirmed visible messages. Saving after every reply is an account setting. Deduplicate positioned messages by position, role and content hash, and keep message ID deduplication for older clients.
@@ -234,6 +243,7 @@ Check the saved digest on every keep and compare timestamps only without a
 live profile lease. Wait up to two seconds for the destination lock. Sync the
 file and directory around the atomic rename. Report unrelated I/O by reason
 code and warn only for rejected changes.
+
 ## 2026-12-09 Relay review fixes
 
 - Identify the current speaker and label repeated appearances in relay prompts. Disclose the roster on each turn and explain how a skipped automatic player can change the preview.
@@ -264,6 +274,7 @@ Catch tool build errors where MCP answers each request. Log only tool names in
 the allowed format. Wake busy waits when the chat closes, and guard the first
 player launch against that same hangup. Use isolated fixture logs and check
 that a failed tools list gets an error before the server answers another request.
+
 ## Gemini launcher writes in agy 1.5.27
 
 Each code turn gets a scratch folder holding `tmp` (the writable TMPDIR) and
@@ -306,6 +317,7 @@ effort. Apply a single price tier at all prompt lengths.
 Keep the existing budget and key checks, including the larger reserve for web.
 Verify request bodies with injected fetch, both reservation paths, and both
 player lists. Removing the catalog entry would remove the option from both lists.
+
 ## Connector runs with up to four players
 
 - Store up to four distinct player IDs in the existing plan and record. Use the existing side IDs for the first two slots.
@@ -362,6 +374,7 @@ Keep launcher locks in agy's state folder. Unsandboxed launches publish one shar
 **Edge cases & failure modes:** Quotes/backslashes in repo or home paths escaped in SBPL; control/line-separator chars refused; symlinked repo/home/sensitive dirs resolved so both spelled and real paths are covered; nested `sandbox-exec` cannot run inside another macOS sandbox.
 **Tests:** `geminiCodeArgs` exact-argument check, settings & profile escaping/deny/network checks, refusal without pass / wrong version / non-macOS, fake code turn edit + commit + notice, denial reporting, timeout + `killTree`, and `gemini-code` probe pass/breach/NOT_TESTED/network-443 recording in `test/test.js` and `test/connector-probe.js`.
 **Risks / rollback:** Outbound TCP 443 stays open for `node` scripts and `npm test` (disclosed in DECISIONS and match startup notice). Rollback is reverting the `bin/spar.js` gate to refuse Gemini in code mode.
+
 ## 2026-12-06 Hub search round 2
 
 - Rank name searches by source before match strength, including joined names typed in lowercase.
@@ -460,12 +473,14 @@ Keep launcher locks in agy's state folder. Unsandboxed launches publish one shar
 - Show the count and shared player IDs at startup, the count and players in doctor and players list, and the count in connector list responses. Send connector warnings through run notices.
 - Check lifecycle, stale records, Windows PID detection, warning text and same-folder contention with isolated homes and stand-ins. Existing data requires no migration.
 - Round 3 checks one-shot signal cleanup, Windows temp ownership, umask 0002 and invalid temp paths, chat alongside a code match, and deduplicated consult notices. Require an owner-writable-only home base and a private active directory. Use the existing Windows and Linux CI matrix for native verification.
+
 ## 2026-12-05 Hub sync round 3
 
 - Combine the main and sync conflict sides while retaining grant checks, paginated history and local-only filters. Keep sync off by default.
 - Exercise deduped originals, chained snapshots above the file limit, capture writes between receive batches and recovery through damaged journals.
 - Keep identity lookup outside the write transaction and validate the database version before applying. Keep peer progress and row changes atomic.
 - Preserve schema 7 and the existing wire format. Resume staged batches after interruption and report journals awaiting dependencies.
+
 ## 2026-12-05 Player usage follow-up
 
 - Preserve lockdown outcomes in connector runs and print the turn error before a simultaneous usage warning in matches.
@@ -492,6 +507,7 @@ Keep launcher locks in agy's state folder. Unsandboxed launches publish one shar
 - Serialize budget commands and requests with an exclusive local lock. Atomically persist the reservation before sending and settle against complete streaming usage. Keep the reservation on an uncertain outcome or interruption.
 - Keep existing spend when changing the cap or turning the budget off. Report costs after matches, expose status in doctor and record token counts in a private spend log.
 - Test refusal without requests, actual settlement, uncertain failures, concurrent access, credential isolation and player routing with a local endpoint and injected key reader. Existing data needs no migration.
+
 ## 2026-12-05: Connector project discovery
 
 - List projects with history read or run access, using the existing account and bridge grant filters.
@@ -671,6 +687,7 @@ Put your complete answer inside <answer></answer>. Before it you may add up to 3
 ```
 
 The last line of the block appears only for a side that can search. Text quoted into the block cannot close it: `<recalled_context` and `<peer_output` openers inside quoted text are written as `&lt;`.
+
 ## 2026-12-04 Hub history sync, round 2
 
 - Pair in a terminal using a fingerprint of both ephemeral X25519 public keys. Store the group key locally, with a paper recovery option.
@@ -753,6 +770,7 @@ Use schema 5 and the existing conversation grants, messages and FTS triggers. Sc
 - Walk dated rollout directories. Store Codex session and turn context with the per-file cursor so appends can resume after metadata has passed.
 - Preserve message and tool events verbatim. Index conversational text and tool names, and skip instruction and environment records.
 - Check synthetic fixtures for partial writes, replay, format variations, grant failures and confinement to the session tree.
+
 ## 2026-12-03 Guided private remote
 
 - Add owner commands for named tunnel setup, health checks, activity monitoring and confirmed reset. Persist setup steps so they can resume after interruption.
@@ -815,6 +833,7 @@ Regression checks cover same-host approvals, expiry and replay, save failure, hu
 - Reuse grant-scoped search, checkpoint, resume and segment operations. Scope new reads and pending memory proposals to the same grants.
 - Use bounded text and offset pages for archive reads. Return tool errors for invalid input and denied access.
 - Keep the SQLite schema and the Node 18 CLI paths intact. Verify the real stdio process with synthetic fixtures for protocol, grants, cross-account handoff, pending memory and pagination.
+
 ## 2026-12-02 · Claude Code session capture
 
 - Scan only regular session files one level below projects. Apply excludes before opening files.
@@ -850,6 +869,7 @@ Comments:
 This keeps the default.
 </peer_output>
 ```
+
 ## 2026-12-02: Contributor agreement
 
 Require express acceptance of the current agreement before merging a PR.
