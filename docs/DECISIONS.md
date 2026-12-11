@@ -394,6 +394,13 @@ The budget expiry check uses the total deadline.
 
 Chat openings again allow up to 3 lines on the approach. Resumed turns use the
 guidance already in the session.
+### Interrupted Claude API streams keep the reservation
+
+A Claude API stream that ends without final usage keeps its full reservation
+instead of settling at reported input plus streamed characters divided by 4.
+Summarised thinking streams far fewer characters than the thinking tokens billed,
+so the estimate could undercount spend. This supersedes the settlement paragraph
+in Spending and prompt review follow-up. Partial text is still kept.
 
 ## History import sizes (Maintainer, 10 Dec 2026)
 
