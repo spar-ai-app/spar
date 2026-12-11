@@ -4,6 +4,13 @@ Record key selectors in existing local sync settings when configuring an identit
 
 Test the three key stores with stand-ins, interrupted publication and cleanup, and a 50,000-row worker run that checks both pacing intervals and all connector turn saves. Older orphan keys whose selectors were already discarded require manual cleanup.
 
+## 2026-12-10 Remote worker retirement
+
+- Drain requests and runs in worker.js on retire or IPC disconnect. Report settled requests and remaining work to front.js.
+- After the configurable grace period, probe retired workers. Reap confirmed idle workers and workers that repeatedly fail to respond when their last report and dispatched requests establish they were idle. Preserve workers that may still have work.
+- Use the existing hub ledger for follow-up calls across the swap. No schema changes.
+- In the remote reload fixture, check the held run result, post-swap status, events and cancellation, reaping of an idle worker with a leaked handle, and IPC failure during drain.
+
 ## 2026-12-10 Hub account listing
 
 The owner command uses the read-only hub opener and selects four account fields in label order. CLI tests cover missing and empty hubs and exact output after two accounts are added in reverse label order.

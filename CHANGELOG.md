@@ -12,6 +12,9 @@
 - Local CLI session capture for Claude Code, Codex and Gemini (`spar history capture`), scheduled autocapture on macOS and Windows (`spar history autocapture`), and canonical JSONL import and export (`spar history import`, `spar hub export`).
 - Local MCP server (`spar mcp`) with automatic reload on spar updates, grant-scoped context, optional app chat saving (`spar runs save-every-reply`) and out-of-the-box local runs.
 - Remote MCP connectors (`spar remote`) through Cloudflare Tunnel or Tailscale Funnel with OAuth approval, per-client project grants, persistent sign-ins and audit logs.
+- Remote MCP reloads tool workers after spar updates and reports the served version and pending updates in `spar remote status`.
+- A worker crash during a remote update check starts one recovery and keeps the replacement available to signed-in clients.
+- Remote reloads let active runs finish and reap idle retired workers, including legacy workers that linger after disconnecting, after a configurable grace period.
 - Chat-app runs (`spar_run`, `spar_consult`, `spar_plan_run`, `spar_start_run`) with fast parallel and multi-player relay modes (up to four players), live turn updates, lockdown probes (`spar runs probe`), plain player names and default memory recall.
 - Match recall (`spar --recall`, `spar --recall-project`) giving both players a project brief and Claude Code read-only project search.
 - Encrypted hub sync (`spar hub sync`) across machines through a shared folder such as Dropbox, with terminal fingerprint pairing, snapshots and paper recovery codes.
