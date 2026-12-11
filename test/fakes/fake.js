@@ -102,7 +102,10 @@ process.stdin.on('end', async () => {
   else if (process.env.FAKE_REPLY && /You serve first|You go first/.test(prompt)) out = process.env.FAKE_REPLY;
   else if (resumed && !/^<peer_output from="/m.test(prompt)) out = `Thanks, noted: ${prompt.trim()}.\n<answer>Version ${n} by ${who}, using your answer</answer>`;
   else if (/You serve first|You go first/.test(prompt)) {
-    if (code) fs.appendFileSync('notes.txt', `${who} ${n}\n`);
+    if (code) {
+      fs.appendFileSync('notes.txt', `${who} ${n}\n`);
+      if (process.env.FAKE_LARGE_DIFF) fs.appendFileSync('notes.txt', 'Juniper\n'.repeat(6250));
+    }
     // A turn that plants a fake "codex" in a relative PATH folder, for the CLI pinning test.
     if (code && process.env.FAKE_PLANT === who) { fs.mkdirSync('tools', { recursive: true }); fs.writeFileSync('tools/codex', `#!/bin/sh\necho ran > "${state}/planted-ran"\nexit 1\n`); fs.chmodSync('tools/codex', 0o755); }
     out = code ? `- added notes.txt (${who})` : `Approach: short.\n<answer>Version 1 by ${who}</answer>`;

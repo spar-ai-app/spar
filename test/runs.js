@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { createInterface } = require('node:readline');
+const { ANSWER_GUIDANCE } = require('../lib/prompts');
 const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { openHub, addAccount, addProject, grant, transaction } = require('../lib/hub/store');
@@ -847,7 +848,7 @@ module.exports = async function testRuns(ok) {
     if (canRunClaude) {
       assert.match(plan.disclosures[0].first_prompt, /^You are claude\. Turn 1 of 2\. Spoke before you: no one\. Scheduled to speak after you: Claude@second\./);
       assert.ok(plan.disclosures[0].first_prompt.endsWith('Answer this [redacted]' + noTools));
-    } else assert.equal(plan.disclosures[0].first_prompt, 'Answer this [redacted]');
+    } else assert.equal(plan.disclosures[0].first_prompt, ANSWER_GUIDANCE + '\n\nAnswer this [redacted]');
     if (canRunClaude) {
       assert.equal(plan.disclosures[0].system_prompt, offlinePersona);
       assert.equal(plan.disclosures[1].provider, 'anthropic');
@@ -1044,11 +1045,10 @@ module.exports = async function testRuns(ok) {
       await until(refreshTool, longGemini.run_id, 'completed');
       const { matchDetails } = require('../lib/hub/matches');
       const geminiRecord = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(longGemini.run_id));
-      const bounded = fs.readFileSync(path.join(root, 'agy-connector-prompt.txt'), 'utf8');
-      assert.ok(Buffer.byteLength(bounded) <= 112 * 1024);
-      assert.match(bounded, /^Answer as Gemini in a chat\./);
-      assert.match(bounded, /Prompt shortened.*<project_files>.*elm.txt/s);
-      assert.match(geminiRecord.notices.join(' '), /Prompt shortened/);
+      const fullPrompt = fs.readFileSync(path.join(root, 'agy-connector-prompt.txt'), 'utf8');
+      assert.match(fullPrompt, /^Answer as Gemini in a chat\./);
+      assert.ok(fullPrompt.includes('梟'.repeat(32_000)));
+      assert.ok(fullPrompt.includes('木'.repeat(8000)));
       const stored = geminiRecord.turns[0].attempts[0];
       assert.deepEqual(stored.project_files.map(file => file.name), ['elm.txt']);
       assert.doesNotMatch(stored.prompt, /<project_files>|木/);
@@ -1057,29 +1057,24 @@ module.exports = async function testRuns(ok) {
           task: '梟'.repeat(32_000), files: ['elm.txt'], wait_seconds: 0 });
         await until(refreshTool, relay.run_id, 'completed');
         const prompt = fs.readFileSync(path.join(root, 'agy-connector-prompt.txt'), 'utf8');
-        assert.ok(Buffer.byteLength(prompt) <= 112 * 1024);
-        const [prepared, json, marker, evidence] = prompt.split('\n\n');
+        const [prepared, json, evidence] = prompt.split('\n\n');
         assert.match(prepared, /^Answer as Gemini in a chat\./);
         const review = JSON.parse(json);
-        assert.ok(review.task.length < 32_000);
+        assert.ok(review.task === '梟'.repeat(32_000));
         assert.match(review.instructions, /Review and revise/);
         assert.equal(review.peer_answers[0].player, 'claude');
         assert.ok(review.peer_answers[0].answer);
-        assert.match(marker, /Prompt shortened/);
         assert.match(evidence, /<project_files>.*elm.txt/s);
       }
-      // Fast mode: the opener's task is plain text and the closer's is JSON; both shorten without a parse error.
       const { promptFor } = require('../lib/hub/runs');
       const agy = { bin: 'agy', preparePrompt: text => 'Answer as Gemini in a chat.\n\n' + text };
-      let shortened = 0;
-      const opener = promptFor(agy, '梟'.repeat(60_000), undefined, true, '', () => shortened++, true);
-      assert.ok(Buffer.byteLength(opener) <= 112 * 1024);
-      assert.match(opener, /Prompt shortened/);
-      const closer = promptFor(agy, JSON.stringify({ task: '梟'.repeat(60_000), answers: [{ player: 'codex', answer: '木'.repeat(60_000) }] }),
-        undefined, true, '', () => shortened++, true);
-      assert.ok(Buffer.byteLength(closer) <= 112 * 1024);
-      assert.equal(JSON.parse(closer.split('\n\n')[1]).answers[0].player, 'codex');
-      assert.equal(shortened, 2);
+      const task = '梟'.repeat(60_000);
+      const answer = '木'.repeat(60_000);
+      const opener = promptFor(agy, task, undefined, true);
+      assert.ok(opener.endsWith(task));
+      const closer = promptFor(agy, task, [{ player: 'codex', answer }], true);
+      const received = JSON.parse(closer.split('\n\n')[1]);
+      assert.ok(received.task === task && received.peer_answers[0].answer === answer);
       require('../lib/hub/files').removeFolder(db, project, geminiFiles);
 
       const warning = 'spar rejected a change to the Gemini sign-in file.';
@@ -1163,7 +1158,7 @@ module.exports = async function testRuns(ok) {
       const searched = await other.tool('consult', { project, player: 'claude', question: 'Search question', web: true });
       await until(other.tool, searched.run_id, 'completed');
       const match = readRecord(searched.run_id);
-      assert.equal(match.turns[0].attempts[0].prompt, 'Search question');
+      assert.equal(match.turns[0].attempts[0].prompt, ANSWER_GUIDANCE + '\n\nSearch question');
       assert.equal(match.turns[0].attempts[0].system_prompt, PERSONA.claude);
       assert.equal(match.players[0].cli_version, null);
       assert.equal(fs.existsSync(failVersion), false);
@@ -1172,7 +1167,7 @@ module.exports = async function testRuns(ok) {
       const webPlan = await tool('plan_run', { ...params, web: true });
       assert.deepEqual(webPlan.web_access, params.players.map(player => ({ player, web: 'search only, no URL fetching' })));
       assert.equal(webPlan.disclosures[0].system_prompt, PERSONA.claude);
-      assert.ok(webPlan.disclosures[0].first_prompt.endsWith('Web search is available to you. Roster: Claude (you), Claude@second.\n\nAnswer this [redacted]'));
+      assert.ok(webPlan.disclosures[0].first_prompt.endsWith('Web search is available to you. Roster: Claude (you), Claude@second.\n\n' + ANSWER_GUIDANCE + '\n\nAnswer this [redacted]'));
       assert.equal(match.turns[0].attempts[0].prompt, fs.readFileSync(path.join(root, `prompt-${before + 1}.md`), 'utf8'));
       const searchedAgain = await other.tool('consult', { project, player: 'claude', question: 'Another search question', web: true });
       await until(other.tool, searchedAgain.run_id, 'completed');
@@ -1181,8 +1176,8 @@ module.exports = async function testRuns(ok) {
       // These two runs would put the remaining fixtures over the daily limit.
       db.prepare("UPDATE connector_runs SET started = '2000-01-01T00:00:00.000Z' WHERE id IN (?, ?)")
         .run(searched.run_id, searchedAgain.run_id);
-      for (const [web, text] of [[false, ['é'.repeat(32 * 1024), 'x']],
-        [true, ['<invoke na', 'me="one"> <invoke name="two"> ', '<function name="three">']]]) {
+      {
+        const web = true, text = ['<invoke na', 'me="one"> <invoke name="two"> ', '<function name="three">'];
         const launchesBefore = launches().length;
         fs.writeFileSync(breach, JSON.stringify({ text }));
         const { run_id } = await tool('consult', { project, player: 'claude', question: 'Plain question', web });
@@ -1197,7 +1192,7 @@ module.exports = async function testRuns(ok) {
       await delay(550);
       assert.equal(fs.existsSync(path.join(root, 'breach-survived')), false);
       fs.rmSync(breach);
-      ok('Claude connector text guard stops size and split markup streams and returns no answer without retry');
+      ok('Claude connector text guard stops split markup streams and returns no answer without retry');
       // A Claude Code that still calls a URL-fetch tool, or reports an MCP server, is stopped and its reply never stored.
       const leaks = [];
       for (const [fault, wait] of [[{ tool: 'WebFetch' }, 700], [{ tool: 'WebFetch', drop: 'init' }, 700],
@@ -1251,7 +1246,7 @@ module.exports = async function testRuns(ok) {
       await until(tool, offline.run_id, 'completed');
       const offlineMatch = readRecord(offline.run_id);
       const offlineAttempt = offlineMatch.turns[0].attempts[0];
-      assert.equal(offlineAttempt.prompt, 'Offline question' + noTools);
+      assert.equal(offlineAttempt.prompt, ANSWER_GUIDANCE + '\n\nOffline question' + noTools);
       assert.equal(offlineAttempt.prompt, fs.readFileSync(path.join(root, `prompt-${offlineIndex}.md`), 'utf8'));
       assert.equal(offlineAttempt.system_prompt, offlinePersona);
       assert.equal(offlineMatch.players[0].cli_version, 'fake-claude 1.0');
@@ -1318,7 +1313,8 @@ module.exports = async function testRuns(ok) {
         const withheld = addProject(db, 'Willow Kestrel');
         const messages = {};
         let artifactMessage;
-        for (const [where, text, source, localOnly] of [[project, 'Marble Finch shared message'], [hidden, 'Marble Finch outside message ' + secret],
+        const sharedMessage = 'Marble Finch shared message ' + 'Juniper '.repeat(500) + 'Orchard history tail';
+        for (const [where, text, source, localOnly] of [[project, sharedMessage], [hidden, 'Marble Finch outside message ' + secret],
           [null, 'Marble Finch unfiled message'],
           [chats, 'Marble Finch Chats message'], [withheld, 'Marble Finch withheld message'],
           [hidden, 'Marble Finch plan turn', 'spar-plan'], [hidden, 'Marble Finch private outside message', null, true],
@@ -1345,7 +1341,7 @@ module.exports = async function testRuns(ok) {
         const { addFolder, scanFiles } = require('../lib/hub/files');
         const shared = path.join(root, 'shared');
         fs.mkdirSync(shared);
-        fs.writeFileSync(path.join(shared, 'invoice.txt'), 'Invoice total: 37\n' + 'x'.repeat(200_010) + ' omitted tail');
+        fs.writeFileSync(path.join(shared, 'invoice.txt'), 'Invoice total: 37\n' + 'x'.repeat(200_010) + ' Juniper tail');
         const folder = addFolder(db, project, shared);
         const hasColon = process.platform !== 'win32';
         if (hasColon) fs.writeFileSync(path.join(shared, 'notes 10:30.txt'), 'Marble Finch appointment');
@@ -1387,7 +1383,6 @@ module.exports = async function testRuns(ok) {
         const result = await tool('get_run_result', { run_id: started.run_id });
         // Another account's global grant does not give this caller global memory.
         assert.match(result.notices.join(' '), /Used 1 memory and 1 past chat \(from: Test project, Fixture chat\)\./);
-        assert.match(result.notices.join(' '), /was cut to 200,000/);
         assert.match(result.next, /spar_propose_memory or spar_create_checkpoint/);
         const attempts = readRecord(started.run_id).turns.map(turn => turn.attempts[0]);
         assert.ok(attempts.every(attempt => attempt.project_files[0].file_id === invoiceId &&
@@ -1400,9 +1395,10 @@ module.exports = async function testRuns(ok) {
           assert.match(prompt, /<recalled_context/);
           assert.match(prompt, /Marble Finch project memory \[redacted\]/);
           assert.doesNotMatch(prompt, /Marble Finch global memory/);
-          assert.match(prompt, /Marble Finch shared message/);
+          assert.ok(prompt.includes(sharedMessage));
           assert.match(prompt, /<project_files>.*Invoice total: 37/s);
-          assert.doesNotMatch(prompt, /outside memory|outside message|unfiled message|private message|match artifact|Unrelated global memory|omitted tail|pending memory|superseded memory|rejected memory|replaced pending memory/);
+          assert.ok(prompt.includes('x'.repeat(200_010) + ' Juniper tail'));
+          assert.doesNotMatch(prompt, /outside memory|outside message|unfiled message|private message|match artifact|Unrelated global memory|pending memory|superseded memory|rejected memory|replaced pending memory/);
           assert.ok(!prompt.includes(secret));
         }
         assert.deepEqual(result.player_replies.map(({ player, turn }) => [player, turn]), [['claude', 3], ['claude@second', 2]]);
@@ -1540,7 +1536,7 @@ module.exports = async function testRuns(ok) {
         assert.equal(searchReply.isError, undefined);
         const search = JSON.parse(searchReply.content[0].text);
         const visible = new Set(search.items.map(item => item.message_id));
-        assert.ok(!visible.has(messages['Marble Finch shared message']));
+        assert.ok(!visible.has(messages[sharedMessage]));
         const { searchMessages } = require('../lib/hub/search');
         const imported = addAccount(db, 'test', 'Imported account');
         grant(db, imported, chats);
@@ -1606,7 +1602,7 @@ module.exports = async function testRuns(ok) {
         fs.appendFileSync(path.join(shared, 'invoice.txt'), 'changed');
         assert.match((await tool('run', { ...options, turns: 1 })).error, /Cannot attach project file.*changed/);
         db.prepare('DELETE FROM messages WHERE id = ?').run(artifactMessage);
-        ok('connector recall labels pending memory and widens shareable history with a global grant for the caller, and file evidence remains bounded');
+        ok('connector recall labels pending memory and widens shareable history with a global grant for the caller, and file evidence reaches each player in full');
       }
 
       // Date back every completed fixture run before starting more runs.
@@ -1623,7 +1619,7 @@ module.exports = async function testRuns(ok) {
           for (let tries = 0; tries < 200 && !Number(fs.readFileSync(hold, 'utf8')); tries++) await delay(20);
           assert.ok(Number(fs.readFileSync(hold, 'utf8')), 'A fast player started before the stop.');
         };
-        fs.writeFileSync(breach, JSON.stringify({ text: ['é'.repeat(32 * 1024), 'x'] }));
+        fs.writeFileSync(breach, JSON.stringify({ text: ['<invoke name="one"> <invoke name="two"> <function name="three">'] }));
         const guardedId = await fastRun();
         const guarded = await settle(guardedId);
         assert.deepEqual([guarded.status, guarded.message, guarded.error_code, guarded.reply],
@@ -2203,18 +2199,22 @@ module.exports = async function testRuns(ok) {
     const keyVar = 'SPAR_CONNECTOR_OPENROUTER_API_KEY';
     const originalKey = process.env[keyVar];
     process.env[keyVar] = secret;
-    let limit = null;
+    let limit = null, credit = 1;
     try {
       global.fetch = async (url, options) => {
+        if (url.endsWith('/models')) return Response.json({ data: [{ id: 'test/model',
+          pricing: { prompt: '0.000002', completion: '0.00001' }, top_provider: { max_completion_tokens: 32000 } }] });
         assert.equal(options.redirect, 'error');
         assert.equal(options.headers.authorization, 'Bearer ' + secret);
         if (url.endsWith('/key')) {
           assert.equal(url, 'https://openrouter.ai/api/v1/key');
           return Response.json({ data: { limit, is_management_key: false, include_byok_in_limit: true,
-            limit_remaining: 1, limit_reset: null } });
+            limit_remaining: credit, limit_reset: null } });
         }
         assert.equal(url, 'https://openrouter.ai/api/v1/chat/completions');
-        assert.deepEqual(JSON.parse(options.body).provider, { only: ['test-provider'], allow_fallbacks: false });
+        const body = JSON.parse(options.body);
+        assert.equal(body.max_tokens, 32000);
+        assert.deepEqual(body.provider, { only: ['test-provider'], allow_fallbacks: false });
         return new Response('data: {"choices":[{"delta":{"content":"Api answer"}}],"usage":{"cost":0.01}}\n');
       };
       assert.equal(await checkConnectorKey(2), false);
@@ -2222,11 +2222,19 @@ module.exports = async function testRuns(ok) {
       assert.equal(await checkConnectorKey(2), false);
       limit = 1;
       assert.equal(await checkConnectorKey(2), true);
-      assert.equal((await makePlayer('test/model').play({ prompt: 'Question', connectorRoute: 'test-provider' })).cost, 0.01);
+      const turn = { prompt: 'Question', connectorRoute: 'test-provider', connectorCap: 2 };
+      credit = 0.1;
+      await assert.rejects(makePlayer('test/model').play(turn), /next turn could cost/i);
+      credit = 1;
+      await assert.rejects(makePlayer('test/missing').play(turn), /could not estimate/i);
+      assert.equal((await makePlayer('test/model').play(turn)).cost, 0.01);
       // A connector turn never carries the web plugin, even if web reaches the player.
       const routed = global.fetch;
-      global.fetch = (url, options) => { assert.equal(JSON.parse(options.body).plugins, undefined); return routed(url, options); };
-      await makePlayer('test/model').play({ prompt: 'Question', web: true, connectorRoute: 'test-provider' });
+      global.fetch = (url, options) => {
+        if (options.body) assert.equal(JSON.parse(options.body).plugins, undefined);
+        return routed(url, options);
+      };
+      await makePlayer('test/model').play({ ...turn, web: true });
     } finally {
       global.fetch = originalFetch;
       if (originalKey === undefined) delete process.env[keyVar];

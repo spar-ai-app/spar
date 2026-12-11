@@ -239,8 +239,7 @@ applies to per-player replies. An earlier reply is stale
 only after a failed or skipped later turn scheduled for that player. File
 selectors are strings or integer IDs, with a separate folder field for paths.
 Plans bind selectors to indexed files and attempts store references to the
-evidence. Gemini shortens task and peer fields before building and preparing
-the bounded prompt, and the run announces the cut.
+evidence.
 
 The maintainer made recall automatic for chat-app runs. An explicit tool
 argument takes precedence over task wording, and `recall: true` or
@@ -259,7 +258,7 @@ removes steering words from the history query. Standard and deep plans both
 snapshot the global grant and the run project's history grant, and start
 refuses if either widened.
 
-The maintainer decided that history excerpts need a history grant, as in
+The maintainer decided that recalled history messages need a history grant, as in
 `spar_search_history`, even for the run's project. A run-only connection gets
 approved memory and no history. Standard recall uses run-project history and
 approved memory. Wide cross-project history is deep only.
@@ -278,7 +277,7 @@ entries are labelled unreviewed and listed after verified entries.
 
 Wide history covers the run project and each other project with its own
 history grant. The global grant adds unfiled chats. Remote accounts
-receive approved memories and shareable history excerpts within that scope.
+receive approved memories and shareable history messages within that scope.
 Remote accounts cannot read Chats. A plan stores the disclosed scope and
 must be recreated to turn recall on or if current grants would widen it.
 Run notices show source names only where the account has the history grant.
@@ -343,3 +342,53 @@ active work. Status, events and cancellation continue through the shared hub.
 ## Public demo animations (Maintainer, 10 Dec 2026)
 
 Remove the demo animations from the README and landing page until they are redone. Keep the assets in the repository.
+
+## Full player messages (Founder, 10 Dec 2026)
+
+Send full task materials, diffs, player replies and selected recall text. Use
+the full output allowance for Claude API and reserve each continuation
+separately. OpenRouter chooses the model output limit. Gemini connector
+prompts use standard input under a new probe recipe. This supersedes the
+Gemini prompt sizing rule and the Claude connector text size rule in decision
+39. The Claude connector still checks tool-call markup.
+
+### Final review follow-up (Founder, 10 Dec 2026)
+
+Keep the verified 128,000-token output allowance for all four Claude API
+models. Continue while the model reaches its output limit and produces visible
+text, subject to the budget and cancellation. Keep web citations as part of
+the full reply. Report omitted recall entries and keep the selected text whole.
+
+The recall search server still returns excerpts with a 20-item page and a
+64 KiB text limit. Hub task input still has a 32,000-character limit and consult
+input a 4,096-character limit. These are intended exceptions to revisit.
+
+
+### Terminal OpenRouter limits and efficient replies (Founder, 10 Dec 2026)
+
+Require a positive OpenRouter key credit limit and enough remaining credit for
+the estimated full output before each terminal turn. Show likely and maximum
+estimates using published model pricing and output limits. The key limit is
+enforced by OpenRouter.
+
+Use shared guidance for efficient player replies in matches, reviews, consults,
+connector runs and plans. Lead with the answer or verdict, avoid repetition and
+keep all reasoning and evidence the task needs. The guidance adds no length cap.
+
+### Spending and prompt review follow-up (Founder, 10 Dec 2026)
+
+Check terminal OpenRouter credit before a match and check terminal and connector
+credit on each turn against the full model output allowance. Send that allowance
+as the request maximum, using the context length when the output limit is missing.
+Include web search costs and verify that reported BYOK usage counts toward the
+terminal key limit.
+
+Without final Claude API usage, settle for reported input plus estimated tokens from
+streamed text and thinking, using at least the reported output so far. Keep the
+reservation if the stream provides too little evidence for that estimate. Keep
+first-pass partial text, and return a cost-bearing error for an empty reply. The
+total request deadline is 90 minutes and the no-data deadline is two minutes.
+The budget expiry check uses the total deadline.
+
+Chat openings again allow up to 3 lines on the approach. Resumed turns use the
+guidance already in the session.

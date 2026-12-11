@@ -32,9 +32,9 @@ module.exports = async ok => {
     assert(!result.stderr.includes(key));
     return result.stderr;
   };
-  const until = new Date(Date.now() + 3600000).toISOString();
+  const until = new Date(Date.now() + 2 * 3600000).toISOString();
   const prompt = 'fixture prompt';
-  const reservation = ((Buffer.byteLength(SYSTEM + prompt, 'utf8') + 80) * 100 + 8000 * 500) / 1e9;
+  const reservation = ((Buffer.byteLength(SYSTEM + prompt, 'utf8') + 80) * 100 + 128000 * 500) / 1e9;
   const cost = 0.00002025;
   let calls = 0, keyReads = 0, seen, pending, reservedAtRequest;
   let mode = 'ok';
@@ -61,6 +61,10 @@ module.exports = async ok => {
       { type: 'message_stop' },
     ];
     if (mode === 'truncated') events.pop();
+    if (mode === 'thinking-only') {
+      events.splice(1, 2);
+      events[1].delta = { stop_reason: 'max_tokens' };
+    }
     return [200, events.map(event => 'data: ' + JSON.stringify(event)).join('\n\n')];
   }
   const server = http.createServer(async (req, res) => {
@@ -104,8 +108,8 @@ module.exports = async ok => {
     assert.equal(fs.existsSync(log), false);
     ok('Claude API refuses missing, expired and insufficient budgets before reading the key or sending a request');
 
-    command('--cap', '0.1', '--until', until);
-    assert.match(run('doctor').stderr, /Claude API budget: \$0.1 left until/);
+    command('--cap', '0.5', '--until', until);
+    assert.match(run('doctor').stderr, /Claude API budget: \$0.5 left until/);
     assert.equal(fs.statSync(file).mode & 0o777, 0o600);
     process.env.SPAR_TEST_ANTHROPIC_BASE_URL = 'https://example.invalid';
     await assert.rejects(player.play({ prompt }), /test endpoint/);
@@ -161,7 +165,7 @@ module.exports = async ok => {
     assert.equal(requests[0].headers['x-api-key'], key);
     assert.equal(requests[0].headers['anthropic-version'], '2026-10-21');
     assert.deepEqual(requests[0].body, { model, system: SYSTEM, messages: [{ role: 'user', content: prompt }],
-      stream: true, max_tokens: 8000, output_config: { effort: 'low' } });
+      stream: true, max_tokens: 128000, output_config: { effort: 'low' } });
     await player.play({ prompt: 'Follow-up', resume: result.session });
     assert.deepEqual(requests[1].body.messages.map(msg => msg.content), [prompt, result.text, 'Follow-up']);
     assert(!JSON.stringify(agentEnv(false, null)).includes(key));
@@ -176,11 +180,15 @@ module.exports = async ok => {
     mode = 'transport';
     await assert.rejects(player.play({ prompt }), { message: 'Claude API request failed.' });
     mode = 'truncated';
-    await assert.rejects(player.play({ prompt }), { message: 'Claude API stopped before returning a complete reply.' });
-    // The HTTP refusal is billed nothing, so its reservation is returned. The stream error, transport
-    // failure and truncated stream keep theirs.
+    const truncated = await player.play({ prompt });
+    assert.equal(truncated.text, 'Answer [redacted]');
+    assert.match(truncated.warnings[0], /could not finish/);
+    // The refusal settles at zero, and the truncated reply settles from message_start and streamed text.
+    // The transport failure and stream error have no usage and keep their reservations.
+    const estimatedOutput = Math.ceil(Buffer.byteLength('Answer ' + key) / 4);
+    const truncatedCost = (100 * 100 + 100 * 10 + 10 * 125 + estimatedOutput * 500) / 1e9;
     assert.equal(Math.round(readBudget().spent_usd * 1e9),
-      Math.round(cost * 1e9) * 2 + Math.round(reservation * 1e9) * 3);
+      Math.round(cost * 1e9) * 2 + Math.round(reservation * 1e9) * 2 + Math.round(truncatedCost * 1e9));
     const raw = fs.readFileSync(log, 'utf8');
     const entries = raw.trim().split('\n').map(JSON.parse);
     assert.equal(entries.length, 6);
@@ -188,11 +196,14 @@ module.exports = async ok => {
     assert.equal(entries[0].output_tokens, 16);
     assert.equal(entries[0].cost_usd, cost);
     assert.equal(entries[2].cost_usd, 0);
-    for (const entry of entries.slice(2)) {
+    for (const entry of entries.slice(2, 5)) {
       if (entry !== entries[2]) assert.equal(entry.cost_usd, reservation);
       assert.equal(entry.input_tokens, null);
       assert.equal(entry.output_tokens, null);
     }
+    assert.equal(entries[5].input_tokens, 210);
+    assert.equal(entries[5].output_tokens, estimatedOutput);
+    assert.equal(entries[5].cost_usd, truncatedCost);
     assert(!raw.includes(key) && !raw.includes(prompt));
     assert.equal(fs.statSync(log).mode & 0o777, 0o600);
     assert.match(command('--off'), /Claude API budget: not set/);
@@ -201,11 +212,11 @@ module.exports = async ok => {
     command('--until', until, '--cap', '1');
     assert.equal(readBudget().calls, 6);
     assert.equal(Math.round(readBudget().spent_usd * 1e9),
-      Math.round(cost * 1e9) * 2 + Math.round(reservation * 1e9) * 3);
-    ok('Claude API records one private line per request, returns the reservation for an HTTP refusal, retains it for broken replies and preserves spend through off and re-enable');
+      Math.round(cost * 1e9) * 2 + Math.round(reservation * 1e9) * 2 + Math.round(truncatedCost * 1e9));
+    ok('Claude API records one private line per request, returns the reservation for an HTTP refusal, settles truncated replies from usage and preserves spend through off and re-enable');
     mode = 'long';
     const longPrompt = 'x'.repeat(300001);
-    const longReservation = ((Buffer.byteLength(SYSTEM + longPrompt, 'utf8') + 80) * 500 + 8000 * 2500) / 1e9;
+    const longReservation = ((Buffer.byteLength(SYSTEM + longPrompt, 'utf8') + 80) * 500 + 128000 * 2500) / 1e9;
     const prior = readBudget().spent_usd;
     const long = await player.play({ prompt: longPrompt });
     assert.equal(Math.round(reservedAtRequest * 1e9), Math.round(prior * 1e9) + Math.round(longReservation * 1e9));
@@ -240,7 +251,7 @@ module.exports = async ok => {
     assert.match(match.stdout, /Answer \[redacted\]/);
     ok('Claude API chat match reports cost and remaining budget without exposing its key');
 
-    mode = 'truncated';
+    mode = 'thinking-only';
     await assert.rejects(runMatch(), error => {
       assert.equal(error.code, 1);
       assert.match(error.stderr, /MATCH REPORT/);

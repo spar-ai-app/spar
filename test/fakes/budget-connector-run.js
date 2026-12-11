@@ -92,7 +92,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   assert.ok(noBudget.startsWith(`Claude Fable 5.2 on the Claude API budget is unavailable: ${setUp} Nothing else was started in its place. Ask the user what to do. `), noBudget);
   assert.match(noBudget, /(?:Players that work|No player works) right now/);
   assert.doesNotMatch(noBudget, /right now: [^.]*(?:anthropic:|\bfable\b)/);
-  const until = new Date(Date.now() + 3600000).toISOString();
+  const until = new Date(Date.now() + 2 * 3600000).toISOString();
   configure(['--cap', '100', '--until', until], () => {});
   keyPresent = false;
   runPlayers.resetKeyCache();

@@ -242,8 +242,9 @@ if (value('--mode') === 'accept-edits') {
   }
 }
 
-if (args[0] === '-p') {
-  fs.writeFileSync(path.join(state, 'agy-connector-prompt.txt'), args[1]);
+if (args[0] === '-p' || args.includes('--sandbox')) {
+  const prompt = args[0] === '-p' ? args[1] : JSON.parse(fs.readFileSync(0, 'utf8')).message.content;
+  fs.writeFileSync(path.join(state, 'agy-connector-prompt.txt'), prompt);
   if (process.env.FAKE_AGY_REFRESH === '1') {
     const link = path.join(process.env.HOME, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
     fs.unlinkSync(link);

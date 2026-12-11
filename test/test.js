@@ -417,11 +417,12 @@ require('./audit')(ok, { sqlite: hasSqlite });
 {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-agy-test-'));
   const attachment = path.join(tmp, 'large.txt');
-  fs.writeFileSync(attachment, 'x'.repeat(150000));
+  const attachmentText = 'Juniper '.repeat(37500);
+  fs.writeFileSync(attachment, attachmentText);
   const keys = { GEMINI_API_KEY: 'fixture-key', GOOGLE_API_KEY: 'fixture-google-key', AGY_ADC_AUTH: '1' };
   const calls = result => fs.readFileSync(path.join(result.state, 'agy.log'), 'utf8').trim().split('\n').map(JSON.parse);
-  const launch = run(['--auto', '--turns', '1', '--left', 'gemini', '--left-model', 'gemini-fixture',
-    '--left-effort', 'high', '--no-web', '--file', attachment, '--use-api-keys', 'answer this'], { env: keys });
+  const launch = run(['--auto', '--turns', '2', '--right', 'gemini', '--right-model', 'gemini-fixture',
+    '--right-effort', 'high', '--no-web', '--file', attachment, '--use-api-keys', 'answer this'], { input: 'Orchard '.repeat(37500), env: keys });
   assert.strictEqual(launch.status, 0, `${launch.stderr} ${launch.error?.message ?? ""} ${launch.signal ?? ""} ${(launch.stdout ?? "").slice(-800)}`);
   assert.match(launch.stdout, /Gemini answer/);
   const [call] = calls(launch);
@@ -435,9 +436,14 @@ require('./audit')(ok, { sqlite: hasSqlite });
   assert.deepStrictEqual(call.settings.permissions.allow, []);
   for (const rule of ['command(*)', 'write_file(*)', 'read_url(*)']) assert.ok(call.settings.permissions.deny.includes(rule));
   assert.ok(!call.args.includes('--dangerously-skip-permissions'));
-  assert.ok(call.promptBytes > 150000);
+  assert.ok(call.promptBytes > 300000);
   assert.ok(call.args.join(' ').length < 1000);
-  assert.match(fs.readFileSync(path.join(launch.state, 'agy-prompt-1.txt'), 'utf8'), /No terminal commands are allowed/);
+  const geminiPrompt = fs.readFileSync(path.join(launch.state, 'agy-prompt-1.txt'), 'utf8');
+  assert.match(geminiPrompt, /No terminal commands are allowed/);
+  assert.ok(geminiPrompt.includes(attachmentText), 'Gemini receives the entire attachment');
+  assert.ok(launch.prompt(1).includes(attachmentText), 'Claude receives the entire attachment');
+  assert.ok(launch.prompt(1).includes('Orchard '.repeat(37500)), 'Claude receives all piped input');
+  assert.ok(geminiPrompt.includes('Orchard '.repeat(37500)), 'Gemini receives all piped input');
   const received = fs.readFileSync(path.join(launch.state, 'keys-agy'), 'utf8');
   for (const key of Object.keys(keys)) assert.ok(!received.includes(key), key);
   ok('Gemini uses plan mode and streams a large prompt without inherited Google credential overrides');
@@ -491,7 +497,7 @@ require('./audit')(ok, { sqlite: hasSqlite });
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
-const { asksUser, parse, volley } = require('../lib/prompts');
+const { ANSWER_GUIDANCE, asksUser, parse, serve, volley } = require('../lib/prompts');
 for (const code of [false, true]) {
   for (const resumed of [false, true]) {
     const prompt = volley({
@@ -515,6 +521,19 @@ for (const code of [false, true]) {
     if (!code) assert.match(outside, /<answer><\/answer>/);
   }
 }
+for (const code of [false, true]) {
+  const turn = { task: 'Describe a spruce.', me: 'Linden', other: 'Alder', user: 'Sorrel', code };
+  const first = serve(turn);
+  assert.ok(first.includes(ANSWER_GUIDANCE));
+  assert.equal(first.includes('Before it you may add up to 3 lines on your approach.'), !code);
+  for (const resumed of [false, true]) {
+    const reply = volley({ ...turn, resumed, answer: 'It grows.' });
+    assert.equal(reply.includes(ANSWER_GUIDANCE), !resumed);
+    assert.match(reply, code ? /at most 8 short bullets/ : /at most 5 (?:short )?bullets/);
+    assert.match(reply, /VERDICT: PASS/);
+  }
+}
+assert.match(ANSWER_GUIDANCE, /Keep the reasoning, evidence, numbers, code, caveats and disagreements.*Go as long as the task truly needs/);
 ok('fresh and resumed chat and code prompts enclose peer output and neutralise peer tags');
 
 let r = run(['--auto', 'name my dog'], { pass: 3 });
@@ -557,7 +576,9 @@ assert.ok(r.prompt(1).includes('SECRET MATERIAL 123'));
 const f = path.join(r.state, 'brief.txt'); fs.writeFileSync(f, 'FROM A FILE');
 r = run(['--auto', '-f', f, 'x'], { pass: 2 });
 assert.ok(r.prompt(1).includes('FROM A FILE'));
-ok('piped input and --file reach both players');
+r = run(['--auto', 'x'], { input: ' \n\t ', pass: 2 });
+assert.doesNotMatch(r.prompt(1), /piped input/);
+ok('piped input and --file reach both players, and whitespace-only input adds no material');
 
 r = run(['--auto', 'x'], { fail: 'codex' });
 assert.match(r.stderr, /usage limit/);
@@ -1035,12 +1056,14 @@ g(['init', '-q']); fs.writeFileSync(path.join(repo, 'app.js'), '1\n'); g(['add',
 const providerKeys = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_API_KEY',
   'CLAUDE_CODE_OAUTH_TOKEN', 'OPENROUTER_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'XAI_API_KEY'];
 const keyEnv = Object.fromEntries(providerKeys.map(name => [name, 'fake-key']));
-r = run(['--code', '--auto', 'add notes'], { cwd: repo, pass: 3, env: { FAKE_CODE_ANSWER: '1', ...keyEnv } });
+r = run(['--code', '--auto', 'add notes'], { cwd: repo, pass: 3, env: { FAKE_CODE_ANSWER: '1', FAKE_LARGE_DIFF: '1', ...keyEnv } });
 assert.equal(r.status, 0, r.stderr);
 assert.match(r.stderr, /Changes are on branch spar\//);
 const commits = g(['log', '--oneline']).stdout.trim().split('\n');
 assert.equal(commits.length, 3, commits.join('|'));
-assert.ok(r.prompt(2).includes('+claude 1'), 'reviewer sees the diff');
+const largeDiff = g(['diff', '--no-ext-diff', '--no-textconv', 'HEAD~2', 'HEAD~1']).stdout;
+assert.ok(largeDiff.length >= 50000);
+assert.ok(r.prompt(2).includes(largeDiff), 'reviewer sees the entire large diff');
 assert.match(r.prompt(2), /<peer_output from="Claude">\nAnswer:\nPeer code answer\n/);
 assert.doesNotMatch(r.prompt(3), /Peer code answer/, 'the previous peer answer is cleared on the next turn');
 { const [c1, c2] = r.log.trim().split('\n').map(parseCall); const root = fs.realpathSync(repo);
@@ -2661,6 +2684,7 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
   const orState = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-or-'));
   let srv;
   (async () => {
+    await require('./openrouter-budget')(ok);
     await require('./pong-anim')(ok);
     require('./player-fit')(ok);
     if (hasSqlite) {
@@ -2686,11 +2710,17 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
     const env = { OPENROUTER_API_KEY: 'sk-or-test', OPENROUTER_BASE_URL: `http://127.0.0.1:${p}/api/v1` };
     let r = run(['--auto', '--right', 'openrouter:google/gemini-test', 'Plan a team offsite'], { pass: 2, env });
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stderr, /Gemini Test via OpenRouter, your key: about \$0\.02 a turn/);
+    assert.match(r.stderr, /Gemini Test via OpenRouter: likely \$0\.02, est\. max \$0\.33 per turn/);
     assert.match(r.stderr, /Claude 0 · 2 Gemini Test/);
     assert.match(r.stderr, /OpenRouter cost this match: \$0\.01/);
     assert.equal(r.stdout.trim(), 'Version from Gemini 1');
     ok('an OpenRouter model plays with your key: price shown first, cost at the end');
+
+    r = run(['--auto', '--right', 'openrouter:fixture/grove', 'Question'], { pass: 2, env });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal((r.stderr.match(/OpenRouter \(fixture\/grove\) reached its output limit/g) || []).length, 1);
+    assert.match(r.stdout.trim(), /^Version from Gemini /);
+    ok('OpenRouter displays a length warning and keeps the reply');
 
     r = run(['--auto', '--turns', '4', '--right', 'openrouter:google/gemini-test', 'x'], { env });
     const reqs = fs.readFileSync(path.join(orState, 'or-requests.log'), 'utf8').trim().split('\n').map(JSON.parse).slice(-2);
