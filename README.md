@@ -1,6 +1,6 @@
 <h1 align="center">spar</h1>
 <p align="center"><b>two AIs. one ball. no mercy.</b></p>
-<p align="center">Make Claude and ChatGPT argue until the answer is actually right,<br>using the plans you already pay for.</p>
+<p align="center">Have Claude, ChatGPT, Gemini or OpenRouter models check each other's work on your own plans and keys.</p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/spar-ai"><img alt="npm" src="https://img.shields.io/npm/v/spar-ai?color=5fd3a3&label=npm"></a>
@@ -8,13 +8,19 @@
   <a href="https://github.com/spar-ai-app/spar/actions"><img alt="CI" src="https://github.com/spar-ai-app/spar/actions/workflows/ci.yml/badge.svg"></a>
 </p>
 
-<p align="center"><img src="assets/spar-pong.gif" alt="Two pixel robots, Claude and ChatGPT, play pong while arguing about leasing a car; ChatGPT wins 2-0 and the final answer is: buy it" width="420"></p>
+<p align="center"><img src="assets/spar-pong.gif" alt="Example match: Claude and ChatGPT play pong while debating whether to lease or buy a car. ChatGPT wins 2-0 and recommends buying." width="420"></p>
 
 ```bash
 npx spar-ai "should I lease or buy my next car?"
 ```
 
-New here? Run `npx spar-ai doctor` first: it checks that Claude Code and Codex are installed and signed in.
+New here? Run `npx spar-ai doctor` first: it checks your installed players, sign-in status and API setup.
+
+What you get, free and open source:
+
+- **Players:** Claude (Claude Code), ChatGPT (Codex), Gemini (Antigravity CLI), supported Claude API models with a local budget cap, and models on OpenRouter with your own key. Use named Claude Code and Codex profiles for work and personal accounts.
+- **Ways to play:** debates in your terminal, code matches in your repo on macOS, image generation through Codex, and runs with up to four players from a Claude or ChatGPT chat with custom MCP support, including on your phone through the connector.
+- **A local hub:** capture history from Claude Code, Codex and Gemini CLI and save spar matches, with search, memory and encrypted sync through a shared folder.
 
 ## Generate an image
 
@@ -28,27 +34,28 @@ spar chooses a signed-in player by image capability and usage. It tries the next
 
 ## Why
 
-You ask Claude. You paste its answer into ChatGPT: "what's wrong with this?" You paste that back into Claude. Again. And again.
+Say you ask Claude and paste its answer into ChatGPT: "what's wrong with this?" You paste that back into Claude. Again. And again.
 
-spar does the copy-paste for you. One serves, the other returns, back and forth, until one of them looks at the other's answer and can't find anything to fix. You can step in on any turn.
+spar does the copy-paste for you. One serves, the other returns, back and forth, until a player passes, you stop, or the match reaches its turn limit. You can step in on any turn.
 
 Works for anything you'd ask an AI: questions, decisions, plans, emails, essays, research, code.
 
 ## Install
 
-You need [Node.js](https://nodejs.org) 18+ and at least one of these, signed in with your own plan:
+You need [Node.js](https://nodejs.org) 18+ and at least one player set up with your own sign-in or API key:
 
 - [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) (Claude Pro, Max, Team): `npm i -g @anthropic-ai/claude-code`
 - [Codex](https://github.com/openai/codex) (ChatGPT Plus, Pro, Team): `npm i -g @openai/codex`
 - [Antigravity CLI](https://antigravity.google/docs/cli/tutorial/) (Google AI subscription, optional player for chat, and code matches on macOS after `spar runs probe gemini-code`): install a version with streamed input, then run `agy` to sign in
-- Or no subscription at all: an [OpenRouter key](https://openrouter.ai/settings/keys) for any model, pay as you go
+- [Claude API](#claude-api-budget) with your own key and local budget on macOS or Linux
+- [OpenRouter](https://openrouter.ai/settings/keys) with your own key, pay as you go
 
 ```
 npm i -g spar-ai
 spar doctor
 ```
 
-No account with us. With your plans, your prompts go to the selected providers through their official tools. With an OpenRouter key, they go to OpenRouter and you pay them directly.
+No account with us. With your plans, your prompts go to the selected providers through their official tools. With API players, you pay Anthropic or OpenRouter directly.
 
 ### Windows
 
@@ -86,9 +93,9 @@ avoid: openrouter:*
 
 Code pieces only ever go to Claude Code or Codex, and images only to Codex. A line that asks for something else is refused, and the plan says why. Paid API players are used only if you list them in `--players` or nobody else can do a piece. `spar plan` exits 3 when a piece has no player or the split fell back to one piece.
 
-<p align="center"><img src="assets/demo.svg" alt="Claude serves an answer, ChatGPT finds two problems, Claude can't find a hole: match report" width="860"></p>
+<p align="center"><img src="assets/demo.svg" alt="Example match report: Claude proposes buying a car, ChatGPT flags two problems, and Claude finds no further issues." width="860"></p>
 
-They behave the way their own apps do:
+In this Claude Code and Codex example:
 
 - **Each side keeps its own conversation.** Claude continues one Claude conversation and ChatGPT one ChatGPT conversation, so each remembers what it said and only gets what's new.
 - **You see what each one is doing as it happens:** "Searching the web for…", "Running npm test", "Writing · 212 words", next to a little animated mark for each side.
@@ -102,7 +109,7 @@ While they play:
 | any text | a note for the next turn (it beats everything else) |
 | `d` | done: keep the current answer |
 
-### Any model: Claude vs Gemini, GPT vs DeepSeek…
+### OpenRouter players
 
 ```bash
 export OPENROUTER_API_KEY=sk-or-...                 # your own key from openrouter.ai
@@ -157,8 +164,6 @@ spar --left claude@business --right openrouter:google/gemini-2.5-pro "Review thi
 
 Each profile has a private folder under `~/.spar/profiles`. Spar uses the account you select and never switches accounts when one is signed out or hits a usage limit. A `CLAUDE_CODE_OAUTH_TOKEN` set in your shell is not passed to named Claude profiles. The list shows sign-in status when the provider CLI reports it and observed Codex usage with its timestamp when available.
 
-When the Gemini CLI player is added, use `spar --left claude@business --right gemini "..."`.
-
 ### Code matches
 
 ```bash
@@ -181,8 +186,8 @@ Both sides get the same short rules: be right, not agreeable. No flattery. If th
 
 ## FAQ
 
-**Is this allowed on my Claude and ChatGPT plans?**
-spar doesn't touch your login. It runs the official Claude Code, Codex and Antigravity command-line tools on your computer in their documented non-interactive modes, exactly as you could from a script, and they count against your plan's usage like any other session. It never reads, copies or sends your tokens anywhere. Each provider's terms are theirs to set and can change, so check your plan's terms if you're unsure. If you'd rather use API keys, pass `--use-api-keys`, or use an OpenRouter key.
+**Is this allowed on my Claude, ChatGPT and Gemini plans?**
+spar runs the official Claude Code, Codex and Antigravity CLIs with your sign-ins. Usage counts toward your provider plans. Check each provider’s terms for your plan. For pay-as-you-go models, see [Claude API budget](#claude-api-budget) and [OpenRouter](#openrouter-players).
 
 **Why two models instead of one good one?**
 A model reviewing its own answer tends to agree with itself. A different model, from a different company, trained differently, misses different things, and in spar it has to say exactly what's wrong before it can change anything. It's not magic: sometimes the first answer is already right, and then the other side says so and the match ends in one turn.
@@ -191,10 +196,10 @@ A model reviewing its own answer tends to agree with itself. A different model, 
 Both get the same short house rules: be right, not agreeable; no flattery; say `PASS` rather than make busywork changes; mark anything uncertain `[CHECK]`; never invent sources.
 
 **What does it cost?**
-Nothing extra with your Claude and ChatGPT plans: each turn is one normal Claude Code or Codex request. A match is usually 2 to 6 turns. With OpenRouter, spar shows roughly what a turn costs before it starts.
+spar is free. CLI turns count toward your provider plan and any overage you enable. A match is usually 2 to 6 turns. With OpenRouter, spar shows roughly what a turn costs before it starts. Claude API players reserve each request against the local budget you set.
 
 **How is it different from other "make the models debate" tools?**
-It's a single `npx` command, it runs on the subscriptions you already have (no API keys needed), each side keeps its own real conversation, it works for everyday questions as well as code, and in code mode every turn is a git commit on its own branch. Apache 2.0.
+It's a single `npx` command, it runs on the subscriptions you already have (no API keys needed), CLI players can resume their own sessions, it works for everyday questions as well as code, and code matches commit file changes after each turn on a separate match branch. Apache 2.0.
 
 **Something's not working.**
 Run `npx spar-ai doctor`. Most problems are a tool that isn't installed or isn't signed in, and doctor says which. Otherwise, [open an issue](https://github.com/spar-ai-app/spar/issues).
@@ -205,13 +210,13 @@ Connect spar over local stdio in Claude Desktop, Claude Code or Codex, or run `s
 
 A local chat connection picks up spar updates on its own. You don't need to restart the app after you update spar.
 
-Ask the chat to consult one player or have two players debate. The app receives a run ID and polls for the answer. Runs started from a chat use Claude Code, with your default sign-in or a named Claude profile, and any capped OpenRouter player you enable. ChatGPT (Codex) and Gemini require a local lockdown probe pass for the exact installed CLI version. Gemini is unavailable on Windows and requires web search on. Its model-written search queries go to Google and may include prompt text. Claude is also unavailable for connector runs on Windows because spar cannot yet stop every process Claude starts there. Matches you start in the terminal still support all three players. In these runs the player has no file, shell or MCP tools, and web research is search only. Use `spar runs approval on` to require local approval, `spar runs pause` to stop active work and prevent new runs, or `spar runs audit` to inspect what spar sent and to whom.
+Ask the chat to consult one player or have up to four answer in parallel or take turns. The app receives a run ID and polls for the answer. Runs started from a chat use Claude Code, with your default sign-in or a named Claude profile, supported Claude API players with a local budget, and any capped OpenRouter player you enable. CLI players need a local lockdown probe pass. For Codex and Gemini, the pass must match the exact installed CLI version. Gemini is unavailable on Windows and requires web search on. Its model-written search queries go to Google and may include prompt text. Claude is also unavailable for connector runs on Windows because spar cannot yet stop every process Claude starts there. Matches you start in the terminal still support all three players. In these runs the player has no file, shell or MCP tools, and web research is search only. Use `spar runs approval on` to require local approval, `spar runs pause` to stop active work and prevent new runs, or `spar runs audit` to inspect what spar sent and to whom.
 
-spar works in any chat out of the box. Once a chat app on your computer is connected with `spar mcp --as <account>`, every chat in it can use spar: chats in any project, projects you create later, and chats with no project. You do not start a new chat, write code or turn anything on per project. Runs from a chat with no project are saved under a built-in project called Chats. To limit a local connection to the projects you grant, run `spar runs everywhere <account> off`. Then a chat can call `spar_request_run_access` and you answer Allow or Don't Allow in a prompt on your computer (macOS and Windows), or you run `spar runs everywhere <account> on`.
+Once a chat app on your computer is connected with `spar mcp --as <account>`, every chat in it can use spar: chats in any project, projects you create later, and chats with no project. You do not start a new chat, write code or turn anything on per project. Runs from a chat with no project are saved under a built-in project called Chats. To limit a local connection to the projects you grant, run `spar runs everywhere <account> off`. Then a chat can call `spar_request_run_access` and you answer Allow or Don't Allow in a prompt on your computer (macOS and Windows), or you run `spar runs everywhere <account> on`.
 
 Remote connections (claude.ai, ChatGPT or your phone through the tunnel) stay opt-in. The owner grants `continuity:run` per connection and project with `spar runs grant`.
 
-Grant `continuity:history:write` separately if you want the connected model to save chat messages to the hub. The server asks the model to save after using spar. Saving depends on the model calling the tool with stable message IDs. Spar has no access to app chats that never use it. On macOS and Windows, `spar history autocapture on` schedules local Claude Code and Codex capture every five minutes. The Windows schedule has not yet been run on a real PC. Use `off` to remove the schedule or `status` to check it.
+Grant `continuity:history:write` separately if you want the connected model to save chat messages to the hub. The server asks the model to save after using spar. Saving depends on the model calling the tool with stable message IDs. Spar has no access to app chats that never use it. On macOS and Windows, `spar history autocapture on` schedules local Claude Code, Codex and Gemini CLI capture every five minutes. The Windows schedule has not yet been run on a real PC. Use `off` to remove the schedule or `status` to check it.
 
 ## Match history
 
@@ -246,9 +251,9 @@ Recall is off unless you ask for it. It is tested with stand-in CLIs, and one li
 
 ## Want more?
 
-The [local continuity hub](docs/HUB.md) requires Node 22.5 or later. Use the current Node LTS. The core CLI still supports Node 18 for now, although Node 18 has reached end of life. The desktop app uses Electron’s bundled Node, so Electron must ship Node 22.5 or later for the hub.
+The [local continuity hub](docs/HUB.md) requires Node 22.13 or later. Use the current Node LTS. The core CLI still supports Node 18 for now, although Node 18 has reached end of life. The desktop app uses Electron’s bundled Node, so Electron must ship Node 22.13 or later for the hub.
 
-**spar for desktop** adds projects, your imported Claude and ChatGPT history (each side gets its own), attachments and images, Gemini and OpenRouter, pay-as-you-go spar credits for hundreds of other models, saved matches, and a safe code mode with one-click undo. → [Join the desktop beta](https://spar-ai-app.github.io/spar/)
+**spar for desktop** adds a projects view, your imported Claude and ChatGPT export history (each side gets its own), a UI for adding attachments, and pay-as-you-go spar credits for hundreds of other models. → [Join the desktop beta](https://spar-ai-app.github.io/spar/)
 
 ## License
 

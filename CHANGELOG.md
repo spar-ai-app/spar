@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Updated public copy and CLI help to describe the current players, connector runs and local hub.
+
 - Sandboxed `--code` matches on macOS for Claude Code, Codex and probed Gemini, with hardened git, network off by default and managed-policy checks.
 - Local continuity hub (`spar hub`) storing projects, conversations, branches, memory, checkpoints and match history in SQLite (Node 22.13 or later).
 - Read-only listing of local hub account metadata with `spar account list`.

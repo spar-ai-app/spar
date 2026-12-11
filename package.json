@@ -1,7 +1,7 @@
 {
   "name": "spar-ai",
   "version": "0.1.3",
-  "description": "Make Claude and ChatGPT argue until the answer is right. Uses the plans you already pay for.",
+  "description": "Have Claude, ChatGPT, Gemini or OpenRouter models check each other's work on your own plans and keys.",
   "bin": {
     "spar": "bin/spar.js"
   },
