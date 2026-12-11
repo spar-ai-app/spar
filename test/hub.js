@@ -174,6 +174,82 @@ module.exports = function testHub(ok) {
     assert.equal(fs.readFileSync(file, 'utf8'), repaired);
     ok('hub import rolls back a malformed conversation, records its problems, and retries without duplicates');
 
+    const mergeDir = path.join(dir, 'merge');
+    const merging = openHub(mergeDir);
+    try {
+      const fileA = path.join(dir, 'merge-a.jsonl');
+      const fileB = path.join(dir, 'merge-b.jsonl');
+      const save = (target, records) => fs.writeFileSync(target, records.map(item => JSON.stringify(item)).join('\n'));
+      const owner = (id, label) => record('account', id, { provider: 'chatgpt', label });
+      const chat = (key, native_id, provider_account_id, project_id = null, messages = ['first']) => [
+        record('conversation', key, { project_id, title: key }),
+        record('segment', key + '-segment', { conversation_id: key, provider_account_id, native_id }),
+        ...messages.map((native_id, position) => record('message', key + '-' + native_id, {
+          segment_id: key + '-segment', native_id, position, role: 'user', content: native_id
+        }))
+      ];
+      const a = [owner('a-owner', 'Juniper'), ...chat('a-one', 'N1', 'a-owner'), ...chat('a-two', 'N2', 'a-owner')];
+      const b = [owner('b-owner', 'Juniper'), ...chat('b-one', 'N1', 'b-owner', null, ['first', 'second']),
+        ...chat('b-two', 'N2', 'b-owner'), ...chat('b-three', 'N3', 'b-owner')];
+      save(fileA, a);
+      save(fileB, b);
+      const load = (target, as = null) => importCanonical(merging, target, as, as === null, { chunkSize: 57 });
+      assert.equal(load(fileA).status, 'completed');
+      const result = load(fileB);
+      assert.equal(result.status, 'completed', JSON.stringify(result));
+      assert.equal(result.counts.conversation, 1);
+      assert.equal(result.counts.segment, 1);
+      assert.equal(result.counts.message, 2);
+      assert.deepEqual(merging.prepare('SELECT id FROM conversations ORDER BY id').all().map(row => row.id),
+        ['a-one', 'a-two', 'b-three']);
+      const archived = merging.prepare(`
+        SELECT s.conversation_id, s.native_id AS chat, m.native_id AS message
+        FROM conversation_segments s JOIN messages m ON m.segment_id = s.id
+        ORDER BY s.conversation_id, m.position
+      `).all().map(row => [row.conversation_id, row.chat, row.message]);
+      assert.deepEqual(archived, [['a-one', 'N1', 'first'], ['a-one', 'N1', 'second'],
+        ['a-two', 'N2', 'first'], ['b-three', 'N3', 'first']]);
+      const retry = load(fileB);
+      assert.equal(retry.status, 'completed', JSON.stringify(retry));
+      assert.ok(Object.values(retry.counts).every(value => value === 0));
+      ok('changed canonical keys merge history and retry with zero new records or empty chats');
+
+      save(fileB, [owner('other-owner', 'Maple'), ...chat('other-one', 'N1', 'other-owner')]);
+      assert.equal(load(fileB).counts.conversation, 1);
+      assert.deepEqual(merging.prepare("SELECT conversation_id FROM conversation_segments WHERE native_id = 'N1' ORDER BY conversation_id")
+        .all().map(row => row.conversation_id), ['a-one', 'other-one']);
+      save(fileB, chat('b-one', 'N2', 'b-owner'));
+      const conflict = load(fileB);
+      assert.equal(conflict.status, 'failed');
+      assert.match(conflict.problems[0].message, /already linked elsewhere/);
+
+      save(fileB, [record('project', 'garden', { name: 'Garden' }), ...chat('garden-one', 'N1', 'b-owner', 'garden')]);
+      assert.match(load(fileB).problems[0].message, /different project/);
+      const account = accountByLabel(merging, 'Juniper').id;
+      save(fileB, chat('ungranted-one', 'N1', 'b-owner'));
+      assert.match(load(fileB, account).problems[0].message, /Access denied/);
+      assert.equal(merging.prepare('SELECT count(*) AS n FROM conversations').get().n, 4);
+      ok('native chat identity preserves account boundaries, canonical key conflicts, projects and grants');
+
+      grant(merging, account, null);
+      const later = chat('later-two', 'N2', 'b-owner');
+      const earlier = chat('later-two', 'N2-extra', 'b-owner');
+      const earlierSegment = { ...earlier[1], id: 'extra-segment' };
+      const earlierMessage = { ...earlier[2], id: 'extra-message', segment_id: earlierSegment.id };
+      save(fileB, [later[0], earlierSegment, earlierMessage, ...later.slice(1)]);
+      const scoped = load(fileB, account);
+      assert.equal(scoped.status, 'completed', JSON.stringify(scoped));
+      assert.equal(scoped.counts.conversation, 0);
+      assert.equal(scoped.counts.segment, 1);
+      assert.equal(merging.prepare("SELECT conversation_id FROM conversation_segments WHERE native_id = 'N2-extra'").get()
+        .conversation_id, 'a-two');
+      assert.throws(() => appendSegment(merging, account, 'a-one', { provider: 'chatgpt', nativeId: 'N2' }),
+        /already linked elsewhere/);
+      ok('scoped import resolves a later matching segment and explicit continuity links still reject conflicts');
+    } finally {
+      merging.close();
+    }
+
     // Pin the old parser's results with CRLF, an empty line, and a final unterminated message.
     const unicode = 'A🏡 café 雪';
     const chunkedFile = path.join(dir, 'chunked.jsonl');
@@ -206,17 +282,7 @@ module.exports = function testHub(ok) {
     }
     ok('canonical import preserves CRLF, final lines, split UTF-8, error line numbers and exact source hashes');
 
-    const oversizedFile = path.join(dir, 'oversized.jsonl');
-    const preceding = JSON.stringify(conversation('Oversized', 'x')) + '\n';
-    fs.writeFileSync(oversizedFile, preceding);
-    fs.truncateSync(oversizedFile, Buffer.byteLength(preceding) + 256 * 1024 * 1024 + 1);
-    const rejectedLine = importCanonical(db, oversizedFile);
-    assert.deepEqual(rejectedLine.problems, [{
-      line: 2, code: 'invalid_record', message: 'Line 2 exceeds the 256 MiB limit.'
-    }]);
-    assert.equal(rejectedLine.counts.conversation, 0);
-    assert.equal(db.prepare("SELECT count(*) AS n FROM conversations WHERE title = 'Chat Oversized'").get().n, 0);
-    ok('canonical import rejects an oversized line and rolls back the open conversation');
+    require('./hub-large-import')(ok, dir, [prefix[0], prefix[1], conversation('Large', 'x'), segment('Large'), message('Large')]);
 
     // Problem details are capped so a huge import cannot grow memory without bound; the rest are counted.
     const manyProblems = path.join(dir, 'many-problems.jsonl');
