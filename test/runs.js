@@ -295,7 +295,7 @@ module.exports = async function testRuns(ok) {
     const space = line.indexOf(' ');
     return [line.slice(0, space), JSON.parse(line.slice(space + 1))];
   });
-  const env = { ...process.env, HOME: root, USERPROFILE: root, SPAR_HUB_DIR: database,
+  const env = { ...process.env, SPAR_TEST_DISABLE_API_KEYCHAIN: '1', HOME: root, USERPROFILE: root, SPAR_HUB_DIR: database,
     FAKE_STATE: root, FAKE_CONNECTOR_HOLD_FILE: hold, FAKE_CONNECTOR_BREACH_FILE: breach, OPENAI_API_KEY: secret, FAKE_CLAUDE_AUTH_METHOD: 'claude.ai',
     CLAUDE_CONFIG_DIR: path.join(root, 'claude'), CODEX_HOME: path.join(root, 'codex'),
     PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH };
@@ -755,9 +755,9 @@ module.exports = async function testRuns(ok) {
     for (const web of [false, true]) {
       refusedWith((await tool('consult', { project, player: 'gemini', question: 'One question', web })).error, geminiReason);
     }
-    // Without a budget file a Claude API player is refused before any key lookup or request.
+    // A fresh setup receives the key and budget commands before any request.
     refusedWith((await tool('consult', { project, player: 'anthropic:claude-haiku-5-5', question: 'One question' })).error,
-      'Claude Haiku 5.5 on the Claude API budget is unavailable: Claude API has no budget set. Run spar players budget anthropic --cap <usd> --until <ISO time with timezone>. Nothing else was started in its place. Ask the user what to do.');
+      'Claude Haiku 5.5 on the Claude API budget is unavailable: No Claude API key is set up. Run spar keys add anthropic <alias>, then spar keys budget anthropic@<alias> --amount <usd> --expires <date>. Nothing else was started in its place. Ask the user what to do.');
     refusedWith((await tool('consult', { project, player: 'anthropic:claude-unknown', question: 'One question' })).error,
       '"anthropic:claude-unknown" is not a player name spar knows.');
     assert.match((await tool('consult', { project, player: 'codex', question: 'One question', web: true })).error, /Codex\) is unavailable for connector runs/);

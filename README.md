@@ -122,15 +122,16 @@ Add a Claude API key under an alias and give it its own budget.
 
 ```sh
 spar keys add anthropic studio
-spar players budget anthropic@studio --amount 10 --expires 2027-01-01
-spar keys default anthropic studio
+spar keys budget anthropic@studio --amount 10 --expires 2027-01-01
+spar keys auto anthropic@studio on
 spar --right anthropic:claude-haiku-5-5@studio "What should I build next?"
 spar keys list
 ```
 
 The add command hides terminal input and also accepts `--stdin` and
 `--from-file PATH`. Existing single-key setups keep their original secret and
-budget. An unqualified terminal player uses the default key. Pass
+budget. The first key becomes the default. Unqualified terminal and connector
+players use the default when its auto-pick setting is on. Pass
 `--key anthropic=studio` to choose a key for every unqualified Claude API slot
 in a match. See [Claude API keys](docs/API-KEYS.md) for storage and commands.
 

@@ -2,6 +2,8 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- A throwaway home does not isolate the macOS login Keychain. Disable host API Keychain access in test processes and mock it for native storage fixtures.
+- Check that a newly assigned default can serve an unnamed request before adding a second key.
 - Use current request deadlines in ported fixture budgets and test continuation reservations on the selected key.
 - Once the key registry rename succeeds, preserve its secret and treat a directory sync error as a durability warning.
 - Check OpenRouter credit in both fast and relay launches. Give fake API players model listings as well as key responses.
@@ -244,3 +246,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 
 - If every sampled redaction boundary fails, hold the remaining text for a bounded whole-string scan or refuse it. An unchecked cutoff can expose credential fragments.
 - Carry the reserved ledger's label into the pre-send budget check so expiry errors identify the ledger even after its lock is released.
+
+- Apply auto-pick when selecting an unnamed key. Budget edits and pinned continuations use the key they already identify.

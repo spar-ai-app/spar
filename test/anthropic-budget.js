@@ -550,7 +550,7 @@ module.exports = async ok => {
       assert.equal(runPlayers.budgetStatus(fable).ok, true); // $6 covers $5.12 without web.
       const webStatus = runPlayers.budgetStatus(fable, true);
       assert.equal(webStatus.ok, false);
-      assert.match(webStatus.reason, /^Claude API budget has \$[\d.]+ left, less than the \$6\.35 one turn of this player needs\. Run spar players/);
+      assert.match(webStatus.reason, /^Claude API budget has \$[\d.]+ left, less than the \$6\.35 one turn of this player needs\. Run spar keys budget anthropic --amount <usd> --expires <date>\./);
       fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 2 }));
       assert.equal(runPlayers.budgetStatus(fable).ok, false);
       assert.equal(runPlayers.budgetStatus(haiku).ok, true);
@@ -610,7 +610,9 @@ module.exports = async ok => {
       // Availability reflects a missing, added or deleted secret on the next listing.
       keyChecks = 0;
       hasKey = false;
-      assert.equal(runPlayers.budgetStatus(haiku).ok, false);
+      const missing = runPlayers.budgetStatus(haiku);
+      assert.equal(missing.ok, false);
+      assert.match(missing.reason, /spar keys add anthropic <alias>.*spar keys budget anthropic@<alias>/);
       hasKey = true;
       assert.equal(runPlayers.budgetStatus(haiku).ok, true);
       hasKey = false;

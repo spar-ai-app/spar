@@ -5,6 +5,7 @@ const { spawnSync } = require('child_process');
 const BIN = path.join(__dirname, '..', 'bin', 'spar.js');
 // Run from a git hook, GIT_DIR and GIT_INDEX_FILE would point every fixture's git at this repo.
 for (const k of Object.keys(process.env)) if (k.toUpperCase().startsWith('GIT_')) delete process.env[k];
+process.env.SPAR_TEST_DISABLE_API_KEYCHAIN = '1';
 let n = 0; const ok = m => console.log(`  ✓ ${++n}. ${m}`);
 // The suite never uses the real home folder. Everything it starts gets this throwaway one unless a
 // check passes its own. It sits outside the temp folders, where a code match refuses a HOME.
@@ -24,6 +25,9 @@ const TEST_TEMP = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-suite-'));
 process.env.SPAR_ERROR_LOG = path.join(TEST_TEMP, 'logs', 'mcp-errors.log');
 process.env.TMPDIR = process.env.TMP = process.env.TEMP = TEST_TEMP;
 process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }));
+
+require('./api-keys').keychainGuard();
+ok('API key fixtures never launch host Keychain commands');
 
 {
   const { codeFindings } = require('../lib/prompts');
@@ -2818,8 +2822,12 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
     await require('./anthropic-budget')(ok);
     await require('./api-keys')(ok);
     require('./api-keys').cli(ok);
+    require('./api-keys').selection(ok);
     await require('./api-keys').concurrent(ok);
-    if (hasSqlite) require('./anthropic-connector')(ok);
+    if (hasSqlite) {
+      require('./anthropic-connector')(ok);
+      require('./anthropic-connector')(ok, true);
+    }
     await require('./remote')(ok);
     srv = spawn('node', [path.join(__dirname, 'fakes', 'openrouter-server.js'), orState]);
     const p = await new Promise(res => srv.stdout.once('data', d => res(String(d).trim())));
