@@ -280,6 +280,7 @@ if (process.platform !== 'win32') {
   assert.deepStrictEqual(once.calls[1].settings, once.calls[0].settings, 'a resume never widens the allowed commands');
   assert.deepStrictEqual(once.calls[1].args.filter(a => a !== '--conversation' && a !== 'gemini-code-conversation'), once.calls[0].args);
   const followUp = once.prompt(2);
+  assert.ok(followUp.includes(require('../lib/prompts').CODING_REQUIREMENTS));
   assert.match(followUp, /did not allow `npm ci`\. That stays blocked/);
   assert.match(followUp, /ls, cat, head.*stat, date, and these exact commands: npm test, npm run test, node --test, git diff.*git grep\./);
   assert.match(followUp, /Continue the task without the blocked command, then finish your turn/);
@@ -509,7 +510,7 @@ require('./audit')(ok, { sqlite: hasSqlite });
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
-const { ANSWER_GUIDANCE, codeFindings, asksUser, parse, serve, volley } = require('../lib/prompts');
+const { ANSWER_GUIDANCE, CODING_REQUIREMENTS, codeFindings, asksUser, parse, serve, volley } = require('../lib/prompts');
 for (const code of [false, true]) {
   for (const resumed of [false, true]) {
     const prompt = volley({
@@ -547,8 +548,19 @@ for (const code of [false, true]) {
 }
 assert.match(ANSWER_GUIDANCE, /Keep the reasoning, evidence, numbers, code, caveats and disagreements.*Go as long as the task truly needs/);
 const reviewTurn = { task: 'Add a larch.', me: 'Linden', other: 'Alder', user: 'Sorrel', code: true };
+for (const rule of [
+  /Never cut scope.*\n.*terminal, chat connector, phone or remote, and PC, for every account and provider/,
+  /Name any part you cannot do now as the next change/,
+  /List every surface in the spec's acceptance criteria/,
+  /No stubs, placeholders, shipped TODOs, hard-wired fallbacks,\n.*terminal-only versions, or skipped tests/,
+  /Verify before claiming work is done, fixed, or passing/,
+  /Tag missing surfaces, stubs, terminal-only versions, and skipped tests as BLOCKING/,
+]) assert.match(CODING_REQUIREMENTS, rule);
+assert.ok(CODING_REQUIREMENTS.split('\n').length <= 12);
+assert.ok(serve(reviewTurn).includes(CODING_REQUIREMENTS));
 for (const resumed of [false, true]) {
   const prompt = volley({ ...reviewTurn, resumed, fixRounds: 1 });
+  assert.ok(prompt.includes(CODING_REQUIREMENTS));
   assert.match(prompt, /Check only earlier BLOCKING findings and regressions. Fix only BLOCKING findings in the files./);
   assert.match(prompt, /LATER: <what> \| <where> \| <why it matters>/);
 }
@@ -1089,6 +1101,7 @@ const commits = g(['log', '--oneline']).stdout.trim().split('\n');
 assert.equal(commits.length, 3, commits.join('|'));
 const largeDiff = g(['diff', '--no-ext-diff', '--no-textconv', 'HEAD~2', 'HEAD~1']).stdout;
 assert.ok(largeDiff.length >= 50000);
+for (const turn of [1, 2, 3]) assert.ok(r.prompt(turn).includes(CODING_REQUIREMENTS));
 assert.ok(r.prompt(2).includes(largeDiff), 'reviewer sees the entire large diff');
 assert.match(r.prompt(2), /<peer_output from="Claude">\nAnswer:\nPeer code answer\n/);
 assert.doesNotMatch(r.prompt(3), /Peer code answer/, 'the previous peer answer is cleared on the next turn');
@@ -1132,7 +1145,7 @@ ok('code match sign-in checks and turns strip provider credentials from both CLI
   fs.writeFileSync(bugs, 'Existing | app.js | Keep this entry | spar/older');
   g(['add', 'BUGS.md']);
   g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'existing bug list']);
-  const blocking = `BLOCKING: Missing larch\n${later}\nVERDICT: PASS`;
+  const blocking = `BLOCKING: chat connector not covered\n${later}\nVERDICT: PASS`;
   result = review([blocking, blocking, blocking]);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /4 turns/);
@@ -1140,7 +1153,7 @@ ok('code match sign-in checks and turns strip provider credentials from both CLI
   assert.match(result.prompt(3), /Check only earlier BLOCKING findings and regressions/);
   assert.match(result.prompt(4), /Leave the files alone/);
   assert.equal(fs.readFileSync(bugs, 'utf8'), `Existing | app.js | Keep this entry | spar/older\n${line()}\n`);
-  ok('two fix rounds stop on remaining BLOCKING findings and record repeated LATER findings once');
+  ok('a missing chat connector surface blocks PASS through two fix rounds and repeated LATER findings are recorded once');
 
   g(['checkout', '-f', '--detach', start]);
   const outside = path.join(os.tmpdir(), 'outside-bug-list');

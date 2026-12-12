@@ -11,9 +11,9 @@ const { setTimeout: delay } = require('node:timers/promises');
 module.exports = async function testRunEngine(ok) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-engine-'));
   const { openHub, addAccount, addProject } = require('../lib/hub/store');
-  const { addRunTools, initialize, runScope } = require('../lib/hub/runs');
+  const { addRunTools, initialize, instructions, promptFor, runScope } = require('../lib/hub/runs');
   const { startMatch, saveMatch, matchDetails } = require('../lib/hub/matches');
-  const { ANSWER_GUIDANCE } = require('../lib/prompts');
+  const { ANSWER_GUIDANCE, CODING_REQUIREMENTS } = require('../lib/prompts');
   const { runFast, openingPrompt, FAST } = require('../lib/hub/run-engine');
   const db = openHub(path.join(root, 'hub'));
   const children = [];
@@ -35,6 +35,10 @@ module.exports = async function testRunEngine(ok) {
     assert.deepEqual(relay.peer_prompt.fields, ['relay_position', 'task', 'instructions', 'peer_answers']);
     assert.ok(relay.peer_prompt.instructions.endsWith(ANSWER_GUIDANCE));
     assert.ok(relay.disclosures[0].first_prompt.includes(ANSWER_GUIDANCE));
+    assert.ok(relay.disclosures[0].first_prompt.includes(CODING_REQUIREMENTS));
+    assert.ok(relay.peer_prompt.instructions.includes(CODING_REQUIREMENTS));
+    const legacy = JSON.parse(promptFor({}, 'Review the larch parser', 'Peer reply', false));
+    assert.ok(legacy.instructions.includes(CODING_REQUIREMENTS));
     assert.deepEqual(storedPlan(relayId).player_web, [false, false]);
     assert.equal(storedPlan(relayId).mode, undefined);
     ok('a relay plan discloses round-robin order, peer answers and per-player web access');
@@ -61,6 +65,7 @@ module.exports = async function testRunEngine(ok) {
     const fast = await planRun({ task: 'Compare two options', players: ['openrouter:a/one', 'openrouter:b/two'] });
     assert.equal(fast.mode, 'fast');
     assert.ok(fast.rounds.every(round => round.instructions.endsWith(ANSWER_GUIDANCE)));
+    assert.ok(fast.rounds.every(round => round.instructions.includes(CODING_REQUIREMENTS)));
     assert.deepEqual(fast.rounds.map(({ round, effort, deadline_seconds: seconds }) => [round, effort, seconds]), [[1, 'low', 100], [2, 'medium', 70]]);
     assert.deepEqual(fast.rounds[0].players, ['openrouter:a/one', 'openrouter:b/two']);
     assert.equal(fast.rounds[1].closer, 'openrouter:a/one');
@@ -75,7 +80,7 @@ module.exports = async function testRunEngine(ok) {
     const single = await planRun({ task: 'One player', players: ['openrouter:a/one'] });
     assert.equal(storedPlan(single.plan_id).turns, 1);
     const consult = await planRun({ task: 'Describe a spruce.', players: ['openrouter:a/one'], turns: 1 });
-    assert.equal(consult.disclosures[0].first_prompt, ANSWER_GUIDANCE + '\n\nDescribe a spruce.');
+    assert.equal(consult.disclosures[0].first_prompt, CODING_REQUIREMENTS + '\n\n' + ANSWER_GUIDANCE + '\n\nDescribe a spruce.');
     ok('a plan without turns is fast and discloses both rounds, efforts, deadlines and which provider receives whose output');
 
     const independentPlans = [];
@@ -96,6 +101,7 @@ module.exports = async function testRunEngine(ok) {
       assert.deepEqual(preview.rounds.map(round => round.round), [1]);
       assert.deepEqual(preview.output_flow, []);
       assert.ok(preview.disclosures.every(item => !item.peer_output && item.efforts.join() === 'low'));
+      assert.ok(preview.rounds[0].instructions.includes(CODING_REQUIREMENTS));
       independentPlans.push(storedPlan(preview.plan_id));
     }
 
@@ -151,6 +157,7 @@ module.exports = async function testRunEngine(ok) {
       await runFast(ctx);
       assert.ok(closedAt - started < 500, `round 1 took ${closedAt - started} ms`);
       assert.deepEqual(ctx.calls.map(call => [call.index, call.effort]), [[0, 'low'], [1, 'low'], [0, 'medium']]);
+      assert.ok(ctx.calls.every(call => JSON.parse(call.prompt).instructions.includes(CODING_REQUIREMENTS)));
       const closing = JSON.parse(ctx.calls[2].prompt);
       assert.deepEqual(closing.answers, [{ player: 'claude', answer: 'first at low' }, { player: 'claude@second', answer: 'second at low' }]);
       assert.deepEqual(Object.keys(closing), ['task', 'instructions', 'answers']);
@@ -581,7 +588,12 @@ module.exports = async function testRunEngine(ok) {
       const remoteTools = new Map();
       addRunTools(db, { id: planCaller, provider: 'local' }, remoteTools, { stops: new Set(), local: false, remote: true });
       db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(planCaller, project, runScope);
+      assert.ok(instructions(db, planCaller, false, true).includes(CODING_REQUIREMENTS));
       const remoteDeep = await remoteTools.get('spar_plan_run').run(deepPlanArgs);
+      assert.ok(remoteDeep.rounds.every(round => round.instructions.includes(CODING_REQUIREMENTS)));
+      const remoteRelay = await remoteTools.get('spar_plan_run').run({ ...deepPlanArgs, mode: 'relay' });
+      assert.ok(remoteRelay.disclosures[0].first_prompt.includes(CODING_REQUIREMENTS));
+      assert.ok(remoteRelay.peer_prompt.instructions.includes(CODING_REQUIREMENTS));
       assert.ok(!(remoteDeep.notices ?? []).includes('Deep recall may include unreviewed memories.'));
       for (const name of ['spar_run', 'spar_plan_run', 'spar_start_run', 'spar_consult']) {
         assert.deepEqual(localTools.get(name).inputSchema.properties.recall.anyOf,

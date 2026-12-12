@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { createInterface } = require('node:readline');
-const { ANSWER_GUIDANCE } = require('../lib/prompts');
+const { ANSWER_GUIDANCE, CODING_REQUIREMENTS } = require('../lib/prompts');
 const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { openHub, addAccount, addProject, grant, transaction } = require('../lib/hub/store');
@@ -848,7 +848,7 @@ module.exports = async function testRuns(ok) {
     if (canRunClaude) {
       assert.match(plan.disclosures[0].first_prompt, /^You are claude\. Turn 1 of 2\. Spoke before you: no one\. Scheduled to speak after you: Claude@second\./);
       assert.ok(plan.disclosures[0].first_prompt.endsWith('Answer this [redacted]' + noTools));
-    } else assert.equal(plan.disclosures[0].first_prompt, ANSWER_GUIDANCE + '\n\nAnswer this [redacted]');
+    } else assert.equal(plan.disclosures[0].first_prompt, CODING_REQUIREMENTS + '\n\n' + ANSWER_GUIDANCE + '\n\nAnswer this [redacted]');
     if (canRunClaude) {
       assert.equal(plan.disclosures[0].system_prompt, offlinePersona);
       assert.equal(plan.disclosures[1].provider, 'anthropic');
@@ -927,6 +927,7 @@ module.exports = async function testRuns(ok) {
       assert.deepEqual(match.players.map(player => player.cli_version), ['fake-claude 1.0', 'fake-claude 1.0']);
       const second = fs.readFileSync(path.join(root, 'prompt-2.md'), 'utf8');
       assert.equal(match.turns[1].attempts[0].prompt, second);
+      assert.ok(JSON.parse(second.slice(0, -noTools.length)).instructions.includes(CODING_REQUIREMENTS));
       assert.doesNotMatch(second, /PRIVATE PROJECT TEXT/);
       const events = await tool('get_run_events', { run_id: plan.plan_id });
       assert.equal(events.total, 2);
@@ -1158,7 +1159,7 @@ module.exports = async function testRuns(ok) {
       const searched = await other.tool('consult', { project, player: 'claude', question: 'Search question', web: true });
       await until(other.tool, searched.run_id, 'completed');
       const match = readRecord(searched.run_id);
-      assert.equal(match.turns[0].attempts[0].prompt, ANSWER_GUIDANCE + '\n\nSearch question');
+      assert.equal(match.turns[0].attempts[0].prompt, CODING_REQUIREMENTS + '\n\n' + ANSWER_GUIDANCE + '\n\nSearch question');
       assert.equal(match.turns[0].attempts[0].system_prompt, PERSONA.claude);
       assert.equal(match.players[0].cli_version, null);
       assert.equal(fs.existsSync(failVersion), false);
@@ -1167,7 +1168,7 @@ module.exports = async function testRuns(ok) {
       const webPlan = await tool('plan_run', { ...params, web: true });
       assert.deepEqual(webPlan.web_access, params.players.map(player => ({ player, web: 'search only, no URL fetching' })));
       assert.equal(webPlan.disclosures[0].system_prompt, PERSONA.claude);
-      assert.ok(webPlan.disclosures[0].first_prompt.endsWith('Web search is available to you. Roster: Claude (you), Claude@second.\n\n' + ANSWER_GUIDANCE + '\n\nAnswer this [redacted]'));
+      assert.ok(webPlan.disclosures[0].first_prompt.endsWith('Web search is available to you. Roster: Claude (you), Claude@second.\n\n' + CODING_REQUIREMENTS + '\n\n' + ANSWER_GUIDANCE + '\n\nAnswer this [redacted]'));
       assert.equal(match.turns[0].attempts[0].prompt, fs.readFileSync(path.join(root, `prompt-${before + 1}.md`), 'utf8'));
       const searchedAgain = await other.tool('consult', { project, player: 'claude', question: 'Another search question', web: true });
       await until(other.tool, searchedAgain.run_id, 'completed');
@@ -1246,7 +1247,7 @@ module.exports = async function testRuns(ok) {
       await until(tool, offline.run_id, 'completed');
       const offlineMatch = readRecord(offline.run_id);
       const offlineAttempt = offlineMatch.turns[0].attempts[0];
-      assert.equal(offlineAttempt.prompt, ANSWER_GUIDANCE + '\n\nOffline question' + noTools);
+      assert.equal(offlineAttempt.prompt, CODING_REQUIREMENTS + '\n\n' + ANSWER_GUIDANCE + '\n\nOffline question' + noTools);
       assert.equal(offlineAttempt.prompt, fs.readFileSync(path.join(root, `prompt-${offlineIndex}.md`), 'utf8'));
       assert.equal(offlineAttempt.system_prompt, offlinePersona);
       assert.equal(offlineMatch.players[0].cli_version, 'fake-claude 1.0');

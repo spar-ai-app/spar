@@ -198,6 +198,8 @@ Code matches run on macOS only for now; spar refuses them on other platforms unt
 
 Both sides get the same short rules: be right, not agreeable. No flattery. If the other answer is good, say PASS instead of changing things to look busy. Mark anything uncertain `[CHECK]` and never invent sources. (Read them in [`lib/prompts.js`](lib/prompts.js).)
 
+For coding work, spar asks players to keep the full scope across the terminal, chat connector, phone or remote, and PC, for every applicable account and provider. The spec lists each surface as an acceptance criterion, and any work that cannot be done now is named as the next change. Players must avoid stubs, placeholders, shipped TODOs, hard-wired fallbacks, terminal-only versions, and skipped tests. They must verify work before claiming it is done, fixed, or passing. Reviewers mark missing surfaces, stubs, terminal-only versions, and skipped tests as BLOCKING.
+
 ## FAQ
 
 **Is this allowed on my Claude, ChatGPT and Gemini plans?**

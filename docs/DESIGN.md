@@ -1,3 +1,10 @@
+## 2026-12-11 Coding rules across surfaces
+
+- Acceptance covers terminal authors, fresh and resumed reviews, and the code planner. Connector plans and runs cover relay and fast prompts, including remote callers on phones and PCs. All account and provider variants share the same builders.
+- Keep the five requirements in one short prompt block. Connector instructions apply it when the task is about code, since connector runs also take other tasks.
+- Exercise terminal prompts and connector previews and turns with stand-ins. Make a missing connector surface block agreement even when the review says PASS. Keep the existing review and bug-list checks.
+- Document the rules in the README. For example, the code author previously saw “Keep the full scope.” The shared block now also says “List every surface in the spec's acceptance criteria” and calls out missing surfaces as BLOCKING.
+
 ## 2026-12-11 Connector Claude API key selection
 
 - Use the same default and explicit aliases as terminal matches. Preflight and requests use the selected key and its ledger. Continuations retain the key ID.
