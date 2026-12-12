@@ -6,7 +6,7 @@
 
 - Canonical history imports stream large binary attachments and preserve their bytes on export.
 
-- Large imported text now redacts a credential that crosses a redaction window edge on a long line.
+- Large text attachments with no safe redaction boundary are scanned together up to 8,437,760 UTF-16 code units. History import refuses the attachment if the remaining text exceeds that limit.
 
 - Reimported history merges chats by provider account and native conversation ID when canonical keys change.
 - Code matches, plans, and reviews share scope and verification rules across the terminal, chat connector, and remote runs. Reviews stop on agreement or after two unsuccessful fix rounds and record LATER findings in the match report and project BUGS.md.

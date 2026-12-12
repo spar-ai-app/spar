@@ -241,3 +241,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 
 - Keep the reload handoff deadline separate from worker shutdown so swapping new requests never cancels work the old worker still owns.
 - When removing recall length caps, preserve the line structure of record labels and the full body of each selected record.
+
+- If every sampled redaction boundary fails, hold the remaining text for a bounded whole-string scan or refuse it. An unchecked cutoff can expose credential fragments.

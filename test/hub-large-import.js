@@ -5,8 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
-const { openHub } = require('../lib/hub/store');
-const { importCanonical } = require('../lib/hub/import');
+const { openHub, addAccount } = require('../lib/hub/store');
+const { importCanonical, importInboxCanonical } = require('../lib/hub/import');
 const { exportCanonical } = require('../lib/hub/owner');
 const { readRecords, redactWindowChars } = require('../lib/hub/import-payload');
 const { redactor } = require('../lib/hub/redact');
@@ -176,6 +176,59 @@ module.exports = function testLargeImport(ok, dir, records) {
 
   // The same at every offset around the edges of small windows, including cuts that step back.
   const redactSmall = redactor({ env: {} });
+  const windowChars = 4096;
+  const overlapChars = 512;
+  const limit = windowChars - overlapChars;
+  const step = overlapChars >> 4;
+  const ceiling = 2 * windowChars + 48 * 1024;
+  const scan = (bytes, inspect) => {
+    const line = Buffer.from(JSON.stringify({ content_base64: bytes.toString('base64') }));
+    let offset = 0;
+    for (const { payload } of readRecords(() => {
+      const chunk = line.subarray(offset, offset + 64 * 1024);
+      offset += chunk.length;
+      return chunk;
+    })) return inspect(payload);
+  };
+  const storedBytes = (payload, redact = redactSmall) =>
+    Buffer.concat([...payload.redactedChunks(redact, {}, windowChars, overlapChars)]);
+  // Center a fake key at each stepped position and leave no newline to use instead.
+  const denseKey = fakeKey.slice(0, step - 1);
+  const denseKeys = (window, overlap) => {
+    const stride = overlap >> 4;
+    return ' '.repeat(window - 3 * overlap + stride - 15) +
+      denseKey.padEnd(stride, ' ').repeat(2 * overlap / stride);
+  };
+  const keys = denseKeys(windowChars, overlapChars);
+  const dense = keys.padEnd(ceiling, ' ');
+  assert(scan(Buffer.from(dense), payload => storedBytes(payload))
+    .equals(Buffer.from(dense.replaceAll(denseKey, '[redacted]'))), 'all fake keys must be redacted whole');
+
+  // Put the surrogate pair exactly across the first preferred cut.
+  const unicode = ' '.repeat(limit - 1) + '\u{1F3BB} café'.repeat(80 * 1024);
+  const le = Buffer.from('\ufeff' + unicode, 'utf16le');
+  for (const bytes of [Buffer.from(unicode), Buffer.from('\ufeff' + unicode), le, Buffer.from(le).swap16()]) {
+    assert(scan(bytes, payload => storedBytes(payload)).equals(bytes), 'clean text must preserve its bytes');
+  }
+
+  const huge = Buffer.from(keys.padEnd(12 * 1024 * 1024, ' '));
+  scan(huge, payload => {
+    const chunks = payload.chunks.bind(payload);
+    let read = 0;
+    payload.chunks = function* () {
+      for (const chunk of chunks()) {
+        read += chunk.length;
+        yield chunk;
+      }
+    };
+    assert.throws(() => storedBytes(payload, text => {
+      assert(text.length <= ceiling);
+      return redactSmall(text);
+    }), /no safe redaction boundary.*57344 UTF-16 code units/i);
+    // ASCII makes each byte one pending code unit. At most one extra chunk can be read to refuse.
+    assert(read > ceiling && read <= ceiling + 48 * 1024, `read ${read} bytes`);
+  });
+
   for (let start = 3300; start < 4300; start++) {
     const text = keyAt(start, 9000);
     const line = Buffer.from(JSON.stringify({ content_base64: Buffer.from(text).toString('base64') }));
@@ -185,6 +238,104 @@ module.exports = function testLargeImport(ok, dir, records) {
       assert.equal(stored, text.replace(fakeKey, '[redacted]'), `key at ${start}`);
     }
   }
+
+  // Use the production window and check that the terminal import rolls back the conversation.
+  const refusedFile = path.join(dir, 'ambiguous-text.jsonl');
+  const productionCeiling = 2 * redactWindowChars + 48 * 1024;
+  const ambiguous = denseKeys(redactWindowChars, 64 * 1024).padEnd(productionCeiling + 1, ' ');
+  fs.writeFileSync(refusedFile, [...records, { ...textMeta,
+    content_base64: Buffer.from(ambiguous).toString('base64') }].map(row => JSON.stringify(row)).join('\n'));
+  const refusedHome = path.join(dir, 'ambiguous-hub');
+  openHub(refusedHome).close();
+  const refused = spawnSync(process.execPath, [
+    ...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
+    path.join(__dirname, '../bin/spar.js'), 'history', 'import', refusedFile
+  ], { env: { ...process.env, SPAR_HUB_DIR: refusedHome, NO_COLOR: '1' }, encoding: 'utf8', timeout: 30000 });
+  assert.equal(refused.status, 1, refused.stderr || String(refused.error));
+  const receiptAtCeiling = JSON.parse(refused.stdout);
+  assert.equal(receiptAtCeiling.status, 'failed');
+  assert.deepEqual(receiptAtCeiling.problems, [{ line: records.length + 1, code: 'invalid_record',
+    message: `No safe redaction boundary for text attachment within ${productionCeiling} UTF-16 code units.` }]);
+  const refusedDb = openHub(refusedHome);
+  try {
+    assert.equal(refusedDb.prepare('SELECT count(*) AS n FROM messages').get().n, 0);
+    assert.equal(refusedDb.prepare('SELECT count(*) AS n FROM attachments').get().n, 0);
+  } finally { refusedDb.close(); }
+  ok('an ambiguous history attachment exceeds the redaction ceiling and the terminal import rolls back');
+
+  const inboxConversation = (id, content) => [
+    { type: 'conversation', id, native_id: id, title: id },
+    { type: 'segment', id: id + '-segment', conversation_id: id, native_id: id },
+    { type: 'message', id: id + '-message', segment_id: id + '-segment', position: 0, role: 'user', content },
+  ];
+  const inboxAttachment = (conversationId, name, content) => ({
+    ...textMeta, id: name, name, message_id: conversationId + '-message',
+    content_base64: Buffer.from(content).toString('base64'),
+  });
+  const checkInbox = (name, rows, check) => {
+    const source = path.join(dir, name + '.jsonl');
+    fs.writeFileSync(source, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+    const inboxDb = openHub(path.join(dir, name));
+    try {
+      const accountId = addAccount(inboxDb, 'chatgpt', 'Orchard inbox');
+      const inboxFd = fs.openSync(source, 'r');
+      let result;
+      try {
+        inboxDb.exec('BEGIN IMMEDIATE');
+        result = importInboxCanonical(inboxDb, inboxFd, { source, accountId, problems: [] });
+        inboxDb.exec('COMMIT');
+      } finally { fs.closeSync(inboxFd); }
+      check(inboxDb, result);
+    } finally { inboxDb.close(); }
+  };
+  const accepted = inboxConversation('Lantern orchard', `Orchard note ${denseKey}`);
+  const cleanText = keyAt(128, edge + 4096);
+  const cleanAttachment = inboxAttachment('Lantern orchard', 'orchard.txt', cleanText);
+  checkInbox('clean-inbox', [...accepted, cleanAttachment], (inboxDb, result) => {
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(result.problems, []);
+    const parts = inboxDb.prepare('SELECT content FROM attachment_chunks ORDER BY position').all();
+    const stored = Buffer.concat(parts.map(({ content }) => Buffer.from(content)));
+    assert(stored.equals(Buffer.from(cleanText.replace(fakeKey, '[redacted]'))),
+      'inbox text must match the expected redacted bytes');
+  });
+  ok('a large inbox text attachment stores the expected redacted bytes');
+
+  const refusedInboxRows = [
+    ...accepted,
+    ...inboxConversation('Copper meadow', 'Meadow note'),
+    // Write chunks before the refusal so the savepoint must remove them.
+    inboxAttachment('Copper meadow', 'earlier.txt', cleanText),
+    inboxAttachment('Copper meadow', 'ambiguous.txt', ambiguous),
+  ];
+  checkInbox('ambiguous-inbox', refusedInboxRows, (inboxDb, result) => {
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(result.problems, [{ ...receiptAtCeiling.problems[0],
+      line: refusedInboxRows.length, code: 'skipped_conversation' }]);
+    assert.deepEqual(inboxDb.prepare('SELECT title FROM conversations').all().map(row => row.title), ['Lantern orchard']);
+    assert.deepEqual(inboxDb.prepare('SELECT native_id FROM conversation_segments').all().map(row => row.native_id), ['Lantern orchard']);
+    const messages = inboxDb.prepare('SELECT content FROM messages').all().map(row => row.content);
+    assert.deepEqual(messages, ['Orchard note [redacted]']);
+    assert.equal(inboxDb.prepare('SELECT count(*) AS n FROM attachments').get().n, 0);
+    // The savepoint can roll back the creation of the chunk table too.
+    if (inboxDb.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'attachment_chunks'").get()) {
+      assert.equal(inboxDb.prepare('SELECT count(*) AS n FROM attachment_chunks').get().n, 0);
+    }
+  });
+  ok('an ambiguous inbox attachment rolls back only its conversation, including previously written chunks');
+
+  const hubDir = path.join(__dirname, '..', 'lib', 'hub');
+  const importFiles = new Set(['cli.js', 'import.js', 'import-payload.js'].map(name => path.join(hubDir, name)));
+  const importReference = /\b(?:importCanonical|importInboxCanonical|redactedChunks)\b|['"](?:[^'"]*\/)?import(?:-payload)?(?:\.js)?['"]/;
+  for (const sourceDir of [hubDir, path.join(__dirname, '..', 'bin')]) {
+    for (const name of fs.readdirSync(sourceDir).filter(name => name.endsWith('.js'))) {
+      const source = path.join(sourceDir, name);
+      if (importFiles.has(source)) continue;
+      assert.doesNotMatch(fs.readFileSync(source, 'utf8'), importReference,
+        `${source} references the canonical importer. Add a refusal test before allowing this caller.`);
+    }
+  }
+  ok('connector and capture sources have no canonical importer references');
 
   ok(`canonical import streams 300 MiB of base64, verifies its digest, and rolls back bad input (RSS growth ${peakKiB} KiB, ${textRun.peakKiB} KiB for redacted text)`);
 };
