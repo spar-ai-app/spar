@@ -1,5 +1,7 @@
 'use strict';
 
+process.env.SPAR_TEST_DISABLE_API_KEYCHAIN = '1';
+
 const assert = require('assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -79,6 +81,8 @@ module.exports = async ok => {
       return { status: installed.has(service) ? 0 : 44,
         stdout: args.at(-1) === '-w' ? installed.get(service) + '\n' : '', stderr: studioKey };
     };
+    // The in-process Keychain double above owns every security call in this fixture.
+    delete process.env.SPAR_TEST_DISABLE_API_KEYCHAIN;
     global.fetch = async (url, options) => {
       assert.equal(url, 'https://api.anthropic.com/v1/messages');
       assert.equal(options.redirect, 'error');
@@ -117,6 +121,9 @@ module.exports = async ok => {
     ok('Claude API migration preserves the legacy budget output, secret reference, ledger and charge');
 
     await add('studio', studioKey);
+    assert.equal(select().id, select('default').id);
+    assert.equal(select().auto, true);
+    assert.equal(select('studio').auto, false);
     await add('lab', labKey);
     await assert.rejects(add('studio', labKey), /alias already exists/);
     await assert.rejects(add('spare', studioKey), /already registered/);
@@ -166,6 +173,9 @@ module.exports = async ok => {
     ok('terminal and chat connector turns name the legacy or managed ledger when the budget expires after reservation');
 
     await run('keys', 'default', provider, 'studio');
+    await assert.rejects(launch(), /auto-pick off/);
+    assert.match(connector.budgetListing(connectorId).reason, /auto-pick off/);
+    await run('keys', 'auto', provider, 'studio', 'on');
     assert.equal(connector.budgetListing(connectorId).budget_left_usd, 2);
     assert.equal(connector.budgetListing(connectorId).key_alias, 'studio');
     const studioService = 'spar-api/anthropic/' + studio.keyId;
@@ -300,6 +310,7 @@ module.exports = async ok => {
     ok('Claude API file storage refuses loose permissions and file and directory symlinks');
   } finally {
     Object.defineProperty(process, 'platform', { value: originalPlatform });
+    process.env.SPAR_TEST_DISABLE_API_KEYCHAIN = '1';
     child.spawnSync = originalSpawn;
     global.fetch = originalFetch;
     for (const [name, value] of Object.entries(originalCredentials)) {
@@ -414,6 +425,7 @@ module.exports.cli = ok => {
     const override = run([...match, '--left', left, '--right', left + '@lab', '--key', 'anthropic=studio', 'Fixture match']);
     assert.match(override.stdout, /Selected studio\. \[redacted\]/);
     assert.match(override.stderr, /Selected lab\. \[redacted\]/);
+    run(['keys', 'auto', provider, 'lab', 'on']);
     const defaults = run([...match, '--left', left, '--right', left, 'Fixture default']);
     assert.match(defaults.stdout, /Selected lab\. \[redacted\]/);
     assert.doesNotMatch(defaults.stdout, /Selected studio/);
@@ -464,6 +476,114 @@ module.exports.cli = ok => {
     run(['players', 'budget', 'anthropic@maple', '--off']);
     assert.match(run(['keys', 'list', provider]).stderr, /anthropic@maple \| auto on \| no budget/);
 
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+};
+
+// Simulate an installed host item without allowing any subprocess to run.
+module.exports.keychainGuard = () => {
+  const result = child.spawnSync(process.execPath, ['-e', `
+    const assert = require('node:assert/strict');
+    const child = require('node:child_process');
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    const launched = [];
+    child.spawnSync = file => {
+      launched.push(file);
+      return { status: 0, stdout: 'fixture-host-item' };
+    };
+    const { legacyExists, legacyPresent, store } = require('./lib/api-key-store');
+    const found = [legacyExists(), legacyPresent()];
+    assert.deepEqual(launched, [], 'Legacy lookup must never launch /usr/bin/security');
+    assert.deepEqual(found, [false, false]);
+    const managed = store('anthropic', { id: 'fixture', secretRef: 'keychain' });
+    assert.throws(() => managed.read(), /Could not read the Keychain entry/);
+    assert.throws(() => managed.write('fixture-key'), /Keychain access is disabled/);
+    assert.throws(() => managed.remove(), /Keychain access is disabled/);
+    assert.deepEqual(launched, [], 'Managed storage must never launch /usr/bin/security');
+  `], { cwd: path.resolve(__dirname, '..'), env: process.env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+};
+
+module.exports.selection = ok => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-key-selection-'));
+  const bin = path.join(__dirname, '..', 'bin', 'spar.js');
+  const preload = path.join(__dirname, 'fakes', 'api-keys-cli.js');
+  const run = (args, input, extraEnv = {}) => {
+    const result = child.spawnSync(process.execPath, ['--require', preload, bin, ...args], {
+      env: { ...process.env, HOME: home, USERPROFILE: home, SPAR_HUB_DIR: path.join(home, 'hub'), NO_COLOR: '1',
+        FAKE_STATE: home, CODEX_HOME: path.join(home, 'codex'), CLAUDE_CONFIG_DIR: path.join(home, 'claude'),
+        PATH: [path.join(__dirname, 'fakes', 'bin'), path.dirname(process.execPath), process.env.PATH].join(path.delimiter),
+        ...extraEnv },
+      input, encoding: 'utf8', timeout: 120000,
+    });
+    assert.ifError(result.error);
+    assert(outputIsSafe(result.stderr + result.stdout));
+    return result;
+  };
+  const left = provider + ':' + model;
+  const match = id => run(['--auto', '--turns', '2', '--no-web', '--left', id, '--right', id, 'Fixture selection']);
+  const checks = {
+    default: () => {
+      { const r = run(['keys', 'add', provider, 'studio', '--stdin'], prefix + '-studio'); assert.equal(r.status, 0, 'stderr: ' + r.stderr + '\nstdout: ' + r.stdout); }
+      assert.match(run(['keys', 'list']).stderr, /anthropic@studio \(default\) \| auto on/);
+      const configured = run(['keys', 'budget', provider, '--amount', '5', '--expires', fixtureExpiry]);
+      assert.equal(configured.status, 0, configured.stderr);
+      const first = match(left);
+      assert.equal(first.status, 0, 'stderr: ' + first.stderr + '\nstdout: ' + first.stdout);
+      assert.match(first.stdout, /Selected studio/);
+      { const r = run(['keys', 'add', provider, 'lab', '--stdin'], prefix + '-lab'); assert.equal(r.status, 0, 'stderr: ' + r.stderr + '\nstdout: ' + r.stdout); }
+      const list = run(['keys', 'list']).stderr;
+      assert.match(list, /anthropic@studio \(default\) \| auto on/);
+      assert.match(list, /anthropic@lab \| auto off/);
+    },
+    auto: () => {
+      for (const alias of ['studio', 'lab']) {
+        { const r = run(['keys', 'add', provider, alias, '--stdin'], prefix + '-' + alias); assert.equal(r.status, 0, 'stderr: ' + r.stderr + '\nstdout: ' + r.stdout); }
+        { const r = run(['players', 'budget', provider + '@' + alias, '--amount', '5', '--expires', fixtureExpiry]); assert.equal(r.status, 0, 'stderr: ' + r.stderr + '\nstdout: ' + r.stdout); }
+      }
+      { const r = run(['keys', 'default', provider, 'studio']); assert.equal(r.status, 0, 'stderr: ' + r.stderr + '\nstdout: ' + r.stdout); }
+      { const r = run(['keys', 'auto', provider + '@studio', 'off']); assert.equal(r.status, 0, 'stderr: ' + r.stderr + '\nstdout: ' + r.stdout); }
+      { const r = run(['keys', 'auto', provider, 'lab', 'on']); assert.equal(r.status, 0, 'stderr: ' + r.stderr + '\nstdout: ' + r.stdout); }
+      const updated = run(['keys', 'budget', provider, '--amount', '6', '--expires', fixtureExpiry]);
+      assert.equal(updated.status, 0, updated.stderr);
+      assert.match(run(['keys', 'list']).stderr, /anthropic@studio \(default\) \| auto off \| \$6\.00 left/);
+      const refused = match(left);
+      assert.notEqual(refused.status, 0);
+      assert.match(refused.stderr, /auto-pick off.*spar keys auto anthropic@studio on.*spar keys default anthropic/);
+      const pinned = match(left + '@studio');
+      assert.equal(pinned.status, 0, pinned.stderr);
+      assert.match(pinned.stdout, /Selected studio/);
+      { const r = run(['keys', 'auto', provider + '@studio', 'on']); assert.equal(r.status, 0, 'stderr: ' + r.stderr + '\nstdout: ' + r.stdout); }
+      { const r = run(['keys', 'auto', provider + '@lab', 'off']); assert.equal(r.status, 0, 'stderr: ' + r.stderr + '\nstdout: ' + r.stdout); }
+      for (const command of [['keys', 'list'], ['doctor']]) {
+        const output = run(command).stderr;
+        assert.match(output, /anthropic@studio \(default\) \| auto on/);
+        assert.match(output, /anthropic@lab \| auto off/);
+      }
+      assert.match(match(left).stdout, /Selected studio/);
+    },
+    legacy: () => {
+      const fixture = { SPAR_TEST_LEGACY_API_KEY: prefix + '-previous' };
+      const added = run(['keys', 'add', provider, 'studio', '--stdin'], studioKey, fixture);
+      assert.equal(added.status, 0, added.stderr);
+      const list = run(['keys', 'list'], '', fixture);
+      assert.equal(list.status, 0, list.stderr);
+      assert.match(list.stderr, /anthropic@default \(default\) \| auto on/);
+      assert.match(list.stderr, /anthropic@studio \| auto off/);
+    },
+    advice: () => {
+      assert.match(match(left).stderr, /spar keys add anthropic <alias>.*spar keys budget anthropic@<alias>/);
+      const invalidBudget = run(['keys', 'budget', provider, '--cap', '1']);
+      assert.notEqual(invalidBudget.status, 0);
+      assert.match(invalidBudget.stderr, /Run spar keys budget anthropic --amount <usd> --expires <date>/);
+    },
+  };
+  try {
+    for (const [name, check] of Object.entries(checks)) {
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.mkdirSync(home);
+      check();
+      ok('CLI verifies API key ' + name);
+    }
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 };
 

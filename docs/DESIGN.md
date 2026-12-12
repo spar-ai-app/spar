@@ -1,3 +1,10 @@
+## 2026-12-12: Default API key selection
+
+- Apply auto-pick at initial selection for terminal and fast, relay and consult connector runs, including remote clients. Keep the selected key through continuations.
+- Publish the first active key as the default with auto-pick on in the existing registry transaction. Add subsequent keys with auto-pick off and preserve the existing default.
+- Use portable setup commands and show registry settings in doctor.
+- Exercise fresh and existing storage with CLI, registry and connector regressions on Windows and POSIX. Keep the existing registry format.
+
 ## 2026-12-11 Coding rules across surfaces
 
 - Acceptance covers terminal authors, fresh and resumed reviews, and the code planner. Connector plans and runs cover relay and fast prompts, including remote callers on phones and PCs. All account and provider variants share the same builders.
@@ -449,7 +456,7 @@ Keep launcher locks in agy's state folder. Unsandboxed launches publish one shar
   - Ctrl-C exits with its signal status and prints no plan. A planner that couldn't run (not installed, signed out, refused, failed) is reported and exits non-zero. Only a reply that ran but can't be used falls back to one piece.
   - `parsePieces` looks inside `<answer>` first. It then takes the first array of objects anywhere in the reply, so "[1]" or "[]" in prose is skipped.
   - Piece 1 may not depend on anything. Titles reject C0, DEL and C1 controls. The fallback title strips them.
-  - API players are skipped without their key. For Anthropic, that is the Keychain item or `~/.spar/anthropic-api-key`, the place the player reads it, not an environment variable. They are never the default planner (`eligible(id, 'plan')`).
+  - API players need a key. Add a Claude API key with `spar keys add anthropic <alias>`. API players are never the default planner (`eligible(id, 'plan')`).
   - Two vendors rule: a review that depends on code or writing pieces goes to a different player kind from their writer when another eligible reviewer exists. The reason then says "different player from the writer".
   - Reasons name usage windows as weekly (10080 min, `seven_day`) and 5-hour (300 min, `five_hour`).
 - Orchestrator layers and schema. The orchestrator has three layers, a versioned schema and a run mode per piece.

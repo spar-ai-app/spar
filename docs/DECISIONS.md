@@ -420,3 +420,15 @@ are Match 2.
 Connector runs use the terminal default and accept explicit Claude API aliases.
 The selected key pays for requests and continuations. Connector availability
 checks its budget and secret, and connector results identify the alias used.
+
+### Default key eligibility (Maintainer, 12 Dec 2026)
+
+The first key becomes the default. An unnamed request requires that default
+to have auto-pick on. Explicit aliases and existing continuations can use an
+auto-off key. A refused default never routes the request to another key.
+
+### First default key setup (Maintainer, 12 Dec 2026)
+
+Enable auto-pick when the first key becomes the default. Adding another key
+keeps the existing default and starts the new key with auto-pick off.
+Unqualified budget edits use the default even when auto-pick is off.

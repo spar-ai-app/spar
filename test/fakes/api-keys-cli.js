@@ -1,7 +1,18 @@
 'use strict';
 
 // Exercise the private file store on both POSIX test platforms without touching Keychain.
-Object.defineProperty(process, 'platform', { value: 'linux' });
+if (process.platform !== 'win32') Object.defineProperty(process, 'platform', { value: 'linux' });
+require('./windows-dpapi');
+// Windows has no native legacy slot. Exercise the same registry adoption with a made-up secret.
+if (process.env.SPAR_TEST_LEGACY_API_KEY) {
+  const secrets = require('../../lib/api-key-store');
+  const store = secrets.store;
+  secrets.legacyExists = () => true;
+  secrets.store = (provider, record, dir) => record.secretRef === secrets.legacyRef
+    ? { read: () => process.env.SPAR_TEST_LEGACY_API_KEY }
+    : store(provider, record, dir);
+}
+
 global.fetch = async (url, options) => {
   if (url !== 'https://api.anthropic.com/v1/messages') throw new Error('Unexpected endpoint');
   const secret = options.headers['x-api-key'];

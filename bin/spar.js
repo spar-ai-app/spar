@@ -35,9 +35,9 @@ const HELP = `
     spar keys add anthropic <alias> [--from-file PATH | --stdin]
     spar keys rename anthropic <alias> <new-alias>
     spar keys default anthropic <alias>
-    spar keys auto anthropic <alias> on|off
+    spar keys auto anthropic@<alias> on|off
     spar keys remove anthropic <alias>
-    spar players budget anthropic[@alias] [--amount <usd> --expires <date>]
+    spar keys budget anthropic[@alias] [--amount <usd> --expires <date>]
     spar players overage <claude player> on|off   control paid extra usage
     spar players list                       show player IDs, sign-in status and usage
     spar players add <claude|codex> <profile>   set up a separate sign-in
@@ -215,6 +215,8 @@ async function doctor() {
   for (const id of apiKeys.providerIds) {
     const paths = apiKeys.getProvider(id).legacy?.paths();
     if (paths) ui.say(`  ${anthropicBudget.status({ doctor: true, paths })}`);
+    try { require('../lib/api-key-cli').list(id, line => ui.say('  ' + line)); }
+    catch (error) { ui.say('  ' + error.message); }
   }
   ui.say(process.env.OPENROUTER_API_KEY ? `  ${c.green('✓')} OpenRouter: key found ${c.dim('(use --right openrouter:<model>)')}` : `  ${c.dim('·')} OpenRouter: optional. ${c.dim('Set OPENROUTER_API_KEY to play any model: https://openrouter.ai/settings/keys')}`);
   {
@@ -574,7 +576,7 @@ async function main() {
     catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
   }
   if (argv[0] === 'players' || argv[0] === 'keys') {
-    try { return await runPlayers(argv[0] === 'keys' ? argv : argv.slice(1), ui.say); }
+    try { return await runPlayers(argv[0] === 'keys' && argv[1] !== 'budget' ? argv : argv.slice(1), ui.say); }
     catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
   }
   if (argv[0] === 'remote') {

@@ -7,6 +7,7 @@ const childProcess = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+require('./windows-dpapi');
 
 const key = 'fixture-budget-connector-key-never-print';
 const cedar = 'fixture-budget-connector-cedar-never-print';
@@ -14,6 +15,7 @@ const birch = 'fixture-budget-connector-birch-never-print';
 const safe = value => [key, cedar, birch].every(secret => !value.includes(secret));
 const keychain = new Map();
 const state = process.env.FAKE_STATE;
+process.env.SPAR_TEST_DISABLE_API_KEYCHAIN = '1';
 // Record every process spar starts, and any launch that carries the key in its arguments or environment.
 const launches = [];
 for (const method of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork']) {
@@ -33,6 +35,11 @@ for (const method of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 
     }
     return original.apply(this, args);
   };
+}
+
+// The legacy suite exercises the mocked Keychain throughout.
+if (process.platform === 'darwin' && !process.env.SPAR_TEST_CONNECTOR_KEY_SELECTION) {
+  delete process.env.SPAR_TEST_DISABLE_API_KEYCHAIN;
 }
 
 const anthropic = require('../../lib/anthropic');
@@ -98,7 +105,65 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   const fable = 'anthropic:claude-fable-5-2';
   const listed = () => call('list_players', { project, limit: 100 }).items.filter(item => item.id.startsWith('anthropic:'));
 
-  const setUp = 'Claude API has no budget set. Run spar players budget anthropic --cap <usd> --until <ISO time with timezone>.';
+  if (process.env.SPAR_TEST_CONNECTOR_KEY_SELECTION) {
+    anthropic.makePlayer = make;
+    anthropic.hasKey = hasKey;
+    const keys = require('../../lib/api-keys');
+    const provider = 'anthropic';
+    const other = provider + ':claude-haiku-5-5';
+    const until = new Date(Date.now() + 2 * 3600000).toISOString();
+    const invoke = (mode, player) => mode === 'consult'
+      ? callAsync('consult', { project, player, question: 'Check key selection', wait_seconds: 20 })
+      : callAsync('run', { project, task: 'Check key selection', players: [player, other + '@birch'],
+        mode, wait_seconds: 20, progress: false });
+    const modes = ['consult', 'fast', 'relay'];
+    // Missing-key advice is available before configuring either player.
+    for (const mode of modes) {
+      const unavailable = mode === 'consult' ? await invoke(mode, fable)
+        : await callAsync('plan_run', { project, task: 'Check missing key', mode, players: [fable, other] });
+      assert.match(unavailable.error, /spar keys add anthropic <alias>.*spar keys budget anthropic@<alias>/);
+    }
+    // Switch to the in-process mock for managed Keychain writes and reads.
+    if (process.platform === 'darwin') delete process.env.SPAR_TEST_DISABLE_API_KEYCHAIN;
+    keys.add(provider, 'cedar', cedar);
+    assert.equal(keys.resolve(provider).alias, 'cedar');
+    assert.equal(keys.inventory(provider).find(key => key.default)?.alias, 'cedar');
+    keys.add(provider, 'birch', birch);
+    assert.equal(keys.inventory(provider).find(key => key.default)?.alias, 'cedar');
+    assert.equal(keys.resolve(provider, 'birch').auto, false);
+    assert.equal(keys.resolve(provider, 'cedar').alias, 'cedar');
+    for (const alias of ['cedar', 'birch']) {
+      configure(['--cap', '100', '--until', until], () => {}, keys.budgetPaths(provider, alias));
+    }
+    const originalFetch = global.fetch;
+    global.fetch = fetch;
+    const completed = async (mode, player) => {
+      const before = requests.length;
+      let run = await invoke(mode, player);
+      for (let tries = 0; run.status === 'running' && tries < 300; tries++) {
+        await new Promise(resolve => setTimeout(resolve, 30));
+        run = await callAsync('get_run', { run_id: run.run_id });
+      }
+      assert.equal(run.status, 'completed', JSON.stringify(run));
+      assert.ok(requests.slice(before).some(request => request.headers['x-api-key'] === cedar));
+    };
+    for (const mode of modes) await completed(mode, fable);
+    keys.edit('auto', provider, 'birch', 'on');
+    keys.edit('auto', provider, 'cedar', 'off');
+    for (const mode of modes) {
+      const before = requests.length;
+      const refused = await invoke(mode, fable);
+      assert.match(refused.error, /auto-pick off.*spar keys auto anthropic@cedar on.*spar keys default anthropic/);
+      assert.equal(requests.length, before);
+      await completed(mode, fable + '@cedar');
+    }
+    global.fetch = originalFetch;
+    console.log('fast, relay and consult show setup advice, run with the first default, and allow an explicit pin when auto-pick is off');
+    db.close();
+    return;
+  }
+
+  const setUp = 'Claude API has no budget set. Run spar keys budget anthropic --amount <usd> --expires <date>.';
   assert.deepEqual(listed().map(item => [item.id, item.available, item.reason]),
     anthropic.models.map(model => ['anthropic:' + model, false, setUp]));
   const noBudget = (await callAsync('consult', { project, player: 'FaBlE', question: 'Question' })).error;
@@ -110,9 +175,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   keyPresent = false;
   const noKey = listed().find(item => item.id === fable);
   assert.equal(noKey.available, false);
-  assert.equal(noKey.reason, 'No Claude API key is set up. ' + (process.platform === 'darwin'
-    ? 'Run security add-generic-password -s spar-anthropic-api -a "$USER" -w and paste the Claude API key when asked.'
-    : 'Run (umask 077; cat > ~/.spar/anthropic-api-key), paste the Claude API key, then press Ctrl-D.'));
+  assert.equal(noKey.reason, 'No Claude API key is set up. Run spar keys add anthropic <alias>, then spar keys budget anthropic@<alias> --amount <usd> --expires <date>.');
   keyPresent = true;
   const ready = listed().find(item => item.id === fable);
   assert.deepEqual(ready, { id: fable, provider: 'anthropic', billing: 'api_budget', signed_in: null, usage: 'unknown',
@@ -217,6 +280,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   keys.add(provider, 'cedar', cedar);
   keys.add(provider, 'birch', birch);
   keys.edit('default', provider, 'cedar');
+  keys.edit('auto', provider, 'cedar', 'on');
   const ledger = alias => keys.ledger(provider, keys.resolve(provider, alias));
   const cedarLedger = ledger('cedar');
   const birchLedger = ledger('birch');
@@ -245,7 +309,10 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     assert.equal(fs.readFileSync(budgetFile, 'utf8'), legacyBefore);
     charged.push(paths.keyId);
     // Force a continuation after changing the default. Its reservation still belongs to Cedar.
-    if (first) keys.edit('default', provider, 'default');
+    if (first) {
+      keys.edit('auto', provider, 'cedar', 'off');
+      keys.edit('default', provider, 'default');
+    }
     const events = [
       { type: 'message_start', message: { usage: { input_tokens: 900 } } },
       { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Answer ' + secret } },

@@ -24,8 +24,8 @@ module.exports = async ok => {
   const readBudget = () => JSON.parse(fs.readFileSync(file, 'utf8'));
   const original = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE,
     SPAR_TEST_ANTHROPIC_BASE_URL: process.env.SPAR_TEST_ANTHROPIC_BASE_URL };
-  const run = (...args) => spawnSync(process.execPath, ['--require', path.join(__dirname, 'fakes', 'legacy-keychain-empty.js'), bin, ...args], { encoding: 'utf8',
-    env: { ...process.env, NO_COLOR: '1', PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + path.dirname(process.execPath) } });
+  const run = (...args) => spawnSync(process.execPath, [bin, ...args], { encoding: 'utf8',
+    env: { ...process.env, SPAR_TEST_DISABLE_API_KEYCHAIN: '1', NO_COLOR: '1', PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + path.dirname(process.execPath) } });
   const command = (...args) => {
     const result = run('players', 'budget', 'anthropic', ...args);
     assert.equal(result.status, 0, result.stderr);
@@ -138,7 +138,7 @@ module.exports = async ok => {
     const beforeKeyFailure = readBudget();
     const noKey = makePlayer(model, { keyReader: () => { throw new Error(key); } });
     await assert.rejects(noKey.play({ prompt }), { message:
-      'Claude API key unavailable. Check the spar-anthropic-api Keychain item or ~/.spar/anthropic-api-key (0600).' });
+      'Claude API key unavailable. Run spar keys add anthropic <alias>, then spar keys budget anthropic@<alias> --amount <usd> --expires <date>.' });
     assert.deepEqual(readBudget(), beforeKeyFailure);
     assert.equal(noKey.spent, 0);
     assert.equal(fs.existsSync(log), false);
@@ -239,7 +239,7 @@ module.exports = async ok => {
     const runMatch = () => {
       const match = exec(process.execPath, ['--require', preload, bin, '--auto', '--turns', '2',
         '--left', 'anthropic:' + model, '--right', 'anthropic:' + model, 'fixture match'],
-      { env: { ...process.env, NO_COLOR: '1' }, timeout: 10000 });
+      { env: { ...process.env, SPAR_TEST_DISABLE_API_KEYCHAIN: '1', NO_COLOR: '1' }, timeout: 10000 });
       match.child.stdin.end();
       return match;
     };

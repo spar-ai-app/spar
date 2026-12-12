@@ -139,7 +139,7 @@ const text = reply => {
     refused = text(await rpc(call, 'consult', { player: 'openrouter:other/model', question: 'One question' }));
     assert.match(refused.error, /^openrouter:other\/model is not allowed in connector runs\. The owner can allow it with: spar runs enable-api /);
     refused = text(await rpc(call, 'consult', { player: 'fable', question: 'One question' }));
-    assert.match(refused.error, /^Claude Fable 5\.2 on the Claude API budget is unavailable: Claude API has no budget set\. .*Players that work right now: /);
+    assert.match(refused.error, /^Claude Fable 5\.2 on the Claude API budget is unavailable: No Claude API key is set up\. Run spar keys add anthropic <alias>.*Players that work right now: /);
     lockdown = false;
     // At the usage limit: Claude is refused with its usage reason and left out of the working names.
     const usageEvent = structuredClone(require('../fixtures/player-usage.json').claude);

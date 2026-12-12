@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The first Claude API key becomes the default with auto-pick on. Terminal and connector requests require an explicit alias when the default has auto-pick off. Doctor shows each key’s setting, and setup messages use portable key and budget commands.
+
 - Terminal and connector turns report the ledger label when a Claude API budget expires just before sending.
 
 - Connector chats use the default Claude API key and its budget. Pin a different key with `anthropic:<model>@<alias>`.
