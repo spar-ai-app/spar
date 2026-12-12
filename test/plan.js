@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const plan = require('../lib/plan');
+const { CODING_REQUIREMENTS } = require('../lib/prompts');
 
 module.exports = function checkPlan(ok, run) {
   // depends are given as 0-based indexes and become ids ("p1"), the form the planner is asked for.
@@ -575,6 +576,12 @@ module.exports = function checkPlan(ok, run) {
   assert.match(r.stderr, /Using one piece for the whole task/);
   assert.match(r.stderr, /gemini usage: /, 'quiet still shows usage notices');
   ok('plan: with --json stdout parses as JSON and everything else goes to stderr; quiet mode keeps usage notices');
+
+  r = run(['plan', '--code', '--planner', 'claude', '--players', 'claude,codex', 'build a parser'],
+    { history: true, env: { FAKE_REPLY: '<answer>' + JSON.stringify([piece('Write the parser', 'code')]) + '</answer>' } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.prompt(1).includes(CODING_REQUIREMENTS));
+  ok('plan: a coding planner receives the shared coding requirements');
 
   for (const [env, code] of [[{ FAKE_REPLY: 'Sorry, here is prose only.' }, false], [{ FAKE_REPLY: '[{"title":"x","type":"video","size":"small"}]' }, true]]) {
     r = run(['plan', ...(code ? ['--code'] : []), 'tidy the readme'], { history: true, env });
