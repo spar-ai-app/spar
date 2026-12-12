@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const child = require('child_process');
 const { setImmediate: waitForDispatch } = require('timers/promises');
-const { runPlayers } = require('../lib/players');
+const { player: terminalPlayer, runPlayers } = require('../lib/players');
 const { hasKey, makePlayer, reservationFor } = require('../lib/anthropic');
 const budget = require('../lib/anthropic-budget');
 const keys = require('../lib/api-keys');
@@ -140,6 +140,30 @@ module.exports = async ok => {
     assert.equal(requests.length, 0);
     await run('budget', 'anthropic@lab', '--amount', '3', '--expires', fixtureExpiry);
     ok('Claude API rejects duplicate aliases and secrets, unknown aliases and missing or expired budgets');
+
+    for (const [id, paths] of [[connectorId, legacy], [connectorId + '@studio', studio]]) {
+      for (const agent of [terminalPlayer(id), connector.budgetPlayer(id).agent]) {
+        const before = state(paths);
+        const originalNow = Date.now;
+        try {
+          await assert.rejects(agent.play({
+            prompt: 'Fixture deadline',
+            onStep: () => {
+              assert.equal(state(paths).calls, before.calls + 1);
+              Date.now = () => Date.parse(fixtureExpiry);
+            },
+          }), error => {
+            assert.doesNotMatch(error.message, /undefined/);
+            assert.equal(error.message, paths.label + ' budget has expired.');
+            assert.equal(error.budgetUnavailable, true);
+            return true;
+          });
+        } finally { Date.now = originalNow; }
+        assert.deepEqual(state(paths), before);
+        assert.equal(requests.length, 0);
+      }
+    }
+    ok('terminal and chat connector turns name the legacy or managed ledger when the budget expires after reservation');
 
     await run('keys', 'default', provider, 'studio');
     assert.equal(connector.budgetListing(connectorId).budget_left_usd, 2);
@@ -412,6 +436,13 @@ module.exports.cli = ok => {
         assert.deepEqual(first.players.map(player => player.requested_model), [model, model]);
       } finally { db.close(); }
     }
+    const unknown = result([...match, '--left', left + '@missing', '--right', left + '@missing', '--key', 'anthropic=studio', 'Fixture unknown']);
+    assert.match(unknown.stderr, /Unknown Claude API key alias/);
+    assert.doesNotMatch(unknown.stdout + unknown.stderr, /Selected studio/);
+    assert.match(result(['keys', 'list', 'gemini']).stderr, /Use anthropic as the API key provider/);
+    assert.match(result(['players', 'budget', 'gemini']).stderr, /Use anthropic as the API key provider/);
+    assert.match(result(['--key', 'gemini=lab']).stderr, /Use --key anthropic=<alias> once per match/);
+    assert.match(result(['--key', 'anthropic=lab', '--key', 'anthropic=studio']).stderr, /once per match/);
     ok('CLI matches honor explicit aliases, run-level keys and defaults, and refuse Claude API code matches');
 
     const mixed = result([...match, '--left', 'claude', '--right', left + '@studio',
@@ -426,5 +457,104 @@ module.exports.cli = ok => {
     const childKeys = fs.readFileSync(path.join(home, 'keys-claude'), 'utf8');
     assert.doesNotMatch(childKeys, /ANTHROPIC_(?:API_KEY|AUTH_TOKEN)/);
     ok('A managed Claude API match keeps Anthropic credentials out of the companion CLI environment');
+    run(['keys', 'rename', provider, 'studio', 'maple']);
+    run(['keys', 'auto', provider, 'maple', 'on']);
+    run(['players', 'budget', 'anthropic@maple', '--cap', '6', '--until', fixtureExpiry]);
+    assert.match(run(['players', 'keys', 'list', provider]).stderr, /anthropic@maple \| auto on \| \$5\./);
+    run(['players', 'budget', 'anthropic@maple', '--off']);
+    assert.match(run(['keys', 'list', provider]).stderr, /anthropic@maple \| auto on \| no budget/);
+
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
+};
+
+module.exports.concurrent = async ok => {
+  if (!process.getuid) return;
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-api-key-race-'));
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  const preload = require.resolve('./fakes/api-keys-cli');
+  const children = [];
+  function worker(script, args = []) {
+    const proc = child.spawn(process.execPath, ['--require', preload, '-e', script, ...args], {
+      cwd: path.resolve(__dirname, '..'), env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    });
+    children.push(proc);
+    const messages = [];
+    let output = '';
+    for (const stream of [proc.stdout, proc.stderr]) stream.on('data', chunk => { output += chunk; });
+    proc.on('message', message => messages.push(message));
+    const done = new Promise(resolve => proc.once('close', resolve));
+    return { proc, messages, done, safe: () => outputIsSafe(output) };
+  }
+  try {
+    const setup = worker(`
+      const keys = require('./lib/api-keys');
+      const budget = require('./lib/anthropic-budget');
+      keys.add('anthropic', 'maple', 'fixture-credential-maple');
+      budget.configure(['--cap', '1', '--until', process.argv[1]], () => {}, keys.budgetPaths('anthropic', 'maple'));
+    `, [fixtureExpiry]);
+    assert.equal(await setup.done, 0);
+    const reserve = `
+      const keys = require('./lib/api-keys');
+      const budget = require('./lib/anthropic-budget');
+      const provider = 'anthropic';
+      const key = keys.resolve(provider, 'maple');
+      const paths = keys.ledger(provider, key);
+      process.send('ready');
+      process.once('message', async () => {
+        try {
+          await budget.charge('fixture', budget.scale, () => async (_until, settle) => {
+            process.send('reserved');
+            await new Promise(resolve => process.once('message', resolve));
+            settle({ cost: budget.scale / 2 });
+          }, paths, action => keys.withActive(provider, key.id, action));
+          process.send('settled', () => process.disconnect());
+        } catch (error) {
+          process.send(error.budgetUnavailable && error.message.includes('exceed') ? 'unaffordable' : 'unexpected',
+            () => process.disconnect());
+        }
+      });
+    `;
+    const first = worker(reserve);
+    const second = worker(reserve);
+    await Promise.all([first, second].map(racer => Promise.race([
+      new Promise(resolve => racer.proc.once('message', resolve)), racer.done,
+    ])));
+    assert.deepEqual(first.messages, ['ready']);
+    assert.deepEqual(second.messages, ['ready']);
+    const outcome = racer => Promise.race([new Promise(resolve => racer.proc.once('message', resolve)), racer.done]);
+    const outcomes = [outcome(first), outcome(second)];
+    first.proc.send('start');
+    second.proc.send('start');
+    const results = await Promise.all(outcomes);
+    assert.deepEqual([...results].sort(), ['reserved', 'unaffordable']);
+
+    // Edit from another process while the winning request still holds its reservation.
+    const change = worker(`
+      const keys = require('./lib/api-keys');
+      const provider = 'anthropic';
+      const key = keys.resolve(provider, 'maple');
+      keys.edit('rename', provider, 'maple', 'willow');
+      keys.edit('remove', provider, 'willow', undefined, key.id);
+    `);
+    assert.equal(await change.done, 0);
+    const winner = results[0] === 'reserved' ? first : second;
+    winner.proc.send('finish');
+    assert.deepEqual(await Promise.all([first.done, second.done]), [0, 0]);
+    assert.equal(winner.messages.at(-1), 'settled');
+    const root = path.join(home, '.spar', 'api-keys');
+    const [key] = JSON.parse(fs.readFileSync(path.join(root, 'registry.json'))).anthropic.keys;
+    assert.equal(key.alias, 'willow');
+    assert.equal(key.removed, 'deleted');
+    const ledger = path.join(root, key.ledgerDir);
+    const state = JSON.parse(fs.readFileSync(path.join(ledger, 'budget.json')));
+    assert.equal(state.calls, 1);
+    assert.equal(state.spent_usd, 0.5);
+    assert(!fs.existsSync(path.join(ledger, 'secret')));
+    assert(outputIsSafe(fs.readFileSync(path.join(ledger, 'spend.log'), 'utf8')));
+    assert([setup, first, second, change].every(proc => proc.safe()));
+    ok('Only one process reserves the last affordable call and settles after another process renames and removes its key');
+  } finally {
+    for (const proc of children) if (proc.exitCode === null) proc.kill();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 };
