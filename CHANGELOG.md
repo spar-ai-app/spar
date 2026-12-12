@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Terminal and connector turns report the ledger label when a Claude API budget expires just before sending.
+
 - Connector chats use the default Claude API key and its budget. Pin a different key with `anthropic:<model>@<alias>`.
 
 - Canonical history imports stream large binary attachments and preserve their bytes on export.

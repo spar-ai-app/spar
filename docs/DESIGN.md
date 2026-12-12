@@ -9,6 +9,12 @@
 - Keep the existing safe-cut search. If every candidate fails, hold the remaining text for whole-string redaction.
 - Cap pending text at two redaction windows plus one storage chunk, measured in UTF-16 code units. Refuse the attachment above that ceiling and use the existing import rollback.
 - Test rejected candidates with fake credentials, exact bytes for clean UTF text, and the ceiling on a staged single-line attachment. No schema change.
+## 2026-12-11: Provider-generic API key registry
+
+- Keep Anthropic as the sole enabled provider. Describe its key label, legacy storage and player adapter in one table.
+- Route key commands, budget commands, terminal selectors, listings and connector players through the table. Preserve existing messages, flags and alias precedence.
+- Keep the current registry schema, key IDs, legacy paths and locks. In-flight reservations settle on the original ledger after rename or removal.
+- Check command compatibility, connector modes, secret redaction, Windows storage and cross-process reservations with fake transports.
 
 ## 2026-12-11 Connector Claude API key selection
 

@@ -275,5 +275,56 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   for (const paths of [cedarLedger, birchLedger]) assert.ok(safe(fs.readFileSync(paths.log, 'utf8')));
   assert.deepEqual(launches.filter(launch => launch.key), []);
   console.log('connector default and pinned keys pay from their own budgets, continuations stay pinned, and replies and records hide secrets');
+  // Run both engines through plan and start with a non-default pin.
+  global.fetch = async (_url, options) => {
+    assert.equal(options.headers['x-api-key'] === birch, true);
+    const events = [
+      { type: 'message_start', message: { usage: { input_tokens: 10 } } },
+      { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Pinned answer ' + birch } },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 10 } },
+      { type: 'message_stop' },
+    ];
+    return new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''));
+  };
+  for (const mode of ['fast', 'relay']) {
+    keys.edit('default', provider, 'cedar');
+    const pinned = fable + '@birch';
+    const planned = await callAsync('plan_run', { project, task: 'Check the pinned key', mode,
+      players: [pinned, 'codex'], web: true });
+    assert.ok(planned.plan_id, JSON.stringify(planned));
+    assert.ok(JSON.stringify(planned).includes(pinned));
+    keys.edit('default', provider, 'default');
+    const started = await callAsync('start_run', { plan_id: planned.plan_id, wait_seconds: 20, progress: false });
+    let report = started;
+    for (let tries = 0; report.status === 'running' && tries < 300; tries++) {
+      await new Promise(resolve => setTimeout(resolve, 30));
+      report = await callAsync('get_run', { run_id: planned.plan_id });
+    }
+    assert.equal(report.status, 'completed', JSON.stringify(report));
+    const row = db.prepare('SELECT id, raw_json FROM matches WHERE id = ?').get(planned.plan_id);
+    assert.ok(safe(row.raw_json));
+    const attempts = matchDetails(db, row).turns.flatMap(turn => turn.attempts);
+    const paid = attempts.filter(attempt => attempt.billing === 'api_budget');
+    assert.ok(paid.length);
+    assert.ok(safe(JSON.stringify(attempts)));
+    assert.ok(paid.some(attempt => attempt.key_alias === 'birch' && attempt.reply?.includes('[redacted]')),
+      JSON.stringify(paid));
+    const { outgoing, snapshotRow } = require('../../lib/hub/sync-data');
+    const messages = db.prepare(`SELECT m.id FROM messages m JOIN conversation_segments s ON s.id = m.segment_id
+      WHERE s.conversation_id = ? AND m.content LIKE ?`).all(row.id, '%[redacted]%');
+    assert.ok(messages.length);
+    for (const message of messages) {
+      const snapshot = snapshotRow(db, { entity: 'messages', id: message.id });
+      const wire = outgoing(db, snapshot, 'fixture-device');
+      assert.ok(wire?.row.content.includes('[redacted]') && safe(JSON.stringify(wire)));
+    }
+    const audit = [];
+    const log = console.log;
+    try {
+      console.log = line => audit.push(line);
+      assert.equal(require('../../lib/hub/run-owner').runOwner(['audit', row.id]), 0);
+    } finally { console.log = log; }
+    assert.ok(audit.length && audit.every(safe));
+  }
   db.close();
 })().catch(error => { console.error(error); process.exitCode = 1; });

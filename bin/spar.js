@@ -124,9 +124,14 @@ function parseArgs(argv) {
       case '--allow-dirty': o.allowDirty = true; break;
       case '--key': {
         const value = val();
-        const alias = value.startsWith('anthropic=') && value.slice('anthropic='.length);
-        if (o.keyAlias || !apiKeys.validAlias(alias)) throw new Error('Use --key anthropic=<alias> once per match.');
-        o.keyAlias = alias;
+        const equals = value.indexOf('=');
+        const provider = value.slice(0, equals);
+        const alias = value.slice(equals + 1);
+        o.keyOverrides ??= new Map();
+        if (equals < 1 || !apiKeys.getProvider(provider) || o.keyOverrides.has(provider) || !apiKeys.validAlias(alias)) {
+          throw new Error(`Use ${apiKeys.providerIds.map(id => '--key ' + id + '=<alias>').join(' or ')} once per match.`);
+        }
+        o.keyOverrides.set(provider, alias);
         break;
       }
       case '--use-api-keys': o.keepKeys = true; break;
@@ -207,7 +212,10 @@ async function doctor() {
     try { ui.say(`  · ${id} usage: ${usage.describe(id, fallback)}`); }
     catch (error) { ui.say(`  · ${id} usage unavailable: ${error.message}`); }
   }
-  ui.say(`  ${anthropicBudget.status({ doctor: true })}`);
+  for (const id of apiKeys.providerIds) {
+    const paths = apiKeys.getProvider(id).legacy?.paths();
+    if (paths) ui.say(`  ${anthropicBudget.status({ doctor: true, paths })}`);
+  }
   ui.say(process.env.OPENROUTER_API_KEY ? `  ${c.green('✓')} OpenRouter: key found ${c.dim('(use --right openrouter:<model>)')}` : `  ${c.dim('·')} OpenRouter: optional. ${c.dim('Set OPENROUTER_API_KEY to play any model: https://openrouter.ai/settings/keys')}`);
   {
     // Hub database errors that chat connections (spar mcp) hit in the past week.
@@ -595,19 +603,15 @@ async function main() {
   }
   o.left ??= 'claude';
   o.right ??= /^claude(?:@|$)/.test(o.left) ? 'codex' : 'claude';
-  if (o.keyAlias) {
-    for (const side of ['left', 'right']) {
-      const selector = anthropic.isAnthropic(o[side]) && apiKeys.parseSelector(o[side]);
-      if (selector && selector.alias === undefined) {
-        o[side] += '@' + o.keyAlias;
-      }
-    }
+  if (o.keyOverrides) {
+    for (const side of ['left', 'right']) o[side] = apiKeys.applyKeyOverride(o[side], o.keyOverrides);
   }
-  // Terminal Claude API slots authenticate in process. Their shell credentials must
-  // stay out of child processes even if another slot uses --use-api-keys.
-  if ([o.left, o.right].some(anthropic.isAnthropic)) {
+  // Managed API players authenticate in process. Keep their shell credentials out of companion CLIs.
+  for (const id of [o.left, o.right]) {
+    const credentials = apiKeys.selectorProvider(id)?.shellCredentials;
+    if (!credentials) continue;
     for (const name of Object.keys(process.env)) {
-      if (/^ANTHROPIC_(?:API_KEY|AUTH_TOKEN)$/i.test(name)) delete process.env[name];
+      if (credentials.test(name)) delete process.env[name];
     }
   }
   const piped = !process.stdin.isTTY;
@@ -768,9 +772,12 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     if (history) history.outcome = { ended_reason: 'preflight_refusal', refusal_reason: reason };
     return code;
   };
-  if (o.code && [o.left, o.right].some(anthropic.isAnthropic)) {
-    ui.say(c.red(`  ${anthropic.codeRefusal}`));
-    return refuse('unsupported_code_player');
+  if (o.code) {
+    const config = apiKeys.selectorProvider(o.left) ?? apiKeys.selectorProvider(o.right);
+    if (config) {
+      ui.say(c.red(`  ${config.player.codeRefusal}`));
+      return refuse('unsupported_code_player');
+    }
   }
   if (o.code && o.keepKeys) {
     ui.say(c.red("  API keys aren't allowed in code matches. Run code matches on your plans."));
@@ -807,7 +814,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
 
   const installed = new Map();
   for (const a of [L, R]) {
-    if (a.id === 'anthropic') continue;
+    if (apiKeys.getProvider(a.id)) continue;
     if (a.api) {
       if (!process.env.OPENROUTER_API_KEY) { ui.say(c.red('  No OpenRouter key.') + c.dim(' Get one at https://openrouter.ai/settings/keys and set OPENROUTER_API_KEY.')); return refuse('openrouter_key_missing'); }
       if (o.code) { ui.say(c.red(`  ${a.name} can't edit files.`) + c.dim(' Code matches need Claude Code, Codex or Gemini on both sides.')); return refuse('unsupported_code_player'); }
@@ -951,7 +958,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   // spar plan reads the turn itself and prints its own output.
   if (o.capture) { o.capture(res); return res.turns ? 0 : 1; }
   // A branch was made: always show how to keep or undo it, even if no turn finished.
-  if (!res.turns && !res.gitInfo && ![L, R].some(a => a.id === 'anthropic' && a.spent > 0)) return 1;
+  if (!res.turns && !res.gitInfo && ![L, R].some(a => apiKeys.getProvider(a.id) && a.spent > 0)) return 1;
   report(opts, res);
   if (!o.code && res.answer) {
     if (process.stdout.isTTY) ui.say(`  ${c.bold('FINAL ANSWER')}\n`);
