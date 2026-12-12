@@ -4,6 +4,11 @@
 - Keep the five requirements in one short prompt block. Connector instructions apply it when the task is about code, since connector runs also take other tasks.
 - Exercise terminal prompts and connector previews and turns with stand-ins. Make a missing connector surface block agreement even when the review says PASS. Keep the existing review and bug-list checks.
 - Document the rules in the README. For example, the code author previously saw “Keep the full scope.” The shared block now also says “List every surface in the spec's acceptance criteria” and calls out missing surfaces as BLOCKING.
+## 2026-12-11 History import redaction boundaries
+
+- Keep the existing safe-cut search. If every candidate fails, hold the remaining text for whole-string redaction.
+- Cap pending text at two redaction windows plus one storage chunk, measured in UTF-16 code units. Refuse the attachment above that ceiling and use the existing import rollback.
+- Test rejected candidates with fake credentials, exact bytes for clean UTF text, and the ceiling on a staged single-line attachment. No schema change.
 
 ## 2026-12-11 Connector Claude API key selection
 
