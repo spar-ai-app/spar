@@ -9,6 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-pick-'));
+Object.assign(process.env, { HOME: root, USERPROFILE: root, SPAR_TEST_DISABLE_API_KEYCHAIN: '1' });
 const state = { ids: [], noPass: new Set(), signedOut: new Set(), paid: new Set(), budget: false, webBudget: true, checked: [] };
 
 const players = require('../../lib/players');
@@ -29,7 +30,7 @@ require('../../lib/usage').createUsage = () => ({
 });
 const runPlayers = require('../../lib/hub/run-players');
 runPlayers.budgetStatus = () => (state.budget ? { ok: true } : { ok: false, reason: 'No budget.' });
-runPlayers.budgetPlayer = id => (state.budget ? { agent: { id, api: true, billing: 'api_budget', precheck: web => web && !state.webBudget ? { ok: false, reason: 'No web budget.' } : runPlayers.budgetStatus() } } : { reason: 'No budget.' });
+runPlayers.budgetPlayer = id => (state.budget ? { agent: { id, api: true, billing: 'api_budget', keyAuto: !state.autoOff, keyBinding: { provider: 'anthropic', id: 'fixture', alias: 'default' }, precheck: web => web && !state.webBudget ? { ok: false, reason: 'No web budget.' } : runPlayers.budgetStatus() } } : { reason: 'No budget.' });
 
 const { openHub, addAccount, addProject } = require('../../lib/hub/store');
 const { addRunTools, runScope } = require('../../lib/hub/runs');
@@ -64,8 +65,12 @@ const { callTool } = require('../../lib/hub/mcp');
     const task = 'Review this patch';
     const review = await run({ task });
     assert.deepEqual(review.players, [fable, 'codex']);
-    assert.deepEqual(review.notices, ['Picked Fable (Claude API budget): the task is a review.']);
+    assert.deepEqual(review.notices, ['Picked Fable (Claude API budget): the task is a review.',
+      `This run is billed to API key anthropic@default on ${os.hostname()}.`]);
     assert.ok(!state.checked.includes('claude'));
+    state.autoOff = true;
+    assert.deepEqual((await run({ task })).players, ['claude', 'codex']);
+    state.autoOff = false;
     const plain = await run({ task: 'Implement pagination' });
     assert.deepEqual(plain.players, ['claude', 'codex']);
     assert.deepEqual(plain.notices, []);
@@ -78,6 +83,16 @@ const { callTool } = require('../../lib/hub/mcp');
     const noBudget = await run({ task });
     assert.deepEqual(noBudget.players, ['claude', 'codex']);
     assert.deepEqual(noBudget.notices, []);
+    const keys = require('../../lib/api-keys');
+    const resolveConfigured = keys.resolveConfigured;
+    keys.resolveConfigured = () => ({ id: 'missing-secret', auto: true });
+    try {
+      const unbound = await run({ task });
+      assert.deepEqual(unbound.players, ['claude', 'codex']);
+      assert.deepEqual(unbound.notices, ['Fable was skipped because its API key could not be bound.']);
+    } finally {
+      keys.resolveConfigured = resolveConfigured;
+    }
     console.log('spar_run picks Fable first for a review with a Claude API budget and uses CLI players for plain tasks or unavailable budgets');
 
     state.budget = true;

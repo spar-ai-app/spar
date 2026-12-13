@@ -2,6 +2,8 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Validate approved key identities before handling skippable automatic player refusals. Preserve skipped roster slots for positional key bindings.
+
 - Treat an agy update as a trigger to refresh Gemini connector safety evidence while keeping the requesting run refused.
 - Check query plans, committed chunk sizes and CPU work directly so host scheduling delays cannot stand in for regressions.
 - Scope Keychain platform simulation to backend selection so Windows key tests still exercise native paths, ACLs and file publication.
@@ -254,3 +256,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Apply auto-pick when selecting an unnamed key. Budget edits and pinned continuations use the key they already identify.
 
 - Capture provider requests before extracting transport. Check cancellation accounting separately from clean EOF with final usage.
+
+- Persist paid key IDs from plan through execution and recheck by ID before reserving. Match complete admin requests, and scan tasks and player selectors independently for credentials.
