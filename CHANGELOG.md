@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On Mac, spar automatically checks updated Gemini CLI versions for connector runs. Incomplete checks that started a Gemini turn and confirmed failures wait 24 hours before retrying automatically. A refusal before the first turn can retry right away. Confirmed failures include the evidence folder.
+
 - Claude API requests use a shared request runner with the same request payloads, key selection and ledgers. Requests cancelled before their final usage arrives and ambiguous HTTP failures keep their reservations.
 
 - Load-resistant checks use committed row counts and a forced sync budget (`hub-sync-concurrent`, `hub-sync-review`), actual search plans and an attachment lookup index (`hub-search`), CPU time (`redact`, `recall-hardening`, `pong-anim`), and observed overlap (`run-engine`). Connector checks use held locks, timeout reasons, wait slots, sender-reported turn age and request or child watchdogs (`connector-leases`, `hub-gemini`, `one-call`, `runs`, `run-access`, `audit`). Intentional minimum waits for sync pacing, lock backoff, launcher contention and tunnel grace remain, as do platform fixture watchdogs and the opt-in real CLI gate in `test/test.js`.

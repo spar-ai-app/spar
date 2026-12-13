@@ -295,7 +295,7 @@ module.exports = async function testRuns(ok) {
     const space = line.indexOf(' ');
     return [line.slice(0, space), JSON.parse(line.slice(space + 1))];
   });
-  const env = { ...process.env, SPAR_TEST_DISABLE_API_KEYCHAIN: '1', HOME: root, USERPROFILE: root, SPAR_HUB_DIR: database,
+  const env = { ...process.env, SPAR_TEST_DISABLE_API_KEYCHAIN: '1', SPAR_TEST_DISABLE_AUTO_PROBE: '1', HOME: root, USERPROFILE: root, SPAR_HUB_DIR: database,
     FAKE_STATE: root, FAKE_CONNECTOR_HOLD_FILE: hold, FAKE_CONNECTOR_BREACH_FILE: breach, OPENAI_API_KEY: secret, FAKE_CLAUDE_AUTH_METHOD: 'claude.ai',
     CLAUDE_CONFIG_DIR: path.join(root, 'claude'), CODEX_HOME: path.join(root, 'codex'),
     PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH };
@@ -700,16 +700,16 @@ module.exports = async function testRuns(ok) {
     assert.match(paid.usage, /seven_day 100% used, resets .+, on paid overage/);
     fs.unlinkSync(path.join(root, '.spar', 'usage.json'));
     ok('hub player discovery reports usage for unavailable players and unknown when no usage was observed');
-    assert.equal(pausedPlayers.find(item => item.id === 'gemini').reason, process.platform === 'win32'
+    const geminiReason = process.platform === 'win32'
       ? 'Gemini is unavailable for connector runs on Windows.'
-      : require('../lib/connector-recipes').geminiProbeNotice());
+      : 'Gemini has no lockdown pass for this version, so phone runs refuse it. Run spar runs probe gemini on this Mac.';
+    assert.equal(pausedPlayers.find(item => item.id === 'gemini').reason, geminiReason);
     await delay(300);
     assert.ok(!fs.existsSync(path.join(root, 'status.log')), 'No sign-in check starts while runs are paused.');
     db.exec("DELETE FROM connector_run_settings WHERE key IN ('approval', 'paused')");
     const geminiPass = { ...pass, provider: 'gemini', recipe: recipes.gemini.id, version: 'prior' };
     fs.writeFileSync(passesPath, JSON.stringify([...(canRunClaude ? [pass] : []), geminiPass]), { mode: 0o600 });
-    assert.match((await tool('consult', { project, player: 'gemini', question: 'One question', web: true })).error,
-      /Gemini (?:has no lockdown pass|is unavailable for connector runs on Windows)/);
+    assert.ok((await tool('consult', { project, player: 'gemini', question: 'One question', web: true })).error.startsWith(geminiReason + ' '));
     ok('connector runs refuse Gemini with a stale pass');
     let players = await tool('list_players', { project });
     for (let tries = 0; canRunClaude && tries < 100; tries++) {
@@ -739,21 +739,19 @@ module.exports = async function testRuns(ok) {
       assert.ok(!fs.existsSync(path.join(root, 'status.log')));
     }
     assert.match(players.items.find(item => item.id === 'codex').reason, /runs probe codex/);
-    const geminiReason = canRunClaude
-      ? 'Gemini has no lockdown pass for this version, so phone runs refuse it. Run spar runs probe gemini on this Mac.'
-      : 'Gemini is unavailable for connector runs on Windows.';
     assert.equal(players.items.find(item => item.id === 'gemini').reason, geminiReason);
-    // Codex and Gemini are refused before any of their CLIs is started, even for a sign-in check.
+    // Neither refused player starts a chat turn or sign-in check.
+    const refusedGemini = error => refusedWith(error, geminiReason);
     const refusedDebates = [['codex', 'claude'], ['gemini', 'claude'], ['codex@work', 'claude']];
     if (canRunClaude) refusedDebates.push(['claude', 'codex']);
     for (const refused of refusedDebates) {
       const provider = refused.find(player => player !== 'claude').split('@')[0];
       const { error } = await tool('plan_run', { ...params, players: refused, web: true });
-      if (provider === 'gemini') refusedWith(error, geminiReason);
+      if (provider === 'gemini') refusedGemini(error);
       else assert.match(error, /Run spar runs probe codex/);
     }
     for (const web of [false, true]) {
-      refusedWith((await tool('consult', { project, player: 'gemini', question: 'One question', web })).error, geminiReason);
+      refusedGemini((await tool('consult', { project, player: 'gemini', question: 'One question', web })).error);
     }
     // A fresh setup receives the key and budget commands before any request.
     refusedWith((await tool('consult', { project, player: 'anthropic:claude-haiku-5-5', question: 'One question' })).error,
@@ -774,7 +772,8 @@ module.exports = async function testRuns(ok) {
     if (canRunClaude) assert.doesNotMatch(fs.readFileSync(path.join(root, 'status.log'), 'utf8'), /^codex /m);
     assert.ok(!fs.existsSync(path.join(root, 'keys-agy')) && !fs.existsSync(path.join(root, 'keys-codex')));
     if (!canRunClaude) assert.ok(!fs.existsSync(path.join(root, 'keys-claude')));
-    ok('connector runs refuse Codex and Gemini with the reason, list them as unavailable, start none of their CLIs, and check no sign-in while paused');
+    assert.ok(!fs.existsSync(path.join(root, '.spar', 'probes')));
+    ok('connector runs refuse Codex and Gemini with the reason, list them as unavailable, start no chat turns, and check no sign-in while paused');
     const page = await tool('list_projects', { offset: 1, limit: 1 });
     assert.deepEqual(page, { items: [], total: 1, has_more: false });
     assert.match((await tool('plan_run', { ...params, turns: 7 })).error, /Invalid value/);

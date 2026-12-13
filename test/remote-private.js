@@ -570,7 +570,7 @@ function testPrivate(ok = console.log) {
   const hub = path.join(home, '.spar', 'hub');
   const env = { ...process.env, HOME: home, USERPROFILE: home, SPAR_HUB_DIR: hub,
     SPAR_REMOTE_SYNTHETIC_DIR: path.join(home, 'synthetic'), SPAR_REMOTE_PUBLIC_URL: 'https://ignored.invalid',
-    TUNNEL_TOKEN: 'unused-fake', SPAR_CONNECTOR_OPENROUTER_API_KEY: '' };
+    TUNNEL_TOKEN: 'unused-fake', SPAR_CONNECTOR_OPENROUTER_API_KEY: '', SPAR_TEST_DISABLE_AUTO_PROBE: '1' };
   const command = (input, ...args) => spawnSync(process.execPath, [...flags, '--require', fake, ...args],
     { env, input, encoding: 'utf8', timeout: 60_000 });
   const run = (input, ...args) => command(input, bin, 'remote', ...args);

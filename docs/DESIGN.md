@@ -1,3 +1,10 @@
+## 2026-12-12: Automatic Gemini connector probe
+
+- Claude Desktop, claude.ai and phone share the connector gate. On Mac it schedules the existing probe for a version without a pass. The requesting run remains refused. Terminal match behavior and Windows PC refusal stay as before.
+- The Mac capture tick checks the same gate independently of history sync. A detached worker locks the probes folder and shares the manual probe lock. It checks the installed version again before starting.
+- Private per-version attempt records limit automatic starts to once per rolling day and point to the existing evidence format. The current pass file remains the only source of launch permission.
+- Exercise two caller processes, a fresh pass, a failed probe and its cooldown, the capture tick, and Windows refusal with fakes. Removing the scheduling calls disables automatic starts without changing existing passes.
+
 ## 2026-12-12: Shared API request runner
 
 - Keep request bytes and selected key pinning identical for terminal, Claude Desktop, claude.ai remote and phone, and Windows PC. The coordinator checks live clients after merge.
