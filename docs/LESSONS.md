@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Treat an agy update as a trigger to refresh Gemini connector safety evidence while keeping the requesting run refused.
 - Check query plans, committed chunk sizes and CPU work directly so host scheduling delays cannot stand in for regressions.
 - Scope Keychain platform simulation to backend selection so Windows key tests still exercise native paths, ACLs and file publication.
 - Observe legacy retirement at the IPC probes and control elapsed time so slow status calls cannot put the first survival check past the deadline.

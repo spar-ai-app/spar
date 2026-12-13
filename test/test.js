@@ -2802,6 +2802,7 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
   let srv;
   (async () => {
     await require('./openrouter-budget')(ok);
+    await require('./gemini-reprobe')(ok);
     await require('./pong-anim')(ok);
     require('./player-fit')(ok);
     if (hasSqlite) {
