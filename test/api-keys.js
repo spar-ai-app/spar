@@ -532,9 +532,9 @@ module.exports.cli = ok => {
     const unknown = result([...match, '--left', left + '@missing', '--right', left + '@missing', '--key', 'anthropic=studio', 'Fixture unknown']);
     assert.match(unknown.stderr, /Unknown Claude API key alias/);
     assert.doesNotMatch(unknown.stdout + unknown.stderr, /Selected studio/);
-    assert.match(result(['keys', 'list', 'gemini']).stderr, /Use anthropic as the API key provider/);
-    assert.match(result(['players', 'budget', 'gemini']).stderr, /Use anthropic as the API key provider/);
-    assert.match(result(['--key', 'gemini=lab']).stderr, /Use --key anthropic=<alias> once per match/);
+    assert.match(result(['keys', 'list', 'unknown-provider']).stderr, /Use anthropic or gemini as the API key provider/);
+    assert.match(result(['players', 'budget', 'unknown-provider']).stderr, /Use anthropic or gemini as the API key provider/);
+    assert.match(result(['--key', 'unknown-provider=lab']).stderr, /Use --key anthropic=<alias> or --key gemini=<alias> once per match/);
     assert.match(result(['--key', 'anthropic=lab', '--key', 'anthropic=studio']).stderr, /once per match/);
     ok('CLI matches honor explicit aliases, run-level keys and defaults, and refuse Claude API code matches');
 
