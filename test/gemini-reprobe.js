@@ -113,8 +113,8 @@ module.exports = async function testGeminiReprobe(ok) {
   try {
     fs.writeFileSync(preload, '(' + fakeWorker.toString() + ')(' + JSON.stringify(repo) + ',' + JSON.stringify(home) + ')');
     const windows = "Object.defineProperty(process, 'platform', { value: 'win32' });";
-    assert.equal(await call(windows + "console.log(require('./lib/connector-recipes').connectorRefusal('gemini'))"),
-      'Gemini is unavailable for connector runs on Windows.');
+    assert.match(await call(windows + "console.log(require('./lib/connector-recipes').connectorRefusal('gemini'))"),
+      /Run spar runs probe gemini on this PC\./);
     assert.equal(fs.existsSync(probes), false);
     if (process.platform === 'win32') return;
 

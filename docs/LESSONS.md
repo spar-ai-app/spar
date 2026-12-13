@@ -7,6 +7,14 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Apply the same project exclusions to remote search and resume, and keep remote grants separate from the local cross-account opt-in.
 
 - Match unfiled conversations against the global history grant with NULL-safe equality, and filter account access before ranking titles.
+- Read Windows ACL owners with .NET and give stripped PowerShell processes a private temp directory to avoid module startup stalls.
+- Suppress PowerShell 5.1 progress before module loading when an encoded command pipes stderr.
+- Check lease renewal before a Windows connector guard sends its start message.
+- Keep NTFS device and file IDs as BigInts through token checks.
+- Require process cleanup even for informational probe checks.
+- Check for relevant entries before validating a shared probe file’s ACL.
+
+- On Windows, contain a connector's descendants before launch. Taskkill alone cannot confirm cleanup once the launcher exits.
 
 - Check whether read-only operations change directory ctime before relying on a Windows ACL cache.
 

@@ -1,3 +1,22 @@
+## 2026-12-13: Windows connector guard assembly
+
+- Compile the job guard once into `windows-job` in spar's private data directory and load it per turn with no cmdlets. Windows CI measured 17 to 26 seconds to ready per turn before this change.
+
+## 2026-12-13: Windows trusted-owner startup
+
+- Read only the NTFS owner with .NET and disable PowerShell module auto-loading in `lib/players.js`. Preserve strict refusal and the five-second success cache.
+- Give only this PowerShell spawn 30 seconds, a private temporary directory and drive-absolute profile paths. No data migration. Revert the helper and its fixture together to roll back.
+- Verify the spawn contract in `test/gemini-windows.js` on Mac and the real owner check on Windows CI. The shared check covers the terminal probe, PC chat, and phone or remote connections to Windows for all applicable accounts. Gemini uses this check for connector storage.
+
+## 2026-12-13: Windows Gemini connector
+
+- Enable the shared Gemini connector recipe for Claude Desktop MCP and remote workers on Windows after an exact Windows agy probe pass. The terminal runs the manual probe. Automatic checks stay on macOS.
+- Verify Windows ACLs before copying or accepting tokens, secure scratch storage before writing credentials, and redirect the Windows profile environment. Keep the format and refresh rules.
+- Keep the Windows turn in a job until all descendants stop. Taskkill handles early stops, but cannot prove that descendants of an exited launcher are gone.
+- Exercise missing and foreign passes, ACL refusals, probe controls, stream breaches, and normal and interrupted tree cleanup with fixture agy. Run native ACL and process checks on Windows CI. Park the live probe and chat turn for the founder's next PC session. Require Fable review before merge.
+- Windows libuv fills omitted profile variables from the parent environment, so set them explicitly at every connector spawn. Point `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and `HOMEDRIVE` plus `HOMEPATH` at the scratch home, and temp overrides at a private directory inside it. Clear `XDG_*`, `GEMINI_CLI_HOME` and other inherited profile overrides. agy uses `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` and `.gemini/antigravity-cli/antigravity-oauth-token` under that home. Which variables the real Windows agy build reads still needs the PC check.
+- OpenRouter visibility is intentional. `lib/players.js` prints an API key reference with unknown sign-in and usage. In `lib/hub/runs.js`, the connector lists only OpenRouter models registered by `spar runs enable-api` and excludes them from automatic picks. An explicit connector run uses `SPAR_CONNECTOR_OPENROUTER_API_KEY` and the registered budget. `OPENROUTER_API_KEY` is for terminal play, as set out in `lib/openrouter.js`.
+
 ## 2026-12-13: Windows private ACL checks
 
 - Cache the validated Windows account and reuse a successful ACL check for up to five seconds while the absolute path, file identity and change time match. Grants and new secret writes always verify fresh.

@@ -2,7 +2,13 @@
 
 ## Unreleased
 
+- Windows Gemini connector turns load a process guard compiled once into spar's private data, instead of compiling it on every turn, and refuse when the guard is not ready within 30 seconds.
+- Keep Windows Gemini connector turns and probes on the scratch profile and private temp directory through both process launches.
+
 - Resume archived chats by name from a spar connector or `spar history resume`. Local connectors can opt in to cross-account resume. Approved remote connections use their history grants and exclude Chats. Resume reserves room for memories and file entries after recent messages, and uses leftover space for older messages. Each archived file is matched to its own copy.
+- Read Windows Gemini connector file owners without loading PowerShell modules, and allow up to 30 seconds for cold PowerShell startup.
+
+- Gemini subscription turns can run through Windows chat connectors after a local `spar runs probe gemini` pass. Lease renewals work during startup, and probes require verified process cleanup.
 
 - Connector runs and chat saves refuse requests when API key redaction fails and recognize OpenAI and Codex shell keys.
 

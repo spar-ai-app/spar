@@ -28,7 +28,6 @@ process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }))
 
 require('./api-keys').keychainGuard();
 ok('API key fixtures never launch host Keychain commands');
-
 {
   const { codeFindings } = require('../lib/prompts');
   const found = (text, source) => codeFindings(text, source).later;
@@ -2813,6 +2812,8 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
   (async () => {
     await require('./openrouter-budget')(ok);
     await require('./gemini-reprobe')(ok);
+    require('./gemini-windows')(ok);
+    await require('./windows-connector-job')(ok);
     await require('./pong-anim')(ok);
     require('./player-fit')(ok);
     if (hasSqlite) {
