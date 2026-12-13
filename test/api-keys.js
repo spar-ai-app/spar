@@ -125,6 +125,10 @@ async function main(home, ok) {
     assert.equal(fs.existsSync(path.join(home, '.spar', 'api-keys')), false);
     budget.configure(['--cap', '1', '--until', fixtureExpiry], line => lines.push(line), legacy);
     const oldOutput = lines.pop();
+    { const dbg = connector.budgetPlayer(connectorId); console.error('DBG budgetPlayer', JSON.stringify(dbg, (k, v) => typeof v === 'function' ? '[fn]' : v)?.slice(0, 1500));
+      try { console.error('DBG resolve', JSON.stringify(keys.resolve(provider))); } catch (e) { console.error('DBG resolve error', e.message); }
+      try { console.error('DBG inventory', JSON.stringify(keys.inventory(provider))); } catch (e) { console.error('DBG inventory error', e.message); }
+      try { console.error('DBG legacyExists', String(keys.checkProvider(provider).legacy?.exists()), 'present', String(keys.checkProvider(provider).legacy?.present())); } catch (e) { console.error('DBG legacy error', e.message); } }
     const legacyTurn = connector.budgetPlayer(connectorId).agent.play({ prompt: 'Legacy connector' });
     await waitForDispatch();
     assert.ok(requests[0].key === priorKey);
