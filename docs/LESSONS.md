@@ -265,3 +265,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Persist paid key IDs from plan through execution and recheck by ID before reserving. Match complete admin requests, and scan tasks and player selectors independently for credentials.
 
 - Match chat budget deadlines against a closed vocabulary, and resolve calendar dates from the host local day before formatting them.
+
+- Price Responses API reasoning tokens inside the reported output count, and keep the reservation when the response reports an unexpected service tier or a contradictory terminal error.

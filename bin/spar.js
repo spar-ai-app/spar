@@ -59,7 +59,7 @@ const HELP = `
     -l, --left <player>        who serves first (default: claude)
     -r, --right <player>       who returns (default: the other one of claude/codex)
                                claude, codex, gemini, claude@<profile>, codex@<profile>,
-                               or anthropic:<model>[@alias], gemini:<model>[@alias], or openrouter:<model>
+                               or anthropic:<model>[@alias], gemini:<model>[@alias], openai:<model>[@alias], or openrouter:<model>
                                (e.g. openrouter:google/gemini-2.5-pro, with OPENROUTER_API_KEY set)
         --key <provider>=<alias>  choose a key for unqualified managed API players
         --swap                 ChatGPT serves, Claude returns
@@ -95,6 +95,8 @@ const HELP = `
   OpenRouter.
 `;
 
+const codexAlias = id => ['openai', 'chatgpt', 'gpt'].includes(id) ? 'codex' : id;
+
 function parseArgs(argv) {
   const o = { files: [], left: null, right: null, web: null, webExplicit: false, code: false, auto: false, turns: 0, save: false, models: {}, efforts: {}, rest: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -129,7 +131,7 @@ function parseArgs(argv) {
         const alias = value.slice(equals + 1);
         o.keyOverrides ??= new Map();
         if (equals < 1 || !apiKeys.getProvider(provider) || o.keyOverrides.has(provider) || !apiKeys.validAlias(alias)) {
-          throw new Error(`Use ${apiKeys.providerIds.map(id => '--key ' + id + '=<alias>').join(' or ')} once per match.`);
+          throw new Error(`Use ${apiKeys.orList(apiKeys.providerIds.map(id => '--key ' + id + '=<alias>'))} once per match.`);
         }
         o.keyOverrides.set(provider, alias);
         break;
@@ -143,6 +145,7 @@ function parseArgs(argv) {
   }
   if (o.web === null) o.web = !o.code;   // web is off by default in code matches
   for (const side of ['left', 'right']) {
+    o[side] = codexAlias(o[side]);
     if (o[side] !== null && !validPlayer(o[side])) throw new Error(`Invalid --${side} player ID. See ${SPAR} players list.`);
   }
   return o;
@@ -268,6 +271,8 @@ async function runPlan(args) {
   }
   const task = o.rest.join(' ').trim();
   if (!task) throw new Error(`Give a task: ${SPAR} plan "<task>"`);
+  o.planner = codexAlias(o.planner);
+  if (o.players) o.players = o.players.map(codexAlias);
   if (o.planner !== null && !validPlayer(o.planner)) throw new Error(`Invalid --planner player ID. See ${SPAR} players list.`);
   if (o.planner !== null && !plan.eligible(o.planner, 'plan')) throw new Error(`${o.planner} can't plan. Use a Claude, Codex or Gemini player.`);
   // Code pieces run only on subscriptions (as in code matches), so a --code plan on API keys could assign nothing.

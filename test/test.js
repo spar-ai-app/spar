@@ -2820,6 +2820,7 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
     }
     await require('./api-request-golden')(ok);
     require('./gemini-api')(ok, hasSqlite);
+    require('./openai-api')(ok, hasSqlite);
     await require('./api-player')(ok);
     await require('./anthropic-reservation')(ok);
     await require('./anthropic')(ok);

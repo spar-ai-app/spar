@@ -733,7 +733,7 @@ module.exports = async function testRuns(ok) {
     assert.deepEqual(players.items.filter(item => item.id.startsWith('gemini:')).map(item => [item.id, item.available]),
       [['gemini:gemini-2.5-flash-lite', false]]);
     if (canRunClaude) {
-      assert.equal(players.total, 9);
+      assert.equal(players.total, 10);
       assert.deepEqual(players.items.slice(0, 4).map(item => [item.id, item.available]),
         [['claude', true], ['gemini', false], ['codex', false], ['claude@second', true]]);
       assert.equal(players.items.find(item => item.id === 'claude').signed_in, true);

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- GPT-6 Luna can play text matches and connector runs on a host-managed OpenAI API key with its own budget. Plain OpenAI and ChatGPT still use Codex.
+
 - Gemini 2.5 Flash-Lite can play text matches and connector runs on a host-managed Gemini API key with its own budget. Plain Gemini still uses Antigravity.
 
 - Remote reload suppresses the IPC disconnect warning when spar force-stops a retiring worker.
