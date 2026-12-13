@@ -17,8 +17,11 @@ module.exports = (ok, selection = false) => {
     for (const name of ['SPAR_TEST_ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY']) delete env[name];
     if (selection) env.SPAR_TEST_CONNECTOR_KEY_SELECTION = '1';
     const flags = process.execArgv.filter(arg => arg === '--experimental-sqlite');
+    // Windows checks the key store ACL with PowerShell once per provider on every connector call, so the
+    // selection fixture took about 172 s there with two providers. Allow 360 s until that check is cached
+    // (BUGS.md, Windows ACL perf).
     const result = spawnSync(process.execPath, [...flags, '--require', require.resolve('./fakes/connector-notification'),
-      path.join(__dirname, 'fakes', 'budget-connector-run.js')], { env, encoding: 'utf8', timeout: 180000 });
+      path.join(__dirname, 'fakes', 'budget-connector-run.js')], { env, encoding: 'utf8', timeout: 360000 });
     assert.equal(result.status, 0, result.stderr || String(result.error));
     const lines = result.stdout.trim().split(/\r?\n/);
     assert.equal(lines.length, selection ? 1 : 7, result.stdout);

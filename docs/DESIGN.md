@@ -1,3 +1,10 @@
+## 2026-12-13: OpenAI Responses API player
+
+- Register `openai:<model>[@alias]` for GPT-6 Luna, and route plain OpenAI names to Codex.
+- Request text-only streaming with local history, standard service, no storage and a fixed output ceiling. Reserve at the long-context cache-write and output rates. Settle from consistent terminal usage after a clean stream.
+- Use the existing host key registry, ledgers and connector pinning for the terminal, desktop chat, phone and remote chat, and Windows PC workers. Keep the debit on interrupted or ambiguous responses and disable the budget for usage overruns.
+- Check the golden request, lifecycle and pricing, key races and removal, and the shared connector tools. Reverting the provider registration removes the player without a data migration.
+
 ## 2026-12-13: Gemini Developer API player
 
 - Register `gemini:<model>[@alias]` on the shared API runner. Keep plain Gemini on Antigravity. Store keys and debit per-key ledgers on the execution host using the existing platform backends.
