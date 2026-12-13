@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remote reload suppresses the IPC disconnect warning when spar force-stops a retiring worker.
+
 - Connector key administration handoffs preserve aliases, budget amounts and expiry dates, and show both host commands when adding a key with a budget. Bare aliases must already be registered unless the request mentions keys or a provider. Budget handoffs normalize dates such as January 31, Jan 31st and 31st of January, and quote short relative deadlines. Coding instructions that follow a budget amount stay in the run. A credential pasted into an ordinary task gets generic setup guidance.
 
 - Connector chats can see API key aliases and budgets, choose one key per paid run, and get host CLI commands for key administration. A key change before start requires a fresh plan, including for automatically added players. Review plans stay quiet about API players when no key has been configured. Legacy budgets still work, and later turns keep their approved key when aliases or defaults change. Coding tasks can discuss API keys without triggering an administration handoff.
