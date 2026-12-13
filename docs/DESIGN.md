@@ -1,3 +1,7 @@
+## 2026-12-12: API key suites on Windows
+
+Keep registry, terminal, chat connector and concurrent reservation checks in npm test on this Mac and macOS, Linux and Windows CI, including Windows Node 22 and 24. Verify on a real Windows PC after CI. Use native filesystem operations, private fixture homes, the existing DPAPI fake and scoped Keychain simulation. Exercise actual Windows ACL acceptance and rejection alongside POSIX mode checks. Preserve both publication failure tests and the competing reservation and settlement assertions. A Windows rename collision retries within the existing lock deadline even if the holder has already released. No registry or ledger format changes.
+
 ## 2026-12-12: Default API key selection
 
 - Apply auto-pick at initial selection for terminal and fast, relay and consult connector runs, including remote clients. Keep the selected key through continuations.
