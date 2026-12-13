@@ -180,9 +180,53 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     const handoffCall = (tool, task, selectedTools) => callAsync(tool, tool === 'consult'
       ? { project, player: 'codex', question: task }
       : { project, task, players: [fable] }, selectedTools);
-    const today = new Date().toISOString().slice(0, 10);
+    const { keyHandoff } = require('../../lib/hub/run-players');
+    const localNow = new Date();
+    const localDay = offset => new Date(Date.UTC(localNow.getFullYear(), localNow.getMonth(),
+      localNow.getDate() + offset)).toISOString().slice(0, 10);
+    const today = localDay(0);
     const jan31 = (Number(today.slice(0, 4)) + Number(today.slice(5) >= '01-31')) + '-01-31';
     const studioBudget = 'spar keys budget anthropic@studio --amount 5 --expires ';
+    const fixedNow = new Date(2027, 11, 31, 23, 30);
+    const deadlineTask = phrase => 'Cap anthropic@studio at $5 ' + phrase;
+    const deadlineHandoff = date => 'Run ' + studioBudget + date + ' on ' + os.hostname() + '.';
+    for (const [index, [phrase, fixed, live]] of [
+      ['until today.', '2027-12-31', today],
+      ['through tomorrow', '2028-01-01'],
+      ['by Friday', '2028-01-07'],
+      ['expires next Monday', '2028-01-03'],
+      ['expiring next week', '2028-01-07', localDay(7)],
+      ['until next month', '2028-01-31'],
+      ['through end of the week', '2028-01-02'],
+      ['by end of the year', '2027-12-31'],
+      ['expires on end of the month', '2027-12-31',
+        new Date(Date.UTC(localNow.getFullYear(), localNow.getMonth() + 1, 0)).toISOString().slice(0, 10)],
+      ['until end of next month', '2028-01-31'],
+      ['until 1/31', '2028-01-31'],
+      ['until 2/29', '2028-02-29'],
+      ['until 1/31/2027', '2027-01-31', '2027-01-31'],
+      ['until 2/29/2028', '2028-02-29'],
+      ['until next Friday', '2028-01-07'],
+    ].entries()) {
+      const task = deadlineTask(phrase);
+      assert.equal(keyHandoff(task, { now: fixedNow }), deadlineHandoff(fixed), 'parser: ' + task);
+      if (index % 4) continue;
+      for (const selectedTools of [tools, remoteTools]) {
+        for (const tool of ['run', 'plan_run', 'consult']) {
+          assert.equal((await handoffCall(tool, task, selectedTools)).error, deadlineHandoff(live), tool + ': ' + task);
+        }
+      }
+    }
+    for (const [phrase, now, expected] of [
+      ['next month', new Date(2028, 0, 31), '2028-02-29'],
+      ['next month', new Date(2027, 0, 31), '2027-02-28'],
+      ['end of next month', new Date(2028, 0, 1), '2028-02-29'],
+      ['end of the week', new Date(2028, 0, 2), '2028-01-02'],
+      ['next Friday', new Date(2027, 11, 28), '2028-01-07'],
+      ['2/29', new Date(2028, 1, 29), '2032-02-29'],
+    ]) {
+      assert.equal(keyHandoff(deadlineTask('until ' + phrase), { now }), deadlineHandoff(expected), phrase);
+    }
     for (const [index, [task, ...commands]] of [
       ['Cap anthropic@studio at $5 until 2027-01-31.', studioBudget + '2027-01-31'],
       ['Cap anthropic@studio at $5 until Jan 31.', studioBudget + jan31],
@@ -275,10 +319,15 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
       'Set the anthropic key budget to $5 through the next middleware',
       'Set the anthropic key budget to $5 by the end of this file',
       'Limit the anthropic key budget to $5 by quickly adding this check',
-      // Relative deadlines are not parsed yet: they plan normally instead of dropping the date.
-      'Cap anthropic@studio at $5 until Friday',
-      "Cap anthropic@studio at $5 by the team's next review",
+      'Cap anthropic@studio at $5 until 2/29/2027',
+      'Set the anthropic key budget to $5 by next sprint',
+      'Cap anthropic@studio at $5 until 4/31',
+      'Cap anthropic@studio at $5 until 13/1',
+      'Cap anthropic@studio at $5 until 1/0',
+      'Add a key called studio with a $5 budget until next sprint',
       'Document spar keys add anthropic <alias> in the README',
+      "Cap anthropic@studio at $5 by the team's next review",
+      'Cap anthropic@studio at $5 until Friday after the demo',
       'Rename anthropic@cedar in config.js',
       'Task 5c: show API keys in chat and hand off add, remove, rename, and budget requests.',
     ].entries()) {

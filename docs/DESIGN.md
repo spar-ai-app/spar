@@ -1,3 +1,9 @@
+## 2026-12-13: Connector budget deadlines
+
+- Resolve the closed deadline vocabulary in the shared chat handoff using the host local calendar. Leave unrecognized phrases and impossible slash dates in ordinary planning.
+- Check fixed-date rollover and every phrase directly, then sample run, plan and consult through the local and remote tools used by Claude Desktop, claude.ai on phones and the PC connector. Terminal commands and stored data require no changes.
+- Roll back by reverting the parser and fixture changes.
+
 ## 2026-12-13: Exact key administration handoff
 
 - Parse whole administration requests into CLI arguments in the shared connector planner. Keep provider IDs in the key registry and redact credentials before returning any user-supplied fields.
