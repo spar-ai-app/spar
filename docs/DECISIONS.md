@@ -432,3 +432,10 @@ auto-off key. A refused default never routes the request to another key.
 Enable auto-pick when the first key becomes the default. Adding another key
 keeps the existing default and starts the new key with auto-pick off.
 Unqualified budget edits use the default even when auto-pick is off.
+
+### Windows private ACL verification cache (Maintainer, 13 Dec 2026)
+
+Reuse the validated Windows account for the process. Reuse a successful ACL
+check for at most five seconds when the resolved case-insensitive path, device,
+inode and NTFS change time match. Grants and newly written DPAPI secret files
+always get a fresh verification. Fable review is required before merge.

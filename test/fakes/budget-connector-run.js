@@ -18,12 +18,24 @@ const state = process.env.FAKE_STATE;
 process.env.SPAR_TEST_DISABLE_API_KEYCHAIN = '1';
 // Record every process spar starts, and any launch that carries the key in its arguments or environment.
 const launches = [];
+const aclFixture = process.env.SPAR_TEST_CONNECTOR_ACL_COUNTS === '1';
+const aclChecks = [];
+const windowsAccount = 'FIXTURE\\' + os.userInfo().username;
 for (const method of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork']) {
   const original = childProcess[method];
   childProcess[method] = function (...args) {
     const options = args.find(arg => arg && typeof arg === 'object' && !Array.isArray(arg));
     const seen = JSON.stringify([args.filter(arg => typeof arg !== 'function'), options?.env ?? process.env]);
     launches.push({ method, file: String(args[0]), key: !safe(seen) });
+    if (method === 'spawnSync' && aclFixture) {
+      const exe = path.win32.basename(args[0]);
+      if (exe === 'whoami.exe') return { status: 0, stdout: windowsAccount + '\r\n' };
+      if (exe === 'icacls.exe') {
+        const [file] = args[1];
+        if (args[1].length === 1) aclChecks.push(file);
+        return { status: 0, stdout: `${file} ${windowsAccount}:(F)\r\n\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n` };
+      }
+    }
     if (method === 'spawnSync' && args[0] === '/usr/bin/security') {
       const [action, , service] = args[1];
       if (action === '-i') {
@@ -106,6 +118,40 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   };
   const fable = 'anthropic:claude-fable-5-2';
   const listed = () => call('list_players', { project, limit: 100 }).items.filter(item => item.id.startsWith('anthropic:'));
+
+  if (aclFixture) {
+    anthropic.hasKey = hasKey;
+    const keys = require('../../lib/api-keys');
+    const storage = require('../../lib/hub/sync-keystore');
+    storage.protectWindows = text => text;
+    storage.unprotectWindows = text => text;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    process.env.SystemRoot = 'C:\\Windows';
+    const now = process.hrtime.bigint();
+    process.hrtime.bigint = () => now;
+    const until = new Date(Date.now() + 2 * 3600000).toISOString();
+    const registry = path.join(os.homedir(), '.spar', 'api-keys');
+    const expected = [registry, path.join(registry, 'registry.json')];
+    for (const provider of keys.providerIds) {
+      keys.add(provider, 'sample', 'fixture-only-' + provider);
+      const ledger = keys.budgetPaths(provider, 'sample');
+      configure(['--cap', '100', '--until', until], () => {}, ledger);
+      expected.push(path.dirname(ledger.dir), ledger.dir, ledger.file, path.join(ledger.dir, 'secret'));
+      if (provider === 'gemini') continue;
+      require('../../lib/players').clearWindowsAclCacheForTest();
+      aclChecks.length = 0;
+      const list = call('list_players', { project, limit: 100 });
+      assert.equal(list.key_inventory[provider][0].alias, 'sample');
+      const plan = await callAsync('plan_run', { project, task: 'Check the plan', players: [fable] });
+      assert.ok(plan.plan_id, plan.error);
+      assert.deepEqual(plan.key_inventory, list.key_inventory);
+      assert.equal(aclChecks.length, expected.length, JSON.stringify(Object.fromEntries(
+        [...new Set(aclChecks)].map(file => [path.relative(registry, file), aclChecks.filter(check => check === file).length]))));
+      assert.deepEqual([...aclChecks].sort(), [...expected].sort());
+    }
+    console.log('Windows connector list and plan verify 6 distinct paths for one provider and 14 for three');
+    return;
+  }
 
   if (process.env.SPAR_TEST_CONNECTOR_KEY_SELECTION) {
     anthropic.makePlayer = make;
@@ -364,11 +410,55 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     }
     assert.equal(db.prepare('SELECT count(*) AS n FROM connector_runs').get().n, plansBefore);
     db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, project, historyScope);
-    const saved = callTool(createTools(db, { id: account }, { connector: {} }), {
+    const save = (value, selectedTools = createTools(db, { id: account }, { connector: {} })) => callTool(selectedTools, {
       name: 'spar_save_conversation',
-      arguments: { project, chat_id: 'credential-check', title: cedar,
-        messages: [{ id: 'one', role: 'user', content: 'Use this key ' + cedar }] },
+      arguments: { project, chat_id: 'credential-check', title: value,
+        messages: [{ id: 'one', role: 'user', content: 'Use this key ' + value }] },
     }, 'masked');
+    const counts = () => [...handoffState(), ...['conversations', 'conversation_segments', 'messages', 'matches']
+      .map(table => db.prepare('SELECT count(*) AS n FROM ' + table).get().n)];
+    const beforeRedaction = counts();
+    for (const name of ['OPENAI_API_KEY', 'CODEX_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENROUTER_API_KEY', 'SPAR_CONNECTOR_OPENROUTER_API_KEY']) {
+      const prior = process.env[name];
+      const secret = '9827348165092671';
+      try {
+        process.env[name] = secret;
+        assert.equal((await handoffCall('plan_run', 'Check this ' + secret)).error, genericRefusal);
+      } finally {
+        if (prior === undefined) delete process.env[name];
+        else process.env[name] = prior;
+      }
+    }
+    assert.deepEqual(counts(), beforeRedaction);
+    const refusal = 'spar could not check this request for API keys, so it was not saved or run. ' +
+      'Try again; if it keeps failing, run spar keys list on ' + os.hostname() + '.';
+    const redact = keys.redactKeyText;
+    const unchecked = 'opaque-fixture-input-never-echo';
+    try {
+      keys.redactKeyText = (id, values) => {
+        if (id === 'openai') throw new Error(unchecked);
+        return redact(id, values);
+      };
+      const remoteSave = createTools(db, { id: account }, { remote: true, connector: {} });
+      for (const [runTools, saveTools] of [[tools, undefined], [remoteTools, remoteSave]]) {
+        for (const tool of ['plan_run', 'run', 'consult']) {
+          assert.deepEqual(await handoffCall(tool, 'Check this ' + unchecked, runTools), { error: refusal });
+        }
+        const refused = save(unchecked, saveTools);
+        assert.equal(refused.isError, true);
+        assert.equal(refused.content[0].text, refusal);
+      }
+      keys.redactKeyText = (id, values) => {
+        if (id === 'openai' && values.length === 1) throw new Error(unchecked);
+        return redact(id, values);
+      };
+      assert.deepEqual(await callAsync('plan_run', { project, task: 'Check this', players: [unchecked] }), { error: refusal });
+      assert.deepEqual(counts(), beforeRedaction);
+    } finally {
+      keys.redactKeyText = redact;
+    }
+
+    const saved = save(cedar);
     assert.equal(saved.isError, undefined, saved.content[0].text);
     assert.equal(db.prepare("SELECT title FROM conversations WHERE title = '[redacted]'").get().title, '[redacted]');
     assert.equal(db.prepare("SELECT content FROM messages WHERE content = 'Use this key [redacted]'").get().content, 'Use this key [redacted]');

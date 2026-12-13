@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Connector runs and chat saves refuse requests when API key redaction fails and recognize OpenAI and Codex shell keys.
+
+- Windows key listing and connector calls reuse recent private ACL checks while the file identity and change time match.
+
 - GPT-6 Luna can play text matches and connector runs on a host-managed OpenAI API key with its own budget. Plain OpenAI and ChatGPT still use Codex.
 
 - Gemini 2.5 Flash-Lite can play text matches and connector runs on a host-managed Gemini API key with its own budget. Plain Gemini still uses Antigravity.

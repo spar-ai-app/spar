@@ -747,6 +747,16 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
           os.homedir = () => process.env.HOME;
           const account = 'TEST' + String.fromCharCode(92) + 'Test User';
           const acls = new Map();
+          const setAcl = (dir, acl) => {
+            const before = fs.statSync(dir, { bigint: true }).ctimeNs;
+            acls.set(dir, acl);
+            // NTFS updates the directory change time when its ACL changes.
+            const child = fs.mkdtempSync(path.join(dir, 'acl-change-'));
+            fs.rmdirSync(child);
+            if (fs.statSync(dir, { bigint: true }).ctimeNs === before) {
+              require('./lib/players').clearWindowsAclCacheForTest();
+            }
+          };
           let failGrant = false;
           const summary = '\\r\\n\\r\\nSuccessfully processed 1 files; Failed processing 0 files\\r\\n';
           require('child_process').spawnSync = (file, args, options) => {
@@ -759,7 +769,7 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
               assert.deepEqual(flags, ['/inheritance:r', '/grant:r', account + ':(OI)(CI)F',
                 '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F']);
               assert.equal(acls.has(dir), false);
-              acls.set(dir, ' ' + account + ':(OI)(CI)(F)' +
+              setAcl(dir, ' ' + account + ':(OI)(CI)(F)' +
                 '\\r\\n    *S-1-5-18:(OI)(CI)(F)\\r\\n    S-1-5-32-544:(OI)(CI)(F)');
             }
             return { status: 0, stdout: dir + acls.get(dir) + summary, stderr: '' };
@@ -789,7 +799,7 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
           fs.mkdirSync(sparHome);
           const system = 'NT AUTHORITY' + String.fromCharCode(92) + 'SYSTEM';
           const admins = 'BUILTIN' + String.fromCharCode(92) + 'Administrators';
-          acls.set(sparHome, ' ' + system + ':(I)(OI)(CI)(F)' +
+          setAcl(sparHome, ' ' + system + ':(I)(OI)(CI)(F)' +
             '\\r\\n    ' + admins + ':(I)(OI)(CI)(F)' + '\\r\\n    ' + account + ':(I)(OI)(CI)(F)');
           await runPlayers(['add', 'codex', 'quotes'], console.log);
           await runPlayers(['add', 'claude', 'quotes'], console.log);
@@ -804,14 +814,14 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
           const codex = player('codex@quotes');
           assert.match(codex.login, /^PowerShell command: & /);
           const homeAce = acls.get(sparHome);
-          acls.set(sparHome, undefined);
+          setAcl(sparHome, undefined);
           await assert.rejects(runPlayers(['list'], console.log), /private Windows ACL/i);
           await assert.rejects(runPlayers(['add', 'codex', 'quotes'], console.log), /private Windows ACL/i);
           const registry = path.dirname(codex.configDir);
           fs.renameSync(registry, registry + '-aside');
           await runPlayers(['list'], () => {});
           fs.renameSync(registry + '-aside', registry);
-          acls.set(sparHome, homeAce);
+          setAcl(sparHome, homeAce);
           const dir = codex.configDir;
           const ace = acls.get(dir);
           for (const unexpected of [
@@ -821,7 +831,7 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
             ' ' + account + ':(I)(OI)(CI)(IO)(F)',
             undefined,
           ]) {
-            acls.set(dir, unexpected);
+            setAcl(dir, unexpected);
             assert.throws(() => player('codex@quotes'), /cannot verify a private Windows ACL/i);
             await assert.rejects(runPlayers(['add', 'codex', 'quotes'], console.log), /cannot verify a private Windows ACL/i);
           }
