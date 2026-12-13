@@ -78,10 +78,13 @@ const active = require('../../lib/active');
 active.registerMatch = () => ({ release() {} });
 active.activeMatches = () => [];
 const runPlayers = require('../../lib/hub/run-players');
+const keys = require('../../lib/api-keys');
+const fixtureKey = { id: 'relay-fixture-key', alias: 'default', auto: true, defaultRevision: 0 };
+keys.resolveConfigured = () => fixtureKey;
 const budget = () => (state.budget ? { ok: true } : { ok: false, reason: 'The Claude API budget is spent.' });
 // state.refused: the Claude API budget player is refused outright, as getPlayer does at start once the budget is spent.
 runPlayers.budgetPlayer = id => state.refused ? { reason: 'The Claude API budget is spent.' }
-  : { agent: { ...stand(id), api: true, billing: 'api_budget', precheck: budget } };
+  : { agent: { ...stand(id), api: true, billing: 'api_budget', keyBinding: runPlayers.keyBinding('anthropic', fixtureKey), precheck: budget } };
 
 const { openHub, addAccount, addProject, grant } = require('../../lib/hub/store');
 const { addRunTools, runScope } = require('../../lib/hub/runs');

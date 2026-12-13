@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Connector chats can see API key aliases and budgets, choose one key per paid run, and get host CLI commands for key administration. A key change before start requires a fresh plan, including for automatically added players. Review plans stay quiet about API players when no key has been configured. Legacy budgets still work, and later turns keep their approved key when aliases or defaults change. Coding tasks can discuss API keys without triggering an administration handoff.
+
 - On Mac, spar automatically checks updated Gemini CLI versions for connector runs. Incomplete checks that started a Gemini turn and confirmed failures wait 24 hours before retrying automatically. A refusal before the first turn can retry right away. Confirmed failures include the evidence folder.
 
 - Claude API requests use a shared request runner with the same request payloads, key selection and ledgers. Requests cancelled before their final usage arrives and ambiguous HTTP failures keep their reservations.

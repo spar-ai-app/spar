@@ -1,3 +1,12 @@
+## 2026-12-13: Connector key inventory and pinning
+
+- Mac terminal retains registry commands and alias selection. Claude Desktop, claude.ai remote, phone and Windows PC use the same granted connector tools. The coordinator checks the live clients.
+- List safe registry metadata in player listings and plan replies. Disclose the provider, alias and execution host before scheduling. Direct administration requests to the host CLI and reject pasted credentials before writing a plan.
+- Bind each paid player to a key ID and alias in the existing plan JSON. At start, recheck the selected binding and refuse stale plans. Keep the pinned runner for retries and continuations. Registry removal already gates reservations under its lock.
+- Persist the verified bindings in match JSON and use their IDs for paid attempts. Preserve the pin when recovering an interrupted run for audit. Check legacy budgets against their existing storage, and omit automatic picks when binding fails. Test retries, continuations and later turns after alias and default changes, and stop charging after removal.
+- Preserve default auto-pick rules and run grants. Old unstarted paid plans require a new preview. OpenRouter keeps its separate owner-granted connector key and route, with its credential identity bound at plan time.
+- Test inventory field allowlisting, alias and default changes, deletion, continuations, auto-off selection, admin handoffs and secret refusal. Reverting the code needs no schema rollback.
+
 ## 2026-12-12: Automatic Gemini connector probe
 
 - Claude Desktop, claude.ai and phone share the connector gate. On Mac it schedules the existing probe for a version without a pass. The requesting run remains refused. Terminal match behavior and Windows PC refusal stay as before.

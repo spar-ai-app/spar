@@ -10,7 +10,7 @@ const path = require('node:path');
 require('./windows-dpapi');
 
 const key = 'fixture-budget-connector-key-never-print';
-const cedar = 'fixture-budget-connector-cedar-never-print';
+const cedar = 'fixture-budget[connector]-cedar.never+print';
 const birch = 'fixture-budget-connector-birch-never-print';
 const safe = value => [key, cedar, birch].every(secret => !value.includes(secret));
 const keychain = new Map();
@@ -45,7 +45,7 @@ if (process.platform === 'darwin' && !process.env.SPAR_TEST_CONNECTOR_KEY_SELECT
 const anthropic = require('../../lib/anthropic');
 const { configure } = require('../../lib/anthropic-budget');
 const { openHub, addAccount, addProject, grant } = require('../../lib/hub/store');
-const { initialize, runScope } = require('../../lib/hub/runs');
+const { initialize, runScope, historyScope } = require('../../lib/hub/runs');
 const { createTools } = require('../../lib/hub/mcp-tools');
 const { callTool } = require('../../lib/hub/mcp');
 const { matchDetails } = require('../../lib/hub/matches');
@@ -73,15 +73,17 @@ const fetch = async (url, options) => {
 };
 const make = anthropic.makePlayer;
 const hasKey = anthropic.hasKey;
-anthropic.makePlayer = model => make(model, { keyReader: () => key, fetch });
+anthropic.makePlayer = (model, options) => make(model, { ...options, keyReader: () => key, fetch });
 let keyPresent = true;
 anthropic.hasKey = () => keyPresent;
 const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
 
 (async () => {
   fs.mkdirSync(path.join(os.homedir(), '.spar'), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(path.join(os.homedir(), '.spar', 'lockdown-probes.json'), JSON.stringify([{ provider: 'codex',
-    platform: process.platform, recipe: recipes.codex.id, version: 'fake-codex 1.0', passed: true }]), { mode: 0o600 });
+  const providers = process.env.SPAR_TEST_CONNECTOR_KEY_SELECTION ? ['codex', 'claude'] : ['codex'];
+  const probes = providers.map(provider => ({ provider, platform: process.platform,
+    recipe: recipes[provider].id, version: `fake-${provider} 1.0`, passed: true }));
+  fs.writeFileSync(path.join(os.homedir(), '.spar', 'lockdown-probes.json'), JSON.stringify(probes), { mode: 0o600 });
   const db = openHub(process.env.SPAR_HUB_DIR);
   const project = addProject(db, 'Budget project', '');
   const account = addAccount(db, 'test', 'Budget caller');
@@ -114,7 +116,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     const until = new Date(Date.now() + 2 * 3600000).toISOString();
     const invoke = (mode, player) => mode === 'consult'
       ? callAsync('consult', { project, player, question: 'Check key selection', wait_seconds: 20 })
-      : callAsync('run', { project, task: 'Check key selection', players: [player, other + '@birch'],
+      : callAsync('run', { project, task: 'Check key selection', players: [player, other + (player.includes('@') ? '@cedar' : '')],
         mode, wait_seconds: 20, progress: false });
     const modes = ['consult', 'fast', 'relay'];
     // Missing-key advice is available before configuring either player.
@@ -135,6 +137,121 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     for (const alias of ['cedar', 'birch']) {
       configure(['--cap', '100', '--until', until], () => {}, keys.budgetPaths(provider, alias));
     }
+    const stored = id => JSON.parse(db.prepare('SELECT plan FROM connector_runs WHERE id = ?').get(id).plan);
+    const preview = (player = fable) => callAsync('plan_run', { project, task: 'Check the plan', players: [player] });
+    const start = plan => callAsync('start_run', { plan_id: plan.plan_id, wait_seconds: 0 });
+    const list = call('list_players', { project }).key_inventory;
+    assert.deepEqual(list.anthropic, [
+      { alias: 'cedar', default: true, auto: true, cap_usd: 100, spent_usd: 0, left_usd: 100, until },
+      { alias: 'birch', default: false, auto: false, cap_usd: 100, spent_usd: 0, left_usd: 100, until },
+    ]);
+    const pending = await preview();
+    assert.deepEqual(pending.key_inventory, list);
+    assert.ok(pending.notices.some(notice => notice.includes('anthropic@cedar') && notice.includes(os.hostname())));
+    assert.equal(stored(pending.plan_id).key_bindings[0].id, keys.resolve(provider, 'cedar').id);
+    keys.edit('default', provider, 'birch');
+    assert.match((await start(pending)).error, /new plan/i);
+    keys.edit('default', provider, 'cedar');
+    db.exec("INSERT INTO connector_run_settings VALUES ('approval')");
+    const alwaysSetting = 'always-player:' + fable;
+    db.prepare('INSERT INTO connector_run_settings VALUES (?)').run(alwaysSetting);
+    const always = await callAsync('plan_run', { project, task: 'Compare the answers', players: ['codex', 'claude'] });
+    assert.equal(stored(always.plan_id).auto_player, fable);
+    db.prepare('DELETE FROM connector_run_settings WHERE key = ?').run(alwaysSetting);
+    const picked = await callAsync('run', { project, task: 'Review this patch', wait_seconds: 0 });
+    assert.equal(stored(picked.plan_id).auto_player, fable);
+    db.exec("DELETE FROM connector_run_settings WHERE key = 'approval'");
+    const renamed = await preview(fable + '@cedar');
+    keys.edit('rename', provider, 'cedar', 'maple');
+    assert.match((await start(renamed)).error, /new plan/i);
+    for (const plan of [always, picked]) {
+      assert.match((await start(plan)).error, /planned API key changed.*new plan/i);
+      assert.equal(db.prepare('SELECT started FROM connector_runs WHERE id = ?').get(plan.plan_id).started, null);
+    }
+    keys.edit('rename', provider, 'maple', 'cedar');
+    assert.match((await start(renamed)).error, /new plan/i);
+    const missing = await preview(fable + '@missing');
+    assert.match(missing.error, /Valid aliases: birch, cedar/);
+    for (const [task, command] of [
+      ['Add an Anthropic API key', 'spar keys add anthropic <alias>'],
+      ['Remove my Anthropic API key', 'spar keys remove anthropic <alias>'],
+      ['Rename the Anthropic key', 'spar keys rename anthropic <alias> <new-alias>'],
+      ['Rename anthropic@cedar to maple', 'spar keys rename anthropic cedar maple'],
+      ['Please remove anthropic@cedar', 'spar keys remove anthropic cedar'],
+      ['spar keys add anthropic <alias>', 'spar keys add anthropic <alias>'],
+      ['spar keys budget anthropic@cedar --until ' + until + ' --cap 12.345', 'spar keys budget anthropic@cedar --cap <usd> --until <date>'],
+      ['spar keys budget anthropic@cedar --amount 12 --expires ' + until.slice(0, 10), 'spar keys budget anthropic@cedar --amount <usd> --expires <date>'],
+      ['Set the Anthropic API key budget', 'spar keys budget anthropic@<alias> --amount <usd> --expires <date>'],
+    ]) {
+      const handoff = await callAsync('run', { project, task });
+      assert.ok(handoff.error.includes(command) && handoff.error.includes(os.hostname()), handoff.error);
+    }
+    for (const task of [
+      'Remove the hardcoded API key from config.js',
+      'Add API key validation to the client',
+      'Add an Anthropic API key field to settings.js',
+      'Add Anthropic API key validation',
+      'Document spar keys add anthropic <alias> in the README',
+      'Rename anthropic@cedar in config.js',
+      'Task 5c: show API keys in chat and hand off add, remove, rename, and budget requests.',
+    ]) {
+      const planned = await callAsync('plan_run', { project, task, players: [fable] });
+      assert.ok(planned.plan_id, JSON.stringify(planned));
+    }
+    const plansBefore = db.prepare('SELECT count(*) AS n FROM connector_runs').get().n;
+    for (const pasted of [cedar, 'sk-ant-api03-' + 'x'.repeat(75)]) {
+      for (const args of [
+        { task: 'Use this key ' + pasted, players: [fable] },
+        { task: 'Check the plan', players: [fable + '@' + pasted] },
+        { task: 'Check the plan', players: [fable, other], closer: other + '@' + pasted },
+      ]) {
+        const refused = await callAsync('run', { project, ...args });
+        assert.ok(!refused.error.includes(pasted), 'A connector refusal echoed a credential.');
+        assert.match(refused.error, /credential/i);
+      }
+    }
+    assert.equal(db.prepare('SELECT count(*) AS n FROM connector_runs').get().n, plansBefore);
+    db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, project, historyScope);
+    const saved = callTool(createTools(db, { id: account }, { connector: {} }), {
+      name: 'spar_save_conversation',
+      arguments: { project, chat_id: 'credential-check', title: cedar,
+        messages: [{ id: 'one', role: 'user', content: 'Use this key ' + cedar }] },
+    }, 'masked');
+    assert.equal(saved.isError, undefined, saved.content[0].text);
+    assert.equal(db.prepare("SELECT title FROM conversations WHERE title = '[redacted]'").get().title, '[redacted]');
+    assert.equal(db.prepare("SELECT content FROM messages WHERE content = 'Use this key [redacted]'").get().content, 'Use this key [redacted]');
+
+    const mixed = await callAsync('plan_run', { project, task: 'Compare two answers', players: [fable + '@cedar', other + '@birch'] });
+    assert.match(mixed.error, /Choose one API key/);
+    const remoteAccount = addAccount(db, 'test', 'Remote fixture');
+    const remote = createTools(db, { id: remoteAccount }, { remote: true, connector: {} });
+    const remoteList = () => callTool(remote, { name: 'spar_list_players', arguments: { project } }, 'masked');
+    assert.equal(remoteList().isError, true);
+    db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(remoteAccount, project, runScope);
+    const remoteResult = remoteList().content[0].text;
+    assert.ok(safe(remoteResult));
+    assert.deepEqual(JSON.parse(remoteResult).key_inventory, list);
+    const deletion = await preview(fable + '@birch');
+    keys.edit('remove', provider, 'birch', undefined, keys.removalTarget(provider, 'birch'));
+    assert.match((await start(deletion)).error, /new plan/i);
+    keys.add(provider, 'birch', birch);
+    configure(['--cap', '100', '--until', until], () => {}, keys.budgetPaths(provider, 'birch'));
+    assert.match((await start(deletion)).error, /new plan/i);
+    const router = 'openrouter:fixture/model';
+    db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(router, 'fixture', 2);
+    const keyVar = 'SPAR_CONNECTOR_OPENROUTER_API_KEY';
+    const oldRouterKey = process.env[keyVar];
+    try {
+      process.env[keyVar] = 'fixture-router-plan-key';
+      const routerPlan = await preview(router);
+      assert.ok(routerPlan.notices.some(notice => notice.includes('openrouter@connector')));
+      process.env[keyVar] = 'fixture-router-rebound-key';
+      assert.match((await start(routerPlan)).error, /new plan/i);
+    } finally {
+      if (oldRouterKey === undefined) delete process.env[keyVar];
+      else process.env[keyVar] = oldRouterKey;
+    }
+    assert.equal(requests.length, 0);
     const originalFetch = global.fetch;
     global.fetch = fetch;
     const completed = async (mode, player) => {
@@ -145,8 +262,23 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
         run = await callAsync('get_run', { run_id: run.run_id });
       }
       assert.equal(run.status, 'completed', JSON.stringify(run));
+      assert.ok(run.notices.some(notice => notice.includes('anthropic@cedar') && notice.includes(os.hostname())));
       assert.ok(requests.slice(before).some(request => request.headers['x-api-key'] === cedar));
     };
+    db.prepare('INSERT INTO connector_run_settings VALUES (?)').run(alwaysSetting);
+    const skipPlan = await callAsync('plan_run', { project, task: 'Compare the answers', players: ['codex', other + '@cedar'] });
+    db.prepare('DELETE FROM connector_run_settings WHERE key = ?').run(alwaysSetting);
+    keys.edit('auto', provider, 'cedar', 'off');
+    const beforeSkip = requests.length;
+    const skipped = await callAsync('start_run', { plan_id: skipPlan.plan_id, wait_seconds: 20, progress: false });
+    keys.edit('auto', provider, 'cedar', 'on');
+    assert.equal(skipped.status, 'completed', JSON.stringify(skipped));
+    assert.ok(skipped.notices.some(notice => /Auto-pick is off for the planned API key/.test(notice)));
+    const skipRecord = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(skipPlan.plan_id));
+    assert.deepEqual(skipRecord.players.map(player => player.id), ['codex', other + '@cedar', fable]);
+    assert.deepEqual(skipRecord.key_bindings.map(binding => binding?.id ?? null),
+      [null, keys.resolve(provider, 'cedar').id, keys.resolve(provider, 'cedar').id]);
+    assert.deepEqual(requests.slice(beforeSkip).map(request => request.headers['x-api-key'] === cedar), [true]);
     for (const mode of modes) await completed(mode, fable);
     keys.edit('auto', provider, 'birch', 'on');
     keys.edit('auto', provider, 'cedar', 'off');
@@ -157,8 +289,91 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
       assert.equal(requests.length, before);
       await completed(mode, fable + '@cedar');
     }
+    const cedarKey = keys.resolve(provider, 'cedar');
+    const originalLedger = keys.ledger(provider, cedarKey);
+    const alternateLedger = keys.budgetPaths(provider, 'birch');
+    const ledgerState = ledger => JSON.parse(fs.readFileSync(ledger.file, 'utf8'));
+    keys.edit('auto', provider, 'cedar', 'on');
+    const originalCalls = ledgerState(originalLedger).calls;
+    const alternateBefore = ledgerState(alternateLedger);
+    // Make the second player's first attempt retry after the alias and default have changed.
+    let retries = 0;
+    anthropic.makePlayer = (model, options) => {
+      const agent = make(model, options);
+      if (provider + ':' + model === other) {
+        const play = agent.play.bind(agent);
+        agent.play = async args => {
+          assert.equal(args.connectorKey, cedarKey.id);
+          if (retries++ === 0) throw Object.assign(new Error('Retry fixture'), { lockdownUnverified: true });
+          return play(args);
+        };
+      }
+      return agent;
+    };
+    let paidRequests = 0;
+    let removedState;
+    global.fetch = async (url, options) => {
+      assert.ok(options.headers['x-api-key'] === cedar, 'A later request used a different key.');
+      const response = await fetch(url, options);
+      if (++paidRequests === 1) {
+        keys.edit('rename', provider, 'cedar', 'maple');
+        keys.edit('default', provider, 'birch');
+      } else if (paidRequests === 2) {
+        removedState = ledgerState(originalLedger);
+        keys.edit('remove', provider, 'maple', undefined, keys.removalTarget(provider, 'maple'));
+      }
+      return response;
+    };
+    const pinnedRun = await callAsync('run', { project, task: 'Compare the answers', players: [fable, other],
+      turns: 3, mode: 'relay', wait_seconds: 20, progress: false });
+    assert.equal(pinnedRun.status, 'error', JSON.stringify(pinnedRun));
+    assert.equal(pinnedRun.error_code, 'api_budget_unavailable');
+    assert.ok(pinnedRun.notices.some(notice => /key was removed/i.test(notice)));
+    assert.equal(paidRequests, 2);
+    assert.equal(retries, 2);
+    assert.equal(removedState.calls, originalCalls + 2);
+    assert.equal(ledgerState(originalLedger).calls, originalCalls + 2);
+    assert.deepEqual(ledgerState(alternateLedger), alternateBefore);
+    const record = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(pinnedRun.run_id));
+    assert.deepEqual(record.key_bindings.map(binding => binding.id), [cedarKey.id, cedarKey.id]);
+    // An owner opening the hub recovers an orphaned run for audit without replaying it.
+    db.prepare("UPDATE matches SET raw_json = json_remove(json_set(raw_json, '$.status', 'running'), '$.outcome', '$.ended_at') WHERE id = ?")
+      .run(pinnedRun.run_id);
+    const audit = [];
+    const log = console.log;
+    try {
+      console.log = line => audit.push(line);
+      assert.equal(require('../../lib/hub/run-owner').runOwner(['audit', pinnedRun.run_id]), 0);
+    } finally { console.log = log; }
+    const recovered = JSON.parse(audit[0]).match;
+    assert.equal(recovered.status, 'interrupted');
+    assert.deepEqual(recovered.key_bindings, record.key_bindings);
+    assert.equal(paidRequests, 2);
+    db.prepare('INSERT INTO connector_run_settings VALUES (?)').run('always-player:' + fable);
+    keys.edit('auto', provider, 'birch', 'off');
+    const withoutAuto = await callAsync('plan_run', { project, task: 'Compare the answers', players: [other + '@birch', 'codex'] });
+    assert.deepEqual(stored(withoutAuto.plan_id).players, [other + '@birch', 'codex']);
+    assert.ok(withoutAuto.notices.some(notice => /Always-player .* unavailable/.test(notice)));
+
+    let continuationRequests = 0;
+    global.fetch = async (_url, options) => {
+      assert.ok(options.headers['x-api-key'] === birch);
+      continuationRequests++;
+      keys.edit('remove', provider, 'birch', undefined, keys.removalTarget(provider, 'birch'));
+      return new Response([
+        { type: 'message_start', message: { usage: { input_tokens: 900 } } },
+        { type: 'content_block_delta', delta: { type: 'text_delta', text: reply } },
+        { type: 'message_delta', delta: { stop_reason: 'max_tokens' }, usage: { output_tokens: 300 } },
+        { type: 'message_stop' },
+      ].map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''));
+    };
+    const removedDuringContinuation = await invoke('consult', fable + '@birch');
+    assert.equal(removedDuringContinuation.status, 'error', JSON.stringify(removedDuringContinuation));
+    assert.ok(removedDuringContinuation.notices.some(notice => /key was removed/i.test(notice)));
+    assert.equal(continuationRequests, 1);
+    assert.equal(ledgerState(alternateLedger).calls, alternateBefore.calls + 1);
     global.fetch = originalFetch;
-    console.log('fast, relay and consult show setup advice, run with the first default, and allow an explicit pin when auto-pick is off');
+    console.log('connector inventory, plan binding, refusals and handoffs pass, and fast, relay and consult use the approved key');
     db.close();
     return;
   }
@@ -182,10 +397,13 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     available: true, busy: false, key_alias: 'default', budget_left_usd: 100, budget_until: until, aliases: ['fable'] });
   console.log('connector listing shows Claude API players unavailable with the fix command, then available with the budget left');
 
+  // The managed legacy entry is present when the connector needs to pin it.
+  if (process.platform === 'darwin') keychain.set('spar-anthropic-api', key);
+  else fs.writeFileSync(path.join(os.homedir(), '.spar', 'anthropic-api-key'), key, { mode: 0o600 });
   const plan = await callAsync('plan_run', { project, task: 'Compare two options', players: ['codex', fable], turns: 2, web: true });
   assert.ok(plan.plan_id, JSON.stringify(plan));
   assert.deepEqual(plan.disclosures[1], { player: fable, provider: 'anthropic', task: 'Compare two options', web: true,
-    system_prompt: require('../../lib/openrouter').SYSTEM, via: 'anthropic_api', billing: 'api_budget',
+    system_prompt: require('../../lib/openrouter').SYSTEM, via: 'anthropic_api', billing: 'api_budget', key_alias: 'default', machine: os.hostname(),
     first_prompt: null, peer_output: true, history_scope: "only the run's project",
     roster: 'The roster is in every prompt for this relay. Names include profiles when needed to tell players apart. If an automatic player is skipped, the run prompt can differ from this preview.' });
   assert.equal(call('start_run', { plan_id: plan.plan_id, wait_seconds: 0, progress: false }).status, 'running');
@@ -246,9 +464,10 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   const lostKey = await callAsync('consult', { project, player: 'fable', question: 'Check the key' });
   assert.equal(lostKey.status, 'error');
   assert.equal(lostKey.error_code, 'api_budget_unavailable');
-  assert.equal(lostKey.notices.length, 2);
-  assert.match(lostKey.notices[1], /Players that work right now: /);
-  assert.deepEqual([lostKey.notices[0], lostKey.notices[1].split(' Players that work right now: ')[0]], [
+  assert.equal(lostKey.notices.length, 3);
+  assert.match(lostKey.notices[0], /billed to API key anthropic@default/);
+  assert.match(lostKey.notices[2], /Players that work right now: /);
+  assert.deepEqual([lostKey.notices[1], lostKey.notices[2].split(' Players that work right now: ')[0]], [
     'Recall: on, with approved memory from this project and, where this connection is allowed, matching past chats from this project and approved general memory. To turn it off, ask not to use your memory. To go deeper, ask to dig into your past chats.',
     'Claude Fable 5.2 on the Claude API budget is unavailable: Claude API request failed (HTTP 401). Nothing else was started in its place. Ask the user what to do.'
   ]);
@@ -310,8 +529,9 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     charged.push(paths.keyId);
     // Force a continuation after changing the default. Its reservation still belongs to Cedar.
     if (first) {
-      keys.edit('auto', provider, 'cedar', 'off');
-      keys.edit('default', provider, 'default');
+      keys.edit('rename', provider, 'cedar', 'maple');
+      keys.edit('auto', provider, 'birch', 'on');
+      keys.edit('default', provider, 'birch');
     }
     const events = [
       { type: 'message_start', message: { usage: { input_tokens: 900 } } },
@@ -333,6 +553,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     assert.equal(attempt.key_alias, alias);
     assert.equal(attempt.cost_usd, actualCost * (alias === 'cedar' ? 2 : 1));
   }
+  keys.edit('rename', provider, 'maple', 'cedar');
   assert.deepEqual(charged, [cedarLedger.keyId, cedarLedger.keyId, birchLedger.keyId]);
   assert.equal(budgetState(cedarLedger).calls, 2);
   assert.equal(budgetState(birchLedger).calls, 1);
