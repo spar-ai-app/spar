@@ -439,8 +439,10 @@ module.exports = async function testRuns(ok) {
     const recallAsk = /Recall is on by default with approved memory from this project and, where this connection is allowed, matching past chats from this project and approved general memory\. If the user asks in any wording not to use their memory, history or past chats, pass recall: false\. If the user asks to dig into their memory or past chats across projects, pass recall: "deep"\. If the task wording only seems to opt out, pass recall: true to keep recall on\./;
     assert.match(greeting.instructions, recallAsk);
     for (const name of ['spar_run', 'spar_consult', 'spar_plan_run']) assert.match(descriptions.find(tool => tool.name === name).description, recallAsk);
-    const params = { project, task: 'Answer this ' + secret, players: ['claude', 'claude@second'], turns: 2 };
-    assert.equal((await tool('plan_run', params)).error, 'Runs are off for Test project on this connection (Caller). ' +
+    const credentialTask = 'Answer this ' + secret;
+    // Keep the existing prompt snapshot while testing pasted credentials separately.
+    const params = { project, task: 'Answer this [redacted]', players: ['claude', 'claude@second'], turns: 2 };
+    assert.equal((await tool('plan_run', { ...params, task: credentialTask })).error, 'Runs are off for Test project on this connection (Caller). ' +
       'Ask to turn them on with spar_request_run_access, or run: spar runs everywhere "Caller" on');
     db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, project, runScope);
     const runOnly = addProject(db, 'A run-only project');
@@ -474,7 +476,7 @@ module.exports = async function testRuns(ok) {
     const idMatch = addProject(db, 'Exact ID project', '', undefined, undefined, 'phonetest');
     const ambiguous = 'Several projects match; use the project id.';
     const readPhone = selector => tool('get_project', { project: selector });
-    const planPhone = selector => tool('plan_run', { ...params, project: selector, players: [] });
+    const planPhone = (selector, task = params.task) => tool('plan_run', { ...params, project: selector, players: [], task });
     const invalidPlayers = 'Choose one player for a single answer, or two to four distinct players for debate. One player cannot take more than one turn.';
     db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(stranger, sameName, runScope);
     grant(db, stranger, sameName);
@@ -484,6 +486,14 @@ module.exports = async function testRuns(ok) {
     };
     grantLookup(phone);
     assert.equal((await readPhone('phonetest')).id, phone);
+    assert.equal((await planPhone('phonetest', credentialTask)).error,
+      'Keep API keys out of chat. To add one, run spar keys add <provider> <alias> on ' + os.hostname() + '.');
+    assert.equal(db.prepare('SELECT count(*) AS n FROM connector_runs').get().n, 0);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM matches').get().n, 0);
+    const refusedAudit = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
+      cli, 'runs', 'audit'], { env, encoding: 'utf8' });
+    assert.equal(refusedAudit.status, 0, refusedAudit.stderr);
+    assert.equal(refusedAudit.stdout, '');
     assert.equal((await planPhone('phonetest')).error, invalidPlayers);
     grantLookup(sameName);
     assert.equal((await readPhone('PhoneTest')).error, ambiguous);
@@ -840,7 +850,7 @@ module.exports = async function testRuns(ok) {
       assert.equal((steered.notices ?? []).includes('Recall on: the recall argument overrides the task asking not to use memory.'), overridden);
       discardPlan.run(steered.plan_id);
     }
-    const edgeTask = 'x'.repeat(560) + ' ' + secret + ' '.repeat(15) + 'use my memory ' + 'z'.repeat(1200);
+    const edgeTask = 'x'.repeat(561) + 'm'.repeat(secret.length) + ' '.repeat(15) + 'use my memory ' + 'z'.repeat(1200);
     const outsideEdges = await tool('plan_run', { ...allowed, task: edgeTask });
     assert.equal(outsideEdges.context.deep_recall, undefined);
     discardPlan.run(outsideEdges.plan_id);
@@ -871,6 +881,7 @@ module.exports = async function testRuns(ok) {
       const overlap = '1 other match is running and also uses Claude. They share Claude usage limits.';
       fs.mkdirSync(active, { recursive: true, mode: 0o700 });
       fs.writeFileSync(peer, JSON.stringify({ pid: process.pid, mode: 'chat', players: ['claude'] }), { mode: 0o600 });
+      fs.writeFileSync(path.join(root, 'first-reply-prefix'), 'Fixture credential: ' + secret + '\n', { mode: 0o600 });
       const started = await tool('start_run', { plan_id: plan.plan_id, wait_seconds: 0 });
       assert.equal(started.status, 'running');
       assert.deepEqual(started.notices, [standardNotice, overlap]);
@@ -915,12 +926,19 @@ module.exports = async function testRuns(ok) {
       assert.deepEqual(result.billing, ['subscription']);
       const history = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id);
       assert.ok(!history.raw_json.includes(secret));
+      const messages = db.prepare(`
+        SELECT m.content, m.raw_json FROM messages m JOIN conversation_segments s ON s.id = m.segment_id
+        WHERE s.conversation_id = ?
+      `).all(plan.plan_id);
+      assert.ok(!JSON.stringify(messages).includes(secret));
+      assert.ok(messages.some(({ content }) => content.startsWith('Fixture credential: [redacted]\n')));
       const audit = spawnSync(process.execPath, [...flags, cli, 'runs', 'audit', plan.plan_id], { env, encoding: 'utf8' });
       assert.equal(audit.status, 0, audit.stderr);
       assert.ok(!audit.stdout.includes(secret));
       const first = fs.readFileSync(path.join(root, 'prompt-1.md'), 'utf8');
       assert.equal(first, plan.disclosures[0].first_prompt);
       const match = JSON.parse(audit.stdout).match;
+      assert.match(match.turns[0].attempts[0].reply, /Fixture credential: \[redacted\]/);
       assert.equal(match.turns[0].attempts[0].prompt, first);
       assert.equal(match.turns[0].attempts[0].system_prompt, offlinePersona);
       assert.deepEqual(match.players.map(player => player.cli_version), ['fake-claude 1.0', 'fake-claude 1.0']);
