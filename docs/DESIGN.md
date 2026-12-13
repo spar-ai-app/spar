@@ -1,3 +1,9 @@
+## 2026-12-13: Exact key administration handoff
+
+- Parse whole administration requests into CLI arguments in the shared connector planner. Keep provider IDs in the key registry and redact credentials before returning any user-supplied fields.
+- Check exact host commands and zero plans or launches through run, plan and consult. Claude Desktop, claude.ai remote and phone use this shared logic. PC connector verification is parked. Terminal commands and storage need no changes.
+- Revert the parser and its tests to roll back. No data migration is needed.
+
 ## 2026-12-13: Connector key inventory and pinning
 
 - Mac terminal retains registry commands and alias selection. Claude Desktop, claude.ai remote, phone and Windows PC use the same granted connector tools. The coordinator checks the live clients.

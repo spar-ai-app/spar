@@ -98,8 +98,8 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     return result.isError ? { error: text } : JSON.parse(text);
   };
   // Run tools that check availability or wait for progress return a promise.
-  const callAsync = async (name, args) => {
-    const result = await callTool(tools, { name: 'spar_' + name, arguments: args }, 'masked');
+  const callAsync = async (name, args, selectedTools = tools) => {
+    const result = await callTool(selectedTools, { name: 'spar_' + name, arguments: args }, 'masked');
     const text = result.content[0].text;
     assert.ok(safe(text));
     return result.isError ? { error: text } : JSON.parse(text);
@@ -172,42 +172,145 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     assert.match((await start(renamed)).error, /new plan/i);
     const missing = await preview(fable + '@missing');
     assert.match(missing.error, /Valid aliases: birch, cedar/);
-    for (const [task, command] of [
+    const planCount = () => db.prepare('SELECT count(*) AS n FROM connector_runs').get().n;
+    const handoffState = () => [planCount(), requests.length,
+      launches.filter(launch => /(?:^|[\\/])(?:codex|claude)(?:\.(?:cmd|exe))?$/i.test(launch.file)).length];
+    const beforeHandoffs = handoffState();
+    const remoteTools = createTools(db, { id: account }, { remote: true, runsOnly: true, connector: { stops: new Set() } });
+    const handoffCall = (tool, task, selectedTools) => callAsync(tool, tool === 'consult'
+      ? { project, player: 'codex', question: task }
+      : { project, task, players: [fable] }, selectedTools);
+    const today = new Date().toISOString().slice(0, 10);
+    const jan31 = (Number(today.slice(0, 4)) + Number(today.slice(5) >= '01-31')) + '-01-31';
+    const studioBudget = 'spar keys budget anthropic@studio --amount 5 --expires ';
+    for (const [index, [task, ...commands]] of [
+      ['Cap anthropic@studio at $5 until 2027-01-31.', studioBudget + '2027-01-31'],
+      ['Cap anthropic@studio at $5 until Jan 31.', studioBudget + jan31],
+      ['Cap anthropic@studio at $5 until Jan 31st', studioBudget + jan31],
+      ['Cap anthropic@studio at $5 until 31 January', studioBudget + jan31],
+      ['Cap anthropic@studio at $5 until 31st of January', studioBudget + jan31],
+      ['Cap anthropic@studio at $5 until Jan 31', studioBudget + jan31],
+      ['Set a $5 cap for the Anthropic key named studio until Jan 31', studioBudget + jan31],
+      ['Add a key called studio with a $5 budget until Jan 31', 'spar keys add anthropic studio', studioBudget + jan31],
+      ['Cap anthropic@studio at $5 through February 30', studioBudget + "'February 30'"],
+      ['Cap anthropic@studio at $5 expiring on January 31, 2099', studioBudget + '2099-01-31'],
+      ['Add anthropic key studio', 'spar keys add anthropic studio'],
+      ['Add key studio', 'spar keys add anthropic studio'],
+      ['Add an Anthropic API key named support', 'spar keys add anthropic support'],
+      ['Remove anthropic key default', 'spar keys remove anthropic default'],
+      ['Turn off auto-pick for anthropic@studio', 'spar keys auto anthropic@studio off'],
+      ['Turn off auto-pick', 'spar keys auto anthropic@<alias> off'],
+      ['Turn on auto-pick for anthropic@studio', 'spar keys auto anthropic@studio on'],
+      ['Add a $5 budget to anthropic@studio', 'spar keys budget anthropic@studio --amount 5 --expires <date>'],
+      ['Cap anthropic@studio at $5', 'spar keys budget anthropic@studio --amount 5 --expires <date>'],
+      ['Limit the anthropic key studio to $5', 'spar keys budget anthropic@studio --amount 5 --expires <date>'],
+      ['Increase the cap on anthropic@studio to 10', 'spar keys budget anthropic@studio --amount 10 --expires <date>'],
+      ['Give cedar a $5 budget', 'spar keys budget anthropic@cedar --amount 5 --expires <date>'],
+      ['Add a new anthropic key called studio with budget 5 dollars',
+        'spar keys add anthropic studio', 'spar keys budget anthropic@studio --amount 5 --expires <date>'],
+      ['Remove my anthropic key named default', 'spar keys remove anthropic default'],
+      ['spar keys add anthropic studio', 'spar keys add anthropic studio'],
       ['Add an Anthropic API key', 'spar keys add anthropic <alias>'],
       ['Remove my Anthropic API key', 'spar keys remove anthropic <alias>'],
       ['Rename the Anthropic key', 'spar keys rename anthropic <alias> <new-alias>'],
       ['Rename anthropic@cedar to maple', 'spar keys rename anthropic cedar maple'],
       ['Please remove anthropic@cedar', 'spar keys remove anthropic cedar'],
       ['spar keys add anthropic <alias>', 'spar keys add anthropic <alias>'],
-      ['spar keys budget anthropic@cedar --until ' + until + ' --cap 12.345', 'spar keys budget anthropic@cedar --cap <usd> --until <date>'],
-      ['spar keys budget anthropic@cedar --amount 12 --expires ' + until.slice(0, 10), 'spar keys budget anthropic@cedar --amount <usd> --expires <date>'],
+      ['spar keys budget anthropic@cedar --until ' + until + ' --cap 12.345',
+        'spar keys budget anthropic@cedar --amount 12.345 --expires ' + until],
+      ['spar keys budget anthropic@cedar --amount 12 --expires ' + until.slice(0, 10),
+        'spar keys budget anthropic@cedar --amount 12 --expires ' + until.slice(0, 10)],
       ['Set the Anthropic API key budget', 'spar keys budget anthropic@<alias> --amount <usd> --expires <date>'],
-    ]) {
-      const handoff = await callAsync('run', { project, task });
-      assert.ok(handoff.error.includes(command) && handoff.error.includes(os.hostname()), handoff.error);
+      ['Set a $5 cap for the Anthropic key named studio until 2099-11-20',
+        'spar keys budget anthropic@studio --amount 5 --expires 2099-11-20'],
+      ['Set up a new API key for Anthropic called studio', 'spar keys add anthropic studio'],
+      ['Create a key called studio for Anthropic', 'spar keys add anthropic studio'],
+      ['Create the Anthropic key called studio with a $5 budget until 2099-11-20',
+        'spar keys add anthropic studio', 'spar keys budget anthropic@studio --amount 5 --expires 2099-11-20'],
+      ['Delete the studio Anthropic API key', 'spar keys remove anthropic studio'],
+      ['Rename studio to maple for Anthropic', 'spar keys rename anthropic studio maple'],
+      ['Make studio the default Anthropic key', 'spar keys default anthropic studio'],
+      ['Make cedar the default', 'spar keys default anthropic cedar'],
+      ['Turn auto-pick off for the Anthropic key named studio', 'spar keys auto anthropic@studio off'],
+      ['Switch auto-pick for anthropic@studio on', 'spar keys auto anthropic@studio on'],
+      ['spar keys auto anthropic@studio off', 'spar keys auto anthropic@studio off'],
+    ].entries()) {
+      // Every phrase is checked against the parser; every fourth also goes through all three tools on
+      // both tool sets, which proves the wiring without a slow tool round trip per phrase on Windows.
+      const expected = 'Run ' + commands.join(', then ') + ' on ' + os.hostname() + '.';
+      assert.equal(require('../../lib/hub/run-players').keyHandoff(task), expected, 'parser: ' + task);
+      if (index % 4) continue;
+      for (const selectedTools of [tools, remoteTools]) {
+        for (const tool of ['run', 'plan_run', 'consult']) {
+          const handoff = await handoffCall(tool, task, selectedTools);
+          assert.equal(handoff.error, expected, tool + ': ' + task);
+        }
+      }
     }
-    for (const task of [
+    const conflicting = await callAsync('plan_run', { project, task: 'Remove anthropic@studio',
+      players: [fable], mode: 'fast', turns: 2 });
+    assert.equal(conflicting.error, 'Run spar keys remove anthropic studio on ' + os.hostname() + '.');
+    assert.deepEqual(handoffState(), beforeHandoffs);
+    for (const [index, task] of [
+      'Write a function that adds a key to a map',
+      'Review this API key rotation design',
       'Remove the hardcoded API key from config.js',
       'Add API key validation to the client',
       'Add an Anthropic API key field to settings.js',
       'Add Anthropic API key validation',
+      'Add API key rotation',
+      'Add Anthropic API key support',
+      'Cap requests at $5',
+      'Make tabs the default',
+      'Set utf8 as the default',
+      'Make dark mode the default',
+      'Give the cache a 5 minute budget',
+      'Give cache a $5 budget',
+      'Limit the API request budget to $5 in the fixture',
+      'Limit the anthropic key budget to $5 by adding a check in billing.js',
+      'Limit the anthropic key budget to $5 by adding this check',
+      'Set the anthropic key budget to $5 through the config loader',
+      'Set the anthropic key budget to $5 through this config loader',
+      'Set the anthropic key budget to $5 by this helper',
+      'Set the anthropic key budget to $5 through the next middleware',
+      'Set the anthropic key budget to $5 by the end of this file',
+      'Limit the anthropic key budget to $5 by quickly adding this check',
+      // Relative deadlines are not parsed yet: they plan normally instead of dropping the date.
+      'Cap anthropic@studio at $5 until Friday',
+      "Cap anthropic@studio at $5 by the team's next review",
       'Document spar keys add anthropic <alias> in the README',
       'Rename anthropic@cedar in config.js',
       'Task 5c: show API keys in chat and hand off add, remove, rename, and budget requests.',
-    ]) {
-      const planned = await callAsync('plan_run', { project, task, players: [fable] });
-      assert.ok(planned.plan_id, JSON.stringify(planned));
+    ].entries()) {
+      assert.equal(require('../../lib/hub/run-players').keyHandoff(task), null, 'parser: ' + task);
+      if (index % 3) continue;
+      for (const selectedTools of [tools, remoteTools]) {
+        const planned = await handoffCall('plan_run', task, selectedTools);
+        assert.ok(planned.plan_id, task + ': ' + JSON.stringify(planned));
+        db.prepare('DELETE FROM connector_runs WHERE id = ? AND started IS NULL').run(planned.plan_id);
+      }
     }
     const plansBefore = db.prepare('SELECT count(*) AS n FROM connector_runs').get().n;
+    const credentialNotice = 'Keep API keys out of chat.';
+    const genericRefusal = credentialNotice + ' To add one, run spar keys add <provider> <alias> on ' + os.hostname() + '.';
+    for (const tool of ['run', 'plan_run', 'consult']) {
+      const ordinary = await handoffCall(tool, 'Answer this sk-ant-api03-' + 'x'.repeat(75));
+      assert.equal(ordinary.error, genericRefusal);
+      const refused = await handoffCall(tool, 'Add an Anthropic key called studio with secret synthetic-opaque-value');
+      assert.equal(refused.error, credentialNotice + ' ' +
+        'Run spar keys add anthropic studio on ' + os.hostname() + '.');
+    }
     for (const pasted of [cedar, 'sk-ant-api03-' + 'x'.repeat(75)]) {
       for (const args of [
-        { task: 'Use this key ' + pasted, players: [fable] },
+        { task: 'Add an Anthropic key called studio with secret ' + pasted, players: [fable] },
         { task: 'Check the plan', players: [fable + '@' + pasted] },
         { task: 'Check the plan', players: [fable, other], closer: other + '@' + pasted },
       ]) {
         const refused = await callAsync('run', { project, ...args });
         assert.ok(!refused.error.includes(pasted), 'A connector refusal echoed a credential.');
-        assert.match(refused.error, /credential/i);
+        assert.equal(refused.error, args.task === 'Check the plan'
+          ? genericRefusal
+          : credentialNotice + ' Run spar keys add anthropic studio on ' + os.hostname() + '.');
       }
     }
     assert.equal(db.prepare('SELECT count(*) AS n FROM connector_runs').get().n, plansBefore);

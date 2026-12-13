@@ -145,6 +145,8 @@ process.stdin.on('end', async () => {
     if (code && process.env.FAKE_TAMPER === who) fs.appendFileSync('.git/config', '[alias]\n\tst = status\n');
     out = `- issue one\n- issue two\n${code ? '' : `<answer>Version ${n} by ${who}</answer>\n`}VERDICT: REVISE: needs work`;
   }
+  const firstReplyPrefix = path.join(state, 'first-reply-prefix');
+  if (n === 1 && fs.existsSync(firstReplyPrefix)) out = fs.readFileSync(firstReplyPrefix, 'utf8') + out;
   const lookups = recallCalls(n);
   // For the interrupted-turn test: the lookups are made, then the CLI never answers.
   if (process.env.FAKE_HANG_AFTER_RECALL === who) { fs.writeFileSync(path.join(state, 'hung'), ''); setInterval(() => {}, 1000); return; }
