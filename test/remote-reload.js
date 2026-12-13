@@ -142,6 +142,9 @@ const retirement = { now: 0, survivedFirstCheck: false, stoppedAt: undefined };
 childProcess.spawn = (file, args, options) => {
   if (args.some(arg => typeof arg === 'string' && arg.endsWith(path.join('lib', 'remote', 'worker.js')))) {
     const child = realSpawn(file, args, options);
+    if (process.env.TEST_SCENARIO === 'wedged') {
+      retirement.firstWorkerClosed ??= new Promise(resolve => child.once('close', resolve));
+    }
     const send = child.send.bind(child);
     let retiring = false;
     let probes = 0;
@@ -515,7 +518,14 @@ async function runScenario() {
       }
       assert.notEqual(switched.pid, first.pid);
       await waitGone(first.pid, 12_000);
+      if (mode === 'wedged') {
+        await retirement.firstWorkerClosed;
+        await new Promise(resolve => setImmediate(resolve));
+      }
       assert.match(stderrText(), /stopping a retired remote worker that did not exit/);
+      if (mode === 'wedged' && process.env.TEST_LEGACY_WORKER !== '1') {
+        assert.doesNotMatch(stderrText(), /IPC disconnected while retiring a remote worker/);
+      }
       return;
     }
 
@@ -947,7 +957,7 @@ async function testRemoteReload(ok = console.log) {
   ok('remote reload reaps an idle retired worker with a leaked timer');
   const timing = { SPAR_REMOTE_MAX_WAIT_MS: '300', SPAR_REMOTE_RETIRE_MS: '500' };
   runSub('wedged', timing);
-  ok('remote reload reaps a known idle worker after repeated unanswered IPC probes');
+  ok('remote reload reaps a known idle worker after repeated unanswered IPC probes without an unexpected disconnect warning');
   runSub('wedged', { ...timing, TEST_LEGACY_WORKER: '1' });
   ok('remote reload reaps a previously used idle legacy worker after repeated unanswered IPC probes');
   runSub('legacy-hang', { ...timing, TEST_LEGACY_WORKER: '1' });

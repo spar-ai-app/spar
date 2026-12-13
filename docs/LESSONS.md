@@ -250,6 +250,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - A simulated Keychain still writes to the host filesystem. Keep Windows publication on its native path so it skips the POSIX directory flush. Use an always-expired deadline to stop after one batch when testing partial rotation.
 
 - Keep the reload handoff deadline separate from worker shutdown so swapping new requests never cancels work the old worker still owns.
+- Record when spar initiates a worker stop before sending IPC so its disconnect can be distinguished from a self-disconnect.
 - When removing recall length caps, preserve the line structure of record labels and the full body of each selected record.
 
 - If every sampled redaction boundary fails, hold the remaining text for a bounded whole-string scan or refuse it. An unchecked cutoff can expose credential fragments.
