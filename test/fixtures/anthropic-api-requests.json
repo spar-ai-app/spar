@@ -1,0 +1,32 @@
+[
+  {
+    "url": "https://api.anthropic.com/v1/messages",
+    "method": "POST",
+    "headers": {
+      "x-api-key": "[redacted]",
+      "anthropic-version": "2026-10-21",
+      "content-type": "application/json"
+    },
+    "body": "{\"model\":\"claude-opus-5-5\",\"system\":\"You are a helpful AI assistant chatting with the user. Answer naturally and use Markdown where it helps. If the request is ambiguous and the answer depends on details only the user knows, ask them first. The user is also asking another AI and will share its replies: judge them on their merits.\",\"messages\":[{\"role\":\"user\",\"content\":\"A plain question about café trees.\"}],\"stream\":true,\"max_tokens\":128000,\"thinking\":{\"type\":\"adaptive\"},\"output_config\":{\"effort\":\"medium\"}}"
+  },
+  {
+    "url": "https://api.anthropic.com/v1/messages",
+    "method": "POST",
+    "headers": {
+      "x-api-key": "[redacted]",
+      "anthropic-version": "2026-10-21",
+      "content-type": "application/json"
+    },
+    "body": "{\"model\":\"claude-opus-5-5\",\"system\":\"You are a helpful AI assistant chatting with the user. Answer naturally and use Markdown where it helps. If the request is ambiguous and the answer depends on details only the user knows, ask them first. The user is also asking another AI and will share its replies: judge them on their merits.\",\"messages\":[{\"role\":\"user\",\"content\":\"A plain question about café trees.\"},{\"role\":\"assistant\",\"content\":\"Cedar.\"},{\"role\":\"user\",\"content\":\"Continue your reply exactly where you stopped. Do not repeat any previous text.\"}],\"stream\":true,\"max_tokens\":128000,\"thinking\":{\"type\":\"adaptive\"},\"output_config\":{\"effort\":\"medium\"}}"
+  },
+  {
+    "url": "https://api.anthropic.com/v1/messages",
+    "method": "POST",
+    "headers": {
+      "x-api-key": "[redacted]",
+      "anthropic-version": "2026-10-21",
+      "content-type": "application/json"
+    },
+    "body": "{\"model\":\"claude-opus-5-5\",\"system\":\"You are a helpful AI assistant chatting with the user. Answer naturally and use Markdown where it helps. If the request is ambiguous and the answer depends on details only the user knows, ask them first. The user is also asking another AI and will share its replies: judge them on their merits.\",\"messages\":[{\"role\":\"user\",\"content\":\"Find trees on the web.\"}],\"stream\":true,\"max_tokens\":128000,\"thinking\":{\"type\":\"adaptive\"},\"output_config\":{\"effort\":\"medium\"},\"tools\":[{\"type\":\"web_search_20260209\",\"name\":\"web_search\",\"max_uses\":3}]}"
+  }
+]
