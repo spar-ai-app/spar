@@ -2,6 +2,12 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Match archived files by attachment checksum. Cap the first resume message pass so long chats retain linked memories and file entries.
+
+- Apply the same project exclusions to remote search and resume, and keep remote grants separate from the local cross-account opt-in.
+
+- Match unfiled conversations against the global history grant with NULL-safe equality, and filter account access before ranking titles.
+
 - Check whether read-only operations change directory ctime before relying on a Windows ACL cache.
 
 - Distinguish API and subscription players when they share a provider ID, and enforce output ceilings independently of the dollar reservation.

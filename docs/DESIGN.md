@@ -6,6 +6,13 @@
 - Terminal key listing and pinned matches, PC chat, phone and remote workers use the shared storage checks. The live PC check is parked. Windows CI (13 Dec): the connector key selection fixture takes 11.5 s on Node 24 and 12.2 s on Node 22, down from about 172 s with two providers and over 180 s with three. Windows read-only snapshots redo the read under the lock when a legacy key still needs migrating.
 - Keep the registry and ledger formats. Revert the process-local cache to roll back.
 
+## 2026-12-13 Resume archived chats by name
+
+- Desktop and PC stdio, claude.ai and phone remote connectors, and the owner terminal share archive resume. Match readable titles case-insensitively, with exact matches first and a choice for ties.
+- Keep project and global history grants in force. Require an explicit host setting for cross-account resume through a local connector. Approved remote connections use the same scope as remote history search. Store the opt-in in existing connector settings. Make refusals independent of hidden matches.
+- Use an archive snapshot for title selection and context. Include the conversation checkpoint, recent messages, verified linked and project memory, and archived files within one redacted character budget. Preserve remote local-only exclusions.
+- Check title matching, grant revocation, cross-account opt-in, file availability, redaction and budget on fixtures. Require Fable privacy review before merge. The coordinator checks both Mac account directions after merge. PC live testing is parked.
+
 ## 2026-12-13: OpenAI Responses API player
 
 - Register `openai:<model>[@alias]` for GPT-6 Luna, and route plain OpenAI names to Codex.

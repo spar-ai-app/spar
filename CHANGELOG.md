@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Resume archived chats by name from a spar connector or `spar history resume`. Local connectors can opt in to cross-account resume. Approved remote connections use their history grants and exclude Chats. Resume reserves room for memories and file entries after recent messages, and uses leftover space for older messages. Each archived file is matched to its own copy.
+
 - Connector runs and chat saves refuse requests when API key redaction fails and recognize OpenAI and Codex shell keys.
 
 - Windows key listing and connector calls reuse recent private ACL checks while the file identity and change time match.

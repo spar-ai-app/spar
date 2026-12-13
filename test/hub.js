@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
-const { openHub, accountByLabel, grant, projectByName } = require('../lib/hub/store');
+const { openHub, accountByLabel, addAccount, addProject, grant, projectByName, chatsId } = require('../lib/hub/store');
 const { importCanonical } = require('../lib/hub/import');
 const { searchMessages, searchMemory } = require('../lib/hub/search');
 const { createCheckpoint, latestCheckpoint, resumeContext, appendSegment } = require('../lib/hub/continuity');
@@ -389,6 +389,23 @@ module.exports = function testHub(ok) {
     createCheckpoint(db, author, { project: 'Y', objective: 'Private objective' });
     assert.throws(() => latestCheckpoint(db, reader, { project: 'Y' }), /Access denied/);
     assert.throws(() => resumeContext(db, reader, { project: 'Y' }), /Access denied/);
+    {
+      // A project resume still returns instructions and the project checkpoint when no chat in it is readable.
+      const quiet = cli('project', 'add', 'Quiet Fixture').id;
+      grant(db, author, quiet);
+      createCheckpoint(db, author, { project: 'Quiet Fixture', objective: 'Quiet objective' });
+      db.prepare(`INSERT INTO memory_entries
+        (id, scope, project_id, kind, status, content, created_at, updated_at)
+        VALUES ('quiet-memory', 'project', ?, 'fact', 'verified', 'Quiet project fact', ?, ?)`).run(quiet, date, date);
+      const resumed = resumeContext(db, author, { project: 'Quiet Fixture' });
+      assert.equal(resumed.conversation_id, null);
+      assert.equal(resumed.checkpoint.objective, 'Quiet objective');
+      assert.ok(resumed.reference_material.memories.some(memory => memory.id === 'quiet-memory'));
+      db.prepare("DELETE FROM memory_entries WHERE id = 'quiet-memory'").run();
+      db.prepare('DELETE FROM checkpoints WHERE project_id = ?').run(quiet);
+      db.prepare('DELETE FROM access_grants WHERE project_id = ?').run(quiet);
+      db.prepare('DELETE FROM projects WHERE id = ?').run(quiet);
+    }
     ok('hub search returns exact excerpts, provenance and attachment status within account grants');
 
     const save = cli('checkpoint', 'save', '--as', 'Reader', '--project', 'X', '--conversation', hit.conversation_id,
@@ -400,6 +417,7 @@ module.exports = function testHub(ok) {
     assert.equal(db.prepare('SELECT conversation_id FROM conversation_segments WHERE id = ?').get(id).conversation_id, hit.conversation_id);
     assert.throws(() => appendSegment(db, outsider, hit.conversation_id, { provider: 'chatgpt', nativeId: 'no' }), /Access denied/);
 
+    assert.equal(cli('history', 'cross-account-resume', 'Reader', 'on').cross_account_resume, true);
     const context = cli('resume', '--as', 'Reader', '--project', 'X', '--budget-chars', '2500');
     assert.equal(context.checkpoint.id, save.id);
     assert.deepEqual(context.open_issues, ['An issue']);
@@ -464,6 +482,227 @@ module.exports = function testHub(ok) {
         }
         return JSON.parse(item.text);
       });
+    }
+
+    {
+      const secondClaude = cli('account', 'add', 'claude', 'Fixture Claude B').id;
+      const archive = (id, title, account, project = null) => {
+        db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?, ?)').run(id, project, title, date, date);
+        db.prepare('INSERT INTO conversation_segments (id, conversation_id, provider_account_id, native_id, created_at) VALUES (?, ?, ?, ?, ?)')
+          .run(id + '-segment', id, account, id + '-native', date);
+      };
+      archive('lantern', 'Blue Lantern', author);
+      archive('lantern-notes', 'Blue Lantern Notes', author);
+      archive('violet', 'Violet Telescope', secondClaude);
+      const hiddenProject = cli('project', 'add', 'Hidden Fixture').id;
+      archive('hidden-lantern', 'Secret Blue Lantern', author, hiddenProject);
+      const fixtureKey = 'sk-proj-' + 'aB7_'.repeat(24);
+      const insertMessage = db.prepare(`INSERT INTO messages (id, segment_id, position, role, content, created_at)
+        VALUES (?, 'lantern-segment', ?, ?, ?, ?)`);
+      insertMessage.run('lantern-first', 0, 'user', 'Earlier note', date);
+      insertMessage.run('lantern-last', 1, 'assistant', 'Key: ' + fixtureKey, date);
+      const insertFile = db.prepare(`INSERT INTO attachments (id, message_id, name, kind, status, content)
+        VALUES (?, 'lantern-first', ?, ?, ?, ?)`);
+      insertFile.run('inline-file', 'plan.txt', 'file', 'present', Buffer.from('Draft ' + fixtureKey));
+      insertFile.run('lost-file', 'map.txt', 'file', 'present', null);
+      insertFile.run('blob-file', 'artifact.txt', 'spar-file', 'present', null);
+      insertFile.run('second-blob-file', 'second.txt', 'spar-file', 'present', null);
+      insertMessage.run('lantern-artifact', 2, 'system', 'Artifact metadata', date);
+      for (const [id, content] of [['blob-file', 'Saved artifact text'], ['second-blob-file', 'Second artifact text']]) {
+        const blob = Buffer.from(content);
+        const sha256 = createHash('sha256').update(blob).digest('hex');
+        db.prepare("UPDATE attachments SET message_id = 'lantern-artifact', note = ? WHERE id = ?")
+          .run(JSON.stringify({ sha256 }), id);
+        require('../lib/hub/artifacts').saveBlob(db, 'lantern-artifact', sha256, blob);
+      }
+      db.prepare(`INSERT INTO memory_entries (id, scope, conversation_id, kind, status, content, created_at, updated_at)
+        VALUES ('lantern-memory', 'conversation', 'lantern', 'decision', 'verified', 'Use the blue draft', ?, ?)`).run(date, date);
+
+      let [refusal] = mcp('Author', [['resume_context', { conversation: 'lantern' }]]);
+      assert.match(refusal.error, /spar grant "Author" global/);
+      grant(db, author, null);
+      const [unfiled, exact, partial, ambiguous] = mcp('Author', [
+        ['resume_context', { conversation: 'lantern' }],
+        ['resume_context', { chat: 'BLUE lantern' }],
+        ['resume_context', { chat: 'lantern notes' }],
+        ['resume_context', { chat: 'blue' }]
+      ]);
+      assert.equal(unfiled.conversation_id, 'lantern', JSON.stringify(unfiled));
+      assert.deepEqual(exact, unfiled);
+      assert.equal(partial.conversation_id, 'lantern-notes');
+      assert.match(ambiguous.question, /Which chat/);
+      assert.deepEqual(ambiguous.candidates.map(c => c.conversation_id).sort(), ['lantern', 'lantern-notes']);
+      assert.deepEqual(ambiguous.candidates.find(c => c.conversation_id === 'lantern'), {
+        title: 'Blue Lantern', conversation_id: 'lantern', provider: 'claude', account_label: 'Author', last_message_date: date
+      });
+      assert.match(JSON.stringify(exact), /\[redacted\]/i);
+      assert.ok(!JSON.stringify(exact).includes(fixtureKey));
+      assert.equal(exact.reference_material.memories[0].content, 'Use the blue draft');
+      assert.deepEqual(exact.reference_material.messages.map(m => m.message_id), ['lantern-first', 'lantern-last', 'lantern-artifact']);
+      assert.deepEqual(exact.reference_material.files.map(f => [f.name, f.status, f.content]).sort(), [
+        ['artifact.txt', 'present', 'Saved artifact text'], ['map.txt', 'missing', undefined],
+        ['plan.txt', 'present', 'Draft [redacted]'], ['second.txt', 'present', 'Second artifact text']
+      ]);
+      assert.deepEqual(cli('history', 'resume', 'Blue Lantern'), exact);
+      assert.deepEqual(cli('history', 'resume', '--conversation', 'lantern'), exact);
+      const [smallResume] = mcp('Author', [['resume_context', { chat: 'Blue Lantern', budget_chars: 850 }]]);
+      assert.ok(JSON.stringify(smallResume).length <= 850);
+      assert.equal(smallResume.conversation_id, 'lantern');
+
+      // Leave room for all three messages in the first pass, but only part of the file.
+      db.prepare("UPDATE attachments SET content = ? WHERE id = 'inline-file'").run(Buffer.from('Draft text '.repeat(125)));
+      const budgetChars = JSON.stringify(exact).length + 800;
+      const bounded = resumeContext(db, author, { chat: 'Blue Lantern', budgetChars });
+      assert.deepEqual(bounded.reference_material.messages, exact.reference_material.messages);
+      const clipped = bounded.reference_material.files.find(f => f.name === 'plan.txt');
+      assert.equal(clipped.content_omitted, 'budget');
+      assert.match(clipped.content, /^Draft text /);
+      assert.ok(JSON.stringify(bounded).length <= budgetChars);
+      db.prepare("UPDATE attachments SET content = ? WHERE id = 'inline-file'").run(Buffer.from('Draft ' + fixtureKey));
+
+      const project = addProject(db, 'Resume Project Fixture');
+      grant(db, author, project);
+      archive('project-resume', 'Project Resume Fixture', author, project);
+      archive('project-memory', 'Project Memory Fixture', author, project);
+      addProject(db, 'Chats', '', date, date, chatsId);
+      grant(db, author, chatsId);
+      archive('chats-resume', 'Chats Resume Fixture', author, chatsId);
+      db.prepare("UPDATE conversations SET updated_at = '2099-01-01' WHERE id = 'project-resume'").run();
+      db.prepare("INSERT INTO messages (id, segment_id, position, role, content, created_at) VALUES ('project-source', 'project-memory-segment', 0, 'user', 'Project memory source', ?)").run(date);
+      const memory = db.prepare(`INSERT INTO memory_entries
+        (id, scope, project_id, conversation_id, source_message_id, kind, status, content, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'fact', 'verified', ?, ?, ?)`);
+      memory.run('linked-memory', 'conversation', project, 'project-resume', null, 'Linked fact', date, date);
+      memory.run('project-fact', 'project', project, null, 'project-source', 'Other chat project fact', date, date);
+      const projectResume = resumeContext(db, author, { project });
+      assert.equal(projectResume.conversation_id, 'project-resume');
+      assert.ok(projectResume.reference_material.memories.some(m => m.id === 'project-fact'));
+      const named = resumeContext(db, author, { chat: 'Project Resume Fixture' });
+      assert.deepEqual(named.reference_material.memories.map(m => m.id), ['linked-memory', 'project-fact']);
+
+      const budgetProject = addProject(db, 'Budget Fixture', 'Budget instructions');
+      grant(db, author, budgetProject);
+      archive('budget-resume', 'Budget Chat Fixture', author, budgetProject);
+      createCheckpoint(db, author, { project: budgetProject, conversation: 'budget-resume', objective: 'Budget objective' });
+      const budgetTarget = { conversation: 'budget-resume' };
+      const insertBudgetMessage = db.prepare(`INSERT INTO messages (id, segment_id, position, role, content, created_at)
+        VALUES (?, 'budget-resume-segment', ?, 'user', ?, ?)`);
+      insertBudgetMessage.run('budget-newest', 1, 'a'.repeat(4000), date);
+      const budgetForNewest = 1500;
+      const boundedNewest = () => resumeContext(db, author, { ...budgetTarget, budgetChars: budgetForNewest });
+      const newestOnly = boundedNewest();
+      assert.equal(newestOnly.instructions, 'Budget instructions');
+      assert.equal(newestOnly.checkpoint.objective, 'Budget objective');
+      assert.equal(newestOnly.reference_material.messages[0].message_id, 'budget-newest');
+      assert.equal(JSON.stringify(newestOnly).length, budgetForNewest, 'Newest message should fill the available budget');
+
+      db.prepare("UPDATE messages SET content = 'Newest turn' WHERE id = 'budget-newest'").run();
+      insertBudgetMessage.run('budget-older', 0, 'Older turn '.repeat(30), date);
+      const bothTurns = resumeContext(db, author, budgetTarget);
+      const backfillBudget = JSON.stringify(bothTurns).length;
+      const baseSize = JSON.stringify({
+        ...bothTurns, reference_material: { ...bothTurns.reference_material, messages: [] }
+      }).length;
+      const left = backfillBudget - baseSize;
+      const firstPassRoom = left - Math.floor(left * 0.2);
+      assert.ok(JSON.stringify(bothTurns.reference_material.messages[1]).length <= firstPassRoom);
+      assert.ok(firstPassRoom < left);
+      memory.run('budget-memory', 'conversation', budgetProject, 'budget-resume', null, 'm'.repeat(4000), date, date);
+      const backfilled = resumeContext(db, author, { ...budgetTarget, budgetChars: backfillBudget });
+      assert.deepEqual(backfilled.reference_material.messages.map(m => m.message_id), ['budget-older', 'budget-newest']);
+      assert.equal(JSON.stringify(backfilled).length, backfillBudget);
+      db.prepare("UPDATE messages SET content = ? WHERE id = 'budget-newest'").run('a'.repeat(4000));
+      assert.deepEqual(boundedNewest(), newestOnly);
+      ok('resume fills the budget with the newest turn and backfills in chronological order');
+
+      archive('long-resume', 'Long Resume Fixture', author);
+      const longMessage = db.prepare(`INSERT INTO messages (id, segment_id, position, role, content, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)`);
+      const longFile = db.prepare(`INSERT INTO attachments (id, message_id, name, kind, status, content)
+        VALUES (?, ?, ?, 'file', 'present', ?)`);
+      memory.run('long-linked', 'conversation', null, 'long-resume', null, 'Long chat fact', date, date);
+      for (const [id, target, memoryId, budgetChars] of [
+        ['long-resume', { chat: 'Long Resume Fixture' }, 'long-linked', 2000],
+        ['project-resume', { project }, 'project-fact', 2100]
+      ]) {
+        for (let position = 0; position < 12; position++) {
+          longMessage.run(id + '-old-' + position, id + '-segment', position, 'user', 'Old turn '.repeat(24), date);
+        }
+        longMessage.run(id + '-question', id + '-segment', 12, 'user', 'Latest question', date);
+        longMessage.run(id + '-answer', id + '-segment', 13, 'assistant', 'Latest answer', date);
+        for (const name of ['draft.txt', 'notes.txt']) {
+          longFile.run(id + name, id + '-old-0', name, Buffer.from('File text '.repeat(600)));
+        }
+        const resumed = resumeContext(db, author, { ...target, budgetChars });
+        const { messages, memories, files } = resumed.reference_material;
+        assert.equal(resumed.conversation_id, id);
+        assert.ok(memories.some(m => m.id === memoryId), 'Long resume must retain ' + memoryId);
+        assert.deepEqual(messages.slice(-2).map(m => m.message_id), [id + '-question', id + '-answer']);
+        assert.deepEqual(files.map(f => [f.name, f.status, f.content_omitted]), [
+          ['draft.txt', 'present', 'budget'], ['notes.txt', 'present', 'budget']
+        ]);
+        assert.ok(JSON.stringify(resumed).length <= budgetChars);
+
+        db.prepare('UPDATE attachments SET content = ? WHERE message_id = ?')
+          .run(Buffer.from('Small file'), id + '-old-0');
+        const full = resumeContext(db, author, { ...target });
+        const expected = full.reference_material.messages.slice(-3);
+        full.reference_material.messages = expected;
+        const backfillBudget = JSON.stringify(full).length;
+        const withRoom = resumeContext(db, author, { ...target, budgetChars: backfillBudget });
+        assert.deepEqual(withRoom.reference_material.messages, expected);
+        assert.ok(JSON.stringify(withRoom).length <= backfillBudget);
+      }
+      ok('long chat and project resumes keep memory and file entries, then backfill older turns when space allows');
+
+      const remoteId = addAccount(db, 'remote', 'Remote Resume Fixture');
+      grant(db, remoteId, project);
+      grant(db, remoteId, chatsId);
+      const remote = require('../lib/hub/mcp-tools').createTools(db, { id: remoteId }, { remote: true });
+      const remoteResume = args => remote.get('spar_resume_context').run(args);
+      assert.equal(remoteResume({ chat: 'Project Resume Fixture' }).conversation_id, 'project-resume');
+      assert.throws(() => remoteResume({ chat: 'Blue Lantern' }), /Access denied/);
+      grant(db, remoteId, null);
+      assert.equal(remoteResume({ chat: 'Blue Lantern' }).conversation_id, 'lantern');
+      // Even a Chats grant cannot put Chats within remote history scope.
+      require('../lib/hub/continuity').setCrossAccountResume(db, remoteId, true);
+      assert.throws(() => remoteResume({ chat: 'Chats Resume Fixture' }), /Access denied/);
+      assert.throws(() => remoteResume({ project: chatsId }), /Access denied/);
+      assert.equal(mcp('Author', [['resume_context', { chat: 'Chats Resume Fixture' }]])[0].conversation_id, 'chats-resume');
+      db.prepare('DELETE FROM memory_entries WHERE project_id IN (?, ?)').run(project, budgetProject);
+      db.prepare("DELETE FROM memory_entries WHERE id = 'long-linked'").run();
+      db.prepare('DELETE FROM checkpoints WHERE project_id = ?').run(budgetProject);
+      for (const id of ['project-resume', 'project-memory', 'chats-resume', 'budget-resume']) {
+        require('../lib/hub/owner').deleteConversation(db, id);
+      }
+      require('../lib/hub/continuity').setCrossAccountResume(db, remoteId, false);
+      db.prepare('DELETE FROM access_grants WHERE provider_account_id = ? OR project_id IN (?, ?, ?)').run(remoteId, chatsId, project, budgetProject);
+      db.prepare('DELETE FROM provider_accounts WHERE id = ?').run(remoteId);
+      db.prepare('DELETE FROM projects WHERE id IN (?, ?, ?)').run(chatsId, project, budgetProject);
+
+      grant(db, secondClaude, null);
+      const [crossOff, unknown] = mcp('Fixture Claude B', [
+        ['resume_context', { chat: 'Blue Lantern' }], ['resume_context', { chat: 'unknown' }]
+      ]);
+      assert.deepEqual(crossOff, unknown);
+      assert.match(crossOff.error, /spar history cross-account-resume "Fixture Claude B" on/);
+      cli('history', 'cross-account-resume', 'Fixture Claude B', 'on');
+      assert.deepEqual(mcp('Fixture Claude B', [['resume_context', { chat: 'Blue Lantern' }]])[0], exact);
+      const [reverseOff] = mcp('Author', [['resume_context', { chat: 'Violet Telescope' }]]);
+      assert.match(reverseOff.error, /cross-account-resume "Author" on/);
+      cli('history', 'cross-account-resume', 'Author', 'on');
+      assert.equal(mcp('Author', [['resume_context', { chat: 'Violet Telescope' }]])[0].conversation_id, 'violet');
+      cli('history', 'cross-account-resume', 'Author', 'off');
+      cli('history', 'cross-account-resume', 'Fixture Claude B', 'off');
+      assert.deepEqual(mcp('Fixture Claude B', [['resume_context', { chat: 'Blue Lantern' }]])[0], crossOff);
+      cli('grant', 'revoke', 'Author', 'global');
+      for (const id of ['lantern', 'lantern-notes', 'violet', 'hidden-lantern', 'long-resume']) {
+        require('../lib/hub/owner').deleteConversation(db, id);
+      }
+      db.prepare('DELETE FROM projects WHERE id = ?').run(hiddenProject);
+      db.prepare('DELETE FROM access_grants WHERE provider_account_id = ?').run(secondClaude);
+      db.prepare('DELETE FROM provider_accounts WHERE id = ?').run(secondClaude);
+      ok('named resumes rank readable titles, enforce unfiled and cross-account grants, and bound redacted archive files and messages');
     }
 
     const target = { project: 'X', conversation: hit.conversation_id };
