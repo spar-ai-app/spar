@@ -6,7 +6,6 @@ const path = require('path');
 const { AGENTS, geminiCodeRefusal, geminiCodePreflight, geminiCodeExtraDeny, GEMINI_AGENTAPI, ensureAgentapi, sweepGeminiTurns } = require('../lib/agents');
 const { validPlayer, isNamedPlayer, player, playerIds, playerUsageFallback, runPlayers } = require('../lib/players');
 const openrouter = require('../lib/openrouter');
-const anthropic = require('../lib/anthropic');
 const anthropicBudget = require('../lib/anthropic-budget');
 const apiKeys = require('../lib/api-keys');
 const { runCli, cliLaunch, cliVersion, which, agentEnv, geminiEnv, CODE_PLATFORMS, pinCli, pinnedFiles, inside, inWritable, writableConfigDirs, findRepoTop, managedClaudeSources } = require('../lib/run');
@@ -31,13 +30,14 @@ const HELP = `
               [--prefer type=player] [--use-api-keys] [--json]
                                             split a task into pieces and pick a player
                                             for each (plan only, nothing is run)
-    spar keys list [anthropic]      show aliases and budgets
-    spar keys add anthropic <alias> [--from-file PATH | --stdin]
-    spar keys rename anthropic <alias> <new-alias>
-    spar keys default anthropic <alias>
-    spar keys auto anthropic@<alias> on|off
-    spar keys remove anthropic <alias>
-    spar keys budget anthropic[@alias] [--amount <usd> --expires <date>]
+    API key providers: ${apiKeys.providerIds.join(', ')}
+    spar keys list [<provider>]      show aliases and budgets
+    spar keys add <provider> <alias> [--from-file PATH | --stdin]
+    spar keys rename <provider> <alias> <new-alias>
+    spar keys default <provider> <alias>
+    spar keys auto <provider>@<alias> on|off
+    spar keys remove <provider> <alias>
+    spar keys budget <provider>[@alias] [--amount <usd> --expires <date>]
     spar players overage <claude player> on|off   control paid extra usage
     spar players list                       show player IDs, sign-in status and usage
     spar players add <claude|codex> <profile>   set up a separate sign-in
@@ -59,9 +59,9 @@ const HELP = `
     -l, --left <player>        who serves first (default: claude)
     -r, --right <player>       who returns (default: the other one of claude/codex)
                                claude, codex, gemini, claude@<profile>, codex@<profile>,
-                               or anthropic:<model>[@alias] or openrouter:<model>
+                               or anthropic:<model>[@alias], gemini:<model>[@alias], or openrouter:<model>
                                (e.g. openrouter:google/gemini-2.5-pro, with OPENROUTER_API_KEY set)
-        --key anthropic=<alias>  choose the key for unqualified Claude API players
+        --key <provider>=<alias>  choose a key for unqualified managed API players
         --swap                 ChatGPT serves, Claude returns
         --code                 code match in the current git repo
     -a, --auto                 no pauses: play until someone concedes
@@ -295,7 +295,14 @@ async function runPlan(args) {
     try { a = player(id); } catch (e) { return { problem: e.message }; }
     if (a.api) {
       if (a.id === 'openrouter' && !process.env.OPENROUTER_API_KEY?.trim()) return { problem: 'no OpenRouter key' };
-      if (a.id === 'anthropic' && !anthropic.hasKey()) return { problem: 'no Anthropic key' };
+      const config = apiKeys.selectorProvider(id);
+      if (config) {
+        try {
+          const { provider, alias } = apiKeys.parseSelector(id);
+          const key = apiKeys.resolveConfigured(provider, alias);
+          if (!config.player.hasKey(undefined, key ?? undefined)) return { problem: `no ${config.keyName} key` };
+        } catch (error) { return { problem: error.message }; }
+      }
     } else {
       let found = null;
       try { found = pinCli(a.bin); } catch { /* treated as not installed */ }
@@ -816,7 +823,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
 
   const installed = new Map();
   for (const a of [L, R]) {
-    if (apiKeys.getProvider(a.id)) continue;
+    if (a.api && apiKeys.getProvider(a.id)) continue;
     if (a.api) {
       if (!process.env.OPENROUTER_API_KEY) { ui.say(c.red('  No OpenRouter key.') + c.dim(' Get one at https://openrouter.ai/settings/keys and set OPENROUTER_API_KEY.')); return refuse('openrouter_key_missing'); }
       if (o.code) { ui.say(c.red(`  ${a.name} can't edit files.`) + c.dim(' Code matches need Claude Code, Codex or Gemini on both sides.')); return refuse('unsupported_code_player'); }
@@ -960,7 +967,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   // spar plan reads the turn itself and prints its own output.
   if (o.capture) { o.capture(res); return res.turns ? 0 : 1; }
   // A branch was made: always show how to keep or undo it, even if no turn finished.
-  if (!res.turns && !res.gitInfo && ![L, R].some(a => apiKeys.getProvider(a.id) && a.spent > 0)) return 1;
+  if (!res.turns && !res.gitInfo && ![L, R].some(a => a.api && apiKeys.getProvider(a.id) && a.spent > 0)) return 1;
   report(opts, res);
   if (!o.code && res.answer) {
     if (process.stdout.isTTY) ui.say(`  ${c.bold('FINAL ANSWER')}\n`);

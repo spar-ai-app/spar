@@ -2,6 +2,8 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Distinguish API and subscription players when they share a provider ID, and enforce output ceilings independently of the dollar reservation.
+
 - Test common key administration word orders through every run tool, including shorthand aliases and similar coding requests.
 
 - Validate approved key identities before handling skippable automatic player refusals. Preserve skipped roster slots for positional key bindings.

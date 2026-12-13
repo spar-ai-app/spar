@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Gemini 2.5 Flash-Lite can play text matches and connector runs on a host-managed Gemini API key with its own budget. Plain Gemini still uses Antigravity.
+
 - Remote reload suppresses the IPC disconnect warning when spar force-stops a retiring worker.
 
 - Connector key administration handoffs preserve aliases, budget amounts and expiry dates, and show both host commands when adding a key with a budget. Bare aliases must already be registered unless the request mentions keys or a provider. Budget handoffs normalize dates such as January 31, Jan 31st and 31st of January, and quote short relative deadlines. Coding instructions that follow a budget amount stay in the run. A credential pasted into an ordinary task gets generic setup guidance.

@@ -662,11 +662,12 @@ module.exports = function checkPlan(ok, run) {
 
   // API players: skipped without their key, and never the default planner.
   const hasAnthropicKey = require('../lib/anthropic').hasKey();
-  r = run(['plan', '--players', 'openrouter:a/b,anthropic:claude-haiku-5-5,claude', 'tidy the readme'],
+  r = run(['plan', '--players', 'openrouter:a/b,anthropic:claude-haiku-5-5,gemini:gemini-2.5-flash-lite,claude', 'tidy the readme'],
     { history: true, env: { FAKE_REPLY: reply, OPENROUTER_API_KEY: '' } });
   assert.equal(r.status, 3, r.stderr);
   assert.match(r.stderr, /Skipping openrouter:a\/b: no OpenRouter key\./);
   if (!hasAnthropicKey) assert.match(r.stderr, /Skipping anthropic:claude-haiku-5-5: no Anthropic key\./);
+  assert.match(r.stderr, /Skipping gemini:gemini-2\.5-flash-lite: no Gemini API key\./);
   // hasKey itself, independent of this machine's Keychain.
   const { hasKey } = require('../lib/anthropic');
   assert.equal(hasKey(() => 'sk-ant-test\n'), true);

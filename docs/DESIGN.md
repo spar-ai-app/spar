@@ -1,3 +1,10 @@
+## 2026-12-13: Gemini Developer API player
+
+- Register `gemini:<model>[@alias]` on the shared API runner. Keep plain Gemini on Antigravity. Store keys and debit per-key ledgers on the execution host using the existing platform backends.
+- Send Flash-Lite text requests with one candidate, explicit zero thinking budget and the published input and output ceilings. Settle only from final usage after a clean stream. Keep the debit on ambiguous outcomes. Disable the budget on a cost or output overrun.
+- Use the same registry, planning, pinning, handoff and run tools for terminal, local desktop chat, phone and remote chat, and Windows PC workers. Automatic selection requires the key's auto setting.
+- Test the golden request, streamed usage, interrupted debits, overruns, platform-neutral connector planning and execution, and key lifecycle. Reverting provider registration removes the player without migrating existing data.
+
 ## 2026-12-13: Connector budget deadlines
 
 - Resolve the closed deadline vocabulary in the shared chat handoff using the host local calendar. Leave unrecognized phrases and impossible slash dates in ordinary planning.
