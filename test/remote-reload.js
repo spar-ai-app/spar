@@ -138,11 +138,36 @@ childProcess.execFile[require('node:util').promisify.custom] = (file, args, opti
     err ? reject(err) : resolve({ stdout, stderr })));
 
 const realSpawn = childProcess.spawn;
+const retirement = { now: 0, survivedFirstCheck: false, stoppedAt: undefined };
 childProcess.spawn = (file, args, options) => {
   if (args.some(arg => typeof arg === 'string' && arg.endsWith(path.join('lib', 'remote', 'worker.js')))) {
     const child = realSpawn(file, args, options);
     const send = child.send.bind(child);
+    let retiring = false;
+    let probes = 0;
+    let firstProbeAnswered = false;
     child.send = (message, callback) => {
+      if (process.env.TEST_SCENARIO === 'legacy-hang') {
+        if (message.type === 'retire') retiring = true;
+        if (retiring && message.type === 'runs') {
+          const legacyMaximum = Number(process.env.SPAR_REMOTE_RETIRE_MS) * 2;
+          if (++probes === 1) {
+            retirement.now = legacyMaximum - 1;
+            const observeReply = reply => {
+              if (reply.type !== 'runs') return;
+              firstProbeAnswered = reply.count === 0;
+              child.off('message', observeReply);
+            };
+            child.on('message', observeReply);
+          } else if (probes === 2) {
+            // The front schedules this probe only after the first check returns.
+            retirement.survivedFirstCheck = firstProbeAnswered && child.connected &&
+              child.exitCode === null && retirement.stoppedAt === undefined;
+            retirement.now = legacyMaximum;
+          }
+        }
+        if (retiring && message.type === 'stop') retirement.stoppedAt ??= retirement.now;
+      }
       if (message.type === 'retire' && process.env.TEST_RETIRE_SEND_ERROR === '1') {
         queueMicrotask(() => callback(Object.assign(new Error('Fixture send error'), { code: 'EPIPE' })));
         return false;
@@ -196,11 +221,11 @@ global.fetch = async (url, options = {}) => {
   });
 };
 
-global.__remoteReloadFake = { servers, counters, tailscaleHost, quickHost, getFunnelPort: () => funnelPort };
+global.__remoteReloadFake = { servers, counters, tailscaleHost, quickHost, retirement, getFunnelPort: () => funnelPort };
 `;
 
 async function runScenario() {
-  const { servers, counters, tailscaleHost, quickHost } = global.__remoteReloadFake;
+  const { servers, counters, tailscaleHost, quickHost, retirement } = global.__remoteReloadFake;
   const install = process.env.TEST_INSTALL;
   const gate = process.env.FIXTURE_GATE;
   const mode = process.env.TEST_SCENARIO;
@@ -513,13 +538,12 @@ async function runScenario() {
         currentStatus = await captureStatus();
       }
       assert.equal(currentStatus.version, '9.9.5');
-      assert.equal(alive(first.pid), true, 'legacy worker with unanswered request should stay alive initially');
       const switched = (await callTool(alpha.access_token, 'spar_fixture_pid')).data;
       assert.notEqual(switched.pid, first.pid);
-      await delay(Number(process.env.SPAR_REMOTE_RETIRE_MS) + 200);
-      assert.equal(alive(first.pid), true, 'legacy worker must survive the first retirement check');
-      assert.doesNotMatch(stderrText(), /stopping a retired/, 'retirement must wait for the legacy maximum');
       await waitGone(first.pid, 12_000);
+      assert.equal(retirement.survivedFirstCheck, true, 'legacy worker must survive the first retirement check');
+      assert.equal(retirement.stoppedAt, Number(process.env.SPAR_REMOTE_RETIRE_MS) * 2,
+        'retirement must wait for the legacy maximum');
       assert.match(stderrText(), /stopping a retired legacy remote worker after the maximum wait/);
       const hungReply = await hungReq;
       assert.equal(hungReply.status, 503);
@@ -840,6 +864,13 @@ async function testRemoteReload(ok = console.log) {
       fs.cpSync(path.join(source, name), path.join(install, name), { recursive: true });
     }
     const workerFile = path.join(install, 'lib', 'remote', 'worker.js');
+    if (scenario === 'legacy-hang') {
+      // Keep real timers and IPC, but advance the front's elapsed time at its probes.
+      const frontFile = path.join(install, 'lib', 'remote', 'front.js');
+      const frontSrc = fs.readFileSync(frontFile, 'utf8');
+      fs.writeFileSync(frontFile, frontSrc.replace("'use strict';",
+        "'use strict';\nconst performance = { now: () => global.__remoteReloadFake.retirement.now };"));
+    }
     let workerSrc = fs.readFileSync(workerFile, 'utf8');
     const replaceWorker = (before, after) => {
       assert.ok(workerSrc.includes(before), 'worker fixture hook missing: ' + before);

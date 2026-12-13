@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Observe legacy retirement at the IPC probes and control elapsed time so slow status calls cannot put the first survival check past the deadline.
 - A throwaway home does not isolate the macOS login Keychain. Disable host API Keychain access in test processes and mock it for native storage fixtures.
 - Check that a newly assigned default can serve an unnamed request before adding a second key.
 - Use current request deadlines in ported fixture budgets and test continuation reservations on the selected key.
