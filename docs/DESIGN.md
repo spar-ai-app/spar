@@ -1,3 +1,11 @@
+## 2026-12-12: Shared API request runner
+
+- Keep request bytes and selected key pinning identical for terminal, Claude Desktop, claude.ai remote and phone, and Windows PC. The coordinator checks live clients after merge.
+- Move transport, timeouts, key binding and settlement into the runner. Keep Messages payloads, final usage parsing and continuation policy in the Anthropic adapter and player.
+- Move the provider registry table without changing data, locks, paths or secret storage. No migration is needed.
+- Preserve established Anthropic refusal accounting for explicit rejections. Keep reservations on ambiguous HTTP failures and incomplete billing evidence.
+- Capture plain, continuation and web payloads before extraction. Run shared-runner failure tests and the existing suite on this Mac, with the repository CI matrix and Windows PC as follow-up verification.
+
 ## 2026-12-12: Timing checks under host load
 
 - Verify both npm test modes on this Mac, Linux/macOS/Windows CI and the real Windows PC. The coordinator runs the PC checks.

@@ -251,3 +251,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Carry the reserved ledger's label into the pre-send budget check so expiry errors identify the ledger even after its lock is released.
 
 - Apply auto-pick when selecting an unnamed key. Budget edits and pinned continuations use the key they already identify.
+
+- Capture provider requests before extracting transport. Check cancellation accounting separately from clean EOF with final usage.
