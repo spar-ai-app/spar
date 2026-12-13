@@ -30,9 +30,27 @@ if (process.env.SPAR_TEST_FAIL_REGISTRY_DIR_SYNC === '1') {
   const fs = require('fs');
   const path = require('path');
   const fsyncSync = fs.fsyncSync;
+  const openSync = fs.openSync;
+  const renameSync = fs.renameSync;
   const registry = path.join(process.env.HOME, '.spar', 'api-keys', 'registry.json');
+  const directory = path.dirname(registry);
+  let directoryFd;
+  if (process.platform === 'win32') {
+    // Exercise the post-publication warning while keeping Windows publication and ACLs native.
+    // Windows skips the directory flush, so enable that branch for just this injected failure.
+    fs.renameSync = (source, destination) => {
+      renameSync(source, destination);
+      if (destination === registry) Object.defineProperty(process, 'platform', { value: 'linux' });
+    };
+    fs.openSync = (name, ...args) => {
+      if (name !== directory) return openSync(name, ...args);
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      directoryFd = openSync(registry, 'r');
+      return directoryFd;
+    };
+  }
   fs.fsyncSync = fd => {
-    if (fs.fstatSync(fd).isDirectory() && fs.existsSync(registry)) {
+    if ((fd === directoryFd || fs.fstatSync(fd).isDirectory()) && fs.existsSync(registry)) {
       throw Object.assign(new Error('Fixture directory sync failure'), { code: 'EIO' });
     }
     return fsyncSync(fd);

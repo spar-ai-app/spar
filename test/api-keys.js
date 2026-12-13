@@ -8,11 +8,6 @@ const os = require('os');
 const path = require('path');
 const child = require('child_process');
 const { setImmediate: waitForDispatch } = require('timers/promises');
-const { player: terminalPlayer, runPlayers } = require('../lib/players');
-const { hasKey, makePlayer, reservationFor } = require('../lib/anthropic');
-const budget = require('../lib/anthropic-budget');
-const keys = require('../lib/api-keys');
-const { store } = require('../lib/api-key-store');
 const { SYSTEM } = require('../lib/openrouter');
 
 const provider = 'anthropic';
@@ -36,34 +31,30 @@ function response(key, tokens, { stop = 'end_turn', interrupted = false } = {}) 
   return new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n').join(''));
 }
 
-module.exports = async ok => {
-  if (!process.getuid) return; // The file fixture needs POSIX permissions.
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-api-keys-'));
-  const originalHome = process.env.HOME;
-  const originalCredentials = Object.fromEntries(Object.keys(credentials).map(name => [name, process.env[name]]));
-  const originalPlatform = process.platform;
+const windowsHost = process.platform === 'win32';
+
+function windowsAclGrant(file, operation, grant) {
+  const exe = path.join(process.env.SystemRoot, 'System32', 'icacls.exe');
+  const result = child.spawnSync(exe, [file, operation, grant], { encoding: 'utf8', windowsHide: true,
+    env: { SystemRoot: process.env.SystemRoot } });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+}
+
+async function main(home, ok) {
+  assert(home && process.env.HOME === home && process.env.USERPROFILE === home && os.homedir() === home,
+    'The API key fixture requires an isolated home');
   const originalSpawn = child.spawnSync;
   const originalFetch = global.fetch;
   const installed = new Map([['spar-anthropic-api', priorKey]]);
   const lines = [];
   const requests = [];
-  const run = (...args) => runPlayers(args, line => lines.push(line));
-  const launch = (alias, prompt = 'Fixture prompt') => makePlayer(model, { cli: true, alias }).play({ prompt });
-  const select = alias => keys.resolve(provider, alias);
-  const ledger = alias => keys.ledger(provider, select(alias));
-  const state = paths => JSON.parse(fs.readFileSync(paths.file, 'utf8'));
-  const add = async (alias, secret) => {
-    const source = path.join(home, 'input');
-    fs.writeFileSync(source, secret + '\n', { mode: 0o600 });
-    try { await run('keys', 'add', provider, alias, '--from-file', source); }
-    finally { fs.unlinkSync(source); }
-  };
-
   try {
-    process.env.HOME = home;
     Object.assign(process.env, credentials);
-    Object.defineProperty(process, 'platform', { value: 'darwin' });
     child.spawnSync = (file, args, options) => {
+      if (windowsHost && ['whoami.exe', 'icacls.exe'].includes(path.win32.basename(file))) {
+        return originalSpawn(file, args, options);
+      }
       assert.equal(file, '/usr/bin/security');
       assert(outputIsSafe(JSON.stringify(args)));
       assert.deepEqual(options.env, {});
@@ -83,6 +74,40 @@ module.exports = async ok => {
     };
     // The in-process Keychain double above owns every security call in this fixture.
     delete process.env.SPAR_TEST_DISABLE_API_KEYCHAIN;
+    // Only the Keychain selectors see Darwin. The host handles paths, ACLs and file publication.
+    const asDarwin = fn => (...args) => {
+      const platform = process.platform;
+      Object.defineProperty(process, 'platform', { value: 'darwin' });
+      try { return fn(...args); }
+      finally { Object.defineProperty(process, 'platform', { value: platform }); }
+    };
+    const secrets = require('../lib/api-key-store');
+    const budget = require('../lib/anthropic-budget');
+    for (const method of ['legacyExists', 'legacyPresent', 'newRef']) secrets[method] = asDarwin(secrets[method]);
+    const store = secrets.store;
+    secrets.store = (provider, record, dir) => record.secretRef === secrets.legacyRef
+      ? asDarwin(store)(provider, record, dir)
+      : store(provider, record, dir);
+    if (windowsHost) {
+      require('./fakes/windows-dpapi');
+      const legacyPaths = budget.legacyPaths;
+      budget.legacyPaths = () => ({ ...legacyPaths(), windows: true });
+      secrets.directory(budget.legacyPaths().dir, true);
+    }
+    const { player: terminalPlayer, runPlayers, privateWindowsAcl } = require('../lib/players');
+    const { hasKey, makePlayer, reservationFor } = require('../lib/anthropic');
+    const keys = require('../lib/api-keys');
+    const run = (...args) => runPlayers(args, line => lines.push(line));
+    const launch = (alias, prompt = 'Fixture prompt') => makePlayer(model, { cli: true, alias }).play({ prompt });
+    const select = alias => keys.resolve(provider, alias);
+    const ledger = alias => keys.ledger(provider, select(alias));
+    const state = paths => JSON.parse(fs.readFileSync(paths.file, 'utf8'));
+    const add = async (alias, secret) => {
+      const source = path.join(home, 'input');
+      fs.writeFileSync(source, secret + '\n', { mode: 0o600 });
+      try { await run('keys', 'add', provider, alias, '--from-file', source); }
+      finally { fs.unlinkSync(source); }
+    };
     global.fetch = async (url, options) => {
       assert.equal(url, 'https://api.anthropic.com/v1/messages');
       assert.equal(options.redirect, 'error');
@@ -98,7 +123,7 @@ module.exports = async ok => {
     const legacy = budget.legacyPaths();
     assert.equal(hasKey(), true);
     assert.equal(fs.existsSync(path.join(home, '.spar', 'api-keys')), false);
-    budget.configure(['--cap', '1', '--until', fixtureExpiry], line => lines.push(line));
+    budget.configure(['--cap', '1', '--until', fixtureExpiry], line => lines.push(line), legacy);
     const oldOutput = lines.pop();
     const legacyTurn = connector.budgetPlayer(connectorId).agent.play({ prompt: 'Legacy connector' });
     await waitForDispatch();
@@ -272,8 +297,13 @@ module.exports = async ok => {
     for (const paths of [studio, lab, legacy]) assert(outputIsSafe(fs.readFileSync(paths.log, 'utf8')));
     const registry = path.join(home, '.spar', 'api-keys', 'registry.json');
     assert(outputIsSafe(fs.readFileSync(registry, 'utf8')));
-    assert.equal(fs.statSync(registry).mode & 0o777, 0o600);
-    assert.equal(fs.statSync(path.dirname(registry)).mode & 0o777, 0o700);
+    if (windowsHost) {
+      privateWindowsAcl(registry);
+      privateWindowsAcl(path.dirname(registry));
+    } else {
+      assert.equal(fs.statSync(registry).mode & 0o777, 0o600);
+      assert.equal(fs.statSync(path.dirname(registry)).mode & 0o777, 0o700);
+    }
     assert(lines.every(outputIsSafe));
     keys.edit('remove', provider, 'lab', undefined, lab.keyId);
     await assert.rejects(launch(), /No default.*spar players keys default/);
@@ -285,43 +315,80 @@ module.exports = async ok => {
     ok('Keychain stdin keeps secrets out of argv and env, and provider text, errors, registry and spend logs stay sanitized');
 
     const disk = path.join(home, 'disk');
-    fs.mkdirSync(disk, { mode: 0o700 });
-    fs.mkdirSync(path.join(disk, provider), { mode: 0o700 });
-    const dir = path.join(disk, provider, 'fixture');
-    fs.mkdirSync(dir, { mode: 0o700 });
-    const fileStore = store(provider, { id: 'fixture', secretRef: 'file' }, dir);
+    const parent = path.join(disk, provider);
+    const dir = path.join(parent, 'fixture');
+    for (const folder of [disk, parent, dir]) secrets.directory(folder, true);
+    const fileStore = store(provider, { id: 'fixture', secretRef: windowsHost ? 'dpapi' : 'file' }, dir);
     const file = path.join(dir, 'secret');
     fileStore.write(labKey);
-    assert.equal(fileStore.read(), labKey);
-    fs.chmodSync(file, 0o644);
-    assert.throws(() => fileStore.read(), /mode 0600/);
-    fs.chmodSync(file, 0o600);
-    fs.chmodSync(dir, 0o755);
-    assert.throws(() => fileStore.read(), /private directories/);
-    fs.chmodSync(dir, 0o700);
+    assert(fileStore.read() === labKey);
+    if (windowsHost) {
+      const everyone = '*S-1-1-0';
+      for (const entry of [file, dir]) {
+        windowsAclGrant(entry, '/grant', everyone + ':(R)');
+        try { assert.throws(() => fileStore.read(), { code: 'SPAR_PRIVATE_ACL' }); }
+        finally { windowsAclGrant(entry, '/remove:g', everyone); }
+      }
+    } else {
+      fs.chmodSync(file, 0o644);
+      assert.throws(() => fileStore.read(), /mode 0600/);
+      fs.chmodSync(file, 0o600);
+      fs.chmodSync(dir, 0o755);
+      assert.throws(() => fileStore.read(), /private directories/);
+      fs.chmodSync(dir, 0o700);
+    }
+    assert(fileStore.read() === labKey);
     fileStore.remove();
+    assert(!fs.existsSync(file));
     const target = path.join(home, 'stand-in');
-    fs.writeFileSync(target, studioKey, { mode: 0o600 });
-    fs.symlinkSync(target, file);
-    assert.throws(() => fileStore.read(), { code: 'ELOOP' });
+    if (windowsHost) {
+      // A junction exercises the same lstat rejection without requiring symlink privileges.
+      fs.mkdirSync(target);
+      fs.symlinkSync(target, file, 'junction');
+      assert.throws(() => fileStore.read(), /private regular file/);
+    } else {
+      fs.writeFileSync(target, studioKey, { mode: 0o600 });
+      fs.symlinkSync(target, file, 'file');
+      assert.throws(() => fileStore.read(), { code: 'ELOOP' });
+    }
+    fs.rmSync(file, { recursive: true, force: true, maxRetries: 5 });
     fs.renameSync(dir, dir + '-old');
-    fs.symlinkSync(dir + '-old', dir);
+    fs.symlinkSync(dir + '-old', dir, 'junction');
     assert.throws(() => fileStore.read(), /private directories/);
-    ok('Claude API file storage refuses loose permissions and file and directory symlinks');
+    ok('Claude API disk storage refuses loose permissions and file and directory symlinks');
   } finally {
-    Object.defineProperty(process, 'platform', { value: originalPlatform });
     process.env.SPAR_TEST_DISABLE_API_KEYCHAIN = '1';
     child.spawnSync = originalSpawn;
     global.fetch = originalFetch;
-    for (const [name, value] of Object.entries(originalCredentials)) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
-    if (originalHome === undefined) delete process.env.HOME;
-    else process.env.HOME = originalHome;
-    fs.rmSync(home, { recursive: true, force: true });
   }
+}
+
+module.exports = ok => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-api-keys-'));
+  try {
+    const result = child.spawnSync(process.execPath, [__filename, home], {
+      env: { ...process.env, HOME: home, USERPROFILE: home, SPAR_HUB_DIR: path.join(home, 'hub') },
+      encoding: 'utf8', timeout: 120000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, safeOutput(result.stderr));
+    assert(outputIsSafe(result.stdout + result.stderr));
+    assert(result.stdout.trim(), 'The API key fixture must report completed checks');
+    for (const line of result.stdout.trim().split(/\r?\n/)) ok(line);
+  } finally { fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }); }
 };
+
+function safeOutput(output) {
+  return outputIsSafe(output) ? output : 'API key fixture failed with credential-bearing output.';
+}
+
+if (require.main === module) {
+  const checks = [];
+  main(process.argv[2], line => checks.push(line)).then(
+    () => console.log(checks.join('\n')),
+    error => { console.error(safeOutput(error.stack)); process.exitCode = 1; },
+  );
+}
 
 // Run in a fresh process so the Windows helpers capture the fake spawn function.
 function windowsStorage() {
@@ -330,6 +397,7 @@ function windowsStorage() {
   const os = require('os');
   const path = require('path');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-api-keys-win-'));
+  process.env.HOME = process.env.USERPROFILE = root;
   const account = 'FIXTURE\\' + os.userInfo().username;
   const calls = [];
   Object.defineProperty(process, 'platform', { value: 'win32' });
@@ -365,22 +433,33 @@ function windowsStorage() {
         ? ['APPDATA', 'LOCALAPPDATA', 'SystemRoot', 'USERPROFILE'] : ['SystemRoot']);
       assert(Object.values(env).every(value => !String(value).includes('fixture-credential')));
     }
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  } finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
 }
 
 module.exports.cli = ok => {
-  if (!process.getuid) return;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-api-keys-cli-'));
   const bin = path.join(__dirname, '..', 'bin', 'spar.js');
   const preload = path.join(__dirname, 'fakes', 'api-keys-cli.js');
-  const result = (args, input = '', extraEnv = {}) => {
-    const r = child.spawnSync(process.execPath, ['--require', preload, bin, ...args], {
-      env: { ...process.env, HOME: home, USERPROFILE: home, SPAR_HUB_DIR: path.join(home, 'hub'), NO_COLOR: '1', ...extraEnv },
-      input, encoding: 'utf8', timeout: 20000,
+  const env = { ...process.env, HOME: home, USERPROFILE: home, SPAR_HUB_DIR: path.join(home, 'hub'), NO_COLOR: '1' };
+  const spawn = (args, input = '', extraEnv = {}) => {
+    const r = child.spawnSync(process.execPath, ['--require', preload, ...args], {
+      cwd: path.resolve(__dirname, '..'), env: { ...env, ...extraEnv },
+      input, encoding: 'utf8', timeout: 120000,
     });
     assert(!r.error, r.error?.message);
     assert(outputIsSafe(r.stdout + r.stderr));
     return r;
+  };
+  const result = (args, input, extraEnv) => spawn([bin, ...args], input, extraEnv);
+  const assertStoredSecret = (alias, secret) => {
+    const checked = spawn(['-e', `
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      const keys = require('./lib/api-keys');
+      const key = keys.resolve('anthropic', process.argv[1]);
+      assert(keys.read('anthropic', key.id) === fs.readFileSync(0, 'utf8'), 'Saved key did not round-trip');
+    `, alias], secret);
+    assert.equal(checked.status, 0, checked.stderr);
   };
   const run = (args, input) => {
     const r = result(args, input);
@@ -390,7 +469,7 @@ module.exports.cli = ok => {
   const match = ['--auto', '--turns', '2', '--no-web'];
   try {
     const windows = child.spawnSync(process.execPath, ['-e', '(' + windowsStorage + ')()'], {
-      cwd: path.resolve(__dirname, '..'), env: { ...process.env, ...credentials }, encoding: 'utf8', timeout: 20000,
+      cwd: path.resolve(__dirname, '..'), env: { ...env, ...credentials }, encoding: 'utf8', timeout: 20000,
     });
     assert.equal(windows.status, 0, windows.stderr || windows.error?.message);
     ok('Windows directory and file ACL checks and DPAPI subprocesses get credential-free environments');
@@ -402,7 +481,8 @@ module.exports.cli = ok => {
     const registryDir = path.join(home, '.spar', 'api-keys');
     const [key] = JSON.parse(fs.readFileSync(path.join(registryDir, 'registry.json'))).anthropic.keys;
     assert.equal(key.alias, 'saved');
-    assert.equal(fs.readFileSync(path.join(registryDir, key.ledgerDir, 'secret'), 'utf8'), prefix + '-saved');
+    assert.equal(key.secretRef, windowsHost ? 'dpapi' : 'file');
+    assertStoredSecret('saved', prefix + '-saved');
     ok('A directory sync failure after publication reports success with a warning and preserves the saved secret');
     const savedWithLock = result(['keys', 'add', provider, 'locked', '--stdin'], prefix + '-locked\n',
       { SPAR_TEST_FAIL_REGISTRY_UNLOCK: '1' });
@@ -410,8 +490,9 @@ module.exports.cli = ok => {
     assert.match(savedWithLock.stderr, /registry saved, but its lock could not be cleared/);
     const lockedKey = JSON.parse(fs.readFileSync(path.join(registryDir, 'registry.json'))).anthropic.keys
       .find(record => record.alias === 'locked');
-    assert.equal(fs.readFileSync(path.join(registryDir, lockedKey.ledgerDir, 'secret'), 'utf8'), prefix + '-locked');
-    fs.rmSync(path.join(registryDir, 'registry.lock'), { recursive: true });
+    assert.equal(lockedKey?.secretRef, windowsHost ? 'dpapi' : 'file');
+    fs.rmSync(path.join(registryDir, 'registry.lock'), { recursive: true, maxRetries: 5 });
+    assertStoredSecret('locked', prefix + '-locked');
     ok('Registry lock cleanup failure preserves a published key and reports a warning');
     for (const alias of ['studio', 'lab']) {
       run(['keys', 'add', 'anthropic', alias, '--stdin'], prefix + '-' + alias + '\n');
@@ -459,7 +540,7 @@ module.exports.cli = ok => {
 
     const mixed = result([...match, '--left', 'claude', '--right', left + '@studio',
       '--use-api-keys', 'Fixture mixed match'], '', {
-      PATH: [path.join(__dirname, 'fakes', 'bin'), path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter),
+      PATH: [path.join(__dirname, 'fakes', 'bin'), path.dirname(process.execPath), process.env.PATH].join(path.delimiter),
       CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
       FAKE_STATE: home,
       ANTHROPIC_API_KEY: studioKey,
@@ -476,7 +557,7 @@ module.exports.cli = ok => {
     run(['players', 'budget', 'anthropic@maple', '--off']);
     assert.match(run(['keys', 'list', provider]).stderr, /anthropic@maple \| auto on \| no budget/);
 
-  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+  } finally { fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }); }
 };
 
 // Simulate an installed host item without allowing any subprocess to run.
@@ -579,40 +660,74 @@ module.exports.selection = ok => {
   };
   try {
     for (const [name, check] of Object.entries(checks)) {
-      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 });
       fs.mkdirSync(home);
       check();
       ok('CLI verifies API key ' + name);
     }
-  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+  } finally { fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }); }
 };
 
 module.exports.concurrent = async ok => {
-  if (!process.getuid) return;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-api-key-race-'));
-  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  const env = { ...process.env, HOME: home, USERPROFILE: home, SPAR_HUB_DIR: path.join(home, 'hub') };
   const preload = require.resolve('./fakes/api-keys-cli');
   const children = [];
   function worker(script, args = []) {
     const proc = child.spawn(process.execPath, ['--require', preload, '-e', script, ...args], {
       cwd: path.resolve(__dirname, '..'), env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     });
-    children.push(proc);
     const messages = [];
     let output = '';
     for (const stream of [proc.stdout, proc.stderr]) stream.on('data', chunk => { output += chunk; });
     proc.on('message', message => messages.push(message));
-    const done = new Promise(resolve => proc.once('close', resolve));
-    return { proc, messages, done, safe: () => outputIsSafe(output) };
+    const watchdog = setTimeout(() => proc.kill(), 120000);
+    proc.on('error', () => { /* The close status below reports spawn failure. */ });
+    const done = new Promise(resolve => proc.once('close', code => {
+      clearTimeout(watchdog);
+      resolve(code);
+    }));
+    children.push({ proc, done });
+    return { proc, messages, done, safe: () => outputIsSafe(output), diagnostic: () => safeOutput(output) };
   }
   try {
+    const released = worker(`
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const budget = require('./lib/anthropic-budget');
+      const dir = path.join(process.env.HOME, 'released-lock');
+      const lock = path.join(dir, 'budget.lock');
+      const paths = { dir, lock, windows: true };
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      const held = budget.lockSync(paths);
+      const rename = fs.renameSync;
+      let raced = false;
+      fs.renameSync = (from, to) => {
+        if (to === lock && !raced) {
+          raced = true;
+          // Windows reported a collision. The holder releases before the waiter can inspect it.
+          budget.unlock(held);
+          throw Object.assign(new Error('Fixture Windows rename collision'), { code: 'EPERM' });
+        }
+        return rename(from, to);
+      };
+      const acquired = budget.lockSync(paths);
+      assert(raced);
+      assert.equal(acquired, lock);
+      budget.unlock(acquired);
+      assert(!fs.existsSync(lock));
+    `);
+    assert.equal(await released.done, 0, released.diagnostic());
+    assert(released.safe());
+    ok('A Windows lock waiter can acquire the lock after the holder releases during a rename collision');
     const setup = worker(`
       const keys = require('./lib/api-keys');
       const budget = require('./lib/anthropic-budget');
       keys.add('anthropic', 'maple', 'fixture-credential-maple');
       budget.configure(['--cap', '1', '--until', process.argv[1]], () => {}, keys.budgetPaths('anthropic', 'maple'));
     `, [fixtureExpiry]);
-    assert.equal(await setup.done, 0);
+    assert.equal(await setup.done, 0, setup.diagnostic());
     const reserve = `
       const keys = require('./lib/api-keys');
       const budget = require('./lib/anthropic-budget');
@@ -656,7 +771,7 @@ module.exports.concurrent = async ok => {
       keys.edit('rename', provider, 'maple', 'willow');
       keys.edit('remove', provider, 'willow', undefined, key.id);
     `);
-    assert.equal(await change.done, 0);
+    assert.equal(await change.done, 0, change.diagnostic());
     const winner = results[0] === 'reserved' ? first : second;
     winner.proc.send('finish');
     assert.deepEqual(await Promise.all([first.done, second.done]), [0, 0]);
@@ -674,7 +789,8 @@ module.exports.concurrent = async ok => {
     assert([setup, first, second, change].every(proc => proc.safe()));
     ok('Only one process reserves the last affordable call and settles after another process renames and removes its key');
   } finally {
-    for (const proc of children) if (proc.exitCode === null) proc.kill();
-    fs.rmSync(home, { recursive: true, force: true });
+    for (const { proc } of children) if (proc.exitCode === null && proc.signalCode === null) proc.kill();
+    await Promise.all(children.map(({ done }) => done));
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 });
   }
 };
