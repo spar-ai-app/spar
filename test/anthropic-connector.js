@@ -17,14 +17,23 @@ module.exports = (ok, selection = false) => {
     for (const name of ['SPAR_TEST_ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY']) delete env[name];
     if (selection) env.SPAR_TEST_CONNECTOR_KEY_SELECTION = '1';
     const flags = process.execArgv.filter(arg => arg === '--experimental-sqlite');
-    // Windows checks the key store ACL with PowerShell once per provider on every connector call, so the
-    // selection fixture took about 172 s there with two providers. Allow 360 s until that check is cached
-    // (BUGS.md, Windows ACL perf).
-    const result = spawnSync(process.execPath, [...flags, '--require', require.resolve('./fakes/connector-notification'),
-      path.join(__dirname, 'fakes', 'budget-connector-run.js')], { env, encoding: 'utf8', timeout: 360000 });
+    const fixture = path.join(__dirname, 'fakes', 'budget-connector-run.js');
+    const started = Date.now();
+    const run = extra => spawnSync(process.execPath, [...flags, '--require', require.resolve('./fakes/connector-notification'),
+      fixture], { env: { ...env, ...extra }, encoding: 'utf8', timeout: 180000 });
+    const result = run();
     assert.equal(result.status, 0, result.stderr || String(result.error));
     const lines = result.stdout.trim().split(/\r?\n/);
     assert.equal(lines.length, selection ? 1 : 7, result.stdout);
+    if (selection) {
+      ok(`Connector key selection fixture took ${Date.now() - started} ms`);
+      const aclHome = path.join(root, 'acl-counts');
+      fs.mkdirSync(aclHome);
+      const checks = run({ HOME: aclHome, USERPROFILE: aclHome, SPAR_HUB_DIR: path.join(aclHome, 'hub'),
+        SPAR_TEST_CONNECTOR_ACL_COUNTS: '1' });
+      assert.equal(checks.status, 0, checks.stderr || String(checks.error));
+      ok(checks.stdout.trim());
+    }
     for (const line of lines) ok(line);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

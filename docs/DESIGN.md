@@ -1,3 +1,11 @@
+## 2026-12-13: Windows private ACL checks
+
+- Cache the validated Windows account and reuse a successful ACL check for up to five seconds while the absolute path, file identity and change time match. Grants and new secret writes always verify fresh.
+- Windows inventory, resolution, redaction and availability checks use the atomically published registry snapshot so lock creation does not change the directory's ctime on each lookup. Registry writes, reservations and key reads for paid requests still take the lock.
+- The spawn double checks expiry, changed and replaced paths, refusals, and list and plan counts with one and three providers. The connector fixture has a 180-second CI limit and logs its elapsed time.
+- Terminal key listing and pinned matches, PC chat, phone and remote workers use the shared storage checks. The live PC check is parked. Windows CI (13 Dec): the connector key selection fixture takes 11.5 s on Node 24 and 12.2 s on Node 22, down from about 172 s with two providers and over 180 s with three. Windows read-only snapshots redo the read under the lock when a legacy key still needs migrating.
+- Keep the registry and ledger formats. Revert the process-local cache to roll back.
+
 ## 2026-12-13: OpenAI Responses API player
 
 - Register `openai:<model>[@alias]` for GPT-6 Luna, and route plain OpenAI names to Codex.
