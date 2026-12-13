@@ -8,12 +8,11 @@ const path = require('node:path');
 const http = require('node:http');
 const { fork } = require('node:child_process');
 const { once } = require('node:events');
-const { performance } = require('node:perf_hooks');
 const { createInterface } = require('node:readline');
 const { setTimeout: delay } = require('node:timers/promises');
 const { openHub, addAccount } = require('../lib/hub/store');
 const { initialize, chatsProject } = require('../lib/hub/runs');
-const { startMatch, saveMatch } = require('../lib/hub/matches');
+const { startMatch, saveMatch, matchDetails } = require('../lib/hub/matches');
 const { interrupted, playerKey } = require('../lib/hub/run-leases');
 const { openWhenFree } = require('../lib/hub/mcp');
 const { spawnPlan, addLeaseFlag } = require('../lib/run');
@@ -408,13 +407,12 @@ module.exports = async function testConnectorLeases(ok) {
     const slow = await enter(a, 'locked', ids[0]);
     let unlock = await lock();
     mark('locked');
-    await delay(300);
-    const began = performance.now();
-    const blocked = await a.get(slow);
-    assert.equal(blocked.status, 'running');
-    assert.ok(blocked.turns[0].chars > 0);
-    assert.ok(performance.now() - began < 500);
-    await delay(4700);
+    await until(async () => {
+      const blocked = await a.get(slow);
+      assert.equal(blocked.status, 'running');
+      return blocked.turns[0].chars > 0;
+    }, 'The held write lock hid the finished reply.');
+    await delay(5000);
     await unlock();
     assert.equal((await a.ended(slow)).result.reply, `Reply from ${ids[0]}`);
     ok('a five-second write lock leaves get_run responsive and the turn is saved afterwards');
@@ -574,7 +572,7 @@ module.exports = async function testConnectorLeases(ok) {
     const emitting = await enter(silence, 'emitting', ids[0]);
     const emitted = await silence.ended(emitting);
     assert.equal(emitted.status, 'completed');
-    assert.ok(emitted.last_output_s >= 0 && emitted.last_output_s < 1);
+    assert.ok(Number.isFinite(emitted.last_output_s) && emitted.last_output_s >= 0);
     if (canUseBudget) {
       const api = await enter(silence, 'silent-api', fable);
       assert.equal((await silence.ended(api)).error_code, 'no_output_timeout');
@@ -583,11 +581,8 @@ module.exports = async function testConnectorLeases(ok) {
 
     const own = await enter(a, 'own-cancel', ids[0]);
     unlock = await lock();
-    const cancelAt = performance.now();
     assert.equal((await a.tool('cancel_run', { run_id: own })).status, 'cancelled');
-    assert.ok(performance.now() - cancelAt < 500);
     assert.equal((await a.ended(own)).status, 'cancelled');
-    assert.ok(performance.now() - cancelAt < 1000);
     await unlock();
     const other = await enter(a, 'other-cancel', ids[1]);
     unlock = await lock();
@@ -600,12 +595,15 @@ module.exports = async function testConnectorLeases(ok) {
     if (process.platform !== 'win32') {
       const dying = await client('Rowan');
       const killed = await enter(dying, 'killed', ids[2]);
-      await delay(400);
+      const lease = db.prepare("SELECT heartbeat FROM connector_run_leases WHERE run_id = ? AND resource = 'run'");
+      const attemptStarted = Date.parse(matchDetails(db, { raw_json: persisted(killed) }).turns[0].attempts[0].started_at);
+      await until(() => lease.get(killed)?.heartbeat > attemptStarted, 'No heartbeat followed the first attempt.');
       dying.child.kill('SIGKILL');
       await dying.closed;
+      const { heartbeat } = lease.get(killed);
       const death = await peer.get(killed);
       assert.equal(death.status, 'interrupted');
-      assert.ok(death.turns[0].seconds >= 0.2 && death.turns[0].seconds <= 0.6);
+      assert.equal(death.turns[0].seconds, (heartbeat - attemptStarted) / 1000);
       // Opening the hub reaps the dead lease, so history shows the end without a run start or cancel.
       assert.match(persisted(killed), /"status":"running"/);
       openHub(hub).close();

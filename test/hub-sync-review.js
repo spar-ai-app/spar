@@ -134,25 +134,66 @@ async function testSyncReview(ok) {
       } finally { g.close(); }
     }],
 
-    ['item 3: a chunk that overruns at one row is committed and logged, so sync advances', () => {
+    ['item 3: over-budget chunks shrink to single rows, which commit and log an overrun', () => {
       const g = group();
       const saved = sync.timing.chunkMs;
+      const consoleError = console.error;
       try {
         const a = g.hub('a');
         const b = g.hub('b');
         history(a, { count: 3 });
         g.init(a);
         g.join(b, a);
-        // Every transaction now counts as too slow, as on a slow disk with a large row.
+        // Force the elapsed-time branch regardless of how long SQLite takes.
         sync.timing.chunkMs = 0;
-        const overruns = [];
-        const sent = tick(a, { onOverrun: ms => overruns.push(ms) });
+        const warnings = [];
+        let lastControl;
+        let rollbacks = 0;
+        let rowCommitted = false;
+        let warnedRows = 0;
+        for (const db of [a, b]) {
+          const exec = db.exec;
+          db.exec = function (sql) {
+            const result = exec.call(this, sql);
+            if (/^(BEGIN|COMMIT|ROLLBACK)\b/.test(sql)) lastControl = sql;
+            if (sql === 'ROLLBACK') rollbacks++;
+            return result;
+          };
+        }
+        console.error = message => {
+          assert.equal(lastControl, 'COMMIT', 'A rolled-back write reported an overrun');
+          warnings.push(message);
+          if (rowCommitted) warnedRows++;
+          rowCommitted = false;
+        };
+        let published = 0;
+        const countPublished = a.prepare("SELECT count(*) AS n FROM sync_versions WHERE entity = 'messages'");
+        const sent = tick(a, { onTransaction() {
+          const count = countPublished.get().n;
+          assert.ok(count - published <= 1, 'An over-budget write committed multiple messages');
+          rowCommitted = count > published;
+          published = count;
+        } });
         assert.equal(sent.waiting ?? null, null);
         assert.equal(data.queued(a), false, 'everything was published');
-        assert.ok(overruns.length > 0, 'the overrun was reported');
-        tick(b, { onOverrun: ms => overruns.push(ms) });
-        assert.equal(column(b, 'SELECT count(*) FROM messages')[0], 3);
+        assert.equal(published, 3);
+        assert.ok(rollbacks > 0, 'The publisher rolled back over-budget chunks');
+        assert.equal(warnedRows, 3, 'Each single-row publish overrun was logged');
+        const publishRollbacks = rollbacks;
+        let applied = 0;
+        const countApplied = b.prepare('SELECT count(*) AS n FROM messages');
+        tick(b, { onTransaction() {
+          const count = countApplied.get().n;
+          assert.ok(count - applied <= 1, 'An over-budget apply committed multiple messages');
+          rowCommitted = count > applied;
+          applied = count;
+        } });
+        assert.equal(applied, 3);
+        assert.ok(rollbacks > publishRollbacks, 'The receiver rolled back over-budget chunks');
+        assert.equal(warnedRows, 6, 'Each single-row apply overrun was logged');
+        assert.ok(warnings.every(message => /one write took .*It could not be split further/.test(message)));
       } finally {
+        console.error = consoleError;
         sync.timing.chunkMs = saved;
         g.close();
       }

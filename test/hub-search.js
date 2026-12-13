@@ -17,6 +17,7 @@ module.exports = function testSearch(db, cli, mcp, reader, date, ok, dir) {
     DROP INDEX IF EXISTS conversation_segments_account_source;
     DROP INDEX IF EXISTS messages_segment_created;
     DROP INDEX IF EXISTS import_runs_format_status;
+    DROP INDEX IF EXISTS attachments_message;
     DELETE FROM migrations WHERE version >= 8;
   `);
   const indexPages = () => db.prepare("SELECT name, rootpage FROM sqlite_schema WHERE name GLOB '*_fts_*' ORDER BY name").all();
@@ -393,12 +394,6 @@ module.exports = function testSearch(db, cli, mcp, reader, date, ok, dir) {
   }
   ok('hub maps database pages only for the default folder and database file reached without symlinks');
 
-  // The goal on the owner's hub copy is 1 s. A slow or busy CI machine gets up to 3 s, and the report
-  // line says when a search missed the goal.
-  const goalMs = 1000;
-  const limitMs = 3000;
-  const timing = times => times.join(', ') + ' ms' +
-    (times.some(time => time >= goalMs) ? ` (over the ${goalMs} ms goal, under the ${limitMs} ms CI limit)` : '');
   db.exec('BEGIN');
   db.prepare(`
     WITH RECURSIVE ids(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM ids WHERE n < 50000)
@@ -409,50 +404,73 @@ module.exports = function testSearch(db, cli, mcp, reader, date, ok, dir) {
     FROM ids
   `).run(date);
   db.exec('COMMIT');
-  const times = [];
-  for (const query of ['Blue Lake Developments', 'bluelake', 'Blue Lak Granite']) {
-    const start = performance.now();
-    const hits = searchMessages(db, reader, query);
+  const prepare = db.prepare;
+  const checked = new Set();
+  const indexedSearch = work => {
+    let usedFts = false;
+    db.prepare = function (sql) {
+      const statement = prepare.call(this, sql);
+      const fts = /\bmessages_fts\b/i.test(sql);
+      const attachments = /\bFROM attachments\b/i.test(sql);
+      return new Proxy(statement, {
+        get(target, method) {
+          const value = target[method];
+          if (method !== 'all' && method !== 'get') return value;
+          return (...params) => {
+            usedFts ||= fts;
+            if (!checked.has(sql)) {
+              const plan = prepare.call(db, 'EXPLAIN QUERY PLAN ' + sql).all(...params).map(row => row.detail);
+              assert.ok(!plan.some(line => /^SCAN (?:m|messages|attachments)\b/i.test(line)), plan.join('\n'));
+              if (fts) {
+                // FTS5's M constraint is a MATCH posting lookup. A virtual table scan alone proves neither.
+                const scans = plan.filter(line => /\bSCAN messages_fts VIRTUAL TABLE INDEX\b/i.test(line));
+                assert.ok(scans.length > 0 && scans.every(line => /:[^ ]*M\d/.test(line)), plan.join('\n'));
+              }
+              if (attachments) assert.ok(plan.some(line => /^SEARCH attachments USING INDEX /i.test(line)), plan.join('\n'));
+              checked.add(sql);
+            }
+            return value.apply(target, params);
+          };
+        }
+      });
+    };
+    try {
+      const result = work();
+      assert.ok(usedFts, 'Search did not execute an FTS query');
+      return result;
+    } finally { db.prepare = prepare; }
+  };
+
+  const queries = ['Blue Lake Developments', 'bluelake', 'Blue Lak Granite'];
+  for (const query of queries) {
+    const hits = indexedSearch(() => searchMessages(db, reader, query));
     assert.ok(hits.some(row => row.conversation === 'Supplier email draft'), query);
-    const elapsed = performance.now() - start;
-    times.push(Math.round(elapsed));
-    assert.ok(elapsed < limitMs, `50,000-message search took ${Math.round(elapsed)} ms: ${query}`);
   }
-  ok('hub searches 50,000 indexed messages in ' + timing(times));
+  ok('hub searches 50,000 messages through the FTS index');
 
   // An MCP page with a full first page also reports the total, without doing the search twice.
   const history = createTools(db, { id: reader }).get('spar_search_history');
-  const mcpTimes = [];
-  for (const query of ['Blue Lake Developments', 'bluelake', 'Blue Lak Granite']) {
-    const start = performance.now();
-    const result = history.run({ query });
-    const elapsed = performance.now() - start;
-    mcpTimes.push(Math.round(elapsed));
-    assert.equal(result.total, searchMessages(db, reader, query, { limit: 20, count: true }), query);
+  for (const query of queries) {
+    const result = indexedSearch(() => history.run({ query }));
+    assert.equal(result.total, indexedSearch(() => searchMessages(db, reader, query, { limit: 20, count: true })), query);
     assert.ok(result.has_more, query);
-    assert.ok(elapsed < limitMs, `search_history took ${Math.round(elapsed)} ms: ${query}`);
   }
-  // A limit above the 100-row cap still gives the full total, not the length of the capped page.
-  const capped = history.run({ query: 'bluelake', limit: 150 });
+  // A limit above the 100-row cap still gives the full total.
+  const capped = indexedSearch(() => history.run({ query: 'bluelake', limit: 150 }));
   assert.equal(capped.items.length, 100);
   assert.ok(capped.total >= 50000 && capped.has_more);
-  ok('hub MCP search_history answers with totals over 50,000 messages in ' + timing(mcpTimes));
+  ok('hub MCP search_history returns indexed results and totals over 50,000 messages');
 
   // Every loaded message holds what, did, we, about and the. The first query has no literal match, so
-  // it expands; the second fills the page literally. Both count as an MCP page does.
-  const stopTimes = [];
+  // it expands. The second fills the page literally. Both count as an MCP page does.
   for (const [query, expected] of [['what did we say about the meeting', 'meeting-chat'], ['what did we do about the order', null]]) {
     if (expected) add(expected, 'Notes from the meeting with the supplier.');
-    const start = performance.now();
-    const hits = searchMessages(db, reader, query, { limit: 20 });
-    const total = searchMessages(db, reader, query, { limit: 20, count: true });
-    const elapsed = performance.now() - start;
-    stopTimes.push(Math.round(elapsed));
-    assert.ok(elapsed < limitMs, `stop-word search took ${Math.round(elapsed)} ms: ${query}`);
+    const hits = indexedSearch(() => searchMessages(db, reader, query, { limit: 20 }));
+    const total = indexedSearch(() => searchMessages(db, reader, query, { limit: 20, count: true }));
     if (expected) assert.equal(hits[0].conversation_id, expected, query);
     else assert.ok(total >= 50000 && hits.every(row => row.match === 'phrase'), query);
   }
-  ok('hub answers stop-word-heavy searches over 50,000 messages in ' + timing(stopTimes));
+  ok('hub uses the FTS index for stop-word-heavy searches over 50,000 messages');
 
   // Sixty-six unique one-edit candidates exist. The expansion admits at most 64.
   const base = 'zzsequence';

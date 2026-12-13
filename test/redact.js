@@ -150,7 +150,11 @@ module.exports = function testRedact(ok) {
 
   // One line of 24 MiB, like a base64 image in a session file. Before the rules were bounded, the
   // JSON and quoted-value cases overflowed the regex stack and the hyphenated case took minutes.
-  const started = Date.now();
+  const cpuMs = start => {
+    const { user, system } = process.cpuUsage(start);
+    return (user + system) / 1000;
+  };
+  const started = process.cpuUsage();
   // The same noise on every run, so a failure can be reproduced.
   const noise = size => {
     const bytes = Buffer.alloc(size);
@@ -176,7 +180,7 @@ module.exports = function testRedact(ok) {
   assert.equal(run(hyphenated + ' token=' + key).out, hyphenated + ' token=[redacted]');
   const cutOff = run((`-----BEGIN RSA ${word} KEY-----\n` + mixed(20) + '\n').repeat(2000) + base64.slice(0, 4 * 1024 * 1024));
   assert.equal(cutOff.counts.private_key, 2000);
-  assert.ok(Date.now() - started < 120000, 'large inputs must stay linear');
+  assert.ok(cpuMs(started) < 120000, 'large inputs must stay linear');
   ok('redaction stays linear and does not overflow on 24 MiB lines, long escapes and repeated cut-off keys');
 
   // Review of 4 Dec 2026. Every changed rule has text it must redact and text it must leave byte for byte.
@@ -246,9 +250,9 @@ module.exports = function testRedact(ok) {
   });
 
   ok.check('review 7: a long run of backslashes takes linear time, and deeper escaped JSON is still redacted', () => {
-    const begun = Date.now();
+    const begun = process.cpuUsage();
     kept('\\'.repeat(60000) + ' end');
-    assert.ok(Date.now() - begun < 3000, `60000 backslashes took ${Date.now() - begun} ms`);
+    assert.ok(cpuMs(begun) < 3000, `60000 backslashes took ${cpuMs(begun)} ms`);
     const q = '\\'.repeat(3) + '"';
     gone(`body: {${q}password${q}:${q}${pass}${q},${q}user${q}:${q}demo-user-01${q}}`,
       `body: {${q}password${q}:${q}[redacted]${q},${q}user${q}:${q}demo-user-01${q}}`);
@@ -425,7 +429,6 @@ module.exports = function testRedact(ok) {
       const { spawnSync } = require('node:child_process');
       const result = spawnSync(process.execPath, ['-e', `
         const assert = require('node:assert/strict');
-        const { performance } = require('node:perf_hooks');
         const { redactor } = require('./lib/hub/redact');
         const [prefix, repeated, suffix] = process.argv.slice(1);
         const remaining = 24 * 1024 * 1024 - prefix.length - suffix.length;
@@ -438,16 +441,17 @@ module.exports = function testRedact(ok) {
             quoteTableBytes += this.byteLength;
           }
         };
-        const begun = performance.now();
+        const begun = process.cpuUsage();
         const output = redact(input);
-        const elapsed = performance.now() - begun;
-        console.log(elapsed.toFixed(0) + ' ms');
+        const { user, system } = process.cpuUsage(begun);
+        const elapsed = (user + system) / 1000;
+        console.log(elapsed.toFixed(0) + ' ms of CPU time');
         assert.ok(output === input, 'the input should be preserved');
-        // Shared CI machines run this 3x slower; a quadratic scan would still take minutes.
-        assert.ok(elapsed < (process.env.CI ? 15000 : 5000), 'redaction took ' + elapsed.toFixed(0) + ' ms');
+        // CPU time catches quadratic scans without charging time spent off the CPU.
+        assert.ok(elapsed < 15000, 'redaction used ' + elapsed.toFixed(0) + ' ms of CPU time');
         assert.ok(quoteTableBytes <= input.length * Int32Array.BYTES_PER_ELEMENT,
           'quote tables allocated ' + quoteTableBytes + ' bytes');
-      `, prefix, repeated, suffix], { cwd: require('node:path').join(__dirname, '..'), timeout: process.env.CI ? 30000 : 10000, encoding: 'utf8' });
+      `, prefix, repeated, suffix], { cwd: require('node:path').join(__dirname, '..'), timeout: 180000, encoding: 'utf8' });
       assert.ifError(result.error);
       assert.equal(result.status, 0, result.stderr);
       console.log('    ' + label + ' took ' + result.stdout.trim());
@@ -474,9 +478,9 @@ module.exports = function testRedact(ok) {
   // Second review of 4 Dec 2026: five findings, then the same two problems in the other patterns.
   const basic = 'Basic ' + 'QWIz'.repeat(4);
   const within = (limit, text) => {
-    const begun = Date.now();
+    const begun = process.cpuUsage();
     kept(text);
-    assert.ok(Date.now() - begun < limit, `${text.slice(0, 20)} took ${Date.now() - begun} ms`);
+    assert.ok(cpuMs(begun) < limit, `${text.slice(0, 20)} took ${cpuMs(begun)} ms`);
   };
 
   ok.check('second review 1: megabytes of dotted names or key label words do not overflow, and both rules still work', () => {

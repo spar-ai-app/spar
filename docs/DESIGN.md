@@ -1,3 +1,11 @@
+## 2026-12-12: Timing checks under host load
+
+- Verify both npm test modes on this Mac, Linux/macOS/Windows CI and the real Windows PC. The coordinator runs the PC checks.
+- Check sync journal batch sizes and force the transaction budget to expire so the existing splitter and overrun reporting can be checked without scheduling assumptions. Keep contention, pacing, saved turns and restart coverage.
+- Explain the actual SQL for the 50,000-message searches and check FTS constraints and indexed message reads. Keep search and connector result assertions.
+- Audit the remaining timing checks. Use CPU time for synchronous workload bounds and explicit overlap for parallel turns. Keep liveness watchdogs and checks of intentional waits.
+- Hub migration 10 adds the attachment message index, preserving existing records and attachment ordering. The large search fixture verifies this index and the upgrade path.
+
 ## 2026-12-12: API key suites on Windows
 
 Keep registry, terminal, chat connector and concurrent reservation checks in npm test on this Mac and macOS, Linux and Windows CI, including Windows Node 22 and 24. Verify on a real Windows PC after CI. Use native filesystem operations, private fixture homes, the existing DPAPI fake and scoped Keychain simulation. Exercise actual Windows ACL acceptance and rejection alongside POSIX mode checks. Preserve both publication failure tests and the competing reservation and settlement assertions. A Windows rename collision retries within the existing lock deadline even if the holder has already released. No registry or ledger format changes.

@@ -66,13 +66,13 @@ module.exports = function testHub(ok) {
     assert.equal(missing.stdout, '');
     assert.match(missing.stderr, /No continuity hub here yet/);
     assert.equal(fs.existsSync(missingHub), false);
-    assert.equal(cli('hub', 'init').schema_version, 9);
+    assert.equal(cli('hub', 'init').schema_version, 10);
     const empty = command('account', 'list');
     assert.equal(empty.status, 0, empty.stderr);
     assert.equal(empty.stdout, '{"accounts":[]}\n');
     assert.equal(empty.stderr, '');
     const status = cli('hub', 'status');
-    assert.equal(status.schema_version, 9);
+    assert.equal(status.schema_version, 10);
     assert.equal(status.node_version, process.version);
     assert.equal(status.sqlite_available, true);
     assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');
@@ -654,7 +654,7 @@ module.exports = function testHub(ok) {
       DROP TABLE memory_entries_vocab;
       DELETE FROM migrations WHERE version >= 3;
     `);
-    assert.equal(cli('hub', 'status').schema_version, 9);
+    assert.equal(cli('hub', 'status').schema_version, 10);
     assert.equal(db.prepare('SELECT parent_native_id FROM messages WHERE id = ?').get(stored.id).parent_native_id, 'u1');
     assert.equal(db.prepare('SELECT current_leaf_native_id FROM conversation_segments WHERE id = ?')
       .get(stored.segment_id).current_leaf_native_id, null);

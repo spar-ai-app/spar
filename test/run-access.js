@@ -346,8 +346,10 @@ module.exports = async function testRunAccess(ok) {
       .filter(table => db.prepare("SELECT 1 FROM sqlite_schema WHERE name = ?").get(table))
       .map(table => db.prepare(`SELECT * FROM ${table}`).all().map(row => JSON.stringify(row)).sort()));
     process.env.FAKE_RUN_ACCESS_ANSWER = 'allow';
+    const beforeAllow = Date.now();
     assert.deepEqual(await call(local(), 'request_run_access', { reason: 'x' }), { runs_everywhere: true,
       message: 'The owner allowed it. Runs are on in every project and in chats with no project on this connection (Claude A).' });
+    const afterAllow = Date.now();
     const viaTool = snapshot();
     // The Allow is recorded where spar runs audit shows it.
     const audit = spar('runs', 'audit');
@@ -355,7 +357,8 @@ module.exports = async function testRunAccess(ok) {
     const allowed = audit.stdout.trim().split('\n').map(JSON.parse).filter(line => line.run_access).map(line => line.run_access);
     assert.equal(allowed.length, 1);
     assert.deepEqual({ ...allowed[0], at: undefined }, { account_id: caller, account: 'Claude A', at: undefined, event: 'allowed by prompt' });
-    assert.ok(Math.abs(Date.parse(allowed[0].at) - Date.now()) < 60_000);
+    const allowedAt = Date.parse(allowed[0].at);
+    assert.ok(allowedAt >= beforeAllow && allowedAt <= afterAllow);
     assert.equal(spar('runs', 'everywhere', 'Claude A', 'off').status, 0);
     const viaCli = spar('runs', 'everywhere', 'Claude A', 'on');
     assert.equal(viaCli.status, 0, viaCli.stderr);
@@ -421,10 +424,14 @@ module.exports = async function testRunAccess(ok) {
       params: { name: 'spar_request_run_access', arguments: { reason: 'Need runs' } } }) + '\n');
     for (let tries = 0; prompts().length === shownBefore && tries < 200; tries++) await delay(20);
     assert.equal(prompts().length, shownBefore + 1);
-    const closedAt = Date.now();
     quitter.stdin.end();
-    await quit;
-    assert.ok(Date.now() - closedAt < 10_000);
+    const watchdog = new AbortController();
+    try {
+      await Promise.race([quit, delay(60_000, undefined, { signal: watchdog.signal }).then(() => {
+        quitter.kill('SIGKILL');
+        assert.fail('The disconnected chat did not exit while the prompt was held.');
+      })]);
+    } finally { watchdog.abort(); }
     fs.writeFileSync(lateHold, '');
     assert.equal(spar('runs', 'everywhere', 'Claude B').stdout, 'Runs everywhere is off for Claude B.\n');
     assert.equal(db.prepare('SELECT count(*) AS n FROM connector_access_prompt').get().n, 0);
