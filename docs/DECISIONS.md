@@ -439,3 +439,12 @@ Reuse the validated Windows account for the process. Reuse a successful ACL
 check for at most five seconds when the resolved case-insensitive path, device,
 inode and NTFS change time match. Grants and newly written DPAPI secret files
 always get a fresh verification. Fable review is required before merge.
+
+### Cross-account archive resume (Maintainer, 13 Dec 2026)
+
+The host owner opts in separately for each receiving local connector account
+when crossing accounts. Local resume checks the opt-in and the history grant
+before ranking titles or loading content. For approved remote connections, the
+maintainer specified the same grant and scope rules as remote history search,
+including the Chats exclusion. Remote resume keeps local-only exclusions.
+Fable privacy review is required before merge.

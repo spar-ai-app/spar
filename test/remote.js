@@ -472,6 +472,13 @@ async function testRemote(ok = console.log, { http = true } = {}) {
     const checkpoint = async objective => parse(await tool(bToken, 'create_checkpoint', { project, conversation, objective })).id;
     const first = await checkpoint(marker);
     const second = await checkpoint('Second fictional checkpoint');
+    const namedResume = { chat: 'Cloud Harbor' };
+    const remoteResume = parse(await tool(bToken, 'resume_context', namedResume));
+    assert.equal(remoteResume.conversation_id, conversation);
+    assert.equal(remoteResume.checkpoint.id, second);
+    assert.match(remoteResume.reference_material.messages[0].content, /Fictional message about Cloud Harbor/);
+    await denied(aToken, 'resume_context', namedResume);
+    ok('remote MCP resumes a granted chat without local opt-in and refuses an ungranted chat');
     const available = (await (await rpc(bToken, 'tools/list')).json()).result.tools.map(item => item.name);
     assert.ok(available.includes('spar_create_checkpoint'));
     const unavailable = [
