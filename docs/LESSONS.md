@@ -2,6 +2,8 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Check whether read-only operations change directory ctime before relying on a Windows ACL cache.
+
 - Distinguish API and subscription players when they share a provider ID, and enforce output ceilings independently of the dollar reservation.
 
 - Test common key administration word orders through every run tool, including shorthand aliases and similar coding requests.
@@ -267,3 +269,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Match chat budget deadlines against a closed vocabulary, and resolve calendar dates from the host local day before formatting them.
 
 - Price Responses API reasoning tokens inside the reported output count, and keep the reservation when the response reports an unexpected service tier or a contradictory terminal error.
+
+- When a Windows ACL fixture changes its fake permissions, update the directory change time so the cache sees the metadata change an NTFS ACL edit would cause.

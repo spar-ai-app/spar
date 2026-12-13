@@ -325,9 +325,13 @@ async function main(home, ok) {
     if (windowsHost) {
       const everyone = '*S-1-1-0';
       for (const entry of [file, dir]) {
+        assert.equal(fileStore.read(), labKey);
+        const before = fs.statSync(entry, { bigint: true });
         windowsAclGrant(entry, '/grant', everyone + ':(R)');
-        try { assert.throws(() => fileStore.read(), { code: 'SPAR_PRIVATE_ACL' }); }
-        finally { windowsAclGrant(entry, '/remove:g', everyone); }
+        try {
+          assert.notEqual(fs.statSync(entry, { bigint: true }).ctimeNs, before.ctimeNs);
+          assert.throws(() => fileStore.read(), { code: 'SPAR_PRIVATE_ACL' });
+        } finally { windowsAclGrant(entry, '/remove:g', everyone); }
       }
     } else {
       fs.chmodSync(file, 0o644);
@@ -400,6 +404,7 @@ function windowsStorage() {
   process.env.HOME = process.env.USERPROFILE = root;
   const account = 'FIXTURE\\' + os.userInfo().username;
   const calls = [];
+  let unsafe = false;
   Object.defineProperty(process, 'platform', { value: 'win32' });
   process.env.SystemRoot = 'C:\\Windows';
   require('child_process').spawnSync = (file, args, options) => {
@@ -408,7 +413,7 @@ function windowsStorage() {
     let stdout = '';
     if (exe === 'whoami.exe') stdout = account + '\r\n';
     if (exe === 'icacls.exe' && args.length === 1) {
-      stdout = args[0] + ' ' + account + ':(F)\r\n\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n';
+      stdout = args[0] + ' ' + account + ':(F)\r\n' + (unsafe ? ' Everyone:(F)\r\n' : '') + '\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n';
     }
     if (exe === 'powershell.exe') stdout = args.at(-1).includes('SecureStringToBSTR') ? '66697874757265' : 'encrypted';
     return { status: 0, stdout, stderr: '' };
@@ -420,9 +425,58 @@ function windowsStorage() {
     directory(parent, true);
     directory(dir, true);
     const secret = store('anthropic', { id: 'fixture', secretRef: 'dpapi' }, dir);
+    const file = path.join(dir, 'secret');
+    const fileChecks = () => calls.filter(({ exe, args }) => exe === 'icacls.exe' && args[0] === file).length;
     secret.write('fixture');
+    assert.equal(fileChecks(), 1, 'verify the new secret before returning from write');
     assert.equal(secret.read(), 'fixture');
-    assert(calls.some(({ exe }) => exe === 'whoami.exe'));
+    assert.equal(fileChecks(), 1, 'the immediate read reuses that check');
+    const { privateWindowsAcl, clearWindowsAclCacheForTest } = require('./lib/players');
+    const count = exe => calls.filter(call => call.exe === exe).length;
+    assert.equal(count('whoami.exe'), 1);
+
+    const checked = path.join(root, 'checked');
+    fs.mkdirSync(checked);
+    let now = process.hrtime.bigint();
+    process.hrtime.bigint = () => now;
+    const expectChecks = (extra, check) => {
+      const before = count('icacls.exe');
+      check();
+      assert.equal(count('icacls.exe') - before, extra);
+    };
+    const statSync = fs.statSync;
+    fs.statSync = (file, options) => statSync(file === path.join(root, 'CHECKED') ? checked : file, options);
+    expectChecks(1, () => {
+      privateWindowsAcl(checked);
+      privateWindowsAcl(checked);
+      privateWindowsAcl(path.join(checked, '..', 'CHECKED'));
+    });
+    fs.statSync = statSync;
+    now += 5_000_000_001n;
+    expectChecks(1, () => privateWindowsAcl(checked));
+    const before = fs.statSync(checked, { bigint: true });
+    fs.utimesSync(checked, new Date(0), new Date(0));
+    const changed = fs.statSync(checked, { bigint: true });
+    assert.equal(changed.ino, before.ino);
+    assert.notEqual(changed.ctimeNs, before.ctimeNs);
+    expectChecks(1, () => privateWindowsAcl(checked));
+    fs.renameSync(checked, checked + '-old');
+    expectChecks(1, () => privateWindowsAcl(checked + '-old'));
+    fs.mkdirSync(checked);
+    assert.notEqual(fs.statSync(checked, { bigint: true }).ino, changed.ino);
+    expectChecks(1, () => privateWindowsAcl(checked));
+    expectChecks(2, () => privateWindowsAcl(checked, true));
+    clearWindowsAclCacheForTest();
+    unsafe = true;
+    expectChecks(2, () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        assert.throws(() => privateWindowsAcl(checked), {
+          code: 'SPAR_PRIVATE_ACL',
+          message: `Cannot verify a private Windows ACL for ${checked}. Only the current user, SYSTEM and Administrators may have access.`,
+        });
+      }
+    });
+    assert.equal(count('whoami.exe'), 1);
     assert(calls.some(({ exe, args }) => exe === 'icacls.exe' && args[0] === dir && args.includes('/grant:r')));
     assert(calls.some(({ exe, args }) => exe === 'icacls.exe' && args[0] === path.join(dir, 'secret')));
     assert.equal(calls.filter(({ exe }) => exe === 'powershell.exe').length, 2);
@@ -472,7 +526,7 @@ module.exports.cli = ok => {
       cwd: path.resolve(__dirname, '..'), env: { ...env, ...credentials }, encoding: 'utf8', timeout: 20000,
     });
     assert.equal(windows.status, 0, windows.stderr || windows.error?.message);
-    ok('Windows directory and file ACL checks and DPAPI subprocesses get credential-free environments');
+    ok('Windows ACL caching respects expiry, file identity, change time, grants and refusals, and subprocesses get credential-free environments');
     const saved = result(['players', 'keys', 'add', provider, 'saved', '--stdin'], prefix + '-saved\n',
       { SPAR_TEST_FAIL_REGISTRY_DIR_SYNC: '1' });
     assert.equal(saved.status, 0, saved.stderr);

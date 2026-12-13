@@ -174,7 +174,14 @@ module.exports = function testMatchHistory(run, ok) {
       require('node:os').userInfo = () => ({ username: 'Tester' });
       const account = 'DEMO' + String.fromCharCode(92) + 'Tester';
       const secured = new Set();
-      const unsafe = new Set();
+      // Marking a path unsafe stands in for an ACL change. On NTFS that updates the path's change time,
+      // which invalidates spar's cached ACL check; these fake paths do not change, so drop the cache instead.
+      // Load players lazily: it captures spawnSync when first required, after the stub below.
+      const clearWindowsAclCacheForTest = () => require('./lib/players').clearWindowsAclCacheForTest();
+      const unsafe = new class extends Set {
+        add(value) { clearWindowsAclCacheForTest(); return super.add(value); }
+        delete(value) { clearWindowsAclCacheForTest(); return super.delete(value); }
+      }();
       require('node:child_process').spawnSync = (file, [dir, ...args]) => {
         if (file.endsWith('whoami.exe')) return { status: 0, stdout: account + '\\r\\n', stderr: '' };
         if (args.length) {
