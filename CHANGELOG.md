@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Resume archived chats by name from a spar connector or `spar history resume`. Local connectors can opt in to cross-account resume. Approved remote connections use their history grants and exclude Chats. Resume reserves room for memories and file entries after recent messages, and uses leftover space for older messages. Each archived file is matched to its own copy.
+- Suppress Windows PowerShell progress output so Gemini connector ACL checks can accept trusted files.
+
+- Gemini subscription turns can run through Windows chat connectors after a local `spar runs probe gemini` pass. Lease renewals work during startup, and probes require verified process cleanup.
 
 - Connector runs and chat saves refuse requests when API key redaction fails and recognize OpenAI and Codex shell keys.
 

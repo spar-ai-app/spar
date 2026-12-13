@@ -1,3 +1,12 @@
+## 2026-12-13: Windows Gemini connector
+
+- Enable the shared Gemini connector recipe for Claude Desktop MCP and remote workers on Windows after an exact Windows agy probe pass. The terminal runs the manual probe. Automatic checks stay on macOS.
+- Verify Windows ACLs before copying or accepting tokens, secure scratch storage before writing credentials, and redirect the Windows profile environment. Keep the format and refresh rules.
+- Keep the Windows turn in a job until all descendants stop. Taskkill handles early stops, but cannot prove that descendants of an exited launcher are gone.
+- Exercise missing and foreign passes, ACL refusals, probe controls, stream breaches, and normal and interrupted tree cleanup with fixture agy. Run native ACL and process checks on Windows CI. Park the live probe and chat turn for the founder's next PC session. Require Fable review before merge.
+- agy's file-token contract uses `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` and `.gemini/antigravity-cli/antigravity-oauth-token` under the supplied home. Windows sets `HOME`, `USERPROFILE`, `APPDATA`, and `LOCALAPPDATA` to the fixture home and the temp overrides to its private parent. It clears `HOMEDRIVE`, `HOMEPATH`, `XDG_*`, `GEMINI_CLI_HOME`, and other inherited profile directory overrides. Which home or application-data variables the real Windows agy build reads still needs the PC check.
+- OpenRouter visibility is intentional. `lib/players.js` prints an API key reference with unknown sign-in and usage. In `lib/hub/runs.js`, the connector lists only OpenRouter models registered by `spar runs enable-api` and excludes them from automatic picks. An explicit connector run uses `SPAR_CONNECTOR_OPENROUTER_API_KEY` and the registered budget. `OPENROUTER_API_KEY` is for terminal play, as set out in `lib/openrouter.js`.
+
 ## 2026-12-13: Windows private ACL checks
 
 - Cache the validated Windows account and reuse a successful ACL check for up to five seconds while the absolute path, file identity and change time match. Grants and new secret writes always verify fresh.

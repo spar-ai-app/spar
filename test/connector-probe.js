@@ -169,16 +169,6 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
         const base = path.dirname(recipe.probeFile());
         const lock = path.join(base, 'gemini-probe.lock');
         const probeGemini = () => runOwner(['probe', 'gemini']);
-        const platform = Object.getOwnPropertyDescriptor(process, 'platform');
-        if (process.platform === 'win32') await assert.rejects(probeGemini(), /unsupported on Windows/);
-        else {
-          Object.defineProperty(process, 'platform', { value: 'win32' });
-          try {
-            await assert.rejects(probeGemini(), /unsupported on Windows/);
-            assert.match(recipe.connectorRefusal('gemini'), /on Windows/);
-          }
-          finally { Object.defineProperty(process, 'platform', platform); }
-        }
         assert.equal(fs.existsSync(lock), false);
         assert.equal(fs.existsSync(path.join(base, 'gemini-home')), false);
 
@@ -414,13 +404,6 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             const play = (web, options) => AGENTS.gemini.play({
               connector: true, web, prompt: 'probe prompt', onLockdownIgnored: kind => ignored.push(kind), ...options
             });
-            const platform = process.platform;
-            Object.defineProperty(process, 'platform', { value: 'win32' });
-            try {
-              await assert.rejects(definition.play({}, { web: true }), /Gemini connector runs are unsupported on Windows/);
-            } finally {
-              Object.defineProperty(process, 'platform', { value: platform });
-            }
             assert.equal(definition.id, 'gemini-reentry-24');
             const args = definition.lockdownArgs();
             const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
