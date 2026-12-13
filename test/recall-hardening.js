@@ -54,10 +54,11 @@ module.exports = function testRecallHardening({ run, ok, parseCall }) {
     const { redactor } = require('../lib/hub/matches');
     const redact = redactor();
     const prefix = 'a.'.repeat(200000);
-    const start = performance.now();
+    const start = process.cpuUsage();
     const result = redact(prefix + ' mysql://u:p@h');
-    const elapsed = performance.now() - start;
-    assert.ok(elapsed < 2000, `URL redaction took ${elapsed.toFixed(1)} ms (limit 2000 ms)`);
+    const { user, system } = process.cpuUsage(start);
+    const elapsed = (user + system) / 1000;
+    assert.ok(elapsed < 2000, `URL redaction used ${elapsed.toFixed(1)} ms of CPU time`);
     assert.equal(result, prefix + ' mysql://[redacted]@h');
     const longScheme = 'a'.repeat(33);
     assert.equal(redact(longScheme + '://u:p@h'), longScheme + '://[redacted]@h');

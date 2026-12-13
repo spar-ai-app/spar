@@ -186,13 +186,15 @@ module.exports = function testGemini(ok) {
 
         write([{ sessionId: 'gemini-session-2', cwd: state, updatedAt: '2026-12-06T10:00:00Z', updates: [] }]);
         process.env.FAKE_ACP_HANG = 'load';
-        const startedAt = Date.now();
-        result = captureGemini(db, account, { callMs: 300, overallMs: 5000 });
-        assert.ok(Date.now() - startedAt < 4000, 'the per-call timeout did not end the capture');
+        result = captureGemini(db, account, { callMs: 10000, overallMs: 30000 });
         assert.equal(result.status, 'failed', 'a load timeout with no session loaded is a failure');
-        assert.ok(result.problems.some(problem => problem.code === 'timeout'), JSON.stringify(result));
-        result = captureGemini(db, account, { callMs: 5000, overallMs: 600 });
-        assert.ok(result.problems.some(problem => problem.code === 'timeout'), JSON.stringify(result));
+        assert.ok(result.problems.some(problem => problem.code === 'timeout' && problem.session === 'gemini-session-2' &&
+          problem.message === 'session/load timed out after 10000 ms.'), JSON.stringify(result));
+        fs.rmSync(acpLog);
+        result = captureGemini(db, account, { callMs: 30000, overallMs: 10000 });
+        assert.ok(result.problems.some(problem => problem.code === 'timeout' &&
+          problem.message === 'agy acp did not finish within 10000 ms.'), JSON.stringify(result));
+        assert.deepEqual(calls().map(call => call.method), ['initialize', 'session/list', 'session/load']);
         delete process.env.FAKE_ACP_HANG;
         assert.equal(messages().length, 6);
         ok('Gemini capture stops at the per-call and overall timeouts and never sends session/prompt');

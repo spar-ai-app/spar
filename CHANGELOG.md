@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Load-resistant checks use committed row counts and a forced sync budget (`hub-sync-concurrent`, `hub-sync-review`), actual search plans and an attachment lookup index (`hub-search`), CPU time (`redact`, `recall-hardening`, `pong-anim`), and observed overlap (`run-engine`). Connector checks use held locks, timeout reasons, wait slots, sender-reported turn age and request or child watchdogs (`connector-leases`, `hub-gemini`, `one-call`, `runs`, `run-access`, `audit`). Intentional minimum waits for sync pacing, lock backoff, launcher contention and tunnel grace remain, as do platform fixture watchdogs and the opt-in real CLI gate in `test/test.js`.
+
 - On Windows, Claude API key and budget operations retry when another process releases a contended lock during acquisition.
 
 - The first Claude API key becomes the default with auto-pick on. Terminal and connector requests require an explicit alias when the default has auto-pick off. Doctor shows each key’s setting, and setup messages use portable key and budget commands.

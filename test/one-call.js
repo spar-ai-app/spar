@@ -33,9 +33,9 @@ module.exports = async function testOneCall(ok) {
     assert.equal(summary.cursor, 0);
     assert.match(summary.next, /has not started.*spar_start_run/);
     assert.equal('result' in summary, false);
-    const begun = performance.now();
-    const waited = await waitForRun(() => planned, { wait_seconds: 50 }, new Set(), () => true);
-    assert.ok(performance.now() - begun < 500);
+    const waited = await waitForRun(() => planned, { wait_seconds: 50 }, new Set(), () => true, undefined, {
+      reserve: () => assert.fail('A planned run must not reserve a wait slot.')
+    });
     assert.equal(waited.status, 'planned');
     ok('a wait on a planned run returns at once and tells the caller to start it after approval');
   }
@@ -49,14 +49,14 @@ module.exports = async function testOneCall(ok) {
   {
     // The wait ends 50 seconds after the request arrived, so time spent before it counts.
     const details = () => ({ run_id: 'r', status: 'running', record: runningRecord() });
-    let begun = performance.now();
+    const begun = performance.now();
     const late = await waitForRun(details, { wait_seconds: 50 }, new Set(), () => true, undefined, { started: performance.now() - 49_700 });
     assert.equal(late.status, 'running');
-    assert.ok(performance.now() - begun < 1500, 'The wait is cut to what is left of the 50 seconds.');
+    // Distinguish the remaining wait from a fresh 50-second wait even under host load.
+    assert.ok(performance.now() - begun < 20_000, 'The wait is cut to what is left of the 50 seconds.');
     // With no wait slot free the call answers at once. A slot taken is given back once.
-    begun = performance.now();
-    await waitForRun(details, { wait_seconds: 50 }, new Set(), () => true, undefined, { reserve: () => null });
-    assert.ok(performance.now() - begun < 500);
+    const slotsBusy = await waitForRun(details, { wait_seconds: 50 }, new Set(), () => true, undefined, { reserve: () => null });
+    assert.match(slotsBusy.next, /Wait slots are busy/);
     let released = 0;
     await waitForRun(details, { wait_seconds: 0.2 }, new Set(), () => true, undefined, { reserve: () => () => released++ });
     assert.equal(released, 1);
@@ -141,9 +141,8 @@ module.exports = async function testOneCall(ok) {
     const started = wait(first.since);
     record.turns.push({ turn: 1, side: 'left', attempts: [opening] });
     const active = await started;
-    assert.ok(performance.now() - followStart < 1500);
+    assert.ok(performance.now() - followStart < 25_000);
     assert.equal(active.show_now, 'Claude is thinking.');
-    const initialWaitStarted = performance.now();
     const initialWait = wait(undefined);
     const following = wait(active.since);
     Object.assign(opening, { ended_at: time(0), reply: 'Maple Moth found the first answer.' });
@@ -151,7 +150,6 @@ module.exports = async function testOneCall(ok) {
     assert.deepEqual(answered.turns, [{ player: 'claude', turn: 1, reply: opening.reply, next_offset: null }]);
     assert.equal(answered.show_now, undefined);
     const firstWithReply = await initialWait;
-    assert.ok(performance.now() - initialWaitStarted < 1500);
     assert.deepEqual(firstWithReply.turns, answered.turns);
     assert.match(firstWithReply.show_now, /^Asking Claude/);
     assert.match(firstWithReply.next, /Show show_now.*maple-moth and since/);

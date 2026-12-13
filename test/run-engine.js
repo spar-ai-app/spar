@@ -146,16 +146,22 @@ module.exports = async function testRunEngine(ok) {
     };
 
     {
-      const ctx = context([answers(300, 'first'), answers(300, 'second')]);
-      const started = Date.now();
-      let closedAt;
-      const play = ctx.agents[0].play;
-      ctx.agents[0].play = run => {
-        if (run.effort === FAST.closing.effort) closedAt = Date.now();
-        return play(run);
+      let openingCount = 0;
+      let bothStarted;
+      const openingsReady = new Promise(resolve => { bothStarted = resolve; });
+      const opening = text => async ({ effort, signal }) => {
+        if (effort === FAST.opening.effort) {
+          if (++openingCount === 2) bothStarted();
+          await new Promise((resolve, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            openingsReady.then(resolve);
+          });
+        }
+        return { text: `${text} at ${effort}` };
       };
+      const ctx = context([opening('first'), opening('second')], { deadlines: { 1: 30_000 } });
       await runFast(ctx);
-      assert.ok(closedAt - started < 500, `round 1 took ${closedAt - started} ms`);
+      assert.equal(openingCount, 2);
       assert.deepEqual(ctx.calls.map(call => [call.index, call.effort]), [[0, 'low'], [1, 'low'], [0, 'medium']]);
       assert.ok(ctx.calls.every(call => JSON.parse(call.prompt).instructions.includes(CODING_REQUIREMENTS)));
       const closing = JSON.parse(ctx.calls[2].prompt);
@@ -167,7 +173,7 @@ module.exports = async function testRunEngine(ok) {
       assert.equal(ctx.record.warnings, undefined);
       assert.deepEqual(ctx.record.result, { sequence: 3, player: 'claude' });
     }
-    ok('fast round 1 plays both players at once (two 300 ms players finish in under 500 ms), then the first closes at medium effort');
+    ok('both fast openings start before either replies, then the first player closes at medium effort');
 
     {
       const ctx = context([answers(30, 'first'), hangs()], { deadlines: { 1: 250 } });

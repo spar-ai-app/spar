@@ -770,29 +770,28 @@ module.exports = async function testPongAnim(ok) {
   // 7. CPU and performance checks (Section 4)
   {
     const caps = { columns: 80, tier: 'braille', color: 'truecolor', theme: 'dark' };
-    const startWall = process.hrtime.bigint();
     const startCpu = process.cpuUsage();
     for (let i = 0; i < 10000; i++) {
       frame(serveState, (i % 40) * 80, caps);
     }
-    const wallMs = Number(process.hrtime.bigint() - startWall) / 1e6;
     const cpuDelta = process.cpuUsage(startCpu);
     const cpuMs = (cpuDelta.user + cpuDelta.system) / 1000;
-    assert.ok(wallMs < 1000, `10,000 frame() calls took ${wallMs.toFixed(1)} ms (limit 1000 ms)`);
+    assert.ok(cpuMs < 1000, `10,000 frame() calls used ${cpuMs.toFixed(1)} ms of CPU time`);
     // 60 seconds at 12.5 fps = 750 frames; scaled from 10,000 frames must be well under 1% of 60s (600 ms)
     const est60sCpuMs = (cpuMs / 10000) * 750;
     assert.ok(est60sCpuMs < 600, `Estimated 60s CPU usage ${est60sCpuMs.toFixed(2)} ms exceeds 1% (600 ms)`);
 
     // 500-char CJK/emoji step text stays well under the 0.1 ms/frame budget via caching
     const heavyState = { ...serveState, step: nastyStep };
-    const startHeavy = process.hrtime.bigint();
+    const startHeavy = process.cpuUsage();
     for (let i = 0; i < 10000; i++) {
       frame(heavyState, (i % 40) * 80, caps);
     }
-    const heavyWallMs = Number(process.hrtime.bigint() - startHeavy) / 1e6;
-    assert.ok(heavyWallMs < 1000, `10,000 heavy-step frame() calls took ${heavyWallMs.toFixed(1)} ms (limit 1000 ms)`);
+    const heavyCpu = process.cpuUsage(startHeavy);
+    const heavyCpuMs = (heavyCpu.user + heavyCpu.system) / 1000;
+    assert.ok(heavyCpuMs < 1000, `10,000 heavy-step frame() calls used ${heavyCpuMs.toFixed(1)} ms of CPU time`);
   }
-  ok('pong-anim: 10,000 frame() calls finish under 1s and 60s CPU stays under 1%');
+  ok('pong-anim: 10,000 frame() calls use less than 1s of CPU and 60s CPU stays under 1%');
 
   // 8. Explicit mode wiring in lib/match.js (serve -> tool -> return -> point/game flourish)
   {
