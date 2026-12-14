@@ -4,6 +4,11 @@
 - Check syntax and tool name length at startup. Test default and tagged listings, calls, guidance, invalid names, environment precedence and remote parity.
 - Verify the Mac terminal help and errors, then list tools and consult from Claude Desktop on Mac. Check a neutral Codex request in claude.ai web and phone with both connectors enabled. On the PC, configure `--machine "PC"`, consult from Claude Desktop and repeat the phone routing check with the founder.
 - Remove the flag or environment setting to restore the default local connector names.
+## 2026-12-13: Sync finished runs
+
+- Journal an allowlisted match header by its UUID, referencing the conversation wire identity. Use the existing write clock, missing-reference retry and conversation deletion handling. Install capture triggers and queue existing finished matches on upgraded paired hubs.
+- Resolve the UUID to the receiving conversation for reads. Terminal history is the owner view. Connector reads and discovery use the same project or global grant as the conversation, including the remote connection's scope. Imports write archive data only.
+- Verify both sync directions with disposable hubs, repeated batches, late conversations, revisions, deletes and pre-init snapshots. Exercise Mac terminal, Desktop MCP and remote tool handlers in fixtures. Live acceptance covers Mac terminal, Mac Desktop, claude.ai web and phone, and the founder's Windows PC.
 
 ## 2026-12-13: Windows connector guard assembly
 

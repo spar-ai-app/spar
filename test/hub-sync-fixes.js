@@ -311,12 +311,12 @@ module.exports = function testSyncFixes(ok) {
         const folder = path.join(later.root, device, '1');
         fs.mkdirSync(folder, { recursive: true });
         fs.writeFileSync(path.join(folder, '1.bin'), forge(keys.get(settings.device),
-          { schema: 3, group: settings.group_id, epoch: 1, device, seq: 1, previous: null, snapshot: true }, []));
+          { schema: 4, group: settings.group_id, epoch: 1, device, seq: 1, previous: null, snapshot: true }, []));
         assert.throws(() => sync.restore(later.hub('newer'), later.shared, code, { keystore }), /newer version of spar/);
       } finally { later.close(); }
     }],
 
-    ['a batch that references history from a journal not yet downloaded waits without counting a failure', () => {
+    ['a match batch that references a conversation from a journal not yet downloaded waits without counting a failure', () => {
       const g = group();
       try {
         const x = g.hub('x');
@@ -330,6 +330,10 @@ module.exports = function testSyncFixes(ok) {
         tick(z);
         tick(x);
         const conversation = column(x, 'SELECT id FROM conversations')[0];
+        const run = { id: conversation, mode: 'chat', task: 'Late conversation', players: [],
+          status: 'failed', started_at: date, ended_at: date, revision: 1 };
+        x.prepare('INSERT INTO matches VALUES (?, ?, ?)').run(conversation, run.mode, JSON.stringify(run));
+        tick(x);
         x.prepare(`INSERT INTO memory_entries (id, scope, conversation_id, kind, status, content, created_at, updated_at)
           VALUES (?, 'conversation', ?, 'fact', 'pending', 'About that session', ?, ?)`).run(randomUUID(), conversation, date, date);
         tick(x);
@@ -339,11 +343,13 @@ module.exports = function testSyncFixes(ok) {
         assert.equal(waiting.waiting, 'missing reference');
         assert.equal(waiting.failures, 0);
         assert.equal(waiting.seq, 1);
+        assert.deepEqual(column(y, 'SELECT id FROM matches'), []);
         fs.renameSync(path.join(g.root, '.not-downloaded'), zFolder);
         tick(y);
         const done = peerOf(tick(y), x);
-        assert.equal(done.seq, 2);
+        assert.equal(done.seq, 3);
         assert.equal(done.waiting, null);
+        assert.deepEqual(column(y, "SELECT json_extract(raw_json, '$.id') FROM matches"), [run.id]);
         assert.deepEqual(column(y, 'SELECT content FROM memory_entries'), ['About that session']);
       } finally { g.close(); }
     }],
