@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const handoffUrl = require('./oauth-handoff');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -141,7 +142,7 @@ async function privateSession(write, runsOnly) {
       ? ['approve', approval, '--runs', 'chosen', '--runs', 'other', '--global']
       : ['approve', approval, ...(!runsOnly && !write ? runFlag : [])]);
     const approved = await post('/authorize', { request_id: approval, csrf }, true);
-    const code = new URL(approved.headers.get('location')).searchParams.get('code');
+    const code = handoffUrl(await approved.text()).searchParams.get('code');
     const tokenResponse = await post('/token', {
       grant_type: 'authorization_code', client_id: client, redirect_uri: redirect, code, code_verifier: verifier
     }, true);
@@ -249,7 +250,7 @@ async function privateSession(write, runsOnly) {
           const csrf = form.match(/name="csrf" value="([^"]+)"/)[1];
           await runRemote(['approve', request_id]);
           const response = await post('/authorize', { request_id, csrf }, true);
-          const code = new URL(response.headers.get('location')).searchParams.get('code');
+          const code = handoffUrl(await response.text()).searchParams.get('code');
           const exchange = await post('/token', {
             grant_type: 'authorization_code', client_id: other, redirect_uri: redirect, code, code_verifier: verifier
           }, true);
@@ -444,7 +445,7 @@ async function privateSession(write, runsOnly) {
           const replacement = await requestFor(abandoned);
           await runRemote(['approve', replacement.request_id]);
           assert.equal((await post('/authorize', abandonedRequest, true)).status, 403, outcome);
-          assert.equal((await post('/authorize', replacement, true)).status, 303, outcome);
+          assert.equal((await post('/authorize', replacement, true)).status, 200, outcome);
         }
         assert.deepEqual(grantCounts(abandoned), [0, 0], outcome);
       }
@@ -544,7 +545,8 @@ async function privateSession(write, runsOnly) {
       csrf: secondPage.match(/name="csrf" value="([^"]+)"/)[1]
     };
     await runRemote(['approve', secondRequest.request_id]);
-    const secondCode = new URL((await post('/authorize', secondRequest, true)).headers.get('location')).searchParams.get('code');
+    const secondApproval = await post('/authorize', secondRequest, true);
+    const secondCode = handoffUrl(await secondApproval.text()).searchParams.get('code');
     assert.equal((await post('/token', {
       grant_type: 'authorization_code', client_id: second, redirect_uri: redirect, code: secondCode, code_verifier: verifier
     }, true)).status, 200);

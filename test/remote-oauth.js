@@ -2,6 +2,7 @@
 
 // Private connector sign-ins: sliding idle expiry and refresh families that survive a restart.
 const assert = require('node:assert/strict');
+const handoffUrl = require('./oauth-handoff');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -50,7 +51,8 @@ module.exports = async function testRemoteOAuth(ok = console.log) {
       }
     };
     const issuer = 'https://spar.example.invalid';
-    const redirect = 'https://client.invalid/callback';
+    const redirect = `https://client.invalid/callback"<tag>?keep="'<>&error=stale&state=stale&iss=fixture`;
+    const state = 'client "&<> state';
     const verifier = 'q'.repeat(48);
     const make = () => createOAuth({ issuer, db, store: fakeStore, run: 'run', mode: 'PRIVATE', print: () => {}, clock });
     let oauth = make();
@@ -66,7 +68,7 @@ module.exports = async function testRemoteOAuth(ok = console.log) {
       assert.equal(registered.status, 201);
       const id = registered.data.client_id;
       const page = call('/authorize', 'GET', { query: {
-        client_id: id, redirect_uri: redirect, response_type: 'code', code_challenge_method: 'S256',
+        client_id: id, redirect_uri: redirect, state, response_type: 'code', code_challenge_method: 'S256',
         code_challenge: createHash('sha256').update(verifier).digest('base64url')
       } });
       assert.equal(page.status, 200);
@@ -74,8 +76,26 @@ module.exports = async function testRemoteOAuth(ok = console.log) {
       const csrf = page.body.match(/name="csrf" value="([^"]+)"/)[1];
       for (const request of requests) if (request.id === request_id) request.approved = true;
       const approved = call('/authorize', 'POST', { form: { request_id, csrf } });
-      assert.equal(approved.status, 303);
-      const code = new URL(approved.headers.Location).searchParams.get('code');
+      assert.equal(approved.status, 200);
+      assert.equal(approved.headers['Content-Type'], 'text/html; charset=utf-8');
+      assert.equal(approved.headers['Content-Security-Policy'],
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+      assert.equal(approved.headers['Referrer-Policy'], 'no-referrer');
+      assert.equal(approved.headers['Cache-Control'], 'no-store');
+      assert.equal(approved.headers.Location, undefined);
+      assert.equal(page.headers['Content-Security-Policy'],
+        "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+      assert.match(page.body, /callback"&lt;tag&gt;\?keep="'&lt;&gt;&amp;error/);
+      assert.doesNotMatch(approved.body, /<script\b/i);
+      const destination = handoffUrl(approved.body);
+      const code = destination.searchParams.get('code');
+      assert.match(code, /^spar_code_[a-f0-9]{48}$/);
+      const query = new URLSearchParams({ keep: `"'<>`, state, iss: 'fixture', code });
+      const expected = 'https://client.invalid/callback%22%3Ctag%3E?' + query;
+      assert.equal(destination.href, expected);
+      const escaped = expected.replace(/&/g, '&amp;');
+      assert.ok(approved.body.includes(`content="0;url=${escaped}"`));
+      assert.ok(approved.body.includes(`<a href="${escaped}">Continue to https://client.invalid</a>`));
       const token = call('/token', 'POST', { form: {
         client_id: id, grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: redirect
       } });
