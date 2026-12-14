@@ -314,6 +314,6 @@ if (require.main === module) {
 
 module.exports = function testGeminiWindows(ok) {
   const result = cp.spawnSync(process.execPath, [__filename], { encoding: 'utf8', timeout: 300_000 });
-  assert.equal(result.status, 0, result.stderr || result.stdout || String(result.error));
+  assert.equal(result.status, 0, (result.stderr || result.stdout || String(result.error)) + ' GUARDLOG ' + (() => { try { return fs.readFileSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'spar-guard-debug.log'), 'utf8').slice(-7000); } catch (e) { return String(e); } })());
   ok(result.stdout.trim().split('\n').at(-1));
 };
