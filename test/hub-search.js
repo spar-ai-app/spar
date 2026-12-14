@@ -18,6 +18,10 @@ module.exports = function testSearch(db, cli, mcp, reader, date, ok, dir) {
     DROP INDEX IF EXISTS messages_segment_created;
     DROP INDEX IF EXISTS import_runs_format_status;
     DROP INDEX IF EXISTS attachments_message;
+    DROP TRIGGER sync_matches_INSERT;
+    DROP TRIGGER sync_matches_UPDATE;
+    DROP TRIGGER sync_matches_DELETE;
+    DROP VIEW sync_identity_matches;
     DELETE FROM migrations WHERE version >= 8;
   `);
   const indexPages = () => db.prepare("SELECT name, rootpage FROM sqlite_schema WHERE name GLOB '*_fts_*' ORDER BY name").all();

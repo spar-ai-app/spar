@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Tag local MCP tools with `spar mcp --machine` so phone and web chats can prefer the SPAR remote connector.
+- Sync finished chat and code runs across paired hubs and show their origin in terminal history and connector run reads.
 
 - Allow two seconds of clock tolerance in the Windows Gemini connector process guard and report the timestamps when the guard rejects a process.
 - Windows Gemini connector turns load a process guard compiled once into spar's private data, instead of compiling it on every turn, and refuse when the guard is not ready within 30 seconds.

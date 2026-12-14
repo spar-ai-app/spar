@@ -42,9 +42,14 @@ module.exports = function testSync(ok) {
     return { account, project, conversation };
   }
 
+  function dbApplying(db, applying) {
+    db.prepare('UPDATE sync_config SET applying = ?').run(Number(applying));
+  }
+
   function checkpoint(db, title) {
     db.prepare(`INSERT INTO checkpoints SELECT ?, NULL, projects.id, ?, '[]', '[]', '[]',
-      '[]', '[]', '["/private/machine/file"]', '[]', provider_accounts.id, ? FROM projects, provider_accounts`)
+      '[]', '[]', '["/private/machine/file"]', '[]', provider_accounts.id, ? FROM projects, provider_accounts
+      WHERE provider_accounts.label = 'Owner'`)
       .run(randomUUID(), title, date);
   }
 
@@ -56,6 +61,11 @@ module.exports = function testSync(ok) {
         SELECT ?,id,'local-file',1,'user','Local file text',? FROM conversation_segments`).run(localMessage, date);
       require('../lib/hub/sync-data').markLocalMessage(a, localMessage);
     });
+    const match = { id: source.conversation, mode: 'code', task: `Run ${secret}`, players: [],
+      git: { repo: '/local/repo', spar_branch: 'private-branch' }, working_directory: '/local/cwd',
+      status: 'finished', started_at: date, ended_at: date, revision: 1, files: ['/local/file'],
+      piped_input: 'private input', host: { platform: 'win32', os: 'Windows_NT', hostname_hash: 'private host' } };
+    a.prepare('INSERT INTO matches VALUES (?, ?, ?)').run(match.id, match.mode, JSON.stringify(match));
     seed(b);
     assert.deepEqual(tick(a), { enabled: false });
     assert.deepEqual(fs.readdirSync(shared), []);
@@ -91,8 +101,24 @@ module.exports = function testSync(ok) {
     } finally { copy.close(); }
     ok('local-only file text stays out of remote messages, search and resume and retains its marker through a backup');
 
+    const { initialize } = require('../lib/hub/runs');
+    initialize(b);
+    const executionRows = db => ['connector_runs', 'connector_run_leases', 'connector_run_settings']
+      .map(table => db.prepare(`SELECT * FROM ${table}`).all());
+    const beforeImport = executionRows(b);
     tick(a);
     tick(b);
+    assert.deepEqual(executionRows(b), beforeImport);
+    const imported = () => b.prepare('SELECT raw_json FROM matches').all().map(row => JSON.parse(row.raw_json));
+    assert.equal(imported().length, 1, 'first snapshot carries an existing finished match');
+    assert.equal(imported()[0].id, match.id);
+    assert.equal(imported()[0].task, 'Run [redacted]');
+    assert.deepEqual(imported()[0].host, { os: 'Windows_NT', platform: 'win32' });
+    assert.equal(imported()[0].files, undefined);
+    assert.equal(imported()[0].piped_input, undefined);
+    assert.equal(imported()[0].working_directory, undefined);
+    assert.equal(imported()[0].git, undefined);
+    assert.equal(imported()[0].sync_origin, sync.config(a).device);
     tick(a);
     assert.deepEqual(all(a, 'SELECT content FROM messages ORDER BY position'), [[text], ['Local file text']]);
     assert.deepEqual(all(b, 'SELECT content FROM messages'), [[text]]);
@@ -103,8 +129,51 @@ module.exports = function testSync(ok) {
     const device = sync.status(a).device_id;
     const first = fs.readFileSync(path.join(aFolder(), '1.bin'));
     const coordinates = { ...sync.config(a), head: null };
-    const wire = JSON.stringify(sync.unseal(keys.get(device), coordinates, 1, first).changes);
-    for (const canary of [secret, '/private/machine/', 'authorization', 'Local file text', code]) assert.ok(!wire.includes(canary), canary);
+    const changes = sync.unseal(keys.get(device), coordinates, 1, first).changes;
+    const wire = JSON.stringify(changes);
+    const data = require('../lib/hub/sync-data');
+    const runChange = changes.find(change => change.entity === 'matches');
+    transaction(b, () => {
+      const index = new Map();
+      data.indexChanges(b, [runChange], index);
+      dbApplying(b, true);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        assert.equal(data.apply(b, sync.config(b).device, [runChange], index, () => {}, undefined, 10), true);
+      }
+      dbApplying(b, false);
+    });
+    assert.equal(imported().length, 1);
+    const runInfo = b.prepare(`SELECT m.id, c.project_id FROM matches m JOIN conversations c ON m.id = c.id`).get();
+    const localReader = addAccount(b, 'claude-desktop', 'Fixture Desktop', date);
+    const remoteReader = addAccount(b, 'remote', 'Fixture Phone', date);
+    const runTools = (id, remote) => createTools(b, { id }, { connector: {}, local: !remote, remote });
+    for (const [reader, remote] of [[localReader, false], [remoteReader, true]]) {
+      const tools = runTools(reader, remote);
+      assert.throws(() => tools.get('spar_get_run_result').run({ run_id: match.id }), /Run access denied/);
+      assert.deepEqual(tools.get('spar_list_runs').run({}).items, []);
+    }
+    for (const reader of [localReader, remoteReader]) {
+      b.prepare('INSERT INTO access_grants VALUES (?, ?, ?)').run(reader, runInfo.project_id, date);
+    }
+    const cli = (...args) => {
+      const result = require('node:child_process').spawnSync(process.execPath,
+        [path.join(__dirname, '../bin/spar.js'), 'history', ...args], {
+          env: { ...process.env, HOME: temp, USERPROFILE: temp, SPAR_HUB_DIR: path.join(temp, 'b') },
+          encoding: 'utf8', timeout: 10_000
+        });
+      assert.equal(result.status, 0, result.stderr);
+      return JSON.parse(result.stdout);
+    };
+    assert.equal(cli('matches')[0].ran_on, 'other device');
+    assert.equal(cli('match', match.id).ran_on, 'other device');
+    for (const [reader, remote] of [[localReader, false], [remoteReader, true]]) {
+      const tools = runTools(reader, remote);
+      assert.equal(tools.get('spar_list_runs').run({}).items[0].run_id, match.id);
+      assert.equal(tools.get('spar_get_run_result').run({ run_id: match.id }).ran_on, 'other device');
+    }
+    assert.equal(require('../lib/hub/matches').listMatches(a)[0].ran_on, undefined);
+    ok('a finished snapshot and replay keep one match, show origin in terminal and grant-scoped connectors, and leave execution tables untouched');
+    for (const canary of [secret, '/private/machine/', '/local/', 'private-branch', 'authorization', 'Local file text', code]) assert.ok(!wire.includes(canary), canary);
     for (const canary of [secret, '/private/machine/', text, code]) assert.ok(!first.includes(canary), canary);
     assert.throws(() => sync.unseal(keys.get(device), coordinates, 2, first));
     assert.throws(() => sync.unseal(keys.get(device), { ...coordinates, device: 'f'.repeat(32) }, 1, first));
@@ -124,6 +193,7 @@ module.exports = function testSync(ok) {
     tick(b);
     tick(a);
     assert.deepEqual(all(a, 'SELECT instructions FROM projects'), all(b, 'SELECT instructions FROM projects'));
+    assert.equal(imported().length, 0);
     for (const db of [a, b]) {
       assert.deepEqual(all(db, 'SELECT objective FROM checkpoints ORDER BY objective'),
         [['Mac checkpoint'], ['PC checkpoint']]);
@@ -229,7 +299,7 @@ module.exports = function testSync(ok) {
     ok('clock skew does not drive conflicts and Dropbox conflicted copies are ignored');
 
     const latest = sync.config(a);
-    const tuple = { schema: 3, group, epoch: latest.epoch, device, seq: latest.seq + 1,
+    const tuple = { schema: 4, group, epoch: latest.epoch, device, seq: latest.seq + 1,
       previous: latest.head, snapshot: false };
     const aad = Buffer.from(JSON.stringify(tuple));
     const nonce = randomBytes(12);

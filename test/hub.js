@@ -71,13 +71,13 @@ module.exports = function testHub(ok) {
     assert.equal(missing.stdout, '');
     assert.match(missing.stderr, /No continuity hub here yet/);
     assert.equal(fs.existsSync(missingHub), false);
-    assert.equal(cli('hub', 'init').schema_version, 10);
+    assert.equal(cli('hub', 'init').schema_version, 11);
     const empty = command('account', 'list');
     assert.equal(empty.status, 0, empty.stderr);
     assert.equal(empty.stdout, '{"accounts":[]}\n');
     assert.equal(empty.stderr, '');
     const status = cli('hub', 'status');
-    assert.equal(status.schema_version, 10);
+    assert.equal(status.schema_version, 11);
     assert.equal(status.node_version, process.version);
     assert.equal(status.sqlite_available, true);
     assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');
@@ -464,9 +464,9 @@ module.exports = function testHub(ok) {
       return result.stdout.trim().split('\n').map(line => JSON.parse(line).result);
     };
     const [plainInit, plainList] = machineReplies(machineSession());
-    // Snapshot of the pre-machine instructions and full tool list on the same account.
+    // Snapshot of the pre-machine instructions and full tool list on the same account (includes spar_list_runs).
     assert.equal(createHash('sha256').update(JSON.stringify([plainInit.instructions, plainList])).digest('hex'),
-      '3503b9e2391727f33121d1ca18f5143a3e06813ac4b37090de6b61779ef6be1a');
+      'c33aaf98076ba0bf017867ff00df461ff25234fccf7848351a95509a6903659c');
     const { initialize, setRunsEverywhere } = require('../lib/hub/runs');
     initialize(db);
     db.prepare('INSERT INTO connector_runs (id, account_id, project_id, plan, created) VALUES (?, ?, ?, ?, ?)')
@@ -536,7 +536,7 @@ module.exports = function testHub(ok) {
       assert.deepEqual(tools.map(tool => tool.name).sort(), [
         'append_segment', 'cancel_run', 'consult', 'create_checkpoint', 'get_checkpoint', 'get_conversation', 'get_memory', 'get_messages',
         'get_run', 'get_run_events', 'get_run_result',
-        'get_project', 'get_working_state', 'list_conversations', 'list_players', 'list_project_files', 'list_projects', 'plan_run', 'propose_alias', 'propose_memory', 'read_project_file',
+        'get_project', 'get_working_state', 'list_conversations', 'list_players', 'list_project_files', 'list_projects', 'list_runs', 'plan_run', 'propose_alias', 'propose_memory', 'read_project_file',
         'resume_context', 'run', 'search_history', 'search_memory', 'search_project_files', 'start_run'
       ].map(name => 'spar_' + name).concat('generate_image').sort());
       assert.ok(tools.every(tool => tool.description && tool.inputSchema.type === 'object'));
@@ -959,7 +959,7 @@ module.exports = function testHub(ok) {
       DROP TABLE memory_entries_vocab;
       DELETE FROM migrations WHERE version >= 3;
     `);
-    assert.equal(cli('hub', 'status').schema_version, 10);
+    assert.equal(cli('hub', 'status').schema_version, 11);
     assert.equal(db.prepare('SELECT parent_native_id FROM messages WHERE id = ?').get(stored.id).parent_native_id, 'u1');
     assert.equal(db.prepare('SELECT current_leaf_native_id FROM conversation_segments WHERE id = ?')
       .get(stored.segment_id).current_leaf_native_id, null);

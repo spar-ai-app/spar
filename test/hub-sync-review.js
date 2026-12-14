@@ -68,6 +68,124 @@ async function testSyncReview(ok) {
   const lease = db => JSON.parse(db.prepare("SELECT value FROM sync_settings WHERE key = 'worker'").get()?.value ?? 'null');
 
   const cases = [
+    ['finished runs travel in both directions and remote status and results respect history grants', async () => {
+      const g = group();
+      try {
+        const mac = g.hub('mac');
+        const pc = g.hub('pc');
+        g.init(mac);
+        g.join(pc, mac);
+        const { startMatch, saveMatch, findMatch } = require('../lib/hub/matches');
+        const { initialize } = require('../lib/hub/runs');
+        initialize(mac);
+        const account = addAccount(mac, 'remote', 'Fixture Phone', date);
+        const local = addAccount(mac, 'claude-desktop', 'Fixture Desktop', date);
+        const run = startMatch({ left: 'codex', files: [], models: {}, efforts: {}, turns: 1 }, 'PC fixture', false);
+        saveMatch(pc, run);
+        tick(pc);
+        tick(mac);
+        assert.equal(findMatch(mac, run.id), undefined);
+        run.turns.push({ turn: 1, sequence: 1, side: 'left', attempts: [{
+          prompt: 'Fixture prompt', reply: 'Fixture reply', started_at: date, ended_at: date
+        }] });
+        run.status = 'finished';
+        run.ended_at = date;
+        run.outcome = { ended_reason: 'limit', completed_turns: 1 };
+        saveMatch(pc, run);
+        tick(pc);
+        tick(mac);
+
+        const client = { id: account, approved: true, revoked: false, last_used: new Date().toISOString() };
+        const config = { clients: [client] };
+        const { createMcpHandler } = require('../lib/remote/bridge');
+        const bridge = mode => {
+          const activation = { mode, run: 'fixture', dir: g.dir, port: 12345, pid: process.pid };
+          return createMcpHandler({ activation, db: mac, checkPrivate: () => {}, store: {
+            state: () => activation, config: () => config, audit: () => {}, saveConfig: () => {}
+          } }).handle;
+        };
+        const caller = handle => async (name, args) => {
+          let response;
+          const send = (_status, body) => { response = JSON.parse(body); };
+          const pending = handle(client, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+            params: { name, arguments: args } }), config, send, send, undefined, undefined, undefined, () => ({}));
+          await pending?.afterLock?.();
+          return response.result ?? { isError: true, content: [{ text: response.error.message }] };
+        };
+        const runsOnly = caller(bridge('RUNS'));
+        const call = caller(bridge('PRIVATE'));
+        const args = { run_id: run.id };
+        const project = findMatch(mac, run.id).project_id;
+        mac.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, project, 'continuity:run');
+        mac.exec('CREATE TABLE IF NOT EXISTS remote_checkpoint_grants (account_id TEXT NOT NULL, project_id TEXT NOT NULL)');
+        assert.equal((await call('spar_get_run', args)).isError, true);
+        assert.equal((await call('spar_get_run_result', args)).isError, true);
+        for (const reader of [account, local]) {
+          mac.prepare('INSERT INTO access_grants VALUES (?, ?, ?)').run(reader, project, date);
+        }
+        // A runs-only connection reads no history, so a grant does not open an imported run there.
+        assert.equal((await runsOnly('spar_get_run', args)).isError, true);
+        assert.equal((await runsOnly('spar_get_run_result', args)).isError, true);
+        const listed = await runsOnly('spar_list_runs', {});
+        assert.ok(listed.isError || JSON.parse(listed.content[0].text).items.length === 0);
+        const desktop = require('../lib/hub/mcp-tools').createTools(mac, { id: local }, { local: true, connector: {} });
+        assert.equal((await desktop.get('spar_get_run').run(args)).ran_on, 'other device');
+        const value = async (name, args) => {
+          const result = await call(name, args);
+          assert.equal(result.isError, undefined, result.content[0].text);
+          return JSON.parse(result.content[0].text);
+        };
+        assert.equal((await value('spar_list_runs', {})).items[0].run_id, run.id);
+        assert.equal((await value('spar_get_run', args)).ran_on, 'other device');
+        const result = await value('spar_get_run_result', args);
+        assert.equal(result.ran_on, 'other device');
+        assert.equal(result.reply, 'Fixture reply');
+
+        run.task = 'Revised PC fixture';
+        run.revision++;
+        pc.prepare('UPDATE matches SET raw_json = ? WHERE id = ?').run(JSON.stringify(run), run.id);
+        tick(pc);
+        tick(mac);
+        assert.deepEqual(column(mac, "SELECT json_extract(raw_json, '$.task') FROM matches"), [run.task]);
+        assert.deepEqual(column(mac, "SELECT json_extract(raw_json, '$.revision') FROM matches"), [run.revision]);
+
+        const reverse = startMatch({ code: true, files: [], models: {}, efforts: {} }, 'Mac fixture', false);
+        reverse.status = 'cancelled';
+        reverse.ended_at = date;
+        saveMatch(mac, reverse);
+        tick(mac);
+        tick(pc);
+        assert.equal(JSON.parse(findMatch(pc, reverse.id).raw_json).sync_origin, sync.config(mac).device);
+      } finally { g.close(); }
+    }],
+
+    ['upgrading a paired hub queues historical finished runs for the existing journal', () => {
+      const g = group();
+      try {
+        const a = g.hub('a');
+        const b = g.hub('b');
+        g.init(a);
+        g.join(b, a);
+        tick(a);
+        tick(b);
+        a.exec(`DROP TRIGGER sync_matches_INSERT;
+          DROP TRIGGER sync_matches_UPDATE;
+          DROP TRIGGER sync_matches_DELETE;
+          DROP VIEW sync_identity_matches;
+          DELETE FROM migrations WHERE version = 11;`);
+        const { conversation } = history(a);
+        const run = { id: conversation, mode: 'chat', status: 'finished', task: 'Previous version',
+          players: [], started_at: date, ended_at: date, revision: 1 };
+        a.prepare('INSERT INTO matches VALUES (?, ?, ?)').run(conversation, run.mode, JSON.stringify(run));
+        tick(a);
+        tick(b);
+        assert.deepEqual(column(b, 'SELECT id FROM matches'), []);
+        openHub(sync.dbFolder(a)).close();
+        tick(a);
+        tick(b);
+        assert.deepEqual(column(b, "SELECT json_extract(raw_json, '$.id') FROM matches"), [run.id]);
+      } finally { g.close(); }
+    }],
     ['item 1: only terminal commands call syncIfEnabled, and its blocking worker has a budget and a timeout', () => {
       const root = path.join(__dirname, '..');
       const callers = [];

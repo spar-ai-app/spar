@@ -439,7 +439,16 @@ where it can cheaply check. Check the volume yourself on Linux and when the
 OS check cannot determine its state.
 
 The wire allowlist covers conversations, messages, project instructions,
-memory and checkpoints. Grants, credentials, raw provider records, device
+memory, checkpoints and finished chat and code runs. A synced run includes its
+ID, mode, task, players, status, outcome, timestamps, duration, turn limit,
+web setting, revision, spar version, exit code and host OS and platform when
+recorded. Run file paths, piped input, working directories, branch details
+and other host details stay local. Terminal history and connector run reads
+show `ran_on` as `other device` for imported runs. Use `spar_list_runs` to
+find recent synced runs in a connector with run tools and a history grant.
+Imported records are archive data. Dropping a conversation also drops its
+run record. Update spar on both devices to read batches that carry runs.
+Grants, credentials, raw provider records, device
 private keys, OAuth and remote state, connector run ledgers, cursors, source
 paths, attachments, checkpoint file references, project indexes and
 file-copied messages and match artifacts stay local. The outbox holds row

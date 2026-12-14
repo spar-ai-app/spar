@@ -66,7 +66,7 @@ async function testRemote(ok = console.log, { http = true } = {}) {
       const greeting = wireRequest('initialize', { protocolVersion: '2025-06-18' });
       const listing = wireRequest('tools/list');
       assert.equal(createHash('sha256').update(JSON.stringify([greeting.instructions, listing])).digest('hex'),
-        '6df0127cccb8419539c1dee0c54264eb7c4ecdaf162ffb24ea25620e439906a3');
+        '4dc6607031072f617a4ab18fd197fcb34b6299ef2782716c6300fccf0713a42e');
       ok('remote MCP keeps its original instructions, tool names and descriptions with SPAR_MACHINE set');
     } finally {
       if (previousMachine === undefined) delete process.env.SPAR_MACHINE;
