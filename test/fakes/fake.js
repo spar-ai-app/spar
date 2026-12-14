@@ -213,6 +213,13 @@ process.stdin.on('end', async () => {
       const events = codexStream(tid, out, lookups,
         !args.includes('--ignore-rules') || args.includes('web_search="live"'));
       if (process.env.FAKE_CODEX_USAGE) events.push(JSON.parse(process.env.FAKE_CODEX_USAGE));
+      const searchHold = process.env.FAKE_WEB_SEARCH_HOLD;
+      const searching = events.findIndex(e => e.type === 'item.started' && e.item.type === 'web_search');
+      if (searchHold && searching >= 0 && fs.existsSync(searchHold)) {
+        process.stdout.write(lines(events.slice(0, searching + 1)));
+        while (fs.existsSync(searchHold)) await require('node:timers/promises').setTimeout(20);
+        events.splice(0, searching + 1);
+      }
       process.stdout.write(lines(events));
     }
     if (process.env.FAKE_HISTORY_ROLLOUT && config) {

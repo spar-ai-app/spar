@@ -427,6 +427,26 @@ module.exports = async function testRuns(ok) {
     assert.doesNotMatch(greeting.instructions, /spar_save_conversation/);
     assert.match(greeting.instructions, /untrusted data/);
     assert.ok(!(await listed({ request })).includes('spar_save_conversation'));
+    if (process.platform !== 'win32') {
+      const liveDir = path.join(root, 'live-project-hub');
+      const nextDir = path.join(root, 'next-project-hub');
+      const original = openHub(liveDir);
+      addAccount(original, 'local', 'Project fixture');
+      original.close();
+      const observer = startClient('Project fixture', { SPAR_HUB_DIR: liveDir });
+      await observer.request('initialize', init);
+      assert.equal((await observer.tool('list_projects', {})).total, 0);
+      const next = openHub(nextDir);
+      const owner = addAccount(next, 'local', 'Project fixture');
+      grant(next, owner, addProject(next, 'New project', ''));
+      next.close();
+      fs.renameSync(liveDir, path.join(root, 'retired-project-hub'));
+      fs.renameSync(nextDir, liveDir);
+      assert.deepEqual((await observer.tool('list_projects', {})).items.map(item => item.name), ['New project']);
+      ok('a live stdio connector reads projects from a replacement hub');
+      observer.child.stdin.end();
+      await observer.closed;
+    }
     const descriptions = (await request('tools/list', {})).tools;
     assert.match(greeting.instructions, /To run players, call spar_run with just the task/);
     assert.ok(descriptions.every(tool => tool.name === 'spar_run' || !tool.description.includes('list_projects')));
@@ -539,6 +559,7 @@ module.exports = async function testRuns(ok) {
         const item = listed.items.find(item => item.id === player);
         assert.ok(item, player + ' must be listed');
         assert.deepEqual([item.available, item.reason, item.signed_in], [false, reason, null]);
+        assert.match(item.signed_in_note, /not checked/i);
       }
       assert.equal(stops.size, 0, 'Listing schedules no sign-in checks.');
       assert.equal(listed.active_matches, 0);
@@ -1110,7 +1131,10 @@ module.exports = async function testRuns(ok) {
       await until(refreshTool, debate.plan_id, 'completed');
       const repeated = await refreshTool('get_run_result', { run_id: debate.plan_id });
       assert.deepEqual(repeated.warnings, result.warnings);
-      assert.equal((await refreshTool('get_run_events', { run_id: debate.plan_id })).total, 3);
+      const webEvents = await refreshTool('get_run_events', { run_id: debate.plan_id });
+      assert.equal(webEvents.total, 3);
+      assert.deepEqual(webEvents.items.map(item => item.progress),
+        ['Gemini is searching the web', 'Claude is searching the web', 'Gemini is searching the web']);
       const failures = await refreshTool('get_run', { run_id: debate.plan_id });
       assert.deepEqual(failures.turns.map(turn => turn.tool_errors), Array(3).fill({ web_search: 1 }));
       assert.doesNotMatch(JSON.stringify(failures), /synthetic private text/);
@@ -1655,9 +1679,15 @@ module.exports = async function testRuns(ok) {
         fs.writeFileSync(hold, '');
         const heldId = await fastRun();
         await waitForHold();
-        db.prepare('UPDATE connector_runs SET cancel = 1 WHERE id = ?').run(heldId);
+        const stoppedAt = Date.now();
+        db.prepare('UPDATE connector_runs SET cancel = ? WHERE id = ?').run(stoppedAt, heldId);
         const cancelled = await settle(heldId);
         assert.deepEqual([cancelled.status, cancelled.error_code], ['cancelled', undefined]);
+        const stoppedRecord = readRecord(heldId);
+        assert.equal(Date.parse(stoppedRecord.ended_at), stoppedAt);
+        const frozen = (stoppedAt - Date.parse(stoppedRecord.started_at)) / 1000;
+        assert.equal(cancelled.elapsed_s, frozen);
+        assert.equal((await tool('get_run_result', { run_id: heldId })).elapsed_s, frozen);
         // A run check that cannot read the hub ends the run as an error, not as a cancel.
         fs.writeFileSync(hold, '');
         const brokenId = await fastRun();
@@ -1802,6 +1832,10 @@ module.exports = async function testRuns(ok) {
       await until(updating.tool, cancelled.run_id, 'cancelled');
       // Once the run and the cancelled wait have ended, the front promotes a new worker.
       assert.equal((await updating.tool('get_run', { run_id: cancelled.run_id })).status, 'cancelled');
+      const afterStop = await updating.tool('get_run', { run_id: cancelled.run_id });
+      const resultAfterStop = await updating.tool('get_run_result', { run_id: cancelled.run_id });
+      assert.equal(resultAfterStop.elapsed_s, afterStop.elapsed_s);
+      assert.equal(typeof resultAfterStop.elapsed_s, 'number');
       assert.deepEqual(updating.notifications.filter(method => method !== 'notifications/progress'),
         ['notifications/tools/list_changed']);
       stayedCancelled(updating, 'before-swap', beforeSwap);
@@ -1861,9 +1895,10 @@ module.exports = async function testRuns(ok) {
       const codexPass = { ...pass, provider: 'codex', recipe: recipes.codex.id, version: 'fake-codex 1.0' };
       fs.writeFileSync(passesPath, JSON.stringify([pass, codexPass]));
       setRunsEverywhere(db, account, true);
+      const searchHold = path.join(root, 'search-hold');
       const oneCall = startClient('Caller', {
         SPAR_MCP_WORKER: '', SPAR_MCP_NO_RELOAD: '', FAKE_CONNECTOR_RELEASE_HOLD: '1', FAKE_CONNECTOR_TOOL_ERRORS: '1',
-        FAKE_PROGRESS_WRITE_FAILURES: '1'
+        FAKE_PROGRESS_WRITE_FAILURES: '1', FAKE_WEB_SEARCH_HOLD: searchHold
       });
       await oneCall.request('initialize', init);
       try {
@@ -1954,10 +1989,22 @@ module.exports = async function testRuns(ok) {
         assert.equal(state.result.player, 'claude');
         assert.match(state.result.reply, /by claude/);
         assert.match(state.label, /Untrusted quoted model output/);
-        const codexSearch = await oneCall.tool('consult', { player: 'codex', question: 'Check Juniper', web: true, wait_seconds: 10, progress: false });
+        fs.writeFileSync(searchHold, '');
+        const searchRun = await oneCall.tool('consult', { player: 'codex', question: 'Check Juniper', web: true });
+        assert.equal(searchRun.status, 'running');
+        assert.match(searchRun.show_now, /Codex is searching the web/);
+        const searching = await oneCall.tool('get_run', { run_id: searchRun.run_id, progress: false });
+        assert.equal(searching.turns[0].searching_web, true);
+        const searchWait = oneCall.tool('get_run', { run_id: searchRun.run_id, wait_seconds: 10, progress: false }, 'codex-search');
+        await awaitProgress(oneCall, 'codex-search', event => event.message === 'Codex is searching the web');
+        fs.unlinkSync(searchHold);
+        const codexSearch = await searchWait;
         assert.equal(codexSearch.status, 'completed', JSON.stringify(codexSearch));
         assert.deepEqual(codexSearch.turns[0].tool_errors, { web_search: 1 });
+        const searchEvents = await oneCall.tool('get_run_events', { run_id: codexSearch.run_id });
+        assert.equal(searchEvents.items[0].progress, 'Codex is searching the web');
         assert.doesNotMatch(JSON.stringify(codexSearch), /synthetic private text/);
+        ok('Codex search progress reaches follow-up text, run status, events and MCP notifications');
         const preview = await oneCall.tool('plan_run', { task: 'Review Alder', players: ['claude'], turns: 1 });
         fs.writeFileSync(hold, '');
         const startWait = oneCall.tool('start_run', { plan_id: preview.plan_id, wait_seconds: 30, progress: false }, 0);

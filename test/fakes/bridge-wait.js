@@ -93,6 +93,33 @@ const within = (promise, ms, what) => Promise.race([promise, delay(ms).then(() =
     };
     const call = bridge({ db });
 
+    {
+      const initialProjects = text(await rpc(call, 'list_projects', {}));
+      const added = addProject(db, 'Recently granted project');
+      db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, added, runScope);
+      const latestProjects = text(await rpc(call, 'list_projects', {}));
+      assert.equal(latestProjects.total, initialProjects.total + 1);
+      assert.ok(latestProjects.items.some(item => item.id === added));
+      db.prepare('DELETE FROM connector_permissions WHERE account_id = ? AND project_id = ?').run(account, added);
+
+      const listing = text(await rpc(call, 'list_players', { project }));
+      assert.ok(listing.items.some(item => item.signed_in === null && item.signed_in_note));
+
+      const searching = running(['codex']);
+      searching.turns.push({ turn: 1, sequence: 1, side: searching.players[0].side, attempts: [
+        { prompt: 'Check a fixture', started_at: searching.started_at, web_search: true, searching_web: true }
+      ] });
+      saveMatch(db, searching);
+      const activeSearch = text(await rpc(call, 'get_run', { run_id: searching.id, wait_seconds: 0 }));
+      assert.match(activeSearch.show_now, /Codex is searching the web/);
+      const events = text(await rpc(call, 'get_run_events', { run_id: searching.id }));
+      assert.equal(events.items[0].progress, 'Codex is searching the web');
+      finish(searching);
+      const result = text(await rpc(call, 'get_run_result', { run_id: searching.id }));
+      assert.equal(result.elapsed_s, (Date.parse(searching.ended_at) - Date.parse(searching.started_at)) / 1000);
+      console.log('remote project listing, search progress and elapsed time use the current hub records');
+    }
+
     // A get_run wait does not hold the operation lock, so a cancel is answered while it waits.
     const first = running();
     const waiting = rpc(call, 'get_run', { run_id: first.id, wait_seconds: 50, progress: false });
