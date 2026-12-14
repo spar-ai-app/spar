@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep the same refresh token for OAuth clients that authenticate with a secret, so Gemini stays signed in when it reuses the token.
+
 - Fix Gemini connector sign-in by handing the browser to its OAuth callback on a separate page so it can follow redirects across origins.
 
 - Log why remote OAuth token and revocation requests were refused, with the authentication style and recognized form field names.

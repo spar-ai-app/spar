@@ -2,6 +2,8 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Test repeated refreshes with the original token for OAuth clients that authenticate with a secret. Gemini can keep using it after the public-client replay window.
+
 - Test OAuth approval in a browser. Form submission CSP can block a later callback redirect, even when curl follows it.
 
 - Disable the receive write time budget in the heartbeat gate test so a slow write cannot trigger an unrelated reprepare.

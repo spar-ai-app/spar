@@ -886,6 +886,7 @@ module.exports.checkSecretClients = async function checkSecretClients(request, r
     const refreshed = await send('/token', refresh, valid);
     assert.equal(refreshed.status, 200);
     const current = await refreshed.json();
+    assert.ok(current.refresh_token === tokens.refresh_token, method + ' must keep the original refresh token');
     assert.deepEqual(logs.slice(beforeRefresh), []);
     const revoke = { token: current.refresh_token };
     await invalid('/revoke', revoke, {});
@@ -895,12 +896,18 @@ module.exports.checkSecretClients = async function checkSecretClients(request, r
       method: 'POST', headers: { Authorization: 'Bearer ' + current.access_token, 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } })
     })).status, 200);
-    const beforeRevoke = logs.length;
-    assert.equal((await send('/revoke', revoke, valid)).status, 200);
-    assert.deepEqual(logs.slice(beforeRevoke), []);
-    assert.equal((await send('/token', { ...refresh, refresh_token: current.refresh_token }, valid)).status, 400);
     const clients = JSON.parse(await run('clients'));
     assert.equal(clients.find(client => client.id === id).token_endpoint_auth_method, method);
+    if (basic) {
+      await run('revoke', id);
+      await refused('/token', refresh, valid, 400, 'invalid_grant', 'client_revoked', auth);
+      await invalid('/token', refresh, proof(basic, 'wrong'));
+    } else {
+      const beforeRevoke = logs.length;
+      assert.equal((await send('/revoke', revoke, valid)).status, 200);
+      assert.deepEqual(logs.slice(beforeRevoke), []);
+      await refused('/token', refresh, valid, 400, 'invalid_grant', 'refresh_unknown', auth);
+    }
   }
   const metadata = await (await request('/.well-known/oauth-authorization-server')).json();
   assert.deepEqual(metadata.token_endpoint_auth_methods_supported, methods);

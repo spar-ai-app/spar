@@ -58,13 +58,15 @@ module.exports = async function testRemoteOAuth(ok = console.log) {
     let oauth = make();
     const send = (status, body, headers = {}) => ({ status, body, headers });
     const json = (status, data) => ({ status, data });
-    const call = (route, method, { query, form, body } = {}) => oauth.handle(route, method,
-      new URLSearchParams(query), form ? new URLSearchParams(form).toString() : body ?? '', config, send, json);
+    const call = (route, method, { query, form, body, authorization } = {}) => oauth.handle(route, method,
+      new URLSearchParams(query), form ? new URLSearchParams(form).toString() : body ?? '', config, send, json, authorization);
     const issued = [];
     const keep = tokens => { if (tokens) issued.push(tokens.access_token, tokens.refresh_token); return tokens; };
 
-    async function signIn(name) {
-      const registered = call('/register', 'POST', { body: JSON.stringify({ client_name: name, redirect_uris: [redirect] }) });
+    async function signIn(name, method = 'none') {
+      const registered = call('/register', 'POST', { body: JSON.stringify({
+        client_name: name, redirect_uris: [redirect], token_endpoint_auth_method: method
+      }) });
       assert.equal(registered.status, 201);
       const id = registered.data.client_id;
       const page = call('/authorize', 'GET', { query: {
@@ -96,11 +98,15 @@ module.exports = async function testRemoteOAuth(ok = console.log) {
       const escaped = expected.replace(/&/g, '&amp;');
       assert.ok(approved.body.includes(`content="0;url=${escaped}"`));
       assert.ok(approved.body.includes(`<a href="${escaped}">Continue to https://client.invalid</a>`));
-      const token = call('/token', 'POST', { form: {
-        client_id: id, grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: redirect
-      } });
+      const secret = registered.data.client_secret;
+      const authenticated = (route, form) => method === 'client_secret_basic'
+        ? call(route, 'POST', { form, authorization: 'Basic ' + Buffer.from(id + ':' + secret).toString('base64') })
+        : call(route, 'POST', { form: { ...form, client_id: id, ...(secret && { client_secret: secret }) } });
+      const token = authenticated('/token', {
+        grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: redirect
+      });
       assert.equal(token.status, 200);
-      return { id, tokens: keep(token.data) };
+      return { id, tokens: keep(token.data), authenticated };
     }
     const refresh = (id, token) => {
       const result = call('/token', 'POST', { form: { client_id: id, grant_type: 'refresh_token', refresh_token: token } });
@@ -109,6 +115,49 @@ module.exports = async function testRemoteOAuth(ok = console.log) {
     };
     const signedIn = token => Boolean(oauth.authenticate('Bearer ' + token, config));
     const persisted = () => JSON.parse(fs.readFileSync(tokensFile, 'utf8')).families;
+
+    for (const method of ['client_secret_post', 'client_secret_basic']) {
+      const client = await signIn('Confidential client', method);
+      const other = await signIn('Other confidential client', method);
+      const token = client.tokens.refresh_token;
+      const form = { grant_type: 'refresh_token', refresh_token: token };
+      const renew = () => client.authenticated('/token', form);
+      const family = () => persisted().find(record => record.client_id === client.id);
+      let access = client.tokens.access_token;
+      let expires = family().expires;
+      for (let count = 0; count < 3; count++) {
+        now += 2 * 60 * minute;
+        if (count === 1) oauth = make();
+        const result = renew();
+        assert.equal(result.status, 200);
+        assert.ok(result.data.refresh_token === token, method + ' must return the original refresh token');
+        assert.notEqual(result.data.access_token, access);
+        access = result.data.access_token;
+        assert.equal(signedIn(access), true);
+        assert.ok(family().expires > expires);
+        expires = family().expires;
+        assert.equal(family().refresh, createHash('sha256').update(token).digest('hex'));
+        assert.deepEqual(family().spent, []);
+      }
+      now += minute;
+      failSave = true;
+      assert.throws(renew, /Injected save failure/);
+      failSave = false;
+      assert.equal(family().expires, expires);
+      assert.equal(signedIn(access), true);
+      const retried = renew();
+      assert.equal(retried.status, 200);
+      assert.equal(other.authenticated('/token', form).data.error, 'invalid_grant');
+      assert.equal(client.authenticated('/revoke', { token }).status, 200);
+      assert.equal(signedIn(retried.data.access_token), false);
+      oauth = make();
+      assert.equal(renew().data.error, 'invalid_grant');
+      now = persisted().find(record => record.client_id === other.id).expires;
+      assert.equal(other.authenticated('/token', { ...form, refresh_token: other.tokens.refresh_token }).data.error,
+        'invalid_grant');
+      now = Date.now();
+    }
+    ok('remote sign-in: both confidential methods keep one refresh token across retries and restart, until revocation or expiry');
 
     const a = await signIn('Sliding client');
     const b = await signIn('Restart client');
