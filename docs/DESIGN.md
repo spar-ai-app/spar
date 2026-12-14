@@ -1,3 +1,18 @@
+## 2026-12-13: Remote sign-in reload
+
+The remote front keeps the HTTP listener and live OAuth state. A worker candidate
+must start and a fresh OAuth handler must load before either handler is promoted.
+The OAuth handler uses the front's existing maps, families and save flags.
+Requests and CLI approvals still use the same synchronous file lock. The
+installed handler must support the existing in-memory state contract.
+
+Acceptance covers private Mac connections from Claude and ChatGPT web and phone,
+Gemini web registration, terminal status and the Windows private bridge. The
+reload fixture checks discovery, registration, refresh, authorization codes,
+continued tool access and failure of a new OAuth install. The existing storage
+adapter owns file formats and Windows ACL enforcement. Automatic sign-in reload
+requires a front launched with this feature.
+
 ## 2026-12-13: OAuth client secrets for remote connectors
 
 - Accept public, Basic and POST client authentication in `lib/remote/oauth.js`. Return a generated secret only at registration. Validate and persist its SHA-256 digest using the existing private file writer in `lib/remote/state.js`. Treat legacy records as public.
