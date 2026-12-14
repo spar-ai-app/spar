@@ -17,6 +17,12 @@ requires a front launched with this feature.
 - Add trimmed query length to opt-in search diagnostics and remote search audits. Keep remote audit content-free and retain the existing redaction and size cap for recall arguments.
 - End a debate on an unchanged PASS without awarding a point. Keep the accepted answer, the winner, code review scoring and the score display format. Include the saved score in synced run results for authorized local and remote connectors.
 - Regressions cover Mac terminal search and debate, local MCP search, remote search and archived recall. The same connector protocol serves web and phone clients, and the same code runs on Windows. No stored records require migration.
+## 2026-12-13: Automatic hub sync catch-up
+
+- Keep the existing short sync slice and one lease across slices. Detached capture workers on Mac and Windows continue while work remains, with a four-minute cap and a five-second shutdown margin.
+- Save each peer's observed journal epoch and head in local sync settings. Terminal status shows them next to the applied cursor. Existing hubs need no migration.
+- Keep journal commits and connector pacing. Check the active lease before spawning and let the database claim resolve simultaneous starts. Resume committed cursors after timeout or exit.
+- Test catch-up, capped resumption, worker overlap and an idle tick using a real detached fixture process. Verify Mac terminal status, Mac launchd capture from the PC, Windows Task Scheduler capture from the Mac, and the PC's phone-started run in the Mac's `spar_list_runs` and the remote connector on claude.ai web and phone.
 
 ## 2026-12-13: OAuth client secrets for remote connectors
 
@@ -421,7 +427,7 @@ code and warn only for rejected changes.
 
 - Identify the current speaker and label repeated appearances in relay prompts. Disclose the roster on each turn and explain how a skipped automatic player can change the preview.
 - Record structured, deduplicated tool failures on their attempts. A new runner attempt starts with fresh counts. Keep status readable for saved records with turn-level counts.
-- Page events by sequence, reserve the remote envelope, and refuse absent sequences and invalid reply offsets. A later scheduled failure or skip marks that player’s earlier reply stale.
+- Page events by sequence, reserve the remote envelope, and refuse absent sequences and invalid reply offsets. A later scheduled failure or skip marks that player's earlier reply stale.
 - Rank signed-in players on the requested listing page by usage. Explain a changed opener and prefer an in-call wait.
 - Check multi-round positions, closer replies, attempt counts, fast paging and six turns through the remote bridge with stand-ins.
 
@@ -730,7 +736,7 @@ Use a private file-backed sign-in under the spar data directory and validate eve
 
 - Let private connector owners add project run grants and global history alongside local request approval. Keep the client ID in the local pending record. An older pending record can still be approved without flags.
 - Reuse the run grant writer and global grant checks. Validate the active setup and apply the grants in one hub transaction under the existing remote operation lock. Publish approval after the transaction commits. Expired registrations release all run and history grants before account deletion. Denial or a replacement request clears both grant types for clients that have yet to complete OAuth. A replacement invalidates the earlier request.
-- Require a selected project or explicit all-project scope for run grant writes. Keep OAuth pending mutations inside the bridge’s existing operation lock, shared with CLI approval and denial. Check that lock contention leaves pending requests and grants intact. Exercise cleanup in both private scopes.
+- Require a selected project or explicit all-project scope for run grant writes. Keep OAuth pending mutations inside the bridge's existing operation lock, shared with CLI approval and denial. Check that lock contention leaves pending requests and grants intact. Exercise cleanup in both private scopes.
 - Verify first tool discovery, global reads, repeatable project flags, rollback for invalid scope or expiry, plain legacy approval, non-private rejection, and grant cleanup in the remote fixtures. No schema changes.
 
 ## 2026-12-05 Connector run records
@@ -825,7 +831,7 @@ Use a private file-backed sign-in under the spar data directory and validate eve
 - Code matches get the brief only, so the pinned launch arguments stay byte for byte. Search is refused there: its server would run outside both agents' sandboxes, and Claude's `mcp__*` deny would have to be dropped. Recall is refused when the hub sits in the checkout or a temp folder.
 - The match is filed under the recalled project. The ledger records the project, the exact brief, the checkpoint, memory and message IDs behind it, which sides could search, and every lookup the server answered (tool, arguments, returned IDs, size). The server notes a lookup in a private file spar made for the match before it returns anything, and refuses the lookup if it cannot.
 - Tests use the fake CLIs and a synthetic hub. The fakes start the real recall server from their launch arguments and call it. The Windows launcher check also verifies that empty arguments stay quoted.
-- Hardening after the independent review, same day. Codex lost search: its chat launch loads your Codex configuration and its read-only sandbox can read the hub's files, and no flag that could be verified closes that. `SPAR_HUB_DIR` is removed from every player's environment when recall is on. The read-only hub connection also sets `PRAGMA query_only`, since Node 22.5 to 22.11 ignores `readOnly`, and it checks the WAL sidecars without changing them. Search excerpts are cut from text that was redacted whole. The server bounds page size (20), query length (512), answer size (64 KB) and lookups per launch (100). Lookup notes go only to a regular file with one link, with redacted arguments, are read incrementally, and are drained when a match is interrupted. Project names and conversation IDs are flattened to one line before they are quoted. The server also uses private, temporary fingerprints to match credential values known to the match. On Windows, each Claude launch uses a fresh private MCP config. The fingerprint file shares the match’s private lookup-log directory. Left open after the review is a run with the real CLIs.
+- Hardening after the independent review, same day. Codex lost search: its chat launch loads your Codex configuration and its read-only sandbox can read the hub's files, and no flag that could be verified closes that. `SPAR_HUB_DIR` is removed from every player's environment when recall is on. The read-only hub connection also sets `PRAGMA query_only`, since Node 22.5 to 22.11 ignores `readOnly`, and it checks the WAL sidecars without changing them. Search excerpts are cut from text that was redacted whole. The server bounds page size (20), query length (512), answer size (64 KB) and lookups per launch (100). Lookup notes go only to a regular file with one link, with redacted arguments, are read incrementally, and are drained when a match is interrupted. Project names and conversation IDs are flattened to one line before they are quoted. The server also uses private, temporary fingerprints to match credential values known to the match. On Windows, each Claude launch uses a fresh private MCP config. The fingerprint file shares the match's private lookup-log directory. Left open after the review is a run with the real CLIs.
 
 Prompt change in `lib/prompts.js` (the first prompt of each side; a chat serve is shown, the other first prompts get the same splice).
 
