@@ -417,7 +417,7 @@ Sync is off by default. Keep each hub directory local and create a separate
 Dropbox folder. It must be outside the hub, must not contain the hub and must
 not be inside or contain a folder holding a `.spar-no-sync` marker file. Use
 native Windows instead of WSL2.
-Mark the journal available offline. Use Node 22.13 or later.
+Mark the entire sync folder available offline. Use Node 22.13 or later.
 
 1. On the first device, run `spar hub sync init <shared-folder>`, then
    `spar hub sync now`. The first snapshot includes eligible history from
@@ -494,6 +494,19 @@ and wait states. Compare a peer’s applied `epoch` and `seq` with its last obse
 `published_epoch` and `published_seq` to see how far it has caught up. A counted peer failure includes `last_error` with a short code,
 message and time. After three failures with a gap, status also suggests what
 to check. Applying a batch successfully clears the error.
+
+On macOS, background jobs cannot download online-only cloud files. Mark the
+entire sync folder for offline use. In Dropbox choose **Make available offline**,
+in iCloud choose **Keep Downloaded**, and in OneDrive choose **Always keep on
+this device**. An interactive `spar hub sync now` can download and apply the
+files. On Windows, opening a Files On-Demand file normally starts the download.
+
+A pending journal or key file shows `journal downloading` and the next capture
+tick tries again without adding a peer failure. A macOS download denial on an
+online-only file reports `last_error.code` as `dataless` and
+`last_error.errno` as `EDEADLK` or `EPERM`. On macOS, `spar hub sync status`
+and `spar doctor` warn when a peer's current epoch contains online-only journal
+files newer than the local cursor.
 
 If `spar hub sync now` reports `local history changed`, other hub writes kept
 changing the batch's local view through five retries. Previously applied
