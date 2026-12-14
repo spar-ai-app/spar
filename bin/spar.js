@@ -639,6 +639,7 @@ async function main() {
 async function matchWithHistory(o, task, piped) {
   const ledger = o.noHistory ? null : require('../lib/hub/matches');
   const history = ledger?.startMatch(o, task, piped);
+  const startedAt = history ? Date.parse(history.started_at) : Date.now();
   let warnedHistoryACL = false;
   let warnedHistoryReplay = false;
   const persistHistory = history && (() => {
@@ -676,10 +677,10 @@ async function matchWithHistory(o, task, piped) {
   }
   let exitCode = 1;
   let interrupted = false;
-  const finish = () => {
+  const finish = (endedAt = Date.now()) => {
     if (!history || history.ended_at) return;
     try {
-      history.ended_at = new Date().toISOString();
+      history.ended_at = new Date(endedAt).toISOString();
       history.duration_ms = Date.parse(history.ended_at) - Date.parse(history.started_at);
       history.exit_code = exitCode;
       history.outcome ||= {};
@@ -711,10 +712,12 @@ async function matchWithHistory(o, task, piped) {
     } catch { ui.say(c.red("  Couldn't record match history.")); }
   };
   const interrupt = code => {
+    const endedAt = Date.now();
     interrupted = true;
     exitCode = code;
     if (history?.outcome) Object.assign(history.outcome, { ended_reason: 'interrupted', stopped: true });
-    finish();
+    if (!o.quiet) ui.say(`  Interrupted after ${Math.round((endedAt - startedAt) / 1000)}s`);
+    finish(endedAt);
     process.exit(code);
   };
   const sigint = () => interrupt(130);

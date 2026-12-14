@@ -635,7 +635,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   assert.equal(noKey.reason, 'No Claude API key is set up. Run spar keys add anthropic <alias>, then spar keys budget anthropic@<alias> --amount <usd> --expires <date>.');
   keyPresent = true;
   const ready = listed().find(item => item.id === fable);
-  assert.deepEqual(ready, { id: fable, provider: 'anthropic', billing: 'api_budget', signed_in: null, usage: 'unknown',
+  assert.deepEqual(ready, { id: fable, provider: 'anthropic', billing: 'api_budget', signed_in: null, signed_in_note: 'API key access is checked when the player runs.', usage: 'unknown',
     available: true, busy: false, key_alias: 'default', budget_left_usd: 100, budget_until: until, aliases: ['fable'] });
   console.log('connector listing shows Claude API players unavailable with the fix command, then available with the budget left');
 

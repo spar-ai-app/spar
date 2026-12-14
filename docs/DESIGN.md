@@ -23,6 +23,12 @@ requires a front launched with this feature.
 - Save each peer's observed journal epoch and head in local sync settings. Terminal status shows them next to the applied cursor. Existing hubs need no migration.
 - Keep journal commits and connector pacing. Check the active lease before spawning and let the database claim resolve simultaneous starts. Resume committed cursors after timeout or exit.
 - Test catch-up, capped resumption, worker overlap and an idle tick using a real detached fixture process. Verify Mac terminal status, Mac launchd capture from the PC, Windows Task Scheduler capture from the Mac, and the PC's phone-started run in the Mac's `spar_list_runs` and the remote connector on claude.ai web and phone.
+## 2026-12-13: Run progress and connector status corrections
+
+- Show provider-reported search activity in the Mac and PC terminals and in the shared local MCP and remote run tools used by desktop, web and phone clients. Keep thinking as the default and expose only a fixed message.
+- Explain unknown player sign-in without changing its value. Read current projects and account grants on each list call, including after a local hub replacement.
+- Record cancellation before cleanup and use that time in elapsed fields. Keep existing records readable and preserve completion when the last answer already arrived.
+- Regressions cover a fake Codex search, unknown sign-in, a live connector across hub replacement, and cancellation timing. Use disposable hubs and existing protocol fixtures.
 
 ## 2026-12-13: OAuth client secrets for remote connectors
 

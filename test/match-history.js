@@ -448,12 +448,15 @@ module.exports = function testMatchHistory(run, ok) {
     const closed = play(['--right', 'openrouter:demo/model', '--turns', '3', 'fix 2 bugs, true story'],
       { env: { NODE_OPTIONS: `--require "${hangup.replace(/\\/g, '/')}"`, OPENROUTER_API_KEY: secret, CLAUDE_CODE_MAX_OUTPUT_TOKENS: '2', SYNTHETIC_TOKEN_CACHE: 'true' } });
     assert.equal(closed.status, 129, closed.stderr);
+    const elapsed = closed.stderr.match(/Interrupted after (\d+)s/);
+    assert.ok(elapsed, closed.stderr);
     const cut = openHub(hub);
     try {
       const match = matches(cut).at(-1);
       assert.equal(match.task, 'fix 2 bugs, true story');
       assert.ok(Number.isFinite(Date.parse(match.started_at)), match.started_at);
       assert.equal(match.outcome.ended_reason, 'interrupted');
+      assert.equal(Number(elapsed[1]), Math.round(match.duration_ms / 1000));
       assert.equal(match.outcome.completed_turns, 1);
       assert.equal(turns(cut, match.id)[1].attempts[0].error, 'Interrupted');
     } finally { cut.close(); }
