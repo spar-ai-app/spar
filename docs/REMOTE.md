@@ -21,6 +21,15 @@ Cloudflare carries the app's requests to your machine. OAuth approval establishe
 
 Keep the synthetic hub fictional, including anything a connected client writes. The database stays on your computer. Retrieved text goes to the connected AI provider and may pass through your tunnel provider during testing.
 
+## Connect Gemini to the private connector
+
+1. Start the private connector using the setup below. Use `--all-projects` during setup if you want to grant global history.
+2. In Gemini at gemini.google.com, open **Connectors**, then **Create custom app**. Paste the printed HTTPS connector URL ending in `/mcp`, tick the notice and select **Connect**.
+3. In your terminal, run `spar remote pending` and match the request to the one you just started. Run `spar remote approve <id> --runs <project> --global` to grant runs for that project and global history. Omit `--global` if you only want runs or did not enable all projects during setup.
+4. Finish authorization in Gemini. To check the connection with a project that can run Codex, ask “use spar to ask codex to reply with the single word ready”.
+
+The connector supports public clients and clients that authenticate with a secret using HTTP Basic or form fields. SPAR returns a generated secret once at registration and stores its SHA-256 hash. All clients still need local approval and S256 PKCE. `spar remote clients` shows the registered authentication method.
+
 ## Set up private mode with Cloudflare
 
 1. Set up the local hub and create or import the project you want to share. Have a hostname ready on a domain you manage in Cloudflare, such as `spar.example.com`. Install the official `cloudflared` CLI for your platform.

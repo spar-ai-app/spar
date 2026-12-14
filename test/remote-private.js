@@ -27,6 +27,14 @@ async function privateSession(write, runsOnly) {
     },
     body: form ? new URLSearchParams(data) : JSON.stringify(data)
   });
+  const checkSecrets = !runsOnly && allProjects && !write;
+  const serverLogs = [];
+  const print = console.log;
+  let capturingSecrets = false;
+  if (checkSecrets) console.log = (...args) => {
+    serverLogs.push(args.join(' '));
+    if (!capturingSecrets) print(...args);
+  };
   const start = runRemote(['start', runsOnly ? '--runs' : '--private']);
   start.catch(() => {});
   const monitor = new AbortController();
@@ -50,6 +58,14 @@ async function privateSession(write, runsOnly) {
     assert.equal(await probe(issuer, issuer, store.state().run, signal, {
       fetcher: (url, options) => options.headers?.Origin ? new Response(null, { status: 200 }) : fetch(url, options)
     }), false);
+    if (checkSecrets) {
+      capturingSecrets = true;
+      try {
+        await require('./remote').checkSecretClients(request, path.join(os.homedir(), '.spar', 'remote'), runRemote, serverLogs);
+      } finally {
+        capturingSecrets = false;
+      }
+    }
     const { client_id: client } = await registration.json();
     assert.equal(store.config().clients.length, 0);
     const redirect = 'https://client.invalid/callback';
@@ -552,6 +568,7 @@ async function privateSession(write, runsOnly) {
     process.emit('SIGINT');
     await closingWatch;
   } finally {
+    console.log = print;
     monitor.abort();
     await watching;
     if (store.state().mode !== 'LOCAL') await runRemote(['stop']);
@@ -745,6 +762,7 @@ function testPrivate(ok = console.log) {
     assert.match(all, /All projects and global history selected/);
     const allSession = pass(command('', __filename, '--session'));
     assert.match(allSession, /Global history access granted/);
+    ok('Private OAuth authenticates Basic and POST clients without persisting or logging their secrets');
     const funnelCalls = fs.readFileSync(path.join(home, 'tailscale-log'), 'utf8');
     assert.equal(funnelCalls.match(/^funnel --bg=false/gm).length, 4);
     assert.equal(funnelCalls.match(/^stopped$/gm).length, 4);

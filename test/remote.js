@@ -358,6 +358,7 @@ async function testRemote(ok = console.log, { http = true } = {}) {
     // Invisible characters are shown escaped, so look-alike names and redirect URIs stay distinguishable.
     assert.notEqual(require('../lib/remote/state').displayClientString('https://a.example/cb\u200b', 16384), require('../lib/remote/state').displayClientString('https://a.example/cb', 16384));
     assert.equal(displayed.name_source, 'client');
+    assert.equal(displayed.token_endpoint_auth_method, 'none');
     const waiting = JSON.parse(cli('pending'));
     assert.deepEqual(waiting.map(({ id, name, redirect_uri, created }) =>
       [id, name, redirect_uri, Number.isFinite(Date.parse(created))]), [
@@ -681,3 +682,115 @@ async function testRemote(ok = console.log, { http = true } = {}) {
 
 if (require.main === module) testRemote().catch(error => { console.error(error); process.exitCode = 1; });
 module.exports = testRemote;
+
+module.exports.checkSecretClients = async function checkSecretClients(request, root, runRemote, logs) {
+  const run = async (...args) => {
+    const offset = logs.length;
+    await runRemote(args);
+    return logs.slice(offset).join('\n');
+  };
+  const post = (route, data, { form = false, authorization } = {}) => request(route, {
+    method: 'POST',
+    headers: {
+      'Content-Type': form ? 'application/x-www-form-urlencoded' : 'application/json',
+      ...(authorization && { Authorization: authorization })
+    },
+    body: form ? new URLSearchParams(data) : JSON.stringify(data)
+  });
+  const redirect = 'https://oauth-redirect.googleusercontent.com/r/fixture';
+  const verifier = 'v'.repeat(48);
+  const challenge = createHash('sha256').update(verifier).digest('base64url');
+  const methods = ['none', 'client_secret_basic', 'client_secret_post'];
+  const secrets = [];
+  const file = path.join(root, 'private-clients.json');
+  for (const method of methods.slice(1)) {
+    const response = await post('/register', { redirect_uris: [redirect], token_endpoint_auth_method: method });
+    assert.equal(response.status, 201, method);
+    const { client_id: id, client_secret: secret, client_secret_expires_at: expires,
+      token_endpoint_auth_method: registeredMethod } = await response.json();
+    assert.equal(registeredMethod, method);
+    assert.equal(expires, 0);
+    assert.ok(Buffer.from(secret, 'base64url').length >= 32);
+    secrets.push(secret);
+    const saved = fs.readFileSync(file, 'utf8');
+    assert.equal(saved.includes(secret), false);
+    assert.equal(JSON.parse(saved).find(client => client.id === id).client_secret_hash,
+      createHash('sha256').update(secret).digest('hex'));
+    if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    const basic = method === 'client_secret_basic';
+    const fromBasic = value => ({ authorization: 'Basic ' + Buffer.from(id + ':' + value).toString('base64') });
+    const proof = (useBasic, value) => useBasic ? fromBasic(value) : { client_id: id, client_secret: value };
+    const send = (route, form, credentials) => {
+      const { authorization, ...fields } = credentials;
+      return post(route, { ...form, ...fields }, { form: true, authorization });
+    };
+    const valid = proof(basic, secret);
+    const invalid = async (route, form, credentials) => {
+      const failed = await send(route, form, credentials);
+      assert.equal(failed.status, 401);
+      assert.deepEqual(await failed.json(), { error: 'invalid_client' });
+      if (basic) assert.match(failed.headers.get('www-authenticate'), /^Basic\b/);
+    };
+    const params = {
+      client_id: id, redirect_uri: redirect, response_type: 'code',
+      code_challenge_method: 'S256', code_challenge: challenge
+    };
+    assert.equal((await request('/authorize?' + new URLSearchParams({ ...params, code_challenge_method: 'plain' }))).status, 400);
+    const page = await request('/authorize?' + new URLSearchParams(params));
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    const request_id = html.match(/name="request_id" value="([^"]+)"/)[1];
+    const csrf = html.match(/name="csrf" value="([^"]+)"/)[1];
+    const proceed = () => post('/authorize', { request_id, csrf }, { form: true });
+    assert.equal((await proceed()).status, 403);
+    await run('approve', request_id, '--runs', 'chosen', '--global');
+    const approved = await proceed();
+    assert.equal(approved.status, 303);
+    const code = new URL(approved.headers.get('location')).searchParams.get('code');
+    const exchange = { grant_type: 'authorization_code', redirect_uri: redirect, code, code_verifier: verifier };
+    await invalid('/token', exchange, proof(basic, 'wrong'));
+    await invalid('/token', exchange, { client_id: id });
+    await invalid('/token', exchange, {});
+    await invalid('/token', exchange, proof(!basic, secret));
+    await invalid('/token', exchange, { ...fromBasic(secret), client_id: id, client_secret: secret });
+    assert.equal((await send('/token', { ...exchange, code_verifier: 'x'.repeat(48) }, valid)).status, 400);
+    const issued = await send('/token', exchange, valid);
+    assert.equal(issued.status, 200);
+    const tokens = await issued.json();
+    const refresh = { grant_type: 'refresh_token', refresh_token: tokens.refresh_token };
+    await invalid('/token', refresh, { client_id: id });
+    await invalid('/token', refresh, {});
+    await invalid('/token', refresh, proof(basic, 'wrong'));
+    await invalid('/token', refresh, proof(!basic, secret));
+    const refreshed = await send('/token', refresh, valid);
+    assert.equal(refreshed.status, 200);
+    const current = await refreshed.json();
+    const revoke = { token: current.refresh_token };
+    await invalid('/revoke', revoke, {});
+    await invalid('/revoke', revoke, proof(basic, 'wrong'));
+    await invalid('/revoke', revoke, proof(!basic, secret));
+    assert.equal((await request('/mcp', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + current.access_token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } })
+    })).status, 200);
+    assert.equal((await send('/revoke', revoke, valid)).status, 200);
+    assert.equal((await send('/token', { ...refresh, refresh_token: current.refresh_token }, valid)).status, 400);
+    const clients = JSON.parse(await run('clients'));
+    assert.equal(clients.find(client => client.id === id).token_endpoint_auth_method, method);
+  }
+  const metadata = await (await request('/.well-known/oauth-authorization-server')).json();
+  assert.deepEqual(metadata.token_endpoint_auth_methods_supported, methods);
+  assert.deepEqual(metadata.revocation_endpoint_auth_methods_supported, methods);
+  const refused = await post('/register', { redirect_uris: [redirect], token_endpoint_auth_method: 'private_key_jwt',
+    client_secret: 'fixture-secret-sent-in-registration' });
+  assert.deepEqual(await refused.json(), { error: 'invalid_client_metadata' });
+  assert.equal(logs.filter(line => line.includes('invalid_client_metadata') && line.includes('token_endpoint_auth_method')).length, 1);
+  const audit = fs.readFileSync(path.join(root, 'audit.jsonl'), 'utf8');
+  assert.ok(audit.includes('"event":"initialize"'));
+  for (const secret of [...secrets, 'fixture-secret-sent-in-registration']) {
+    for (const output of [audit, logs.join('\n'), fs.readFileSync(file, 'utf8')]) {
+      assert.equal(output.includes(secret), false);
+    }
+  }
+  assert.doesNotMatch(logs.join('\n'), /oauth-redirect\.googleusercontent\.com\/r\/fixture/);
+};

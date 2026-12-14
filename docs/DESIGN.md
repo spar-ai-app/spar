@@ -1,3 +1,10 @@
+## 2026-12-13: OAuth client secrets for remote connectors
+
+- Accept public, Basic and POST client authentication in `lib/remote/oauth.js`. Return a generated secret only at registration. Validate and persist its SHA-256 digest using the existing private file writer in `lib/remote/state.js`. Treat legacy records as public.
+- Bind token exchanges, refresh and revocation to the registered method. Keep S256, owner approval, scopes, Origin and redirect checks. Use fixed field names in refusal logs.
+- Check both secret methods, wrong and missing credentials, PKCE, refresh, revocation and secret handling in `test/remote.js`. Check Mac terminal approval and client listing, existing Claude and ChatGPT web and phone sessions, Gemini web and founder phone with a one-word Codex consult, and the private file ACL on Windows.
+- Keep the same storage version. Removing support requires disconnecting confidential clients before reverting.
+
 ## 2026-12-13: Machine names for local connectors
 
 - Give local MCP connections an optional machine name. Translate tool names and routing guidance at the stdio boundary so shared tools and saved records keep their existing format.
