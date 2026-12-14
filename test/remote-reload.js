@@ -232,6 +232,9 @@ async function runScenario() {
   const install = process.env.TEST_INSTALL;
   const gate = process.env.FIXTURE_GATE;
   const mode = process.env.TEST_SCENARIO;
+  const wallClock = Date.now;
+  let clockOffset = 0;
+  Date.now = () => wallClock() + clockOffset;
   if (mode === 'stamp-error') {
     const stampModule = require(path.join(install, 'lib', 'hub', 'mcp-front'));
     const { installStamp } = stampModule;
@@ -247,6 +250,19 @@ async function runScenario() {
   const { openHub, addProject } = require(path.join(install, 'lib', 'hub', 'store'));
   const pkgFile = path.join(install, 'package.json');
   const fixtureFile = path.join(install, 'lib', 'remote', 'fixture-tools.js');
+  const oauthFile = path.join(install, 'lib', 'remote', 'oauth.js');
+  const oauthSource = fs.readFileSync(oauthFile, 'utf8');
+  const metadata = async () => (await fetch(issuer + '/.well-known/oauth-authorization-server')).json();
+  const basicRegistration = () => fetch(issuer + '/register', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      redirect_uris: ['https://app.example.invalid/callback'],
+      token_endpoint_auth_method: 'client_secret_basic'
+    })
+  });
+  const updatedOAuth = oauthSource.replace('token_endpoint_auth_methods_supported: clientAuthMethods',
+    "token_endpoint_auth_methods_supported: ['none'], fixture_oauth: 'updated'")
+    .replace('!clientAuthMethods.includes(authMethod)', "authMethod !== 'none'");
   const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
 
   let bump = 0;
@@ -361,7 +377,14 @@ async function runScenario() {
     server.emit('request', req, res);
   });
 
-  const signIn = async name => {
+  const tokenRequest = form => fetch(issuer + '/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(form)
+  });
+  const refresh = (client, token = client.refresh_token) => tokenRequest({
+    grant_type: 'refresh_token', client_id: client.client_id, refresh_token: token
+  });
+  const authorize = async (name, leavePending = false) => {
     const redirect = 'https://app.example.invalid/callback';
     const verifier = 'v'.repeat(48);
     const reg = await fetch(issuer + '/register', {
@@ -377,18 +400,22 @@ async function runScenario() {
     const request_id = authPage.match(/name="request_id" value="([^"]+)"/)[1];
     const csrf = authPage.match(/name="csrf" value="([^"]+)"/)[1];
     await cli.runRemote(['approve', request_id]);
-    const consent = await fetch(issuer + '/authorize', {
-      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ request_id, csrf })
-    });
-    assert.equal(consent.status, 303);
-    const code = new URL(consent.headers.get('location')).searchParams.get('code');
-    const tok = await fetch(issuer + '/token', {
-      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
+    const complete = async () => {
+      const consent = await fetch(issuer + '/authorize', {
+        method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ request_id, csrf })
+      });
+      assert.equal(consent.status, 303);
+      const code = new URL(consent.headers.get('location')).searchParams.get('code');
+      return () => tokenRequest({
         grant_type: 'authorization_code', client_id, redirect_uri: redirect, code, code_verifier: verifier
-      })
-    });
+      });
+    };
+    return { client_id, redeem: leavePending ? null : await complete(), complete };
+  };
+  const signIn = async name => {
+    const { client_id, redeem } = await authorize(name);
+    const tok = await redeem();
     assert.equal(tok.status, 200);
     return { client_id, ...(await tok.json()) };
   };
@@ -433,6 +460,18 @@ async function runScenario() {
     }
 
     const alpha = await signIn('Alpha Phone');
+    if (mode === 'no-reload') {
+      fs.writeFileSync(oauthFile, updatedOAuth);
+      update({ marker: 'on disk' }, '9.9.1');
+      const response = await rpcRaw(alpha.access_token, 'initialize', {
+        protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'Fixture', version: '1' }
+      });
+      assert.equal(response.body.result.serverInfo.version, pkg.version);
+      assert.equal((await callTool(alpha.access_token, 'spar_fixture_pid')).data.pid, process.pid);
+      assert.equal((await metadata()).fixture_oauth, undefined);
+      assert.equal((await basicRegistration()).status, 201);
+      return;
+    }
     if (smoke) {
       const reply = await callTool(alpha.access_token, 'spar_fixture_pid');
       assert.notEqual(reply.data.pid, process.pid);
@@ -644,6 +683,21 @@ async function runScenario() {
     }
 
     // 1. Code change swaps the worker, keeps listener/Funnel and OAuth sessions, delivers list_changed.
+    assert.ok((await metadata()).token_endpoint_auth_methods_supported.includes('client_secret_basic'));
+    assert.equal((await basicRegistration()).status, 201);
+    const pending = await authorize('Pending approval', true);
+    const issued = await authorize('Unused authorization code');
+    const used = await authorize('Used authorization code');
+    const usedResponse = await used.redeem();
+    assert.equal(usedResponse.status, 200);
+    const usedTokens = { client_id: used.client_id, ...await usedResponse.json() };
+    const spent = await signIn('Rotated sign-in');
+    const rotated = await refresh(spent);
+    assert.equal(rotated.status, 200);
+    const rotatedTokens = await rotated.json();
+    const kept = await signIn('Kept sign-in');
+    clockOffset += 16_000;
+    fs.writeFileSync(oauthFile, updatedOAuth);
     update({ newTool: true, marker: 'v2' }, '9.9.1');
     // First check notes the new stamp; second check settles and swaps.
     const checkOne = await callTool(alpha.access_token, 'spar_fixture_pid');
@@ -652,6 +706,22 @@ async function runScenario() {
     assert.notEqual(checkTwo.data.pid, first.pid);
     assert.equal(checkTwo.data.version, '9.9.1');
     assert.equal(checkTwo.data.marker, 'v2');
+    assert.equal((await metadata()).fixture_oauth, 'updated');
+    assert.equal((await basicRegistration()).status, 400);
+    const pendingCode = await pending.complete();
+    assert.equal((await pendingCode()).status, 200);
+    assert.equal((await issued.redeem()).status, 200);
+    assert.equal((await issued.redeem()).status, 400);
+    assert.equal((await used.redeem()).status, 400);
+    assert.equal((await refresh(usedTokens)).status, 400);
+    assert.equal((await refresh(spent)).status, 400);
+    assert.equal((await refresh(spent, rotatedTokens.refresh_token)).status, 400);
+    assert.equal((await rpcRaw(rotatedTokens.access_token, 'ping')).status, 401);
+    // A sign-in made before the swap refreshes after it and its new token reaches the tools.
+    const keptRefresh = await refresh(kept);
+    assert.equal(keptRefresh.status, 200);
+    const keptTokens = await keptRefresh.json();
+    assert.equal((await callTool(keptTokens.access_token, 'spar_fixture_pid')).data.pid, checkTwo.data.pid);
     const secondPid = checkTwo.data.pid;
     await waitGone(first.pid);
 
@@ -723,35 +793,48 @@ async function runScenario() {
     assert.equal(statusV3.version, '9.9.2');
     assert.equal(statusV3.update_waiting, false);
 
-    // 3. Broken new code keeps the old worker running and logs a clear error once.
-    update({ broken: true, newTool: true }, '9.9.3');
-    for (let i = 0; i < 4; i++) {
-      assert.equal((await callTool(alpha.access_token, 'spar_fixture_pid')).data.pid, thirdPid);
-      await delay(30);
+    // 3. Both candidate failure paths keep serving the same sign-in and tool versions.
+    const brokenOAuth = updatedOAuth.replace(
+      'const session = previousSession ?? createSession();', "throw new Error('broken OAuth fixture');");
+    const failures = [
+      { brokenTools: true, oauth: oauthSource, log: /Error: broken remote fixture/g, version: '9.9.3' },
+      { brokenTools: false, oauth: brokenOAuth, log: /Could not load the remote sign-in handler/g, version: '9.9.4' }
+    ];
+    for (const [index, failure] of failures.entries()) {
+      fs.writeFileSync(oauthFile, failure.oauth);
+      update({ newTool: true, broken: failure.brokenTools }, failure.version);
+      for (let i = 0; i < 4; i++) {
+        assert.equal((await callTool(alpha.access_token, 'spar_fixture_pid')).data.pid, thirdPid);
+        await delay(30);
+      }
+      assert.equal(sse.events.length, 2);
+      assert.equal(stderrText().match(/updated server did not start, so the running one stays in use/g)?.length, index + 1);
+      assert.equal(stderrText().match(failure.log)?.length, 1);
+      assert.equal((await metadata()).fixture_oauth, 'updated');
+      assert.equal((await basicRegistration()).status, 400);
+      const statusBroken = await captureStatus();
+      assert.equal(statusBroken.version, '9.9.2');
+      assert.equal(statusBroken.update_waiting, false);
+      assert.equal(store.state().failed_stamp.split(':')[0], failure.version);
     }
-    assert.equal(sse.events.length, 2);
-    assert.equal(stderrText().match(/updated server did not start, so the running one stays in use/g)?.length, 1, stderrText());
-    assert.equal(stderrText().match(/Error: broken remote fixture/g)?.length, 1, stderrText());
-    const statusBroken = await captureStatus();
-    assert.equal(statusBroken.version, '9.9.2');
-    assert.equal(statusBroken.update_waiting, false);
 
     // Fixing the broken code lets the next update load and swap cleanly.
-    update({ newTool: true, marker: 'fixed' }, '9.9.4');
+    fs.writeFileSync(oauthFile, oauthSource);
+    update({ newTool: true, marker: 'fixed' }, '9.9.5');
     let fixed = { pid: thirdPid };
     for (let i = 0; i < 80 && fixed.pid === thirdPid; i++) {
       await delay(50);
       fixed = (await callTool(alpha.access_token, 'spar_fixture_pid')).data;
     }
     assert.notEqual(fixed.pid, thirdPid);
-    assert.equal(fixed.version, '9.9.4');
+    assert.equal(fixed.version, '9.9.5');
     assert.equal(fixed.marker, 'fixed');
     await waitGone(thirdPid);
     assert.equal(sse.events.length, 3);
     assert.equal(counters.listens, 1);
     assert.equal(counters.funnels, 1);
     const statusFixed = await captureStatus();
-    assert.equal(statusFixed.version, '9.9.4');
+    assert.equal(statusFixed.version, '9.9.5');
     assert.equal(statusFixed.update_waiting, false);
 
     await cli.runRemote(['stop']);
@@ -932,7 +1015,8 @@ async function testRemoteReload(ok = console.log) {
       ...extraEnv
     };
     delete env.SPAR_REMOTE_PUBLIC_URL;
-    delete env.SPAR_REMOTE_NO_RELOAD;
+    if (scenario === 'no-reload') env.SPAR_REMOTE_NO_RELOAD = '1';
+    else delete env.SPAR_REMOTE_NO_RELOAD;
     delete env.SPAR_REMOTE_WORKER;
     try {
       const result = spawnSync(process.execPath, [...flags, '--require', preload, __filename, '--run-scenario'],
@@ -951,6 +1035,8 @@ async function testRemoteReload(ok = console.log) {
     runSub(mode);
     ok('remote --' + mode + ' signs in and calls a tool with reload enabled');
   }
+  runSub('no-reload');
+  ok('remote reload opt-out keeps OAuth and tools in the front process');
   runSub('main');
   ok('remote reload swaps workers on code change, delays for active runs, keeps old worker on broken code, delivers list_changed, preserves OAuth sessions and updates status');
   runSub('idle', { SPAR_REMOTE_RETIRE_MS: '500' });

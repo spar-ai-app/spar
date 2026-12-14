@@ -286,3 +286,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Price Responses API reasoning tokens inside the reported output count, and keep the reservation when the response reports an unexpected service tier or a contradictory terminal error.
 
 - When a Windows ACL fixture changes its fake permissions, update the directory change time so the cache sees the metadata change an NTFS ACL edit would cause.
+
+- A remote worker version can advance while OAuth routes still serve old code from the front. Verify discovery and registration after an installed update as well as the tool version.

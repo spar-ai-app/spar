@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reload remote sign-in code alongside tools after an install while preserving connections and sign-ins in progress.
+
 - Support OAuth client secrets for the Gemini app’s custom remote connector.
 - Retry hub sync batches when local history changes and show the last peer error and its time in sync status.
 
