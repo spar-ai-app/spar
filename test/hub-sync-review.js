@@ -1027,6 +1027,8 @@ async function testSyncReview(ok) {
         tick(a);
         g.join(b, a);
         sync.timing.heartbeatMs = 40;
+        // A slow write can reprepare the chunk for reasons unrelated to the heartbeat.
+        sync.timing.chunkMs = Infinity;
         let preparations = 0;
         data.prepareApply = (...args) => {
           preparations++;
@@ -1039,7 +1041,11 @@ async function testSyncReview(ok) {
         const state = await sync.workerTick(sync.dbFolder(b), {
           keystore: { get: () => {
             const initial = lease(b).heartbeat;
-            busyWait(450);
+            const deadline = performance.now() + 5000;
+            const wait = new Int32Array(new SharedArrayBuffer(4));
+            while (lease(b).heartbeat <= initial && performance.now() < deadline) {
+              Atomics.wait(wait, 0, 0, sync.timing.heartbeatMs);
+            }
             assert.ok(lease(b).heartbeat > initial, 'the heartbeat ran before the receive window');
             return keys.get(sync.config(a).device);
           } }
