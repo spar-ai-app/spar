@@ -70,7 +70,10 @@ module.exports = function testSyncKeys(ok) {
     try {
       if (platform.value === 'win32') {
         // Simulate POSIX metadata while keeping the fixture on the host filesystem.
-        const privateStat = stat => Object.assign(stat, { uid: 1, mode: 0o600 });
+        const privateStat = stat => Object.defineProperties(stat, {
+          uid: { value: 1, writable: true, configurable: true },
+          mode: { value: fs.constants.S_IFREG | 0o600, writable: true, configurable: true }
+        });
         process.getuid = () => 1;
         fs.lstatSync = (file, ...args) => {
           const stat = lstat(file, ...args);
