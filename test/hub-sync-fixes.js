@@ -395,12 +395,17 @@ module.exports = function testSyncFixes(ok) {
         g.join(b, a);
         tick(b);
         tick(b);
-        assert.equal(peerOf(sync.status(b), a).epoch, 1);
+        const rejected = peerOf(sync.status(b), a);
+        assert.equal(rejected.epoch, 1);
+        assert.equal(rejected.failures, 1);
+        assert.equal(rejected.last_error.message, '1.bin: Journal filename and header differ.');
         assert.equal(column(b, 'SELECT count(*) FROM messages')[0], 1);
         fs.rmSync(stray, { recursive: true });
         a.exec("UPDATE projects SET instructions = 'After the stray folder'");
         tick(a);
-        tick(b);
+        const recovered = peerOf(tick(b), a);
+        assert.equal(recovered.failures, 0);
+        assert.equal(recovered.last_error, null);
         assert.deepEqual(column(b, 'SELECT instructions FROM projects'), ['After the stray folder']);
       } finally { g.close(); }
     }],

@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Re-prepare a receive chunk when SQLite data_version changes between read and write. Keep the worker's lease renewal out of that window.
 - Match archived files by attachment checksum. Cap the first resume message pass so long chats retain linked memories and file entries.
 
 - Apply the same project exclusions to remote search and resume, and keep remote grants separate from the local cross-account opt-in.
