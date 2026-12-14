@@ -826,32 +826,75 @@ module.exports.checkSecretClients = async function checkSecretClients(request, r
     assert.equal(approved.status, 303);
     const code = new URL(approved.headers.get('location')).searchParams.get('code');
     const exchange = { grant_type: 'authorization_code', redirect_uri: redirect, code, code_verifier: verifier };
-    await invalid('/token', exchange, proof(basic, 'wrong'));
+    const refused = async (route, form, credentials, status, error, reason, auth) => {
+      const offset = logs.length;
+      const response = await send(route, form, credentials);
+      assert.equal(response.status, status);
+      assert.deepEqual(await response.json(), { error });
+      if (status === 401 && basic) assert.match(response.headers.get('www-authenticate'), /^Basic\b/);
+      const fields = Object.keys({ ...form, ...credentials }).filter(name => name !== 'authorization' && name !== code).sort();
+      const lines = logs.slice(offset);
+      for (const value of [wrongSecret, secret, code, verifier, id, redirect]) {
+        assert.equal(lines.some(line => line.includes(value)), false, 'OAuth refusal leaked a request value');
+      }
+      assert.deepEqual(lines, [
+        `spar remote ${route} refused: ${error} (${reason}) auth=${auth} fields=${fields.join(',')}${code in form ? ' +1 other' : ''}`
+      ]);
+    };
+    // A sign-in body in the wrong format is logged by type name only.
+    const beforeType = logs.length;
+    const wrongType = await request('/token', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(exchange)
+    });
+    assert.equal(wrongType.status, 415);
+    assert.deepEqual(logs.slice(beforeType), ['spar remote /token refused: unsupported_content_type (application/json)']);
+    const beforeOdd = logs.length;
+    assert.equal((await request('/token', {
+      method: 'POST', headers: { 'Content-Type': `text/${code}` }, body: 'x'
+    })).status, 415);
+    assert.deepEqual(logs.slice(beforeOdd), ['spar remote /token refused: unsupported_content_type (other)']);
+    const wrongSecret = 'fixture-secret-sent-in-token-request';
+    const auth = basic ? 'basic' : 'post';
+    await refused('/token', { ...exchange, [code]: '' }, proof(basic, wrongSecret),
+      401, 'invalid_client', 'client_secret', auth);
     await invalid('/token', exchange, { client_id: id });
-    await invalid('/token', exchange, {});
+    await refused('/token', exchange, {}, 401, 'invalid_client', 'client_auth_method', 'none');
     await invalid('/token', exchange, proof(!basic, secret));
     await invalid('/token', exchange, { ...fromBasic(secret), client_id: id, client_secret: secret });
-    assert.equal((await send('/token', { ...exchange, code_verifier: 'x'.repeat(48) }, valid)).status, 400);
+    for (const [override, error, reason] of [
+      [{ redirect_uri: redirect + '/other' }, 'invalid_grant', 'redirect_uri'],
+      [{ code_verifier: 'x'.repeat(48) }, 'invalid_grant', 'code_verifier'],
+      [{ grant_type: 'fixture-unknown-grant' }, 'unsupported_grant_type', 'grant_type'],
+      [{ resource: 'https://resource.invalid/mcp' }, 'invalid_target', 'resource']
+    ]) {
+      await refused('/token', { ...exchange, ...override }, valid, 400, error, reason, auth);
+    }
+    const beforeIssue = logs.length;
     const issued = await send('/token', exchange, valid);
     assert.equal(issued.status, 200);
     const tokens = await issued.json();
+    assert.deepEqual(logs.slice(beforeIssue), []);
     const refresh = { grant_type: 'refresh_token', refresh_token: tokens.refresh_token };
     await invalid('/token', refresh, { client_id: id });
     await invalid('/token', refresh, {});
     await invalid('/token', refresh, proof(basic, 'wrong'));
     await invalid('/token', refresh, proof(!basic, secret));
+    const beforeRefresh = logs.length;
     const refreshed = await send('/token', refresh, valid);
     assert.equal(refreshed.status, 200);
     const current = await refreshed.json();
+    assert.deepEqual(logs.slice(beforeRefresh), []);
     const revoke = { token: current.refresh_token };
     await invalid('/revoke', revoke, {});
-    await invalid('/revoke', revoke, proof(basic, 'wrong'));
+    await refused('/revoke', revoke, proof(basic, wrongSecret), 401, 'invalid_client', 'client_secret', auth);
     await invalid('/revoke', revoke, proof(!basic, secret));
     assert.equal((await request('/mcp', {
       method: 'POST', headers: { Authorization: 'Bearer ' + current.access_token, 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } })
     })).status, 200);
+    const beforeRevoke = logs.length;
     assert.equal((await send('/revoke', revoke, valid)).status, 200);
+    assert.deepEqual(logs.slice(beforeRevoke), []);
     assert.equal((await send('/token', { ...refresh, refresh_token: current.refresh_token }, valid)).status, 400);
     const clients = JSON.parse(await run('clients'));
     assert.equal(clients.find(client => client.id === id).token_endpoint_auth_method, method);
