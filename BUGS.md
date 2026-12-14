@@ -116,3 +116,5 @@ recall diagnostics log the length of the built search expression (terms joined w
 the new CHANGELOG and DESIGN lines use a curly apostrophe ("each peer’s"), and the DESIGN heading is dated 2026-12-13 while the brief says 14 Dec | CHANGELOG.md, docs/DESIGN.md | keeps the house style and the date consistent | spar/20261214-042217
 the "caught-up ticks use the short budget" check only asserts the tick took under 2 s, which is a loose bound | test/hub-sync-review.js catch-up case | a slow regression to a few seconds would still pass | spar/20261214-042217
 `scheduleSync` now reads the lease on the caller's database connection before it forks the worker | lib/hub/sync.js `scheduleSync` | a capture tick could wait a moment on a busy hub, which works against spec item 3 | spar/20261214-042217
+an extra line in LESSONS.md | `docs/LESSONS.md:291` | not asked for in the spec, harmless | review
+an old worker still running during a live update could read a 6-URI client using the 5-URI check until it is swapped out | `lib/remote/bridge.js:114` | could cause a brief error right after an install, not reproduced | review

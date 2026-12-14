@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Accept up to ten OAuth redirect URIs per client so Gemini can register all six, and log the redirect rule that rejected a registration.
+
 - Reload remote sign-in code alongside tools after an install while preserving connections and sign-ins in progress.
 - Record search query lengths in diagnostics and audits, and end debates on a concession without awarding a point.
 - Catch up hub sync backlogs for up to four minutes after automatic capture and show each peer’s published sequence in sync status.

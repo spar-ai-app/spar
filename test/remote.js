@@ -706,8 +706,8 @@ module.exports.checkSecretClients = async function checkSecretClients(request, r
     await runRemote(args);
     return logs.slice(offset).join('\n');
   };
-  const post = (route, data, { form = false, authorization } = {}) => request(route, {
-    method: 'POST',
+  const post = (route, data, { form = false, authorization, redirect } = {}) => request(route, {
+    method: 'POST', redirect,
     headers: {
       'Content-Type': form ? 'application/x-www-form-urlencoded' : 'application/json',
       ...(authorization && { Authorization: authorization })
@@ -720,6 +720,67 @@ module.exports.checkSecretClients = async function checkSecretClients(request, r
   const methods = ['none', 'client_secret_basic', 'client_secret_post'];
   const secrets = [];
   const file = path.join(root, 'private-clients.json');
+  const googleId = 'user_bound_custom-mcp-000000000000000000000000';
+  const googleRedirects = ['r', 'a'].flatMap(prefix => ['-sandbox', '-test', ''].map(environment =>
+    `https://oauth-redirect${environment}.googleusercontent.com/${prefix}/${googleId}`));
+  const registerGoogle = redirect_uris => request('/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'User-Agent': 'OpenAuth' },
+    body: JSON.stringify({
+      client_name: 'Google', redirect_uris, response_types: ['code'],
+      grant_types: ['authorization_code', 'refresh_token'], token_endpoint_auth_method: 'client_secret_post'
+    })
+  });
+  const tenRedirects = [...googleRedirects, ...Array.from({ length: 4 }, (_, i) => `${redirect}-${i}`)];
+  for (const redirects of [googleRedirects, tenRedirects]) {
+    const response = await registerGoogle(redirects);
+    assert.equal(response.status, 201, `registration with ${redirects.length} redirect URIs`);
+    const { client_id, client_secret, client_secret_expires_at, redirect_uris, token_endpoint_auth_method } = await response.json();
+    assert.deepEqual(redirect_uris, redirects);
+    assert.equal(token_endpoint_auth_method, 'client_secret_post');
+    assert.equal(client_secret_expires_at, 0);
+    assert.ok(Buffer.from(client_secret, 'base64url').length >= 32);
+    const saved = fs.readFileSync(file, 'utf8');
+    assert.deepEqual(JSON.parse(saved).find(client => client.id === client_id).redirects, redirects);
+    assert.equal(saved.includes(client_secret), false);
+    const authorize = redirect_uri => request('/authorize?' + new URLSearchParams({
+      client_id, redirect_uri, response_type: 'code', code_challenge_method: 'S256', code_challenge: challenge
+    }));
+    for (const uri of redirects) {
+      const page = await authorize(uri);
+      assert.equal(page.status, 200);
+      const html = await page.text();
+      const request_id = html.match(/name="request_id" value="([^"]+)"/)[1];
+      const csrf = html.match(/name="csrf" value="([^"]+)"/)[1];
+      const pending = JSON.parse(await run('pending')).find(entry => entry.id === request_id);
+      assert.equal(pending?.redirect_uri, new URL(uri).origin);
+      await run('approve', request_id, '--runs', 'chosen', '--global');
+      const approved = await post('/authorize', { request_id, csrf }, { form: true, redirect: 'manual' });
+      assert.equal(approved.status, 303);
+      const location = new URL(approved.headers.get('location'));
+      assert.ok(location.searchParams.has('code'));
+      location.searchParams.delete('code');
+      assert.equal(location.href, uri);
+    }
+    const unregistered = await authorize(redirects[0] + '?extra=1');
+    assert.equal(unregistered.status, 400);
+    assert.deepEqual(await unregistered.json(), { error: 'invalid_request' });
+    const clients = await run('clients');
+    assert.equal(JSON.parse(clients).find(client => client.id === client_id)?.approved, true);
+    assert.equal(clients.includes(client_secret), false);
+    secrets.push(client_secret);
+  }
+  for (const [redirects, reason] of [
+    [[...tenRedirects, redirect], 'too many (11, max 10)'],
+    [[...googleRedirects.slice(0, 2), 'http://invalid.example/private-fixture', ...googleRedirects.slice(3)],
+      'invalid URI at position 3']
+  ]) {
+    const offset = logs.length;
+    const refused = await registerGoogle(redirects);
+    assert.equal(refused.status, 400);
+    assert.deepEqual(await refused.json(), { error: 'invalid_redirect_uri' });
+    assert.deepEqual(logs.slice(offset), [`spar remote /register refused: invalid_redirect_uri (redirect_uris: ${reason})`]);
+  }
   for (const method of methods.slice(1)) {
     const response = await post('/register', { redirect_uris: [redirect], token_endpoint_auth_method: method });
     assert.equal(response.status, 201, method);
