@@ -12,6 +12,11 @@ reload fixture checks discovery, registration, refresh, authorization codes,
 continued tool access and failure of a new OAuth install. The existing storage
 adapter owns file formats and Windows ACL enforcement. Automatic sign-in reload
 requires a front launched with this feature.
+## 2026-12-13: Search diagnostics and debate concessions
+
+- Add trimmed query length to opt-in search diagnostics and remote search audits. Keep remote audit content-free and retain the existing redaction and size cap for recall arguments.
+- End a debate on an unchanged PASS without awarding a point. Keep the accepted answer, the winner, code review scoring and the score display format. Include the saved score in synced run results for authorized local and remote connectors.
+- Regressions cover Mac terminal search and debate, local MCP search, remote search and archived recall. The same connector protocol serves web and phone clients, and the same code runs on Windows. No stored records require migration.
 
 ## 2026-12-13: OAuth client secrets for remote connectors
 

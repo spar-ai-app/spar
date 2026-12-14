@@ -372,6 +372,12 @@ module.exports = function testHub(ok) {
     const hits = cli('history', 'search', phrase, '--as', 'Reader', '--project', 'X', '--provider', 'claude',
       '--since', date, '--until', date);
     assert.equal(hits.length, 1);
+    const searchDebug = { SPAR_SEARCH_DEBUG: '1' };
+    const debugSearch = spawnCli(['history', 'search', '  ' + phrase + '  ', '--as', 'Reader', '--project', 'X'],
+      undefined, undefined, searchDebug);
+    assert.equal(debugSearch.status, 0, debugSearch.stderr);
+    assert.match(debugSearch.stderr, /spar search messages results: .*query_length=15/);
+    assert.doesNotMatch(debugSearch.stderr, /lunar orchard/);
     const [hit] = hits;
     assert.ok(content.includes(hit.excerpt));
     assert.match(hit.excerpt, /lunar   orchard/);
@@ -770,6 +776,19 @@ module.exports = function testHub(ok) {
       db.prepare('DELETE FROM provider_accounts WHERE id = ?').run(secondClaude);
       ok('named resumes rank readable titles, enforce unfiled and cross-account grants, and bound redacted archive files and messages');
     }
+
+    const localSearches = ['history', 'memory', 'project_files'].map(name => ({
+      jsonrpc: '2.0', id: name, method: 'tools/call',
+      params: { name: 'spar_search_' + name, arguments: { query: 'private lookup fixture', project: 'X' } }
+    }));
+    const initializeSearch = { jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-06-18' } };
+    const debugMcp = spawnCli(['mcp', '--as', 'Reader'], [initializeSearch, ...localSearches].map(value => JSON.stringify(value)).join('\n') + '\n',
+      undefined, searchDebug);
+    assert.equal(debugMcp.status, 0, debugMcp.stderr);
+    for (const table of ['messages', 'memory_entries', 'project_files']) {
+      assert.match(debugMcp.stderr, new RegExp('spar search ' + table + ' results: .*query_length=22'));
+    }
+    assert.doesNotMatch(debugMcp.stderr, /private lookup fixture/);
 
     const target = { project: 'X', conversation: hit.conversation_id };
     const [history, project, conversations, checkpoint, proposal] = mcp('Author', [
