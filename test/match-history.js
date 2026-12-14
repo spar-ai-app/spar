@@ -274,6 +274,7 @@ module.exports = function testMatchHistory(run, ok) {
       assert.deepEqual(first.files, ['notes.txt']);
       assert.match(first.host.hostname_hash, /^[a-f0-9]{64}$/);
       assert.equal(first.outcome.stood, 'left');
+      assert.deepEqual(first.outcome.score, { left: 0, right: 0 });
       assert.equal(first.outcome.ended_reason, 'agreement');
       assert.deepEqual(first.players.map(player => player.cli_version), ['fake-claude 1.0', 'fake-codex 1.0']);
       const [claude, codex] = turns(db, first.id);
@@ -291,7 +292,7 @@ module.exports = function testMatchHistory(run, ok) {
       const rolloutUsage = codex.attempts[0].provider.rollout_token_count;
       assert.equal(rolloutUsage.length, 1);
       assert.equal(rolloutUsage[0].rate_limits.secondary.used_percent, 24);
-      assert.equal(codex.point, 'left');
+      assert.equal(codex.point, undefined);
       assert.equal(codex.verdict, 'PASS');
       assert.ok(claude.steps.length);
       assert.equal(claude.attempts[0].provenance.prompt, 'spar_observed');

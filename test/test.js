@@ -577,10 +577,18 @@ for (const empty of ['- BLOCKING: none', '**BLOCKING:** None found.', 'BLOCKING:
 }
 ok('fresh and resumed chat and code prompts enclose peer output and neutralise peer tags');
 
+const concession = run(['--auto', '--turns', '2', 'Describe a spruce.'], { pass: 2 });
+assert.equal(concession.status, 0, concession.stderr);
+assert.equal(concession.stdout.trim(), 'Version 1 by claude');
+assert.match(concession.stderr, /MATCH REPORT\s+Claude 0 · 0 ChatGPT/);
+assert.match(concession.stderr, /Claude's version stood/);
+assert.doesNotMatch(concession.stderr, /Point Claude/);
+ok('a concession accepts the answer without awarding a debate point');
+
 let r = run(['--auto', 'name my dog'], { pass: 3 });
 assert.equal(r.status, 0, r.stderr);
 assert.equal(r.stdout.trim(), 'Version 2 by codex');
-assert.match(r.stderr, /Claude 0 · 2 ChatGPT/);
+assert.match(r.stderr, /Claude 0 · 1 ChatGPT/);
 assert.match(r.stderr, /ChatGPT's version stood/);
 assert.ok(r.prompt(2).includes('Version 1 by claude') && r.prompt(3).includes('Version 2 by codex'));
 assert.match(r.stderr, /searching the web for dog names 2026/);
@@ -2851,7 +2859,7 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
     let r = run(['--auto', '--right', 'openrouter:google/gemini-test', 'Plan a team offsite'], { pass: 2, env });
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stderr, /Gemini Test via OpenRouter: likely \$0\.02, est\. max \$0\.33 per turn/);
-    assert.match(r.stderr, /Claude 0 · 2 Gemini Test/);
+    assert.match(r.stderr, /Claude 0 · 1 Gemini Test/);
     assert.match(r.stderr, /OpenRouter cost this match: \$0\.01/);
     assert.equal(r.stdout.trim(), 'Version from Gemini 1');
     ok('an OpenRouter model plays with your key: price shown first, cost at the end');

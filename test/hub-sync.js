@@ -61,7 +61,7 @@ module.exports = function testSync(ok) {
         SELECT ?,id,'local-file',1,'user','Local file text',? FROM conversation_segments`).run(localMessage, date);
       require('../lib/hub/sync-data').markLocalMessage(a, localMessage);
     });
-    const match = { id: source.conversation, mode: 'code', task: `Run ${secret}`, players: [],
+    const match = { id: source.conversation, mode: 'code', task: `Run ${secret}`, players: [], outcome: { score: { left: 0, right: 1 } },
       git: { repo: '/local/repo', spar_branch: 'private-branch' }, working_directory: '/local/cwd',
       status: 'finished', started_at: date, ended_at: date, revision: 1, files: ['/local/file'],
       piped_input: 'private input', host: { platform: 'win32', os: 'Windows_NT', hostname_hash: 'private host' } };
@@ -165,11 +165,15 @@ module.exports = function testSync(ok) {
       return JSON.parse(result.stdout);
     };
     assert.equal(cli('matches')[0].ran_on, 'other device');
-    assert.equal(cli('match', match.id).ran_on, 'other device');
+    const archived = cli('match', match.id);
+    assert.equal(archived.ran_on, 'other device');
+    assert.deepEqual(archived.outcome.score, match.outcome.score);
     for (const [reader, remote] of [[localReader, false], [remoteReader, true]]) {
       const tools = runTools(reader, remote);
       assert.equal(tools.get('spar_list_runs').run({}).items[0].run_id, match.id);
-      assert.equal(tools.get('spar_get_run_result').run({ run_id: match.id }).ran_on, 'other device');
+      const result = tools.get('spar_get_run_result').run({ run_id: match.id });
+      assert.equal(result.ran_on, 'other device');
+      assert.deepEqual(result.score, archived.outcome.score);
     }
     assert.equal(require('../lib/hub/matches').listMatches(a)[0].ran_on, undefined);
     ok('a finished snapshot and replay keep one match, show origin in terminal and grant-scoped connectors, and leave execution tables untouched');

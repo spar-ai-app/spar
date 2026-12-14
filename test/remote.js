@@ -68,6 +68,23 @@ async function testRemote(ok = console.log, { http = true } = {}) {
       assert.equal(createHash('sha256').update(JSON.stringify([greeting.instructions, listing])).digest('hex'),
         '4dc6607031072f617a4ab18fd197fcb34b6299ef2782716c6300fccf0713a42e');
       ok('remote MCP keeps its original instructions, tool names and descriptions with SPAR_MACHINE set');
+      const auditEntries = [];
+      const bridge = createMcpHandler({
+        activation: { mode: 'SYNTHETIC' }, db: wireDb, store: { audit: entry => auditEntries.push(entry) }
+      });
+      const query = 'private remote search fixture';
+      for (const name of ['spar_search_history', 'spar_search_memory', 'spar_search_project_files']) {
+        const raw = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+          params: { name, arguments: { query: '  ' + query + '  ' } } });
+        bridge.handle(client, raw, {}, (status, body) => {
+          assert.equal(status, 200);
+          assert.notEqual(JSON.parse(body).result.isError, true);
+        }, undefined, undefined, undefined, undefined, () => ({}));
+        assert.equal(auditEntries.at(-1).tool, name);
+        assert.equal(auditEntries.at(-1).query_length, query.length);
+      }
+      assert.doesNotMatch(JSON.stringify(auditEntries), /private remote search fixture/);
+      ok('remote search audits carry a query length without the query text');
     } finally {
       if (previousMachine === undefined) delete process.env.SPAR_MACHINE;
       else process.env.SPAR_MACHINE = previousMachine;
@@ -604,7 +621,7 @@ async function testRemote(ok = console.log, { http = true } = {}) {
     for (const entry of entries) {
       assert.deepEqual(Object.keys(entry), entry.event === 'initialize'
         ? ['time', 'client_id', 'event', 'client_name', 'client_version', 'capabilities_declared', 'capabilities']
-        : ['time', 'client_id', 'tool', 'project', 'result', 'bytes', 'progress_token', 'accept', 'protocol_version', 'response', 'progress_sent']);
+        : ['time', 'client_id', 'tool', 'project', 'result', 'bytes', 'progress_token', 'accept', 'protocol_version', 'response', 'progress_sent', ...(['spar_search_history', 'spar_search_memory', 'spar_search_project_files'].includes(entry.tool) ? ['query_length'] : [])]);
     }
     if (process.platform !== 'win32') assert.equal(fs.statSync(auditPath).mode & 0o777, 0o600);
     const configPath = path.join(root, 'config.json');

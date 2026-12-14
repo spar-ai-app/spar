@@ -181,8 +181,10 @@ module.exports = function testRecall({ run, ok, parseCall, claudeCodeArgs, codex
       ],
       codex: [['spar_search_history', { query: 'leap' }]],
     };
-    r = run(['--auto', '--turns', '3', '--recall-project', 'Garden', TASK], { history: true, env: { ...env, FAKE_MCP_CALLS: JSON.stringify(calls) } });
+    r = run(['--auto', '--turns', '3', '--recall-project', 'Garden', TASK], { history: true, env: { ...env, SPAR_SEARCH_DEBUG: '1', FAKE_MCP_CALLS: JSON.stringify(calls) } });
     assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /spar search recall_history results: .*query_length=[1-9]\d*/);
+    assert.doesNotMatch(r.stderr.split('\n').find(line => line.includes('spar search recall_history')), /orchard|leap/);
     assert.ok(r.stderr.includes('Recall from "Garden": the latest checkpoint, 1 memory entry and 3 history messages in each first prompt. Claude can search it. ChatGPT gets the brief only: spar can\'t hold Codex to one project.'), r.stderr);
     const brief = block(r.prompt(1));
     assert.ok(brief, r.prompt(1));
@@ -298,6 +300,10 @@ module.exports = function testRecall({ run, ok, parseCall, claudeCodeArgs, codex
     const lookups = recorded[0].attempts[0].recall.lookups;
     assert.deepEqual(lookups.map(lookup => lookup.tool), calls.claude.map(([tool]) => tool));
     assert.deepEqual(lookups[0].arguments, { query: 'orchard' });
+    for (const index of [0, 1, 2, 5]) {
+      assert.equal(lookups[index].query_length, calls.claude[index][1].query.length);
+    }
+    assert.ok(!JSON.stringify(lookups).includes(KEY));
     assert.ok(lookups[0].ids.includes('garden-chat-m0') && lookups[0].chars > 0 && !lookups[0].error);
     assert.match(lookups[2].error, /Access denied/);
     assert.match(lookups[10].error, /Unknown tool/);
