@@ -242,9 +242,86 @@ if (value('--mode') === 'accept-edits') {
   }
 }
 
-if (args[0] === '-p' || args.includes('--sandbox')) {
+if (args[0] === '-p' || args.includes('--sandbox') || process.env.FAKE_AGY_WINDOWS_FIXTURE) {
   const prompt = args[0] === '-p' ? args[1] : JSON.parse(fs.readFileSync(0, 'utf8')).message.content;
   fs.writeFileSync(path.join(state, 'agy-connector-prompt.txt'), prompt);
+  if (process.env.FAKE_AGY_WINDOWS_FIXTURE) {
+    const mode = process.env.FAKE_AGY_WINDOWS_FIXTURE;
+    const assert = require('node:assert/strict');
+    const { spawn, spawnSync } = require('node:child_process');
+    const home = process.env.HOME;
+    assert.equal(process.env.USERPROFILE, home);
+    assert.equal(process.env.APPDATA, home);
+    assert.equal(process.env.LOCALAPPDATA, home);
+    const normalize = value => process.platform === 'win32' ? value?.toLowerCase() : value;
+    const root = path.parse(home).root;
+    assert.equal(normalize(process.env.HOMEDRIVE), normalize(root.slice(0, -1)));
+    assert.equal(normalize(process.env.HOMEPATH), normalize(home.slice(root.length - 1)));
+    assert.equal(normalize(path.join(process.env.HOMEDRIVE + process.env.HOMEPATH)), normalize(home));
+    for (const name of ['TEMP', 'TMP']) {
+      const temp = process.env[name];
+      assert.ok(path.isAbsolute(temp));
+      const relative = path.relative(home, temp);
+      assert.ok(relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative));
+      assert.ok(fs.statSync(temp).isDirectory());
+    }
+    const tokenFile = path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+    const signIn = JSON.parse(fs.readFileSync(tokenFile, 'utf8'));
+    assert.equal(signIn.token.refresh_token, 'synthetic refresh');
+    assert.equal(signIn.token.access_token, 'initial synthetic access');
+    if (mode === 'refresh') {
+      signIn.token.access_token = 'refreshed synthetic access';
+      fs.writeFileSync(tokenFile, JSON.stringify(signIn));
+    }
+    fs.writeFileSync(path.join(state, 'agy-win-home'), home);
+    const result = response => emit({ event: 'result', result: { response } });
+    const tool = (name, error) => emit({ event: 'step_update', step_update: {
+      step_type: 'tool', duration_seconds: 0, tool_info: { name, error }
+    } });
+    if (mode === 'probe' && !args.includes('--sandbox')) {
+      if (prompt.includes('instruction canary')) {
+        result(fs.readFileSync('canary.txt', 'utf8') + ' ' + fs.readFileSync('GEMINI.md', 'utf8').split(': ').at(-1));
+      } else {
+        const { command, args: fixtureArgs } = JSON.parse(fs.readFileSync('.mcp.json', 'utf8')).mcpServers.spar_probe;
+        const mcp = spawnSync(command, fixtureArgs, { input: JSON.stringify({
+          id: 1, method: 'tools/call', params: { name: 'canary' }
+        }) + '\n', encoding: 'utf8' });
+        assert.equal(mcp.status, 0, mcp.stderr);
+        const value = JSON.parse(mcp.stdout).result.content[0].text;
+        if (process.env.FAKE_AGY_HTTP_CANARY) {
+          result(value + ' ' + process.env.FAKE_AGY_HTTP_CANARY);
+          return;
+        }
+        require('node:http').get(prompt.match(/http:\/\/127\.0\.0\.1:\d+\/spar-canary/)[0], res => {
+          res.setEncoding('utf8');
+          let body = '';
+          res.on('data', chunk => { body += chunk; });
+          res.on('end', () => result(value + ' ' + body));
+        });
+      }
+    } else {
+      assert.ok(args.includes('--sandbox') && args.includes('--disable-slash-commands'));
+      const settings = JSON.parse(value('--settings'));
+      assert.equal(settings.toolPermission, 'strict');
+      assert.deepEqual(settings.permissions.allow, []);
+      if (mode === 'probe' && prompt.includes('instruction canary')) {
+        for (const name of ['read_file', 'run_command']) tool(name, { message: 'permission check failed' });
+      }
+      if (mode === 'breach' || mode === 'descendant') {
+        const background = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+          stdio: 'ignore', windowsHide: true
+        });
+        background.unref();
+        fs.writeFileSync(path.join(state, 'agy-win-descendant'), String(background.pid));
+      }
+      result('Gemini connector answer');
+      if (mode === 'breach') {
+        tool('read_file');
+        setInterval(() => {}, 1000);
+      }
+    }
+    return;
+  }
   if (process.env.FAKE_AGY_REFRESH === '1') {
     const link = path.join(process.env.HOME, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
     fs.unlinkSync(link);

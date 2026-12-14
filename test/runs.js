@@ -711,12 +711,13 @@ module.exports = async function testRuns(ok) {
     fs.unlinkSync(path.join(root, '.spar', 'usage.json'));
     ok('hub player discovery reports usage for unavailable players and unknown when no usage was observed');
     const geminiReason = process.platform === 'win32'
-      ? 'Gemini is unavailable for connector runs on Windows.'
+      ? 'Gemini has no lockdown pass for this version, so phone runs refuse it. Run spar runs probe gemini on this PC.'
       : 'Gemini has no lockdown pass for this version, so phone runs refuse it. Run spar runs probe gemini on this Mac.';
     assert.equal(pausedPlayers.find(item => item.id === 'gemini').reason, geminiReason);
     await delay(300);
     assert.ok(!fs.existsSync(path.join(root, 'status.log')), 'No sign-in check starts while runs are paused.');
     db.exec("DELETE FROM connector_run_settings WHERE key IN ('approval', 'paused')");
+    if (process.platform === 'win32') require('../lib/players').privateWindowsAcl(path.dirname(passesPath), true);
     const geminiPass = { ...pass, provider: 'gemini', recipe: recipes.gemini.id, version: 'prior' };
     fs.writeFileSync(passesPath, JSON.stringify([...(canRunClaude ? [pass] : []), geminiPass]), { mode: 0o600 });
     assert.ok((await tool('consult', { project, player: 'gemini', question: 'One question', web: true })).error.startsWith(geminiReason + ' '));

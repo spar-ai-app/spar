@@ -325,9 +325,7 @@ async function privateSession(write, runsOnly) {
       assert.match((await tool('plan_run', { ...direct, players: ['codex'] })).content[0].text, /Codex\) is unavailable for connector runs\. Run spar runs probe codex to verify this machine\./);
       // The refusal keeps its reason first and may add the players that work right now.
       const geminiRefusal = (await tool('consult', { project: 'chosen', player: 'gemini', question: 'Question', web: true })).content[0].text;
-      assert.ok(geminiRefusal.startsWith(process.platform === 'win32'
-        ? 'Gemini is unavailable for connector runs on Windows.'
-        : require('../lib/connector-recipes').geminiProbeNotice()), geminiRefusal);
+      assert.ok(geminiRefusal.startsWith(require('../lib/connector-recipes').geminiProbeNotice()), geminiRefusal);
       assert.equal((await tool('get_project', { project: 'chosen' })).isError, true);
       assert.equal((await tool('list_conversations', {})).isError, true);
       assert.equal((await tool('get_conversation', { conversation: 'other-chat' })).isError, true);
