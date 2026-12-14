@@ -246,6 +246,13 @@ async function runScenario() {
       return installStamp(root);
     };
   }
+  const stateFile = path.join(install, 'lib', 'remote', 'state.js');
+  const stateSource = fs.readFileSync(stateFile, 'utf8');
+  if (mode === 'main') {
+    const oldState = stateSource.replace('const maxRedirectUris = 10;', 'const maxRedirectUris = 5;');
+    assert.notEqual(oldState, stateSource);
+    fs.writeFileSync(stateFile, oldState);
+  }
   const cli = require(path.join(install, 'lib', 'remote', 'cli'));
   const { openHub, addProject } = require(path.join(install, 'lib', 'hub', 'store'));
   const pkgFile = path.join(install, 'package.json');
@@ -698,6 +705,7 @@ async function runScenario() {
     const kept = await signIn('Kept sign-in');
     clockOffset += 16_000;
     fs.writeFileSync(oauthFile, updatedOAuth);
+    fs.writeFileSync(stateFile, stateSource);
     update({ newTool: true, marker: 'v2' }, '9.9.1');
     // First check notes the new stamp; second check settles and swaps.
     const checkOne = await callTool(alpha.access_token, 'spar_fixture_pid');
@@ -836,6 +844,19 @@ async function runScenario() {
     const statusFixed = await captureStatus();
     assert.equal(statusFixed.version, '9.9.5');
     assert.equal(statusFixed.update_waiting, false);
+
+    const redirects = Array.from({ length: 10 }, (_, i) => `https://app.example.invalid/callback/${i}`);
+    const registration = await fetch(issuer + '/register', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ redirect_uris: redirects })
+    });
+    assert.equal(registration.status, 201);
+    const { client_id } = await registration.json();
+    const lastRedirect = await fetch(issuer + '/authorize?' + new URLSearchParams({
+      client_id, redirect_uri: redirects.at(-1), response_type: 'code', code_challenge_method: 'S256',
+      code_challenge: 'A'.repeat(43)
+    }));
+    assert.equal(lastRedirect.status, 200, 'the running front reads registrations above its original five-URI limit');
 
     await cli.runRemote(['stop']);
     await startPromise;

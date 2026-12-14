@@ -28,6 +28,8 @@ Keep the synthetic hub fictional, including anything a connected client writes. 
 3. In your terminal, run `spar remote pending` and match the request to the one you just started. Run `spar remote approve <id> --runs <project> --global` to grant runs for that project and global history. Omit `--global` if you only want runs or did not enable all projects during setup.
 4. Finish authorization in Gemini. To check the connection with a project that can run Codex, ask “use spar to ask codex to reply with the single word ready”.
 
+Gemini registers six Google redirect URIs. The bridge accepts up to ten per client. Registration refusals go to the bridge’s standard output, for example in `remote-start.log` if you redirect the output there.
+
 The connector supports public clients and clients that authenticate with a secret using HTTP Basic or form fields. SPAR returns a generated secret once at registration and stores its SHA-256 hash. All clients still need local approval and S256 PKCE. `spar remote clients` shows the registered authentication method.
 
 ## Set up private mode with Cloudflare
