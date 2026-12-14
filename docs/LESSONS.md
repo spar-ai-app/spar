@@ -2,6 +2,8 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Disable the receive write time budget in the heartbeat gate test so a slow write cannot trigger an unrelated reprepare.
+
 - Derive fixture errno values from the host and gate Darwin-specific download errors by platform.
 
 - Remember an unfinished receive before its first cursor commit, and give an expired slice a shorter retry delay than a missing file.
