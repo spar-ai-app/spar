@@ -4,6 +4,12 @@
 - Bind token exchanges, refresh and revocation to the registered method. Keep S256, owner approval, scopes, Origin and redirect checks. Use fixed field names in refusal logs.
 - Check both secret methods, wrong and missing credentials, PKCE, refresh, revocation and secret handling in `test/remote.js`. Check Mac terminal approval and client listing, existing Claude and ChatGPT web and phone sessions, Gemini web and founder phone with a one-word Codex consult, and the private file ACL on Windows.
 - Keep the same storage version. Removing support requires disconnecting confidential clients before reverting.
+## 2026-12-13: Hub sync catch-up under concurrent writes
+
+- Rebuild receive identity maps and retry the same chunk up to five times when another connection commits. Keep preparation in a read transaction and honor the tick budget.
+- Coordinate the sync heartbeat with the receive validation window. Keep background renewal available during journal reads and keep connector and remote runs responsive.
+- Record a safe code, message and time in the existing local sync settings for each peer failure. Clear the diagnostic on successful apply and surface it in status and troubleshooting.
+- Test terminal and automatic capture catch-up with concurrent local writes, sustained contention, heartbeat renewal and failure recovery. Live connector, phone, remote and PC checks on the paired hubs are pending.
 
 ## 2026-12-13: Machine names for local connectors
 

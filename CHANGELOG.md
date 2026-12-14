@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Support OAuth client secrets for the Gemini app’s custom remote connector.
+- Retry hub sync batches when local history changes and show the last peer error and its time in sync status.
 
 - Tag local MCP tools with `spar mcp --machine` so phone and web chats can prefer the SPAR remote connector.
 - Sync finished chat and code runs across paired hubs and show their origin in terminal history and connector run reads.

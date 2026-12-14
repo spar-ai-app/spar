@@ -484,7 +484,14 @@ ignores conflicted-copy and temporary names. An unavailable file or an
 authenticated batch from a newer schema waits without raising the failure
 count. A batch waiting on history from another journal also leaves the failure
 count unchanged. `spar hub sync status` shows the last publish, peer progress, gaps
-and wait states.
+and wait states. A counted peer failure includes `last_error` with a short code,
+message and time. After three failures with a gap, status also suggests what
+to check. Applying a batch successfully clears the error.
+
+If `spar hub sync now` reports `local history changed`, other hub writes kept
+changing the batch's local view through five retries. Previously applied
+batches are saved. The next automatic capture tick or `spar hub sync now`
+resumes from that progress.
 
 For a missing batch or to compact a journal, run `spar hub sync compact` on
 the device whose journal has the gap. It publishes that device's current

@@ -145,7 +145,14 @@ async function testSyncReview(ok) {
         run.revision++;
         pc.prepare('UPDATE matches SET raw_json = ? WHERE id = ?').run(JSON.stringify(run), run.id);
         tick(pc);
-        tick(mac);
+        const readDuringSync = [];
+        await sync.workerTick(sync.dbFolder(mac), { keystore, onPause() {
+          if (!readDuringSync.length) {
+            readDuringSync.push(value('spar_get_run_result', args), desktop.get('spar_get_run').run(args));
+          }
+        } });
+        assert.equal(readDuringSync.length, 2);
+        for (const read of await Promise.all(readDuringSync)) assert.equal(read.ran_on, 'other device');
         assert.deepEqual(column(mac, "SELECT json_extract(raw_json, '$.task') FROM matches"), [run.task]);
         assert.deepEqual(column(mac, "SELECT json_extract(raw_json, '$.revision') FROM matches"), [run.revision]);
 
@@ -746,12 +753,16 @@ async function testSyncReview(ok) {
         b.exec('CREATE TABLE IF NOT EXISTS sync_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
         b.prepare('INSERT OR REPLACE INTO sync_settings VALUES (?, ?)').run('receive:' + device,
           JSON.stringify({ local: sync.config(b).device, epoch: 1, seq: 1, head: '0'.repeat(64), offset: 1 }));
-        tick(b);
+        const failed = tick(b).peers.find(row => row.device === device);
+        assert.equal(failed.failures, 1);
+        assert.equal(failed.last_error.code, 'SPAR_SYNC_STALE_CURSOR');
+        assert.match(failed.last_error.message, /^1\.bin:/);
         assert.equal(column(b, 'SELECT count(*) FROM messages')[0], 0, 'nothing applied from the mismatched cursor');
         assert.equal(b.prepare('SELECT 1 FROM sync_settings WHERE key = ?').get('receive:' + device), undefined);
         tick(b);
         const peer = sync.status(b).peers.find(row => row.device === device);
         assert.equal(peer.seq, 1);
+        assert.equal(peer.last_error, null);
         assert.equal(column(b, 'SELECT count(*) FROM messages')[0], 2);
       } finally { g.close(); }
     }],
@@ -836,6 +847,211 @@ async function testSyncReview(ok) {
         assert.equal(last.busy, 0);
         assert.equal(last.checkpointed, last.log, 'the whole WAL was copied back at the end');
       } finally { g.close(); }
+    }],
+
+    ['receive retries each changed chunk and yields after five consecutive re-prepares', () => {
+      const g = group();
+      const prepare = data.prepareApply;
+      try {
+        const a = g.hub('a');
+        const b = g.hub('b');
+        const { segment } = history(b, { session: 'local-session' });
+        g.init(a);
+        g.join(b, a);
+        const writer = openHub(sync.dbFolder(b));
+        try {
+          history(a);
+          tick(a);
+          tick(b);
+          for (let i = 0; i < 3; i++) {
+            history(a, { session: 'later-' + i });
+            tick(a);
+          }
+          const peer = state => state.peers.find(row => row.device === sync.config(a).device);
+          const local = sync.config(b);
+          const next = path.join(g.root, local.device, String(local.epoch), (local.seq + 1) + '.bin');
+          const queued = () => column(b, 'SELECT count(*) FROM sync_outbox')[0];
+          history(b, { session: 'queued-before-receive' });
+          assert.ok(queued() > 0);
+          assert.equal(fs.existsSync(next), false);
+          const insert = writer.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+          let writes = 0;
+          const interfere = () => {
+            writes++;
+            insert.run(randomUUID(), segment, 'local-' + writes, writes, 'user', 'Local reply', null, date, null, null);
+          };
+          data.prepareApply = (...args) => {
+            const result = prepare(...args);
+            interfere();
+            return result;
+          };
+          const hot = tick(b);
+          assert.equal(hot.waiting, 'local history changed');
+          assert.equal(peer(hot).seq, 1);
+          assert.equal(writes, 6);
+          assert.equal(sync.config(b).seq, local.seq + 1, 'published despite receive contention');
+          assert.ok(fs.existsSync(next), 'wrote the next local journal file');
+          assert.equal(queued(), 0, 'drained the local outbox');
+
+          const attempts = new Map();
+          data.prepareApply = (...args) => {
+            const result = prepare(...args);
+            const identity = args[1].map(change => change.identity).join(',');
+            attempts.set(identity, (attempts.get(identity) ?? 0) + 1);
+            if (attempts.get(identity) === 1) interfere();
+            return result;
+          };
+          const caughtUp = tick(b, { deadline: Date.now() + 5000 });
+          assert.equal(peer(caughtUp).seq, sync.config(a).seq);
+          assert.equal(caughtUp.waiting, undefined);
+          assert.ok([...attempts.values()].filter(count => count >= 2).length >= 3);
+        } finally { writer.close(); }
+      } finally {
+        data.prepareApply = prepare;
+        g.close();
+      }
+    }],
+
+    ['re-preparing sees a matching conversation committed by capture during the first prepare', () => {
+      const g = group();
+      const prepare = data.prepareApply;
+      try {
+        const source = g.hub('source');
+        const receiver = g.hub('receiver');
+        history(source, { count: 0 });
+        g.init(source);
+        tick(source);
+        g.join(receiver, source);
+        const writer = openHub(sync.dbFolder(receiver));
+        try {
+          let captured;
+          data.prepareApply = (...args) => {
+            const plan = prepare(...args);
+            captured ??= history(writer, { count: 0 });
+            return plan;
+          };
+          const state = tick(receiver);
+          assert.equal(state.peers.find(peer => peer.device === sync.config(source).device)?.seq, 1);
+          assert.deepEqual(column(receiver, 'SELECT id FROM conversations'), [captured.conversation]);
+          assert.deepEqual(column(receiver, 'SELECT id FROM conversation_segments'), [captured.segment]);
+        } finally { writer.close(); }
+      } finally {
+        data.prepareApply = prepare;
+        g.close();
+      }
+    }],
+
+    ['terminal now and detached autocapture receive despite a commit during each initial prepare', async () => {
+      const g = group();
+      try {
+        const a = g.hub('a');
+        const terminal = g.hub('terminal');
+        const capture = g.hub('capture');
+        g.init(a);
+        for (let i = 0; i < 4; i++) {
+          history(a, { session: 'capture-' + i });
+          tick(a);
+        }
+        const source = sync.config(a);
+        const empty = path.join(g.dir, 'empty-config');
+        fs.mkdirSync(empty);
+        const preload = path.join(__dirname, 'fakes', 'sync-interference.js');
+        const bin = path.join(__dirname, '..', 'bin', 'spar.js');
+        const launch = (db, ...args) => {
+          const result = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'), bin, ...args], {
+            encoding: 'utf8', timeout: 20000, env: { ...process.env, SPAR_HUB_DIR: sync.dbFolder(db),
+              HOME: g.dir, USERPROFILE: g.dir, PATH: empty,
+              SPAR_FIXTURE_SYNC_KEY: keys.get(source.device).toString('hex'),
+              NODE_OPTIONS: `--require "${preload.replaceAll('\\', '/')}"` }
+          });
+          assert.ifError(result.error);
+          assert.equal(result.status, 0, result.stderr);
+          return result.stdout;
+        };
+        for (const db of [terminal, capture]) {
+          g.join(db, a);
+          db.exec('CREATE TABLE fixture_capture (value INTEGER)');
+        }
+        const peer = state => state.peers.find(peer => peer.device === source.device);
+        const terminalState = JSON.parse(launch(terminal, 'hub', 'sync', 'now'));
+        assert.equal(peer(terminalState).seq, source.seq);
+        assert.equal(terminalState.waiting, undefined);
+        assert.ok(column(terminal, 'SELECT count(*) FROM fixture_capture')[0] >= 4);
+        const captureTo = async seq => {
+          launch(capture, 'history', 'autocapture', 'tick', '--hub-dir', sync.dbFolder(capture),
+            '--claude-config', empty, '--codex-home', empty);
+          for (let i = 0; i < 200; i++) {
+            if (peer(sync.status(capture))?.seq === seq && !lease(capture)) break;
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
+          assert.equal(peer(sync.status(capture))?.seq, seq);
+          assert.equal(lease(capture), null);
+        };
+        await captureTo(source.seq);
+        assert.ok(column(capture, 'SELECT count(*) FROM fixture_capture')[0] >= 4);
+
+        history(a, { session: 'diagnostic' });
+        tick(a);
+        const seq = sync.config(a).seq;
+        const file = path.join(g.root, source.device, String(source.epoch), seq + '.bin');
+        const valid = fs.readFileSync(file);
+        fs.writeFileSync(file, Buffer.concat([Buffer.from('fixture-private-journal-text\n'), Buffer.alloc(30)]));
+        for (let i = 0; i < 3; i++) tick(terminal);
+        const statusOutput = launch(terminal, 'hub', 'sync', 'status');
+        assert.doesNotMatch(statusOutput, /fixture-private-journal-text/);
+        const failed = peer(JSON.parse(statusOutput));
+        assert.equal(failed.gap, seq);
+        assert.equal(failed.failures, 3);
+        assert.equal(failed.last_error.code, 'SPAR_SYNC_JSON');
+        assert.equal(failed.last_error.message, seq + '.bin: Journal contains invalid JSON.');
+        assert.ok(Number.isFinite(Date.parse(failed.last_error.at)));
+        assert.ok(failed.hint.includes(failed.last_error.message));
+        fs.writeFileSync(file, valid);
+        tick(terminal);
+        const recovered = peer(JSON.parse(launch(terminal, 'hub', 'sync', 'status')));
+        assert.equal(recovered.last_error, null);
+        assert.equal(recovered.hint, undefined);
+        await captureTo(seq);
+      } finally { g.close(); }
+    }],
+
+    ['sync heartbeat renews between chunks without invalidating a prepared receive chunk', async () => {
+      const g = group();
+      const prepare = data.prepareApply;
+      const saved = { ...sync.timing };
+      try {
+        const a = g.hub('a');
+        const b = g.hub('b');
+        history(a);
+        g.init(a);
+        tick(a);
+        g.join(b, a);
+        sync.timing.heartbeatMs = 40;
+        let preparations = 0;
+        data.prepareApply = (...args) => {
+          preparations++;
+          const plan = prepare(...args);
+          const before = lease(b).heartbeat;
+          busyWait(175);
+          assert.equal(lease(b).heartbeat, before, 'heartbeat must stay out of the receive validation window');
+          return plan;
+        };
+        const state = await sync.workerTick(sync.dbFolder(b), {
+          keystore: { get: () => {
+            const initial = lease(b).heartbeat;
+            busyWait(450);
+            assert.ok(lease(b).heartbeat > initial, 'the heartbeat ran before the receive window');
+            return keys.get(sync.config(a).device);
+          } }
+        });
+        assert.equal(state.peers.find(peer => peer.device === sync.config(a).device)?.seq, 1);
+        assert.equal(state.waiting, undefined);
+        assert.equal(preparations, 1);
+      } finally {
+        data.prepareApply = prepare;
+        Object.assign(sync.timing, saved);
+        g.close();
+      }
     }],
 
     ['item 6: the lease heartbeat runs while the worker thread is blocked, and a lost lease stops the worker', async () => {
