@@ -455,3 +455,13 @@ Fable privacy review is required before merge.
 Local desktop connections can advertise a distinct machine name. With that
 setting, their tools ask phone and web chats to prefer the custom SPAR connector
 unless the user requests that machine.
+
+### Refresh tokens for apps with a client secret (14 Dec 2026)
+
+Apps that authenticate with a client secret on every refresh (client_secret_post or
+client_secret_basic, such as Gemini) keep the same refresh token instead of rotating it.
+Gemini reused a rotated refresh token and was signed out by reuse detection. OAuth 2.1
+requires rotation only for public clients. Public clients (Claude, ChatGPT) keep rotation
+and reuse detection. Any app can choose a secret method when it registers; that only
+removes rotation for its own sign-in, which still needs the owner's approval, the secret,
+and ends on revoke or 90 days unused.
