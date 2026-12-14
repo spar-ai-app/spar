@@ -1293,6 +1293,48 @@ async function testSyncReview(ok) {
       }
     }],
 
+    ['detached capture retries an online-only journal on its next tick', async () => {
+      const g = group();
+      const originalNodeOptions = process.env.NODE_OPTIONS;
+      const oldPlaceholder = process.env.SPAR_FIXTURE_SYNC_PLACEHOLDER;
+      try {
+        const sender = g.hub('sender');
+        const receiver = g.hub('receiver');
+        sync.configure(sender, g.shared, { key: Buffer.alloc(32, 17), keystore });
+        history(sender, { session: 'online-only' });
+        tick(sender);
+        g.join(receiver, sender);
+        const settings = sync.config(sender);
+        const preload = path.join(__dirname, 'fakes', 'sync-worker.cjs');
+        process.env.NODE_OPTIONS = `--require "${preload.replaceAll('\\', '/')}"`;
+        process.env.SPAR_FIXTURE_SYNC_PLACEHOLDER = path.join(g.root, settings.device, String(settings.epoch), '1.bin');
+        const capture = () => new Promise((resolve, reject) => {
+          const watchdog = setTimeout(() => reject(new Error('detached sync did not finish')), 10000);
+          assert.equal(sync.scheduleSync(receiver, { detached: true, catchUpMs: 2000,
+            onDone() { clearTimeout(watchdog); resolve(); },
+            onError(error) { clearTimeout(watchdog); reject(error); }
+          }), true);
+        });
+        await capture();
+        const peer = () => sync.status(receiver).peers.find(row => row.device === settings.device);
+        assert.equal(peer().waiting, 'journal downloading');
+        assert.equal(peer().last_error.code, 'EDEADLK');
+        assert.equal(peer().failures, 0);
+        assert.equal(peer().seq, 0);
+        delete process.env.SPAR_FIXTURE_SYNC_PLACEHOLDER;
+        await capture();
+        assert.equal(peer().seq, settings.seq);
+        assert.equal(peer().waiting, null);
+        assert.equal(peer().last_error, null);
+      } finally {
+        if (originalNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+        else process.env.NODE_OPTIONS = originalNodeOptions;
+        if (oldPlaceholder === undefined) delete process.env.SPAR_FIXTURE_SYNC_PLACEHOLDER;
+        else process.env.SPAR_FIXTURE_SYNC_PLACEHOLDER = oldPlaceholder;
+        g.close();
+      }
+    }],
+
     ['a detached watchdog stops blocked apply after the scheduling process exits', async () => {
       const g = group();
       let worker;

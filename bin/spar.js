@@ -231,6 +231,8 @@ async function doctor() {
       for (const line of recent) ui.say(`      ${line}`);
     }
   }
+  const { download_warning: syncWarning } = require('../lib/hub/sync').onlineOnlyJournals();
+  if (syncWarning) ui.say(`  ${c.yellow('!')} Hub sync: ${syncWarning}`);
   if (win) {
     try {
       const status = require('../lib/hub/autocapture').autocapture('status');

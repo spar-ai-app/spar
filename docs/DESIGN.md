@@ -1,3 +1,10 @@
+## 2026-12-14: Online-only sync files
+
+- macOS 26.6.2 with Dropbox File Provider: `fileproviderctl` has no materialize subcommand. Node reads in launchd GUI agents returned EDEADLK with both Background and Standard process types. Enabling dataless materialization with `setiopolicy_np` succeeded, but the Python read returned EPERM and the placeholder stayed dataless. The same reads in an interactive terminal downloaded the files.
+- Remove the materialization command. A denied macOS placeholder read in a journal or key file waits with the errno and offline-folder advice. The interactive sync command uses the same normal read. Preserve Windows recall and the existing file safety checks.
+- Terminal sync status and doctor inspect pending journal metadata in each peer's current epoch. Capture uses the same receive path for terminal, chat connectors and phones on the syncing host, across accounts and providers. No schema changes.
+- Fixtures exercise both errnos, cursor preservation and recovery, both command warnings, and rejection of any unexpected provider command.
+
 ## 2026-12-13: Remote sign-in reload
 
 The remote front keeps the HTTP listener and live OAuth state. A worker candidate

@@ -8,6 +8,7 @@ const { randomBytes, randomUUID, hkdfSync, createCipheriv } = require('node:cryp
 const { openHub, transaction, addAccount, addProject } = require('../lib/hub/store');
 const { deleteConversation, changeMemory } = require('../lib/hub/owner');
 const sync = require('../lib/hub/sync');
+const { readCloudFile, downloadWait } = require('../lib/hub/sync-download');
 
 module.exports = function testSync(ok) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-journal-'));
@@ -269,11 +270,116 @@ module.exports = function testSync(ok) {
     } finally { fs.linkSync = link; }
     assert.equal(busy, 3);
     assert.deepEqual(fs.readFileSync(path.join(aFolder(), '4.bin')), attempted);
+    const open = fs.openSync;
+    const fourthPath = path.join(aFolder(), '4.bin');
+    const child = require('node:child_process');
+    const spawn = child.spawnSync;
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    const advice = "This Mac's background sync cannot download online-only files. In Dropbox (or iCloud, OneDrive), make the spar sync folder available offline.";
+    let run;
+    try {
+      const preload = path.join(temp, 'dataless.cjs');
+      // Match applied, pending and local journals. Only the pending peer journal
+      // should reach the detector, and neither command should open it.
+      fs.writeFileSync(preload, `
+        const keys = require(${JSON.stringify(require.resolve('../lib/hub/sync-keystore'))});
+        keys.keystore = () => ({ get: () => Buffer.from(${JSON.stringify(cKey.toString('hex'))}, 'hex') });
+        if (!process.argv.includes('--now')) {
+          const sync = require(${JSON.stringify(require.resolve('../lib/hub/sync'))});
+          const onlineOnlyJournals = sync.onlineOnlyJournals;
+          sync.onlineOnlyJournals = db => onlineOnlyJournals(db, 'darwin');
+        }
+        const child = require('node:child_process');
+        const spawn = child.spawnSync;
+        const fs = require('node:fs');
+        const open = fs.openSync;
+        fs.openSync = (file, ...args) => {
+          if (file === ${JSON.stringify(fourthPath)} && !process.argv.includes('--now')) {
+            throw new Error('Status opened a journal.');
+          }
+          return open(file, ...args);
+        };
+        child.spawnSync = (command, args, options) => {
+          if (command === '/usr/bin/stat' && args[1] === '%Xf') {
+            require('node:assert/strict').equal(args[2], ${JSON.stringify(fourthPath)});
+            return { status: 0, stdout: '40000000' };
+          }
+          if (command.endsWith('/fileproviderctl')) throw new Error('Unexpected provider command.');
+          if (command === process.execPath && args.includes('--now')) args = ['--require', __filename, ...args];
+          return spawn(command, args, options);
+        };
+      `);
+      run = args => spawn(process.execPath, ['--require', preload,
+        path.join(__dirname, '../bin/spar.js'), ...args], {
+        env: { ...process.env, HOME: temp, USERPROFILE: temp, SPAR_HUB_DIR: sync.dbFolder(c), NO_COLOR: '1',
+          PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH },
+        encoding: 'utf8', timeout: 10_000
+      });
+      Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' });
+      child.spawnSync = (command, args) => {
+        assert.equal(command, '/usr/bin/stat');
+        assert.deepEqual(args, ['-f', '%Xf', fourthPath]);
+        return { status: 0, stdout: '40000000' };
+      };
+      for (const errno of ['EDEADLK', 'EPERM', 'EDEADLK', 'EPERM']) {
+        fs.openSync = (file, ...args) => {
+          if (file === fourthPath) throw Object.assign(new Error('fixture online-only journal'), { code: errno });
+          return open(file, ...args);
+        };
+        const waiting = peer(tick(c));
+        assert.equal(waiting.waiting, 'journal downloading');
+        assert.equal(waiting.failures, 0);
+        assert.equal(waiting.flagged, false);
+        assert.equal(waiting.last_error.code, 'dataless');
+        assert.equal(waiting.last_error.errno, errno);
+        assert.equal(waiting.last_error.message, '4.bin: Could not read or verify journal batch.');
+        assert.equal(waiting.hint, advice);
+        assert.equal(waiting.seq, 3);
+      }
+      const statusRun = run(['hub', 'sync', 'status']);
+      assert.equal(statusRun.status, 0, statusRun.stderr);
+      const status = JSON.parse(statusRun.stdout);
+      assert.equal(peer(status).waiting, 'journal downloading');
+      assert.equal(peer(status).last_error.errno, 'EPERM');
+      assert.equal(status.online_only_journals, 1);
+      assert.ok(status.download_warning.includes(advice));
+
+      const doctor = run(['doctor']);
+      // Doctor exits non-zero when players are missing (as on CI machines); only the warning matters here.
+      assert.match(doctor.stderr, /1 online-only journal file/);
+      assert.ok(doctor.stderr.includes(advice), doctor.stderr);
+      ok('Mac journal read denials wait, and terminal status and doctor warn about pending online-only files');
+    } finally {
+      fs.openSync = open;
+      child.spawnSync = spawn;
+      Object.defineProperty(process, 'platform', platform);
+    }
+    const lstat = fs.lstatSync;
+    let inspected = 0;
+    try {
+      fs.lstatSync = (file, ...args) => {
+        const found = lstat(file, ...args);
+        if (file === fourthPath && ++inspected === 2) found.ino += 1n;
+        return found;
+      };
+      const changing = peer(tick(c));
+      assert.equal(changing.waiting, 'journal downloading');
+      assert.equal(changing.last_error.code, 'EAGAIN');
+      assert.equal(changing.failures, 0);
+    } finally { fs.lstatSync = lstat; }
     keys.set(cDevice, randomBytes(32));
     assert.equal(peer(tick(c)).failures, 1);
     assert.deepEqual(all(c, 'SELECT instructions FROM projects'), [['While paused']]);
     keys.set(cDevice, cKey);
-    assert.equal(peer(tick(c)).seq, 4);
+    const nowRun = run(['hub', 'sync', 'now']);
+    assert.equal(nowRun.status, 0, nowRun.stderr);
+    const resumed = peer(JSON.parse(nowRun.stdout));
+    assert.equal(resumed.seq, 4);
+    const caughtUp = run(['hub', 'sync', 'status']);
+    assert.equal(caughtUp.status, 0, caughtUp.stderr);
+    assert.equal(JSON.parse(caughtUp.stdout).download_warning, undefined);
+    assert.equal(resumed.last_error, null);
+    assert.equal(resumed.waiting, null);
     assert.deepEqual(all(c, 'SELECT instructions FROM projects'), [['After restart']]);
     ok('publication retries reuse staged bytes and a wrong key cannot advance the receiver');
 
@@ -337,6 +443,69 @@ module.exports = function testSync(ok) {
       } finally { fresh.close(); }
     } finally { fs.openSync = unavailable; }
     ok('an unreadable online-only placeholder waits without counting as a failure');
+
+    const systemRoot = process.env.SystemRoot;
+    const cloudFile = path.join(shared, "online-only with 'quotes'.bin");
+    let probes = 0;
+    let reads = 0;
+    const read = () => ++reads;
+    try {
+      child.spawnSync = (command, args, options) => {
+        assert.equal(options.shell, false);
+        assert.equal(command, '/usr/bin/stat');
+        ++probes;
+        assert.deepEqual(args, ['-f', '%Xf', cloudFile]);
+        return { status: 0, stdout: '40000020' };
+      };
+      assert.equal(readCloudFile(cloudFile, read, 'darwin'), 1);
+      assert.equal(probes, 0, 'A readable journal does not spawn stat.');
+      const denied = Object.assign(new Error('fixture dataless read'), {
+        code: 'UNKNOWN', errno: -os.constants.errno.EDEADLK
+      });
+      assert.throws(() => readCloudFile(cloudFile, () => { throw denied; }, 'darwin'),
+        { code: 'dataless', errno: 'EDEADLK', downloadPending: true });
+      assert.equal(readCloudFile(cloudFile, read, 'darwin'), 2);
+      assert.equal(probes, 1);
+
+      for (const error of [denied, Object.assign(new Error('fixture deadlock'), { code: 'EDEADLK' })]) {
+        assert.throws(() => readCloudFile(cloudFile, () => { throw error; }, 'linux'),
+          actual => actual === error);
+      }
+
+      process.env.SystemRoot = 'C:\\Windows';
+      let flags = 0;
+      child.spawnSync = (command, args, options) => {
+        assert.equal(command, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+        assert.equal(options.shell, false);
+        assert.equal(Buffer.from(options.input, 'base64').toString('utf8'), cloudFile);
+        assert.ok(args.every(arg => !arg.includes(cloudFile)));
+        return { status: 0, stdout: String(flags) };
+      };
+      const io = Object.assign(new Error('fixture access failure'), { code: 'EPERM' });
+      for (flags of [0x400000, 0x1000, 0]) {
+        assert.throws(() => readCloudFile(cloudFile, () => { throw io; }, 'win32'),
+          error => flags ? error.downloadPending === true && error.code === io.code : error === io);
+      }
+      for (const error of [denied, Object.assign(new Error('fixture deadlock'), { code: 'EDEADLK' })]) {
+        assert.throws(() => readCloudFile(cloudFile, () => { throw error; }, 'win32'),
+          actual => actual === error);
+      }
+      assert.equal(readCloudFile(cloudFile, read, 'win32'), 3);
+    } finally {
+      child.spawnSync = spawn;
+      if (systemRoot === undefined) delete process.env.SystemRoot;
+      else process.env.SystemRoot = systemRoot;
+    }
+    ok('Mac stat gets a literal path and Windows recall attributes distinguish download errors');
+
+    const keyWait = sync.syncIfEnabled(c, { get() { throw downloadWait('dataless', 'EPERM'); } });
+    assert.equal(keyWait.waiting, 'journal downloading');
+    assert.equal(sync.status(c).last_error.code, 'dataless');
+    assert.equal(sync.status(c).last_error.errno, 'EPERM');
+    assert.equal(keyWait.hint, advice);
+    assert.equal(sync.status(c).last_error.message, 'Could not read sync key file.');
+    assert.equal(tick(c).last_error, undefined);
+    ok('a pending protected key download appears in status and clears when readable');
 
     const lagging = openHub(path.join(temp, 'lagging'));
     try {

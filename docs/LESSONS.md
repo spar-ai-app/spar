@@ -2,6 +2,8 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Derive fixture errno values from the host and gate Darwin-specific download errors by platform.
+
 - Remember an unfinished receive before its first cursor commit, and give an expired slice a shorter retry delay than a missing file.
 - A fresh SQLite query still reads the old hub after the database file is replaced. Compare the file identity before listing projects.
 - Re-prepare a receive chunk when SQLite data_version changes between read and write. Keep the worker's lease renewal out of that window.

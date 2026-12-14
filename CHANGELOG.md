@@ -5,6 +5,9 @@
 - Accept up to ten OAuth redirect URIs per client so Gemini can register all six, and log the redirect rule that rejected a registration.
 - Reload remote sign-in code alongside tools after an install while preserving connections and sign-ins in progress.
 - Show reported web searches in terminal and connector progress, explain unknown player sign-in, refresh connector project lists, and freeze elapsed time on interrupt.
+- Download online-only hub sync journals on Mac and Windows, and show pending downloads in sync status without counting peer failures.
+- Download online-only hub sync journals and key files on Mac and Windows, and show pending downloads in sync status without counting peer failures.
+- Wait for online-only hub sync journals and key files without counting peer failures. On Mac, sync status and doctor warn about pending online-only journals and advise making the sync folder available offline.
 
 - Reload remote sign-in code alongside tools after an install while preserving connections and sign-ins in progress.
 - Record search query lengths in diagnostics and audits, and end debates on a concession without awarding a point.

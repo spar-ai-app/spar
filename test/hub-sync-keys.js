@@ -44,10 +44,16 @@ module.exports = function testSyncKeys(ok) {
       }
     }
   `);
+  let onlineOnly;
+  let denial;
   try {
     cp.spawnSync = (file, args, options) => {
       if (file === '/usr/bin/security') {
         return originalSpawn(process.execPath, [security, keychain, ...args], options);
+      }
+      if (file === '/usr/bin/stat') {
+        assert.deepEqual(args.slice(0, 2), ['-f', '%Xf']);
+        return { status: 0, stdout: args[2] === onlineOnly ? '40000000' : '0' };
       }
       assert.equal(path.basename(file), 'powershell.exe');
       return { status: 0, stdout: 'protected:' + options.input };
@@ -56,6 +62,64 @@ module.exports = function testSyncKeys(ok) {
     process.env.SystemRoot = 'C:\\Windows';
     delete require.cache[moduleName];
     const { keystore } = require(moduleName);
+    Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' });
+    const keyFile = path.join(temp, 'online-only.key');
+    const key = Buffer.alloc(32, 42);
+    fs.writeFileSync(keyFile, key.toString('hex'), { mode: 0o600 });
+    const { openSync: open, lstatSync: lstat, fstatSync: fstat } = fs;
+    try {
+      if (platform.value === 'win32') {
+        // Simulate POSIX metadata while keeping the fixture on the host filesystem.
+        const privateStat = stat => Object.defineProperties(stat, {
+          uid: { value: 1, writable: true, configurable: true },
+          mode: { value: fs.constants.S_IFREG | 0o600, writable: true, configurable: true }
+        });
+        process.getuid = () => 1;
+        fs.lstatSync = (file, ...args) => {
+          const stat = lstat(file, ...args);
+          return file === keyFile ? privateStat(stat) : stat;
+        };
+        fs.fstatSync = (fd, ...args) => privateStat(fstat(fd, ...args));
+      }
+      onlineOnly = keyFile;
+      fs.openSync = (file, flags, ...args) => {
+        if (file === keyFile && flags !== 'wx') {
+          assert.equal(flags, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+          if (denial) throw Object.assign(new Error('fixture online-only key'), { code: denial });
+        }
+        return open(file, flags, ...args);
+      };
+      const store = keystore(temp);
+      const settings = { device: 'a'.repeat(32), key_file: keyFile };
+      for (denial of ['EDEADLK', 'EPERM']) {
+        assert.throws(() => store.get(settings), { code: 'dataless', errno: denial, downloadPending: true });
+      }
+      denial = undefined;
+      assert.deepEqual(store.get(settings), key);
+      const legacy = { device: 'b'.repeat(32), key_file: path.join(temp, 'never-written.key') };
+      fs.writeFileSync(item(legacy.device), key.toString('hex'));
+      assert.deepEqual(store.get(legacy), key);
+      store.remove(legacy);
+      assert.equal(fs.existsSync(item(legacy.device)), false);
+      if (platform.value !== 'win32') {
+        fs.chmodSync(keyFile, 0o644);
+        assert.throws(() => store.get(settings), /private regular file/);
+        fs.chmodSync(keyFile, 0o600);
+      }
+      store.remove(settings);
+      assert.equal(fs.existsSync(keyFile), false);
+      store.put(settings, key);
+      assert.deepEqual(store.get(settings), key);
+    } finally {
+      fs.openSync = open;
+      fs.lstatSync = lstat;
+      fs.fstatSync = fstat;
+      if (platform.value === 'win32') delete process.getuid;
+      onlineOnly = undefined;
+      Object.defineProperty(process, 'platform', platform);
+    }
+    ok('a macOS key file waits for download and retains private-file checks');
+
     for (const mode of ['darwin', 'win32', ...(platform.value === 'win32' ? [] : ['linux'])]) {
       const root = fs.mkdirSync(path.join(temp, mode), { recursive: true });
       const hub = path.join(root, 'hub');
