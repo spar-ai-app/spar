@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix Gemini connector sign-in by handing the browser to its OAuth callback on a separate page so it can follow redirects across origins.
+
 - Log why remote OAuth token and revocation requests were refused, with the authentication style and recognized form field names.
 
 - Accept up to ten OAuth redirect URIs per client so Gemini can register all six, and log the redirect rule that rejected a registration.

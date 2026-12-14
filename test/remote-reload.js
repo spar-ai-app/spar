@@ -5,6 +5,7 @@
 // behind a fake loopback HTTP and Tailscale Funnel harness while spawning real worker processes.
 
 const assert = require('node:assert/strict');
+const handoffUrl = require('./oauth-handoff');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -412,8 +413,8 @@ async function runScenario() {
         method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ request_id, csrf })
       });
-      assert.equal(consent.status, 303);
-      const code = new URL(consent.headers.get('location')).searchParams.get('code');
+      assert.equal(consent.status, 200);
+      const code = handoffUrl(await consent.text()).searchParams.get('code');
       return () => tokenRequest({
         grant_type: 'authorization_code', client_id, redirect_uri: redirect, code, code_verifier: verifier
       });

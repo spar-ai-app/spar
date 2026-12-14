@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const handoffUrl = require('./oauth-handoff');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -343,8 +344,10 @@ async function testRemote(ok = console.log, { http = true } = {}) {
     const authCode = async pendingRequest => {
       approve(pendingRequest);
       const response = await proceed(pendingRequest, { Origin: origin });
-      assert.equal(response.status, 303);
-      const url = new URL(response.headers.get('location'));
+      assert.equal(response.status, 200);
+      const url = handoffUrl(await response.text());
+      assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+      assert.equal(response.headers.get('cache-control'), 'no-store');
       assert.equal(url.searchParams.get('state'), 'client-state');
       return url.searchParams.get('code');
     };
@@ -756,8 +759,8 @@ module.exports.checkSecretClients = async function checkSecretClients(request, r
       assert.equal(pending?.redirect_uri, new URL(uri).origin);
       await run('approve', request_id, '--runs', 'chosen', '--global');
       const approved = await post('/authorize', { request_id, csrf }, { form: true, redirect: 'manual' });
-      assert.equal(approved.status, 303);
-      const location = new URL(approved.headers.get('location'));
+      assert.equal(approved.status, 200);
+      const location = handoffUrl(await approved.text());
       assert.ok(location.searchParams.has('code'));
       location.searchParams.delete('code');
       assert.equal(location.href, uri);
@@ -823,8 +826,8 @@ module.exports.checkSecretClients = async function checkSecretClients(request, r
     assert.equal((await proceed()).status, 403);
     await run('approve', request_id, '--runs', 'chosen', '--global');
     const approved = await proceed();
-    assert.equal(approved.status, 303);
-    const code = new URL(approved.headers.get('location')).searchParams.get('code');
+    assert.equal(approved.status, 200);
+    const code = handoffUrl(await approved.text()).searchParams.get('code');
     const exchange = { grant_type: 'authorization_code', redirect_uri: redirect, code, code_verifier: verifier };
     const refused = async (route, form, credentials, status, error, reason, auth) => {
       const offset = logs.length;
