@@ -449,3 +449,9 @@ before ranking titles or loading content. For approved remote connections, the
 maintainer specified the same grant and scope rules as remote history search,
 including the Chats exclusion. Remote resume keeps local-only exclusions.
 Fable privacy review is required before merge.
+
+### Phone and web connector preference (Maintainer, 13 Dec 2026)
+
+Local desktop connections can advertise a distinct machine name. With that
+setting, their tools ask phone and web chats to prefer the custom SPAR connector
+unless the user requests that machine.

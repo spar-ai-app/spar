@@ -1,3 +1,10 @@
+## 2026-12-13: Machine names for local connectors
+
+- Give local MCP connections an optional machine name. Translate tool names and routing guidance at the stdio boundary so shared tools and saved records keep their existing format.
+- Check syntax and tool name length at startup. Test default and tagged listings, calls, guidance, invalid names, environment precedence and remote parity.
+- Verify the Mac terminal help and errors, then list tools and consult from Claude Desktop on Mac. Check a neutral Codex request in claude.ai web and phone with both connectors enabled. On the PC, configure `--machine "PC"`, consult from Claude Desktop and repeat the phone routing check with the founder.
+- Remove the flag or environment setting to restore the default local connector names.
+
 ## 2026-12-13: Windows connector guard assembly
 
 - Compile the job guard once into `windows-job` in spar's private data directory and load it per turn with no cmdlets. Windows CI measured 17 to 26 seconds to ready per turn before this change.

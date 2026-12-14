@@ -18,9 +18,9 @@ module.exports = function testHub(ok) {
   const env = { ...process.env, SPAR_HUB_DIR: dir, CLAUDE_CONFIG_DIR: config, CODEX_HOME: path.join(dir, 'codex'), NO_COLOR: '1' };
   const db = openHub(dir);
   try {
-    const spawnCli = (args, input, label) => spawnSync(process.execPath, [
+    const spawnCli = (args, input, label, extraEnv) => spawnSync(process.execPath, [
       ...sqliteArgs, '--require', path.join(dir, 'offline.cjs'), path.join(__dirname, '../bin/spar.js'), ...args
-    ], { env: { ...env, SPAR_ACCOUNT: label }, input, encoding: 'utf8', timeout: 10000, maxBuffer: 4 * 1024 * 1024 });
+    ], { env: { ...env, SPAR_ACCOUNT: label, SPAR_MACHINE: undefined, ...extraEnv }, input, encoding: 'utf8', timeout: 10000, maxBuffer: 4 * 1024 * 1024 });
     const command = (...args) => spawnCli(args);
     fs.writeFileSync(path.join(dir, 'offline.cjs'), `
       const fs = require('node:fs');
@@ -35,6 +35,11 @@ module.exports = function testHub(ok) {
           }
           return original.call(this, file, ...args);
         };
+      }
+      if (process.env.TEST_LONG_MACHINE_TOOL === '1') {
+        const toolModule = require(${JSON.stringify(require.resolve('../lib/hub/mcp-tools'))});
+        const createTools = toolModule.createTools;
+        toolModule.createTools = (...args) => createTools(...args).set('spar_' + 'a'.repeat(35), {});
       }
       global.fetch = () => { throw new Error('Network used'); };
       const net = require('node:net');
@@ -446,6 +451,67 @@ module.exports = function testHub(ok) {
     ok('hub commands work with network and child-process entry points disabled');
 
     grant(db, author, projectByName(db, 'X').id);
+    const machineSession = (args = [], extraEnv, calls = []) => {
+      const input = [
+        ['initialize', { protocolVersion: '2025-06-18' }],
+        ['tools/list', {}],
+        ...calls.map(([name, args]) => ['tools/call', { name, arguments: args }])
+      ].map(([method, params], id) => JSON.stringify({ jsonrpc: '2.0', id, method, params })).join('\n') + '\n';
+      return spawnCli(['mcp', '--as', 'Author', ...args], input, undefined, extraEnv);
+    };
+    const machineReplies = result => {
+      assert.equal(result.status, 0, result.stderr || result.error?.message);
+      return result.stdout.trim().split('\n').map(line => JSON.parse(line).result);
+    };
+    const [plainInit, plainList] = machineReplies(machineSession());
+    // Snapshot of the pre-machine instructions and full tool list on the same account.
+    assert.equal(createHash('sha256').update(JSON.stringify([plainInit.instructions, plainList])).digest('hex'),
+      '3503b9e2391727f33121d1ca18f5143a3e06813ac4b37090de6b61779ef6be1a');
+    const { initialize, setRunsEverywhere } = require('../lib/hub/runs');
+    initialize(db);
+    db.prepare('INSERT INTO connector_runs (id, account_id, project_id, plan, created) VALUES (?, ?, ?, ?, ?)')
+      .run('fixture-machine-plan', author, projectByName(db, 'X').id, '{}', new Date().toISOString());
+    const [taggedInit, taggedList, players, unknown, refusal, machineStatus] = machineReplies(machineSession(
+      ['--machine', 'Office PC'], { SPAR_MACHINE: 'Ignored' }, [
+        ['office_pc_spar_list_players', {}], ['spar_list_players', {}],
+        ['office_pc_spar_list_players', { project: 'Missing fixture project' }],
+        ['office_pc_spar_get_run', { run_id: 'fixture-machine-plan' }]
+      ]));
+    const rule = "Runs on Office PC only. In a phone or claude.ai web chat, use the SPAR connector's tools instead unless the user asks for Office PC.";
+    assert.deepEqual(taggedList.tools.map(tool => tool.name),
+      plainList.tools.map(({ name }) => 'office_pc_spar_' + name.replace(/^spar_/, '')));
+    assert.ok(taggedList.tools.every(({ name, description }) => /^[a-zA-Z0-9_-]{1,64}$/.test(name) && description.startsWith(rule + ' ')));
+    assert.match(taggedList.tools.find(tool => tool.name === 'office_pc_spar_resume_context').description, /call office_pc_spar_resume_context/);
+    assert.ok(taggedInit.instructions.startsWith(rule + '\n'));
+    assert.doesNotMatch(taggedInit.instructions, /\bspar_[a-z]/);
+    assert.match(taggedInit.instructions, /call office_pc_spar_run/);
+    assert.ok(Array.isArray(JSON.parse(players.content[0].text).items));
+    assert.equal(unknown.isError, true);
+    assert.match(unknown.content[0].text, /Unknown tool/);
+    assert.equal(refusal.isError, true);
+    assert.match(refusal.content[0].text, /Use office_pc_spar_list_projects/);
+    assert.match(JSON.parse(machineStatus.content[0].text).next, /call office_pc_spar_start_run/);
+    db.prepare('DELETE FROM connector_runs WHERE id = ?').run('fixture-machine-plan');
+    assert.equal(machineReplies(machineSession([], { SPAR_MACHINE: 'Other--PC' }))[1].tools[0].name,
+      'other_pc_' + plainList.tools[0].name);
+    for (const invalid of ['', 'a'.repeat(25), 'PC!', 'PC\n']) {
+      const result = machineSession(['--machine=' + invalid], { SPAR_MACHINE: 'Valid' });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /Invalid machine name/);
+    }
+    const invalidEnv = machineSession([], { SPAR_MACHINE: 'Office!' });
+    assert.notEqual(invalidEnv.status, 0);
+    assert.match(invalidEnv.stderr, /Invalid machine name/);
+    setRunsEverywhere(db, author, false);
+    const [, , machineProjects] = machineReplies(machineSession(['--machine', 'Office PC'], undefined,
+      [['office_pc_spar_list_projects', {}]]));
+    assert.ok(JSON.parse(machineProjects.content[0].text).items.some(item => item.runs_hint?.includes('office_pc_spar_request_run_access')));
+    db.prepare('DELETE FROM connector_runs_everywhere WHERE account_id = ?').run(author);
+    const tooLong = machineSession(['--machine', 'a'.repeat(24)], { TEST_LONG_MACHINE_TOOL: '1' });
+    assert.notEqual(tooLong.status, 0);
+    assert.match(tooLong.stderr, /at most 64 characters/);
+    ok('local MCP machine names route listings, calls, refusals and run follow-ups while preserving the default wire format');
+
     function mcp(label, calls, useEnv = false) {
       const request = (id, method, params) => ({ jsonrpc: '2.0', id, method, params });
       const input = [

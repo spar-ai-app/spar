@@ -147,7 +147,7 @@ spar runs grant "My chat connector" Garden continuity:history:write
 ```
 
 The history write grant is optional and allows write-only app chat saves. History reads still follow `spar grant`. To connect Claude Desktop, Claude Code or Codex, see [Add spar to a chat app](#add-spar-to-a-chat-app) below.
-The second grant is optional and allows write-only app chat saves. For Claude Desktop, add a `spar` entry to `mcpServers` in the local app configuration. Use the absolute path to Node as `command` and `["/absolute/path/to/spar", "mcp", "--as", "My chat connector"]` as `args`. Claude Code and Codex use the same command below. Node 22.13 or later is required for these hub tools.
+The second grant is optional and allows write-only app chat saves. For Claude Desktop, add a `spar` entry to `mcpServers` in the local app configuration. Use the absolute path to Node as `command` and `["/absolute/path/to/spar", "mcp", "--as", "My chat connector", "--machine", "Office PC"]` as `args`. Claude Code and Codex use the same command below. Node 22.13 or later is required for these hub tools.
 
 Runs everywhere is one setting per account, not a row per project, so new projects are covered. Change it with `spar runs everywhere <account> on|off`, and see the current setting with `spar runs everywhere <account>`. Removing an account deletes its setting, so if you remove an account and add it again under the same label, runs everywhere is back on. Turn it off again if you want it off. With it off, the account goes back to per-project `continuity:run` grants from `spar runs grant`, and grants you added before keep working. Remote connector accounts (claude.ai, ChatGPT or a phone through the tunnel) never run everywhere and `spar runs everywhere` refuses them. They keep explicit per-project grants.
 
@@ -250,6 +250,10 @@ Each failure adds one JSON line to `~/.spar/logs/mcp-errors.log`: the time, proc
 ### Add spar to a chat app
 
 For Claude Desktop, add a `spar` entry to `mcpServers` in the local app configuration. Use the absolute path to Node as `command` and `["/absolute/path/to/spar", "mcp", "--as", "My chat connector"]` as `args`. Node 22.5 or later is required for these hub tools.
+
+Use a different machine name on each computer, for example `--machine "PC"` on the PC. If a phone or claude.ai web chat sees both the local connector and the custom **SPAR** connector, the local tools tell it to use **SPAR** unless you ask for that machine. In Claude Desktop, you can use the local connector as usual. Its tools identify the computer, for example `office_pc_spar_consult` for `Office PC`. Use names that also produce distinct prefixes, since spaces, dashes and underscores all become underscores.
+
+Use 1 to 24 letters, digits, spaces, dashes or underscores. You can set `SPAR_MACHINE` in the local connector's environment. The flag takes precedence. Omit both settings to keep the original local tool names.
 
 For Claude Code, run:
 
