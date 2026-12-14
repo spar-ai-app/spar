@@ -32,6 +32,8 @@ Keep the synthetic hub fictional, including anything a connected client writes. 
 7. In Claude, open **Settings**, **Connectors**, then **Add custom connector**. In ChatGPT, open **Plugins**, select **+**, then **Add custom MCP server**. Paste the connector URL. Use `spar remote pending` to inspect the request. Run `spar remote approve <id>`, or use `spar remote approve <id> --runs <project>` to grant run access before the app fetches its first tool list. Then select **Continue** in the browser.
 8. Use `spar remote clients` to find the client ID. Run `spar remote grant <client-id> <project>`. Add `--checkpoint-write` only if setup allowed writing and you want to grant it to that client. Each client needs its own grant, and only the project selected during setup is available.
 
+If the same Claude account also uses a local Claude Desktop connector, name the custom connector **SPAR** and set `--machine` on each [local connector](HUB.md#add-spar-to-a-chat-app). The local tools then direct phone and claude.ai web chats to the custom connector by default.
+
 ## Set up private mode with Tailscale
 
 1. Install Tailscale and sign in to a tailnet you control. Put the CLI on PATH. On macOS, spar also checks `/Applications/Tailscale.app/Contents/MacOS/Tailscale`.

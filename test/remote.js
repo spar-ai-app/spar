@@ -47,6 +47,32 @@ async function testRemote(ok = console.log, { http = true } = {}) {
   try {
     const realDb = openHub(real);
     realDb.exec("CREATE TABLE real_marker (value TEXT); INSERT INTO real_marker VALUES ('unchanged');");
+    // Pin the actual bridge response without depending on permission to bind loopback.
+    const { createMcpHandler } = require('../lib/remote/bridge');
+    const { initialize } = require('../lib/hub/runs');
+    const { addAccount } = require('../lib/hub/store');
+    const wireDb = openHub(path.join(home, 'wire-fixture'));
+    initialize(wireDb);
+    const client = { id: addAccount(wireDb, 'remote', 'Machine routing fixture'), last_used: new Date().toISOString() };
+    const { handle } = createMcpHandler({ activation: { mode: 'RUNS' }, db: wireDb, store: { audit() {} } });
+    const wireRequest = (method, params) => handle(client, JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      {}, undefined, (status, body) => {
+        assert.equal(status, 200);
+        return body.result;
+      });
+    const previousMachine = process.env.SPAR_MACHINE;
+    try {
+      process.env.SPAR_MACHINE = 'Office PC';
+      const greeting = wireRequest('initialize', { protocolVersion: '2025-06-18' });
+      const listing = wireRequest('tools/list');
+      assert.equal(createHash('sha256').update(JSON.stringify([greeting.instructions, listing])).digest('hex'),
+        '6df0127cccb8419539c1dee0c54264eb7c4ecdaf162ffb24ea25620e439906a3');
+      ok('remote MCP keeps its original instructions, tool names and descriptions with SPAR_MACHINE set');
+    } finally {
+      if (previousMachine === undefined) delete process.env.SPAR_MACHINE;
+      else process.env.SPAR_MACHINE = previousMachine;
+      wireDb.close();
+    }
     realDb.close();
     const original = fs.readFileSync(realFile);
     assertRefused(remote('start', '--private'), /Private setup is incomplete or changed/);
