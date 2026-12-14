@@ -1179,6 +1179,158 @@ async function testSyncReview(ok) {
       }
     }],
 
+    ['detached catch-up spans slices, stops at its cap, and resumes every batch once', async () => {
+      const g = group();
+      const originalNodeOptions = process.env.NODE_OPTIONS;
+      const flags = process.execArgv.filter(arg => arg === '--experimental-sqlite');
+      const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+      function schedule(db, timeout, catchUpMs) {
+        return new Promise((resolve, reject) => {
+          const watchdog = setTimeout(() => reject(new Error('detached sync did not finish')), 10000);
+          assert.equal(sync.scheduleSync(db, { detached: true, timeout, catchUpMs,
+            onDone() { clearTimeout(watchdog); resolve(); },
+            onError(error) { clearTimeout(watchdog); reject(error); }
+          }), true);
+        });
+      }
+      try {
+        const sender = g.hub('sender');
+        const receiver = g.hub('receiver');
+        sync.configure(sender, g.shared, { key: Buffer.alloc(32, 17), keystore });
+        g.join(receiver, sender);
+        for (let i = 0; i < 10; i++) {
+          history(sender, { session: 'backlog-' + i });
+          tick(sender);
+        }
+        assert.equal(sync.config(sender).seq, 10);
+        receiver.exec(`CREATE TABLE applied_batches (seq INTEGER);
+          CREATE TRIGGER audit_received AFTER INSERT ON sync_peers
+          WHEN new.seq > 0 BEGIN INSERT INTO applied_batches VALUES (new.seq); END;`);
+        const preload = path.join(__dirname, 'fakes', 'sync-worker.cjs');
+        process.env.NODE_OPTIONS = `--require "${preload.replaceAll('\\', '/')}"`;
+        const capped = schedule(receiver, 240, 1000);
+        // Attach the rejection handler immediately while observing the running worker.
+        capped.catch(() => {});
+        for (let i = 0; !lease(receiver) && i < 100; i++) await wait(10);
+        const active = lease(receiver);
+        assert.ok(active);
+        assert.equal(sync.scheduleSync(receiver, { detached: true }), false);
+        const other = spawnSync(process.execPath, [...flags, '-e', `
+          const db = require('./lib/hub/store').openHub(process.argv[1]);
+          console.log(require('./lib/hub/sync').scheduleSync(db, { detached: true }));
+          db.close();
+        `, sync.dbFolder(receiver)], { encoding: 'utf8', timeout: 3000 });
+        assert.equal(other.status, 0, other.stderr);
+        assert.equal(other.stdout.trim(), 'false', 'another capture process must skip an active lease');
+        for (let i = 0; !sync.status(receiver).peers[0]?.seq && i < 100; i++) await wait(10);
+        if (!sync.status(receiver).peers[0]?.seq) await capped;
+        addProject(receiver, 'Local capture', '', date);
+        const cli = spawnSync(process.execPath, [...flags, path.join(__dirname, '../bin/spar.js'),
+          'hub', 'sync', 'status'], { encoding: 'utf8', timeout: 3000,
+          env: { ...process.env, SPAR_HUB_DIR: sync.dbFolder(receiver) } });
+        assert.equal(cli.status, 0, cli.stderr);
+        const peer = JSON.parse(cli.stdout).peers.find(peer => peer.device === sync.config(sender).device);
+        assert.ok(peer, cli.stdout);
+        assert.equal(peer.published_seq, 10);
+        assert.ok(peer.seq < peer.published_seq);
+        await capped;
+        const partial = sync.status(receiver).peers[0].seq;
+        assert.ok(partial > 1 && partial < 10, `cap committed ${partial} of 10 batches`);
+        assert.equal(lease(receiver), null);
+        await schedule(receiver, 320, 6000);
+        assert.deepEqual(column(receiver, 'SELECT seq FROM applied_batches ORDER BY rowid'),
+          Array.from({ length: 10 }, (_, i) => i + 1));
+        assert.equal(lease(receiver), null);
+        assert.equal(sync.status(receiver).peers[0].seq, 10);
+        assert.equal(receiver.prepare("SELECT count(*) AS count FROM projects WHERE name = 'Local capture'").get().count, 1);
+        const started = performance.now();
+        await schedule(receiver, 320, 6000);
+        assert.ok(performance.now() - started < 2000, 'caught-up work ends on the short tick');
+
+        const fresh = g.hub('fresh');
+        g.join(fresh, sender);
+        await schedule(fresh, 240, 6000);
+        assert.equal(sync.status(fresh).peers.find(peer => peer.device === sync.config(sender).device)?.seq, 10);
+      } finally {
+        if (originalNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+        else process.env.NODE_OPTIONS = originalNodeOptions;
+        g.close();
+      }
+    }],
+
+    ['detached catch-up ends at a batch that cannot apply, without counting a failure per slice', async () => {
+      const g = group();
+      const originalNodeOptions = process.env.NODE_OPTIONS;
+      try {
+        const sender = g.hub('sender');
+        const receiver = g.hub('receiver');
+        sync.configure(sender, g.shared, { key: Buffer.alloc(32, 17), keystore });
+        g.join(receiver, sender);
+        for (let i = 0; i < 2; i++) {
+          history(sender, { session: 'stuck-' + i });
+          tick(sender);
+        }
+        const settings = sync.config(sender);
+        fs.writeFileSync(path.join(g.root, settings.device, String(settings.epoch), '2.bin'), Buffer.alloc(64, 3));
+        const preload = path.join(__dirname, 'fakes', 'sync-worker.cjs');
+        process.env.NODE_OPTIONS = `--require "${preload.replaceAll('\\', '/')}"`;
+        const started = performance.now();
+        await new Promise((resolve, reject) => {
+          const watchdog = setTimeout(() => reject(new Error('detached sync did not finish')), 10000);
+          assert.equal(sync.scheduleSync(receiver, { detached: true, timeout: 2000, catchUpMs: 4000,
+            onDone() { clearTimeout(watchdog); resolve(); },
+            onError(error) { clearTimeout(watchdog); reject(error); }
+          }), true);
+        });
+        const peer = sync.status(receiver).peers.find(row => row.device === settings.device);
+        assert.equal(peer.seq, 1);
+        assert.equal(peer.failures, 1, 'one tick counts one failure');
+        assert.ok(performance.now() - started < 3000, 'a stuck peer does not hold the worker to its cap');
+      } finally {
+        if (originalNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+        else process.env.NODE_OPTIONS = originalNodeOptions;
+        g.close();
+      }
+    }],
+
+    ['a detached watchdog stops blocked apply after the scheduling process exits', async () => {
+      const g = group();
+      let worker;
+      const { writerAlive } = require('../lib/hub/matches');
+      const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+      try {
+        const sender = g.hub('sender');
+        const receiver = g.hub('receiver');
+        sync.configure(sender, g.shared, { key: Buffer.alloc(32, 17), keystore });
+        g.join(receiver, sender);
+        history(sender);
+        tick(sender);
+        const preload = path.join(__dirname, 'fakes', 'sync-worker.cjs').replaceAll('\\', '/');
+        const started = performance.now();
+        const parent = spawnSync(process.execPath,
+          [...process.execArgv.filter(arg => arg === '--experimental-sqlite'), '-e', `
+            const db = require('./lib/hub/store').openHub(process.argv[1]);
+            console.log(require('./lib/hub/sync').scheduleSync(db, { detached: true, catchUpMs: 1000 }));
+            db.close();
+          `, sync.dbFolder(receiver)], { encoding: 'utf8', timeout: 3000,
+            env: { ...process.env, NODE_OPTIONS: `--require "${preload}"`, SPAR_FIXTURE_SYNC_STALL: '1' } });
+        assert.equal(parent.status, 0, parent.stderr);
+        assert.equal(parent.stdout.trim(), 'true');
+        for (let i = 0; !worker && i < 100; i++) {
+          worker = lease(receiver);
+          if (!worker) await wait(10);
+        }
+        assert.ok(worker && writerAlive(worker), 'apply outlives its parent');
+        while (writerAlive(worker) && performance.now() - started < 8500) await wait(50);
+        assert.equal(writerAlive(worker), false, 'worker exits within the cap and shutdown margin');
+        assert.equal(sync.status(receiver).peers.length, 0);
+        assert.equal(tick(receiver).peers[0].seq, 1, 'the next worker reclaims the lease and applies the batch');
+      } finally {
+        if (worker && writerAlive(worker)) process.kill(worker.writer.pid, 'SIGKILL');
+        g.close();
+      }
+    }],
+
     ['N4: an autocapture tick schedules sync for its hub, and that worker tick publishes', async () => {
       const g = group();
       const scheduleSync = sync.scheduleSync;

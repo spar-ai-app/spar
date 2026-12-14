@@ -484,7 +484,8 @@ ignores conflicted-copy and temporary names. An unavailable file or an
 authenticated batch from a newer schema waits without raising the failure
 count. A batch waiting on history from another journal also leaves the failure
 count unchanged. `spar hub sync status` shows the last publish, peer progress, gaps
-and wait states. A counted peer failure includes `last_error` with a short code,
+and wait states. Compare a peer’s applied `epoch` and `seq` with its last observed
+`published_epoch` and `published_seq` to see how far it has caught up. A counted peer failure includes `last_error` with a short code,
 message and time. After three failures with a gap, status also suggests what
 to check. Applying a batch successfully clears the error.
 
@@ -540,11 +541,15 @@ the output and `sync status` give the location for manual removal. You can
 rerun `leave --yes` to retry failed deletions. Keys orphaned by older versions
 may need manual cleanup if the hub already lost their storage locations.
 
-Use `spar hub sync now` to sync on demand. The history autocapture
-scheduler starts a time-limited sync worker after capture. An on-demand sync
-also uses a separate worker. One worker can sync a hub at a time. A dead
-worker's lease can be taken over, and a worker that stops renewing its
-lease expires after 90 seconds.
+Use `spar hub sync now` to sync on demand. After automatic capture on macOS
+or Windows, a detached worker starts with a 7.5-second slice. If it runs out
+of time with batches still waiting, it continues in short slices
+for up to four minutes total, with up to five seconds for shutdown. A peer
+that waits on a gap or fails a batch is retried at the next capture. When it
+catches up it exits, and the next capture resumes from the saved cursor
+if work remains. Capture and connector runs can keep writing while it works.
+One worker can sync a hub at a time. A dead worker's lease can be taken over,
+and a worker that stops renewing its lease expires after 90 seconds.
 
 Sync retries a busy hub without waiting inside SQLite. It limits each chunk
 to 200 history changes and checks its write budget as it goes. A single SQLite

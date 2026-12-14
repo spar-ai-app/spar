@@ -4,8 +4,10 @@
 
 - Reload remote sign-in code alongside tools after an install while preserving connections and sign-ins in progress.
 - Record search query lengths in diagnostics and audits, and end debates on a concession without awarding a point.
+- Catch up hub sync backlogs for up to four minutes after automatic capture and show each peer’s published sequence in sync status.
+- Catch up hub sync backlogs for up to four minutes after automatic capture and show each peer's published sequence in sync status.
 
-- Support OAuth client secrets for the Gemini app’s custom remote connector.
+- Support OAuth client secrets for the Gemini app's custom remote connector.
 - Retry hub sync batches when local history changes and show the last peer error and its time in sync status.
 
 - Tag local MCP tools with `spar mcp --machine` so phone and web chats can prefer the SPAR remote connector.
@@ -43,7 +45,7 @@
 
 - On Windows, Claude API key and budget operations retry when another process releases a contended lock during acquisition.
 
-- The first Claude API key becomes the default with auto-pick on. Terminal and connector requests require an explicit alias when the default has auto-pick off. Doctor shows each key’s setting, and setup messages use portable key and budget commands.
+- The first Claude API key becomes the default with auto-pick on. Terminal and connector requests require an explicit alias when the default has auto-pick off. Doctor shows each key's setting, and setup messages use portable key and budget commands.
 
 - Terminal and connector turns report the ledger label when a Claude API budget expires just before sending.
 
@@ -59,7 +61,7 @@
 - Terminal matches support Claude API key aliases, defaults and independent budgets. Legacy setups keep their original secret, budget and spend history. Each continuation uses the same key and ledger as the opening request.
 
 - Removed the animated demos from the README and landing page.
-- Terminal and connector OpenRouter turns check key credit against the model’s full output allowance. The terminal checks the key and shows likely and maximum estimates before play.
+- Terminal and connector OpenRouter turns check key credit against the model's full output allowance. The terminal checks the key and shows likely and maximum estimates before play.
 - Player instructions ask for direct, efficient answers that keep the evidence and reasoning the task needs.
 - Players receive full diffs, attachments, piped input, planner notes, relay replies and selected recall text. Claude API continues replies that reach the model output limit. OpenRouter uses its model output limit. Gemini connector users need to rerun their lockdown probe.
 - Claude API budgets reserve $0.064 to $6.35 per request before prompt costs and need at least 90 minutes left. A $1 cap cannot cover Sonnet, Opus or Fable.
