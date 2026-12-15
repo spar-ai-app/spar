@@ -82,11 +82,16 @@ async function testSyncReview(ok) {
         initialize(mac);
         const project = addProject(mac, 'Orchard');
         const config = { clients: [] };
+        const events = [];
+        const audit = ({ event }) => events.push(event);
+        createMcpHandler({ activation: { mode: 'RUNS' }, db: mac,
+          store: { audit, config() { throw new Error('fixture: registrations unreadable'); } } });
+        assert.deepEqual(events, ['chat_relabel_failed']);
         const bridge = () => createMcpHandler({ activation: { mode: 'RUNS' }, db: mac,
           // Saving the app name fails here on purpose: a busy registrations file must not fail the connection.
-          store: { config: () => config, audit() {}, saveConfig() { throw new Error('fixture: registrations busy'); } } });
+          store: { config: () => config, audit, saveConfig() { throw new Error('fixture: registrations busy'); } } });
         const handler = bridge();
-        for (const [name, app, init] of [['gEmInI', 'Gemini'], ['ChatGPT', 'ChatGPT'], ['Claude', 'Claude'],
+        for (const [name, app, init] of [['gEmInI', 'Gemini'], ['Google', 'Gemini'], ['gOoGlE', 'Gemini'], ['ChatGPT', 'ChatGPT'], ['Claude', 'Claude'],
           ['Gemini secret', 'Remote'], ['MCP client', 'Claude', 'Anthropic/ClaudeAI'], ['claude-code', 'Claude']]) {
           const id = 'spar_client_' + String(config.clients.length).repeat(48);
           const client = { id, name, approved: true, last_used: new Date().toISOString() };
@@ -97,15 +102,25 @@ async function testSyncReview(ok) {
           const request = (method, params) => handler.handle(client, JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
             config, (_, body) => assert.equal(JSON.parse(body).result.isError, undefined, body),
             (_, body) => assert.ok(body.result), undefined, undefined, undefined, () => ({}));
-          if (init) request('initialize', { protocolVersion: '2025-06-18', clientInfo: { name: init } });
           request('tools/call', { name: 'spar_save_conversation', arguments: { project, chat_id: 'garden',
             messages: [{ id: 'one', role: 'user', content: 'marigolds' }] } });
+          if (init) {
+            const title = () => mac.prepare('SELECT native_title FROM conversation_segments WHERE provider_account_id = ?').get(id).native_title;
+            assert.equal(title(), 'Remote');
+            const identify = name => request('initialize', { protocolVersion: '2025-06-18', clientInfo: { name } });
+            identify(init);
+            assert.equal(events.filter(event => event === 'chat_app_save_failed').length, 1);
+            assert.equal(title(), 'Claude');
+            identify('ChatGPT');
+            assert.equal(title(), 'Claude');
+          }
           const row = searchMessages(mac, id, 'marigolds').find(hit => hit.account_id === id);
           assert.equal(row.provider, app.toLowerCase());
           assert.equal(row.account_label, app + ' (remote …' + id.slice(-8) + ')');
         }
         const id = config.clients[0].id;
         mac.prepare('UPDATE conversation_segments SET native_title = NULL WHERE provider_account_id = ?').run(id);
+        mac.prepare("UPDATE conversation_segments SET native_title = 'Remote' WHERE provider_account_id = ?").run(config.clients[1].id);
         tick(mac);
         tick(pc);
         bridge();
@@ -119,8 +134,12 @@ async function testSyncReview(ok) {
         pc.prepare("INSERT INTO access_grants SELECT ?, id, ? FROM projects WHERE name = 'Orchard'").run(reader, date);
         assert.equal(searchMessages(pc, reader, 'marigolds', { account: id }).length, 1);
         const hits = searchMessages(pc, reader, 'marigolds', { provider: 'gemini' });
-        assert.deepEqual(hits.map(hit => hit.account_label), ['Gemini (remote …00000000)']);
-        assert.equal(searchMessages(pc, reader, 'marigolds').length, 6);
+        assert.deepEqual(hits.map(hit => hit.account_label).sort(),
+          ['Gemini (remote …00000000)', 'Gemini (remote …11111111)', 'Gemini (remote …22222222)']);
+        const all = searchMessages(pc, reader, 'marigolds');
+        assert.equal(all.length, 8);
+        assert.equal(all.find(hit => hit.account_label === 'Claude (remote …66666666)').provider, 'claude');
+        assert.equal(all.find(hit => hit.account_label === 'Remote (remote …55555555)').provider, 'remote');
       } finally {
         if (home === undefined) delete process.env.HOME;
         else process.env.HOME = home;
