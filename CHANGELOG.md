@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Gemini chats registered as Google now show Gemini. Older Remote labels update when the connector identifies the app.
+
 - Remote chat history now shows the saving app and a short connection ID, including in provider searches and synced hubs.
 
 - Restore remote connector permissions with `approve --like` or `grant-like`. Approval warns about missing runs and chat saving. Private connectors now honor explicit chat save grants.

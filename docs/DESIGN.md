@@ -2,7 +2,7 @@
 
 - Show the saving app in terminal and connector history for Gemini, ChatGPT and Claude web and phone, plus Claude Desktop custom connectors on Mac and PC.
 - Keep remote grant and sync identities unchanged. Use the synced native title of otherwise untitled app segments for a fixed app name.
-- On connector startup fill only missing app titles from registration records. Unknown names show Remote. Initialize can identify generic clients.
+- Share canonical names with registration validation. Map Google to Gemini. At startup and on identification, fill missing titles and upgrade Remote only for that remote client’s spar-app segments. Audit failures without blocking connections. Test late identification, sync and repeat runs.
 - Use the same display fields for history and provider filters. No raw client names reach labels.
 - Test actual bridge saves, repeat migration and two-hub sync. Removing the display projection restores the old view.
 
