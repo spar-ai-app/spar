@@ -1,3 +1,11 @@
+## 2026-12-14 Remote chat labels
+
+- Show the saving app in terminal and connector history for Gemini, ChatGPT and Claude web and phone, plus Claude Desktop custom connectors on Mac and PC.
+- Keep remote grant and sync identities unchanged. Use the synced native title of otherwise untitled app segments for a fixed app name.
+- On connector startup fill only missing app titles from registration records. Unknown names show Remote. Initialize can identify generic clients.
+- Use the same display fields for history and provider filters. No raw client names reach labels.
+- Test actual bridge saves, repeat migration and two-hub sync. Removing the display projection restores the old view.
+
 ## 2026-12-14 Reconnect permissions
 
 Restore access by explicit ID for Claude web, phone and Desktop custom connectors, ChatGPT and Gemini web and phone on Mac and PC.

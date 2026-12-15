@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remote chat history now shows the saving app and a short connection ID, including in provider searches and synced hubs.
+
 - Restore remote connector permissions with `approve --like` or `grant-like`. Approval warns about missing runs and chat saving. Private connectors now honor explicit chat save grants.
 
 - Keep the same refresh token for OAuth clients that authenticate with a secret, so Gemini stays signed in when it reuses the token.

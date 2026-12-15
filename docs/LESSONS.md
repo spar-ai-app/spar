@@ -302,3 +302,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - A remote worker version can advance while OAuth routes still serve old code from the front. Verify discovery and registration after an installed update as well as the tool version.
 - When a live OAuth update changes what client records can contain, test the next request against a front that started with the old storage validator.
 - Allowlist OAuth form field names in refusal logs because arbitrary keys can carry credentials too.
+- Keep remote permissions and sync identities separate from the app name shown in chat history.

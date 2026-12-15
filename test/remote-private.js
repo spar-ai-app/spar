@@ -295,6 +295,14 @@ async function privateSession(write, runsOnly) {
         const record = config.clients.find(item => item.id === client);
         assert.equal(record.image_usage.count, 2);
         record.image_usage.count = 20;
+        // chat-labels: the real store keeps a known app name and rejects anything else.
+        record.initializedApp = 'Gemini';
+        store.saveConfig(config, mode);
+        assert.equal(store.config({ mode }).clients.find(item => item.id === client).initializedApp, 'Gemini');
+        record.initializedApp = 'Evil<script>';
+        store.saveConfig(config, mode);
+        assert.throws(() => store.config({ mode }), /registrations are invalid/);
+        record.initializedApp = 'Gemini';
         store.saveConfig(config, mode);
         assert.match((await start()).content[0].text, /daily image limit/);
         await runRemote(['deny-images', client]);

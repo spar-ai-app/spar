@@ -68,6 +68,65 @@ async function testSyncReview(ok) {
   const lease = db => JSON.parse(db.prepare("SELECT value FROM sync_settings WHERE key = 'worker'").get()?.value ?? 'null');
 
   const cases = [
+    ['remote app labels survive repeat migration and sync without changing grants', () => {
+      const g = group();
+      const home = process.env.HOME;
+      process.env.HOME = g.dir;
+      try {
+        const mac = g.hub('mac'), pc = g.hub('pc');
+        g.init(mac);
+        g.join(pc, mac);
+        const { initialize, historyScope } = require('../lib/hub/runs');
+        const { createMcpHandler } = require('../lib/remote/bridge');
+        const { searchMessages } = require('../lib/hub/search');
+        initialize(mac);
+        const project = addProject(mac, 'Orchard');
+        const config = { clients: [] };
+        const bridge = () => createMcpHandler({ activation: { mode: 'RUNS' }, db: mac,
+          // Saving the app name fails here on purpose: a busy registrations file must not fail the connection.
+          store: { config: () => config, audit() {}, saveConfig() { throw new Error('fixture: registrations busy'); } } });
+        const handler = bridge();
+        for (const [name, app, init] of [['gEmInI', 'Gemini'], ['ChatGPT', 'ChatGPT'], ['Claude', 'Claude'],
+          ['Gemini secret', 'Remote'], ['MCP client', 'Claude', 'Anthropic/ClaudeAI'], ['claude-code', 'Claude']]) {
+          const id = 'spar_client_' + String(config.clients.length).repeat(48);
+          const client = { id, name, approved: true, last_used: new Date().toISOString() };
+          config.clients.push(client);
+          addAccount(mac, 'remote', id, date, id);
+          mac.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(id, project, historyScope);
+          mac.prepare('INSERT INTO access_grants VALUES (?, ?, ?)').run(id, project, date);
+          const request = (method, params) => handler.handle(client, JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+            config, (_, body) => assert.equal(JSON.parse(body).result.isError, undefined, body),
+            (_, body) => assert.ok(body.result), undefined, undefined, undefined, () => ({}));
+          if (init) request('initialize', { protocolVersion: '2025-06-18', clientInfo: { name: init } });
+          request('tools/call', { name: 'spar_save_conversation', arguments: { project, chat_id: 'garden',
+            messages: [{ id: 'one', role: 'user', content: 'marigolds' }] } });
+          const row = searchMessages(mac, id, 'marigolds').find(hit => hit.account_id === id);
+          assert.equal(row.provider, app.toLowerCase());
+          assert.equal(row.account_label, app + ' (remote …' + id.slice(-8) + ')');
+        }
+        const id = config.clients[0].id;
+        mac.prepare('UPDATE conversation_segments SET native_title = NULL WHERE provider_account_id = ?').run(id);
+        tick(mac);
+        tick(pc);
+        bridge();
+        const changes = () => mac.prepare('SELECT total_changes() AS n').get().n;
+        const before = changes();
+        bridge();
+        assert.equal(changes(), before);
+        tick(mac);
+        tick(pc);
+        const reader = addAccount(pc, 'local', 'Reader');
+        pc.prepare("INSERT INTO access_grants SELECT ?, id, ? FROM projects WHERE name = 'Orchard'").run(reader, date);
+        assert.equal(searchMessages(pc, reader, 'marigolds', { account: id }).length, 1);
+        const hits = searchMessages(pc, reader, 'marigolds', { provider: 'gemini' });
+        assert.deepEqual(hits.map(hit => hit.account_label), ['Gemini (remote …00000000)']);
+        assert.equal(searchMessages(pc, reader, 'marigolds').length, 6);
+      } finally {
+        if (home === undefined) delete process.env.HOME;
+        else process.env.HOME = home;
+        g.close();
+      }
+    }],
     ['finished runs travel in both directions and remote status and results respect history grants', async () => {
       const g = group();
       try {
@@ -112,6 +171,11 @@ async function testSyncReview(ok) {
           await pending?.afterLock?.();
           return response.result ?? { isError: true, content: [{ text: response.error.message }] };
         };
+        // A broken registration file must not stop the connector from starting (chat-labels relabel is best effort).
+        assert.doesNotThrow(() => createMcpHandler({ activation: { mode: 'PRIVATE', run: 'fixture', dir: g.dir, port: 12345, pid: process.pid },
+          db: mac, checkPrivate: () => {}, store: {
+            state: () => ({}), config: () => { throw new Error('fixture: unreadable registrations'); }, audit: () => {}, saveConfig: () => {}
+          } }));
         const runsOnly = caller(bridge('RUNS'));
         const call = caller(bridge('PRIVATE'));
         const args = { run_id: run.id };
