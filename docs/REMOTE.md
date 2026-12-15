@@ -21,6 +21,18 @@ Cloudflare carries the app's requests to your machine. OAuth approval establishe
 
 Keep the synthetic hub fictional, including anything a connected client writes. The database stays on your computer. Retrieved text goes to the connected AI provider and may pass through your tunnel provider during testing.
 
+## Reconnect a chat app
+
+Claude.ai, ChatGPT and Gemini on web and phone, and the Claude Desktop custom connector, can register a new client on reconnect. The same owner commands apply on Mac and PC.
+
+1. Run `spar remote clients`. Check the old ID, its `runProjects` (project names) and `canSave` (chat saving in at least one project). These fields show active access, so a revoked client shows no active grants.
+2. Check the new callback and request with `spar remote pending`. Run `spar remote approve <request-id> --like <old-client>` before continuing in the app. Use a full client ID or its unique last eight characters. Private approvals can also add `--runs <project>` and `--global`.
+3. Already finished sign-in? Run `spar remote grant-like <new-client> <old-client>` and refresh the app's tools. The target must be approved and active. The source can be revoked. Both clients must be registered in the same connector mode.
+
+Copying adds all grants allowed by setup, including project and global history, checkpoint writing, runs, chat saving and image generation. It keeps existing grants and leaves sign-ins separate. Apps choose their own names. Matching names only trigger a warning about missing runs or saving. Verify both IDs before copying.
+
+To grant just one permission, use `spar remote grant <client> <project> --run` or `spar remote grant <client> <project> --save`. Without a project these use the selected project or Chats. For a previous run owned by this client, `spar remote grant <client> <run-id> --for-run` restores run access to its project. These commands also accept unique eight-character suffixes.
+
 ## Connect Gemini to the private connector
 
 1. Start the private connector using the setup below. Use `--all-projects` during setup if you want to grant global history.
@@ -72,7 +84,8 @@ spar remote start --synthetic
 spar remote status
 spar remote clients
 spar remote pending
-spar remote approve <request-id> [--runs <project>]... [--global]
+spar remote approve <request-id> [--runs <project>]... [--global] [--like <client>]
+spar remote grant-like <client> <from-client>
 spar remote deny <request-id>
 spar remote grant <client-id> "Fake Moon Orchard"
 spar remote grant <client-id> "Fake Moon Orchard" --checkpoint-write
@@ -85,7 +98,7 @@ Init creates a private directory at `~/.spar/remote` with `config.json`. The def
 
 When your app asks to connect, the terminal prints the request ID and the client-supplied name. The consent page also shows the full callback URI. Check that you started the request and recognize the callback. Run `spar remote approve <request-id>` locally, then click **Continue**. Use `spar remote deny <request-id>` to reject a request. Use `spar remote pending` to list requests awaiting approval, including their IDs, sanitized client names, callback URIs with queries removed, and creation times. Each approval is tied to one request and expires five minutes after the request starts. If Continue fails after consuming approval, start a new request.
 
-Use `spar remote clients` to find the approved client's ID. A new client has no project access. Grant adds `continuity:read` for one project. This covers project instructions, history, approved memory, resume context, checkpoints, working state and shared project files. Add `--checkpoint-write` to also grant `continuity:checkpoint:write`. This permission only allows creating checkpoints. Existing write grants become checkpoint write grants. Status and clients show the named permissions. Ungrant removes both permissions. Remote memory proposals and segment appends are disabled.
+Use `spar remote clients` to find the approved client's ID. A new client starts without project access unless you grant it during approval. Grant adds `continuity:read` for one project. This covers project instructions, history, approved memory, resume context, checkpoints, working state and shared project files. Add `--checkpoint-write` to also grant `continuity:checkpoint:write`. This permission only allows creating checkpoints. Existing write grants become checkpoint write grants. Status and clients show the named permissions. Ungrant removes both permissions. Remote memory proposals and segment appends are disabled.
 
 The project file tools under `continuity:read` are `spar_list_project_files`, `spar_search_project_files` and `spar_read_project_file`. They use the same project grant rules as the other read tools. Remote file reads return up to 8 KiB per page to fit the bridge response limit. Pass `next_offset` as `offset` to continue. The synthetic bridge serves files indexed in its separate fictional hub. The private bridge serves files indexed for the selected project. Folder management and scanning are owner CLI operations for the local hub.
 

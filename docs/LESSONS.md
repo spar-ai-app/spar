@@ -2,6 +2,8 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- A reconnect can register a fresh OAuth client. Compare project grants by ID, use self-declared names only for warnings, and test saving through the bridge as well as in SQLite.
+
 - Test repeated refreshes with the original token for OAuth clients that authenticate with a secret. Gemini can keep using it after the public-client replay window.
 
 - Test OAuth approval in a browser. Form submission CSP can block a later callback redirect, even when curl follows it.
