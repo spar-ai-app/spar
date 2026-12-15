@@ -75,6 +75,13 @@ async function privateSession(write, runsOnly) {
       client_id: id, redirect_uri: redirect, response_type: 'code', code_challenge_method: 'S256',
       code_challenge: createHash('sha256').update(verifier).digest('base64url')
     }));
+    const capture = async args => {
+      const lines = [];
+      const original = console.log;
+      console.log = line => lines.push(line);
+      try { await runRemote(args); } finally { console.log = original; }
+      return lines.join('\n');
+    };
     const html = await (await authorize(client)).text();
     const approval = html.match(/name="request_id" value="([^"]+)"/)[1];
     const csrf = html.match(/name="csrf" value="([^"]+)"/)[1];
@@ -369,6 +376,46 @@ async function privateSession(write, runsOnly) {
           projects.prepare('DELETE FROM projects WHERE id = ?').run(duplicate);
         }
       } finally { projects.close(); }
+      const { client_id: next } = await (await post('/register', { client_name: 'Test connector', redirect_uris: [redirect] })).json();
+      runOwner(['grant', next, 'chosen', 'continuity:run']);
+      const ledgerCopy = openHub(store.realLocation());
+      try {
+        const scopes = () => ledgerCopy.prepare('SELECT scope FROM connector_permissions WHERE account_id = ? ORDER BY scope')
+          .all(next).map(row => row.scope);
+        const nextForm = async () => {
+          const page = await (await authorize(next)).text();
+          return { request_id: page.match(/name="request_id" value="([^"]+)"/)[1],
+            csrf: page.match(/name="csrf" value="([^"]+)"/)[1] };
+        };
+        const first = await nextForm();
+        const afterAuthorize = scopes();
+        const plain = async id => capture(['approve', id]).catch(error => error.message);
+        ledgerCopy.exec('BEGIN IMMEDIATE');
+        let locked;
+        try { locked = await plain(first.request_id); } finally { ledgerCopy.exec('ROLLBACK'); }
+        const config = store.config({ mode: 'RUNS' });
+        const record = config.clients.find(c => c.id === next);
+        const created = record.created;
+        record.created = new Date(Date.now() - 601_000).toISOString();
+        store.saveConfig(config, 'RUNS');
+        const expired = await plain((await nextForm()).request_id);
+        record.created = created;
+        store.saveConfig(config, 'RUNS');
+        assert.deepEqual({ locked, expired, afterAuthorize }, {
+          locked: 'Request approved.', expired: 'Request approved.', afterAuthorize: ['continuity:run']
+        });
+        const denied = await nextForm();
+        await runRemote(['approve', denied.request_id, '--like', client]);
+        await runRemote(['deny', denied.request_id]);
+        assert.deepEqual(scopes(), ['continuity:run']);
+        const replaced = await nextForm();
+        await runRemote(['approve', replaced.request_id, '--like', client]);
+        const accepted = await nextForm();
+        assert.deepEqual(scopes(), ['continuity:run']);
+        await runRemote(['approve', accepted.request_id, '--like', client]);
+        assert.equal((await post('/authorize', accepted, true)).status, 200);
+        assert.deepEqual(scopes(), ['continuity:history:write', 'continuity:run']);
+      } finally { ledgerCopy.close(); }
       await runRemote(['revoke', client]);
       const revoked = await post('/mcp', { jsonrpc: '2.0', id: 3, method: 'tools/list' }, false, token);
       assert.equal(revoked.status, 401);
@@ -474,7 +521,12 @@ async function privateSession(write, runsOnly) {
     }
     assert.equal(state.error_code, 'api_cap_unverified');
     runOwner(['ungrant', client, 'chosen', 'continuity:run']);
-    assert.equal((await tool('get_run', { run_id: plan })).isError, true);
+    const lostRun = await tool('get_run', { run_id: plan });
+    assert.equal(lostRun.isError, true);
+    assert.ok(lostRun.content[0].text.includes('spar remote grant ' + client.slice(-8) + ' ' + plan + ' --for-run'));
+    await runRemote(['grant', client.slice(-8), plan, '--for-run']);
+    assert.ok(!(await tool('get_run', { run_id: plan })).isError);
+    runOwner(['ungrant', client, 'chosen', 'continuity:run']);
     assert.deepEqual(await projectAccess(), allProjects ? [{ id: 'other', history: false, runs: true }] : []);
     if (allProjects) runOwner(['ungrant', client, 'other', 'continuity:run']);
     assert.deepEqual(await list(), []);
@@ -538,21 +590,66 @@ async function privateSession(write, runsOnly) {
     // spar remote revoke: while the bridge runs only the bridge writes the sign-in file; with no bridge the command does.
     const tokensFile = path.join(os.homedir(), '.spar', 'remote', 'private-tokens.json');
     const signedInClients = () => JSON.parse(fs.readFileSync(tokensFile, 'utf8')).families.map(family => family.client_id);
-    const { client_id: second } = await (await post('/register', { client_name: 'Second connector', redirect_uris: [redirect] })).json();
+    const { client_id: second } = await (await post('/register', { client_name: 'Test connector', redirect_uris: [redirect] })).json();
     const secondPage = await (await authorize(second)).text();
     const secondRequest = {
       request_id: secondPage.match(/name="request_id" value="([^"]+)"/)[1],
       csrf: secondPage.match(/name="csrf" value="([^"]+)"/)[1]
     };
-    await runRemote(['approve', secondRequest.request_id]);
+    const denied = await tool('consult', { project: 'spar_access_' + 'b'.repeat(48) });
+    assert.doesNotMatch(denied.content[0].text, /spar_access_/);
+    for (const [name, flag] of [['save_conversation', '--save'], ['list_players', '--run']]) {
+      const refusal = await tool(name, { project: 'chosen' });
+      assert.equal(refusal.isError, true);
+      assert.ok(refusal.content[0].text.includes('spar remote grant ' + client.slice(-8) + ' "chosen" ' + flag), refusal.content[0].text);
+      await runRemote(['grant', client.slice(-8), 'chosen', flag]);
+      if (flag === '--save') {
+        const saveOnly = await runToolNames();
+        assert.ok(saveOnly.includes('spar_save_conversation') && !saveOnly.includes('spar_run'));
+      }
+    }
+    assert.ok((await runToolNames()).includes('spar_save_conversation'));
+    const chat = await tool('save_conversation', { project: 'chosen', chat_id: 'private-session',
+      messages: [{ id: '001', role: 'user', content: 'Private save' }] });
+    assert.equal(JSON.parse(chat.content[0].text).saved, 1);
+    await runRemote(['allow-images', client]);
+    if (allProjects) await runRemote(['grant', client, 'global']);
+    const approve = ['approve', secondRequest.request_id];
+    const config = store.config({ mode: 'PRIVATE' });
+    const collision = { ...config.clients.find(c => c.id === client), id: client.slice(0, 12) + 'abcdef00' + client.slice(20) };
+    config.clients.push(collision);
+    store.saveConfig(config, 'PRIVATE');
+    await assert.rejects(runRemote([...approve, '--like', client.slice(-8)]), /Ambiguous client ID/);
+    config.clients.pop();
+    store.saveConfig(config, 'PRIVATE');
+    await assert.rejects(runRemote([...approve, '--like', client, '--runs', 'missing']), /Unknown project/);
+    const warning = await capture(approve);
+    const pendingAccess = openHub(store.realLocation());
+    try {
+      assert.equal(pendingAccess.prepare('SELECT 1 FROM connector_permissions WHERE account_id = ?').get(second), undefined);
+    } finally { pendingAccess.close(); }
+    assert.ok(warning.includes('runs in Chosen') && warning.includes('chat saving') &&
+      warning.includes('spar remote approve ' + secondRequest.request_id + ' --like ' + client.slice(-8)) &&
+      warning.includes('spar remote grant-like ' + second.slice(-8) + ' ' + client.slice(-8)), warning);
+    await runRemote([...approve, '--like', client.slice(-8), ...(allProjects ? ['--runs', 'other'] : [])]);
+    assert.equal(await capture(approve), 'Request approved.');
     const secondApproval = await post('/authorize', secondRequest, true);
     const secondCode = handoffUrl(await secondApproval.text()).searchParams.get('code');
     assert.equal((await post('/token', {
       grant_type: 'authorization_code', client_id: second, redirect_uri: redirect, code: secondCode, code_verifier: verifier
     }, true)).status, 200);
     assert.ok(signedInClients().includes(client) && signedInClients().includes(second));
+    const listing = async () => JSON.parse(await capture(['clients'])).find(row => row.id === second);
+    const copy = await listing();
+    assert.ok(copy.images && copy.canSave && copy.runProjects.includes('Chosen'));
+    if (allProjects) assert.ok(copy.global && copy.runProjects.length === 2);
+    assert.deepEqual(copy.projects, JSON.parse(await capture(['clients'])).find(row => row.id === client).projects);
+    runOwner(['ungrant', second, 'chosen', 'continuity:history:write']);
+    assert.equal((await listing()).canSave, false);
     const beforeRevoke = fs.readFileSync(tokensFile, 'utf8');
     await runRemote(['revoke', client]);
+    await runRemote(['grant-like', second.slice(-8), client]);
+    assert.ok((await listing()).canSave);
     assert.equal(fs.readFileSync(tokensFile, 'utf8'), beforeRevoke);
     assert.equal((await post('/mcp', { jsonrpc: '2.0', id: 5, method: 'tools/list' }, false, token)).status, 401);
     await request('/.well-known/oauth-authorization-server');

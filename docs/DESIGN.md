@@ -1,3 +1,11 @@
+## 2026-12-14 Reconnect permissions
+
+Restore access by explicit ID for Claude web, phone and Desktop custom connectors, ChatGPT and Gemini web and phone on Mac and PC.
+* Reuse the locked remote CLI and hub transaction for additive approval and grant-like. Only warn on matching names. Reject ambiguous IDs.
+* Preserve setup limits, clear abandoned grants, defer pending image access to OAuth completion. No schema change or sign-in transfer.
+* Show effective runs and saving in clients. Check private and runs-only tool refusals and private save access.
+* Test OAuth reconnect, union, revoked sources, collisions, warnings and cleanup in remote-private. Revoke the target to undo access.
+
 ## 2026-12-14: Online-only sync files
 
 - macOS 26.6.2 with Dropbox File Provider: `fileproviderctl` has no materialize subcommand. Node reads in launchd GUI agents returned EDEADLK with both Background and Standard process types. Enabling dataless materialization with `setiopolicy_np` succeeded, but the Python read returned EPERM and the placeholder stayed dataless. The same reads in an interactive terminal downloaded the files.
