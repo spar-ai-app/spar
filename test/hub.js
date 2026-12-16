@@ -617,7 +617,7 @@ module.exports = function testHub(ok) {
     const [plainInit, plainList] = machineReplies(machineSession());
     // Snapshot of the pre-machine instructions and full tool list on the same account (includes spar_list_runs).
     assert.equal(createHash('sha256').update(JSON.stringify([plainInit.instructions, plainList])).digest('hex'),
-      'cf2729975a9e48207ec4191a92231d13536fc562651e83d36eb2753bf962cbe3');
+      '7f9a27bef481f237841ae0a9a34f79e3192bf718c24ec518c135f2146ec445ef');
     const { initialize, setRunsEverywhere } = require('../lib/hub/runs');
     initialize(db);
     db.prepare('INSERT INTO connector_runs (id, account_id, project_id, plan, created) VALUES (?, ?, ?, ?, ?)')

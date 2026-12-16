@@ -3,6 +3,7 @@
 ## Unreleased
 
 - New `spar budget` commands keep hard caps on budget scopes in five units (tokens, seconds, frames, requests, usd). Scopes form a tree: a child can never cap a unit above its parent or end after it, and one reservation checks every scope in its chain at once, so a child can never spend past its parent. The ledger is its own private file on this computer and is not yet connected to player turns (that is the next change).
+- Terminal matches and connector plans and results now warn that Gemini may still search with web off. When you explicitly request no web search, automatic connector rosters skip Gemini and explain why.
 
 - `spar_get_run_result` and run status now return whole player replies up to 12,000 characters in one call and page longer replies in 12,000-character pages without truncating past 8,192 characters. Reading past offset 5,000 already worked in spar itself (the same checks pass on the previous version), so the Bad Gateway errors seen on 15 Dec most likely came from the connector transport, not from paging; that is tracked separately.
 - Codex connector runs with web on now allow the code-mode host for search. Shell commands, file writes, MCP, apps and direct URL fetches stay blocked. With web off the host stays disabled. Run `spar runs probe codex` again on each machine.

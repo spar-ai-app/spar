@@ -68,7 +68,7 @@ const HELP = `
         --code                 code match in the current git repo
     -a, --auto                 no pauses: play until someone concedes
     -t, --turns <n>            stop after n turns (default with --auto: 6)
-        --no-web               no web search
+        --no-web               no web search except Gemini, which may still search
         --web                  allow web search in a code match (off by default)
         --left-model <m>       e.g. opus, sonnet, haiku, or a GPT model
         --right-model <m>
