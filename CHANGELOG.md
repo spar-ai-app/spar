@@ -3,6 +3,7 @@
 ## Unreleased
 
 - CI runs jobs independently and limits each job to 30 minutes.
+- Remove an unused hub label and its grants with `spar account remove <label>`. Accounts with data are protected.
 
 - Find chats with missing files using `spar account attachments-missing <label> --json`. Reimporting a chat can now fill missing or inaccessible files without replacing saved files.
 
