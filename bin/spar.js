@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { AGENTS, geminiCodeRefusal, geminiCodePreflight, geminiCodeExtraDeny, GEMINI_AGENTAPI, ensureAgentapi, sweepGeminiTurns } = require('../lib/agents');
+const { descriptorFor, validateRequest, classCommand } = require('../lib/model-descriptor');
 const { validPlayer, isNamedPlayer, player, playerIds, playerUsageFallback, runPlayers } = require('../lib/players');
 const openrouter = require('../lib/openrouter');
 const anthropicBudget = require('../lib/anthropic-budget');
@@ -27,7 +28,7 @@ const HELP = `
     spar image "<prompt>" [--out <file>] [--player codex] [--force]
     spar doctor                             check which players are ready
     spar plan "<task>" [--code] [--planner <player>] [--players a,b,c]
-              [--prefer type=player] [--use-api-keys] [--json]
+              [--model-class <a,b>] [--prefer type=player] [--use-api-keys] [--json]
                                             split a task into pieces and pick a player
                                             for each (plan only, nothing is run)
     API key providers: ${apiKeys.providerIds.join(', ')}
@@ -39,7 +40,9 @@ const HELP = `
     spar keys remove <provider> <alias>
     spar keys budget <provider>[@alias] [--amount <usd> --expires <date>]
     spar players overage <claude player> on|off   control paid extra usage
-    spar players list                       show player IDs, sign-in status and usage
+    spar players list [--json]              show players and model classes
+    spar models classes list                list allowed namespaced classes
+    spar models classes allow|disallow <namespace:name>
     spar players add <claude|codex> <profile>   set up a separate sign-in
     spar remote setup [--tailscale] [--all-projects]
                                             guide private remote connector setup
@@ -63,6 +66,7 @@ const HELP = `
                                claude, codex, gemini, claude@<profile>, codex@<profile>,
                                or anthropic:<model>[@alias], gemini:<model>[@alias], openai:<model>[@alias], or openrouter:<model>
                                (e.g. openrouter:google/gemini-2.5-pro, with OPENROUTER_API_KEY set)
+        --model-class <a,b>    require all classes in a match or plan
         --key <provider>=<alias>  choose a key for unqualified managed API players
         --swap                 ChatGPT serves, Claude returns
         --code                 code match in the current git repo
@@ -112,6 +116,7 @@ function parseArgs(argv) {
       case '-r': case '--right': o.right = val(); break;
       case '--swap': o.left = 'codex'; o.right = 'claude'; break;
       case '--code': o.code = true; break;
+      case '--model-class': o.model_class = val().split(',').map(name => name.trim()); break;
       case '-a': case '--auto': o.auto = true; break;
       case '-t': case '--turns': { const v = val(); o.turns = parseInt(v, 10); if (!(o.turns >= 1) || String(o.turns) !== v.trim()) throw new Error(`--turns needs a whole number of 1 or more, not "${v}"`); break; }
       case '--no-web': o.web = false; break;
@@ -256,7 +261,7 @@ async function doctor() {
 // Everything but the plan goes to stderr, so with --json stdout is only the JSON.
 // Exit codes: 0 a full plan; 3 a plan with an unassigned piece or a one-piece fallback (JSON ok: false);
 // 2 bad arguments; 1 the planner couldn't run; 128+ stopped by a signal.
-const PLAN_USAGE = `${SPAR} plan "<task>" [--code] [--planner <player>] [--players a,b,c] [--prefer type=player] [--use-api-keys] [--no-anim] [--json]`;
+const PLAN_USAGE = `${SPAR} plan "<task>" [--model-class <a,b>] [--code] [--planner <player>] [--players a,b,c] [--prefer type=player] [--use-api-keys] [--no-anim] [--json]`;
 async function runPlan(args) {
   const plan = require('../lib/plan');
   const o = { json: false, code: false, planner: null, players: null, prefer: [], keepKeys: false, noAnim: false, rest: [] };
@@ -268,6 +273,7 @@ async function runPlan(args) {
     else if (a === '--use-api-keys') o.keepKeys = true;
     else if (a === '--no-anim') o.noAnim = true;
     else if (a === '--planner') o.planner = val();
+    else if (a === '--model-class') o.model_class = val().split(',').map(name => name.trim());
     else if (a === '--players') o.players = val().split(',').map(id => id.trim()).filter(Boolean);
     else if (a === '--prefer') o.prefer.push(plan.parsePrefer(val()));
     else if (a.startsWith('-') && a.length > 1) throw new Error(`Unknown option ${a}. Use ${PLAN_USAGE}`);
@@ -300,6 +306,7 @@ async function runPlan(args) {
   const store = require('../lib/usage').createUsage();
   const usage = {};
   const check = async id => {
+    if (o.model_class) validateRequest(o, descriptorFor(id));
     let a;
     try { a = player(id); } catch (e) { return { problem: e.message }; }
     if (a.api) {
@@ -399,7 +406,7 @@ async function runPlan(args) {
       onTurnEnd: () => { setBusy(null); },
       // Recorded like every chat, tagged as a plan turn so recall leaves it out. No recall brief or
       // recall tools for the planner either: it splits the task, it does not read the hub.
-      kind: 'plan', recall: false, recallProject: null,
+      kind: 'plan', model_class: o.model_class, recall: false, recallProject: null,
       capture: res => { reply = res.log[0]?.text ?? null; },
     };
     try {
@@ -425,14 +432,16 @@ async function runPlan(args) {
   }
   const ok = !problem && planned.every(p => p.player);
   if (o.json) {
-    process.stdout.write(JSON.stringify({ version: plan.VERSION, ok, task, planner, fallback: problem, plan_only: true,
+    process.stdout.write(JSON.stringify({ version: plan.VERSION, ok, task, planner, fallback: problem, plan_only: true, model_class: o.model_class ?? ['language'],
       players: available.map(p => p.id), directives,
       pieces: planned.map(p => ({ id: p.id, title: p.title, type: p.type, size: p.size, brief: p.brief, depends: p.depends,
         player: p.player, source: p.source, billing: p.billing, mode: p.mode, cost_estimate: p.cost_estimate,
         score: p.score, score_breakdown: p.score_breakdown, runners_up: p.runners_up, proposed: p.proposed,
         refused: p.refused, reason: p.reason })) }, null, 2) + '\n');
   } else {
-    for (const line of plan.formatPlan(planned)) console.log(line);
+    for (const line of plan.formatPlan(planned)) {
+      console.log(line + ' | Model class: ' + (o.model_class ?? ['language']).join(', '));
+    }
     console.log('Plan only. Nothing was run.');
   }
   return ok ? 0 : 3;
@@ -587,6 +596,10 @@ async function main() {
     try { return await require('../lib/image').runImage(argv.slice(1)); }
     catch (e) { console.error(e.message); return 1; }
   }
+  if (argv[0] === 'models') {
+    try { return classCommand(argv.slice(1)); }
+    catch (e) { ui.say(c.red('  ' + e.message)); return 2; }
+  }
   if (argv[0] === 'plan') {
     try { return await runPlan(argv.slice(1)); }
     catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
@@ -623,6 +636,10 @@ async function main() {
   o.right ??= /^claude(?:@|$)/.test(o.left) ? 'codex' : 'claude';
   if (o.keyOverrides) {
     for (const side of ['left', 'right']) o[side] = apiKeys.applyKeyOverride(o[side], o.keyOverrides);
+  }
+  if (o.model_class) {
+    try { for (const id of [o.left, o.right]) validateRequest(o, descriptorFor(id)); }
+    catch (e) { ui.say(c.red('  ' + e.message)); return 2; }
   }
   // Managed API players authenticate in process. Keep their shell credentials out of companion CLIs.
   for (const id of [o.left, o.right]) {
@@ -966,6 +983,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   try {
     registration = registerMatch([o.left, o.right], o.code ? top : null, { noHistory: o.noHistory });
     if (registration.warning) ui.say(registration.warning);
+    if (o.auto && !o.quiet) ui.say('  Model class: ' + (o.model_class ?? ['language']).join(', '));
     res = await play(opts);
   } catch (e) {
     if (history) Object.assign(history.outcome ||= {}, {

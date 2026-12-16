@@ -477,6 +477,13 @@ async function privateSession(write, runsOnly) {
     const { runTools } = require('../lib/hub/runs');
     assert.deepEqual(new Set(firstTools.filter(name => runTools.has(name))), write ? new Set() : runTools);
     assert.equal((await tool('list_players', { project: 'chosen' })).isError ?? false, write);
+    if (!write) {
+      const listed = JSON.parse((await tool('list_players', { project: 'chosen' })).content[0].text);
+      assert.deepEqual(listed.items.find(item => item.id === 'codex').descriptor, require('../lib/model-descriptor').descriptorFor('codex'));
+      const refused = await tool('run', { project: 'chosen', task: 'Blue Lake', model_class: ['world_prediction'] });
+      assert.equal(refused.isError, true);
+      assert.match(refused.content[0].text, /no_eligible_player/);
+    }
     if (allProjects) {
       assert.equal((await tool('list_players', { project: 'other' })).isError ?? false, false);
       assert.match((await tool('get_conversation', { conversation: 'global-chat' })).content[0].text, /global title/);

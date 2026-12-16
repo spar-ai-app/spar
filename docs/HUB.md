@@ -169,7 +169,7 @@ The account must also have a local provider: `local`, `claude`, `claude-code`, `
 
 ### Chats with no project
 
-`spar_list_players`, `spar_plan_run`, `spar_consult` and `generate_image` accept no project. `spar_start_run` takes only the plan ID. A run from a chat with no project is filed under a built-in project named Chats, created on first use. Its history is shared with the local accounts on this computer. Images from a local account's chat are filed under Chats too, even when runs everywhere is off for that account, because an image is not a run. Chats is created only when the image record is saved. An image from a remote account used over `spar mcp` is not filed under Chats, because that account cannot read it. It is filed the same way as an image made with `spar image` in a terminal. Remote run plans and consultations still require a project; remote image access uses its own account opt-in.
+`spar_list_players`, `spar_plan_run`, `spar_consult` and `generate_image` accept no project. `spar_start_run` requires the plan ID. A run from a chat with no project is filed under a built-in project named Chats, created on first use. Its history is shared with the local accounts on this computer. Images from a local account's chat are filed under Chats too, even when runs everywhere is off for that account, because an image is not a run. Chats is created only when the image record is saved. An image from a remote account used over `spar mcp` is not filed under Chats, because that account cannot read it. It is filed the same way as an image made with `spar image` in a terminal. Remote run plans and consultations still require a project; remote image access uses its own account opt-in.
 
 Chats is never part of a remote account's history. A remote account's global history grant (`spar remote grant <client> global`) covers only history with no project and global memory, not Chats, so project-less runs and images from local chats stay on this computer.
 
@@ -196,6 +196,36 @@ Except for a local account over `spar mcp`, an unknown project and one the conne
 - Linux, or when no prompt can be shown: the tool refuses and gives the `spar runs everywhere <account> on` command to run instead.
 
 The prompt shows only the account label and the chat's reason as quoted, untrusted text. Line breaks, double quotes and hidden formatting characters are removed from the reason, and it is cut to 300 characters. Allow turns runs everywhere on for that account, exactly as `spar runs everywhere <account> on` does. Don't Allow or no answer leaves runs off. The tool never grants history access, history write or any other permission. spar shows one prompt at a time and at most 3 prompts per account per hour. Over the remote connector the tool is not listed, and a call to it is refused with the `spar runs grant` command. If the chat app closes while the prompt is open, spar closes the prompt and grants nothing. Each Allow is recorded with the account and time, and `spar runs audit` lists it as a `run_access` line with the event "allowed by prompt".
+
+#### Model classes and inputs
+
+`spar_list_players` and `spar players list --json` return a version 1
+`descriptor` for each player in `items`. It identifies the inference destination,
+provider kind, supported classes and media, session support, units and hard
+bounds. All current players use cloud inference and stateless text chat.
+
+`spar_plan_run`, `spar_run`, `spar_start_run` and `spar_consult` accept three
+optional fields on both local and remote connections.
+
+- `model_class` lists up to eight required classes. Plans show the selection.
+  The default is `["language"]`. Every class must match. A known unsupported
+  class such as `world_prediction` returns `no_eligible_player`.
+- `inputs` takes up to 16 version 1 handles with a SHA-256 `ref`, `media_type`
+  and byte count in `bytes`. Invalid items return `inline_payload`. Current
+  players reject even valid handles with `media_not_accepted`. Task and file
+  text can contain data URLs.
+- `session` takes `{"version":1,"handle":"opaque"}` with at most 256 characters
+  in the handle. Current players return `not_stateful`.
+
+In a terminal, use `spar --auto --model-class language "Draft a note"` or
+`spar plan --model-class language "Draft a note"`. Separate classes with commas.
+Only the owner can run `spar models classes allow blue:forecast`,
+`spar models classes disallow blue:forecast` or `spar models classes list`.
+These names stay in local hub settings and never sync. Allowing a name makes
+it valid without adding a player that supports it. Unknown or disallowed names
+return `unknown_model_class`.
+
+#### Choosing players
 
 Call `spar_run` with just a task to pick players and start a run. You can also give it up to four distinct player IDs. Use `spar_plan_run` to preview an explicit roster, then call `spar_start_run` with the plan ID. Fast runs answer in parallel, then the first player closes. Pass `closer: false` (or `rounds: 1`) to `spar_run` or `spar_plan_run` when the user wants each player’s own answer once, with no combining or final word. The result includes each answer and a short notice. For example, ask ChatGPT and Gemini what the fictional Lantern Relay’s signal flag is for and pass `rounds: 1`. Set `mode: "relay"` to take turns in roster order, with one turn per player by default. Giving `turns` or naming a `closer` also selects relay. The closer must be in the given roster and takes the last turn. Short plans warn which players will miss a turn. In a multiplayer relay, every prompt identifies the current player and includes the roster, speaking order and web access. Provider names include profile labels where needed to tell players apart. Skipping an automatic player can change the previewed prompt. It includes the latest redacted reply from each peer in `peer_answers` when available. `spar_list_players` reports the four-player cap and suggests up to one available, signed-in player per provider from the current page, ranked by remaining usage.
 

@@ -1,3 +1,20 @@
+## 2026-12-16 Model descriptors
+
+Compute version 1 descriptors in `lib/model-descriptor.js` so callers can
+check compatibility before spending a turn. Ship the text chat schema with
+the CLI. Local players are outside G1.
+
+- Mac and Windows terminals list classes and check matches and planner picks.
+- Local stdio (Desktop accounts and Claude Code) and remote web and phone
+  clients (Claude, ChatGPT and Gemini) share player listings and run checks.
+- Cover every CLI profile, managed API model and alias, and OpenRouter.
+  All infer in the cloud and currently accept only stateless text.
+- Keep owner-approved names in local hub settings. Preserve request fields
+  in plans and run records. Existing records default to language.
+- Test class approval and removal, schema versions, structured input errors,
+  unchanged prompt text and refusal before launch on all four run tools.
+  Removing the feature leaves inert settings and optional JSON fields.
+
 ## 2026-12-16: Hub sync carries attachment files
 
 **Goal:** Open an imported file on either paired computer without repeating the

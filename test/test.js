@@ -51,6 +51,81 @@ ok('API key fixtures never launch host Keychain commands');
 
 // The hub needs node:sqlite with SQL functions (Node 22.13 or later), as lib/hub/store.js checks.
 const hasSqlite = Boolean(require('../lib/hub/store').sqlite());
+{
+  const oldHub = process.env.SPAR_HUB_DIR;
+  process.env.SPAR_HUB_DIR = path.join(TEST_TEMP, 'model-hub');
+  const { descriptorFor, validateDescriptor, validateHandle, validateRequest } = require('../lib/model-descriptor');
+  const cli = (...args) => spawnSync(process.execPath, [BIN, ...args], { encoding: 'utf8' });
+  for (const [destination, ids] of Object.entries({
+    anthropic: ['claude', 'claude@work', 'anthropic:sonnet@blue', 'anthropic@blue'],
+    openai: ['codex', 'codex@work', 'openai:gpt-6-luna@blue', 'openai@blue'],
+    google: ['gemini', 'gemini:gemini-2.5-flash-lite@blue', 'gemini@blue'],
+    openrouter: ['openrouter:blue/lake']
+  })) for (const id of ids) {
+    const d = descriptorFor(id);
+    validateDescriptor(d);
+    assert.equal(d.player, id);
+    assert.equal(d.node, 'cloud:' + destination);
+    assert.deepEqual(d.model_class, ['language']);
+    const cliPlayer = /^(claude|codex)(@|$)|^gemini$/.test(id);
+    assert.equal(d.provider_kind, cliPlayer ? 'subscription_cli' : destination === 'openrouter' ? 'router' : 'api_key');
+    assert.deepEqual(d.units, cliPlayer ? ['requests', 'seconds'] : ['tokens', 'requests', 'seconds', 'usd']);
+    assert.deepEqual(d.hard_bounds, { tokens: !cliPlayer, seconds: true, requests: true, usd: true, frames: false });
+  }
+  const d = descriptorFor('codex');
+  const handle = { version: 1, ref: 'sha256:' + 'a'.repeat(64), media_type: 'image/png', bytes: 1 };
+  assert.equal(d.provider, 'codex-cli');
+  assert.deepEqual(d.io_schema_ref, { id: 'spar:text-chat', version: 1, input_media: ['text/plain', 'text/markdown'],
+    output_media: ['text/markdown'], handles: false });
+  assert.throws(() => validateDescriptor({ ...d, version: 2 }), { code: 'unknown_io_schema' });
+  validateHandle({ ...handle, shape: [1, 2], dtype: 'uint8', units: 'px', frame: 'camera' });
+  assert.throws(() => validateRequest({ inputs: [{ ...handle, media_type: 'text/plain' }] }, d), { code: 'media_not_accepted' });
+  assert.throws(() => validateRequest({ inputs: Array(17).fill(handle) }, d), { code: 'inline_payload' });
+  assert.throws(() => validateRequest({ model_class: Array(9).fill('language') }, d), { code: 'unknown_model_class' });
+  assert.throws(() => validateRequest({ session: { version: 1, handle: 'a'.repeat(257) } }, d), { code: 'invalid_handle' });
+  assert.throws(() => validateRequest({ session: { version: 1, handle: 'a'.repeat(256) } }, d), { code: 'not_stateful' });
+  validateRequest({ task: 'data:image/png;base64,AAAA', inputs: [] }, d);
+  for (const bad of [{ version: 2 }, { bytes: -1 }, { ref: handle.ref.toUpperCase() }, { data: 'AAAA' }]) {
+    assert.throws(() => validateHandle({ ...handle, ...bad }), { code: 'invalid_handle' });
+    assert.throws(() => validateRequest({ inputs: [{ ...handle, ...bad }] }, d), { code: 'inline_payload' });
+  }
+  for (const ref of [{ id: '../outside' }, { version: 2 }]) {
+    assert.throws(() => validateDescriptor({ ...d, io_schema_ref: { ...d.io_schema_ref, ...ref } }), { code: 'unknown_io_schema' });
+  }
+  for (const arg of ['plan', '--auto']) {
+    assert.match(cli(arg, '--model-class', 'language,world_prediction', 'test').stderr, /no_eligible_player/);
+    assert.match(cli(arg, '--model-class', 'bad', 'test').stderr, /unknown_model_class/);
+  }
+  const listed = JSON.parse(cli('players', 'list', '--json').stdout);
+  assert.ok(listed.items.length > 3);
+  for (const item of listed.items) {
+    validateDescriptor(item.descriptor);
+    assert.deepEqual(item.descriptor, descriptorFor(item.id));
+  }
+  ok('model descriptors, schema, handles and terminal eligibility');
+  if (hasSqlite) {
+    const name = 'blue.lake:forecast';
+    const check = () => validateDescriptor({ ...d, model_class: [name] });
+    const classes = (...args) => cli('models', 'classes', ...args);
+    assert.throws(check, { code: 'unknown_model_class' });
+    assert.equal(classes('allow', name).status, 0);
+    assert.ok(classes('list').stdout.includes(name));
+    check();
+    assert.match(cli('plan', '--model-class', name, 'test').stderr, /no_eligible_player/);
+    assert.equal(classes('disallow', name).status, 0);
+    assert.throws(check, { code: 'unknown_model_class' });
+    assert.equal(classes('allow', 'language').status, 2);
+    const router = 'openrouter:blue/lake';
+    const db = require('../lib/hub/store').openHub();
+    db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(router, 'blue', 1);
+    db.close();
+    const players = JSON.parse(cli('players', 'list', '--json').stdout).items;
+    assert.deepEqual(players.find(item => item.id === router)?.descriptor, descriptorFor(router));
+    ok('only locally allowed namespaced model classes validate');
+  }
+  if (oldHub === undefined) delete process.env.SPAR_HUB_DIR;
+  else process.env.SPAR_HUB_DIR = oldHub;
+}
 if (hasSqlite) {
   require('./hub-sync-fixes')(ok);
   require('./hub-sync-files')(ok);

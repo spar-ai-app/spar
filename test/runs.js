@@ -835,6 +835,21 @@ module.exports = async function testRuns(ok) {
       /Codex CLI, not the ChatGPT app.*no ChatGPT app chat history.*only when recall is on/);
     ok('run tools expose context options, only tasks allow 32000 characters, and Codex explains its history');
     const plan = await tool('plan_run', allowed);
+    assert.deepEqual(plan.model_class, ['language']);
+    assert.ok(!descriptions.some(tool => /class.*(allow|disallow)/.test(tool.name)));
+    for (const item of (await tool('list_players', { project })).items) {
+      assert.deepEqual(item.descriptor, require('../lib/model-descriptor').descriptorFor(item.id));
+    }
+    const image = { version: 1, ref: 'sha256:' + 'a'.repeat(64), media_type: 'image/png', bytes: 1 };
+    for (const [name, args] of Object.entries({ plan_run: allowed, run: { project, task: 'test' },
+      start_run: { plan_id: plan.plan_id }, consult: { project, player: 'claude', question: 'test' } })) {
+      for (const [code, fields] of Object.entries({
+        no_eligible_player: { model_class: ['world_prediction'] }, unknown_model_class: { model_class: ['bad'] },
+        inline_payload: { inputs: ['data:image/png;base64,AAAA'] }, media_not_accepted: { inputs: [image] },
+        not_stateful: { session: { version: 1, handle: 'test' } }, invalid_handle: { session: { version: 2, handle: 'test' } }
+      })) assert.match((await tool(name, { ...args, ...fields })).error, new RegExp(code));
+    }
+    ok('all four connector tools enforce model classes, handles and sessions before launch');
     assert.equal(plan.context.recall, true);
     assert.equal(plan.disclosures[0].history_scope, "only the run's project");
     assert.ok(plan.notices.includes(standardNotice), JSON.stringify(plan.notices));
@@ -1162,7 +1177,7 @@ module.exports = async function testRuns(ok) {
       assert.deepEqual([fastGemini.mode, fastGemini.web, fastGemini.notices], ['fast', false, [notice, recallWeb, standardNotice]]);
       assert.deepEqual(fastGemini.web_access, [{ player: 'gemini', web: 'search only, no URL fetching' }, { player: 'claude', web: 'none' }]);
       assert.deepEqual(fastGemini.disclosures.map(item => item.web), [true, false]);
-      const plan = await tool('plan_run', { ...geminiArgs, web: true });
+      const plan = await tool('plan_run', { ...geminiArgs, web: true, model_class: ['language'] });
       assert.deepEqual(plan.notices, [notice, recallWeb, standardNotice]);
       assert.deepEqual(plan.web_access, [{ player: 'gemini', web: 'search only, no URL fetching' }]);
       const updateWeb = db.prepare("UPDATE connector_runs SET plan = json_set(plan, '$.player_web[0]', json(?)) WHERE id = ?");
@@ -1170,10 +1185,12 @@ module.exports = async function testRuns(ok) {
       assert.equal((await tool('start_run', { plan_id: plan.plan_id })).error,
         'Player web access changed. Create a new plan.');
       updateWeb.run('true', plan.plan_id);
-      assert.equal((await tool('start_run', { plan_id: plan.plan_id, wait_seconds: 0 })).status, 'running');
+      assert.equal((await tool('start_run', { plan_id: plan.plan_id, inputs: [], wait_seconds: 0 })).status, 'running');
       await until(tool, plan.plan_id, 'completed');
       const record = require('../lib/hub/matches').matchDetails(db,
         db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id));
+      assert.deepEqual(record.model_class, ['language']);
+      assert.deepEqual(record.inputs, []);
       assert.deepEqual(record.notices, [notice, recallWeb, standardNotice]);
       assert.equal(record.warnings, undefined);
       assert.equal((await tool('get_run_result', { run_id: plan.plan_id })).warnings, undefined);

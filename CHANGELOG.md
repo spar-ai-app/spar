@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Player listings now show model classes and cloud destinations in JSON. Plans and runs can require classes in the terminal or through a chat connector. Current players support stateless text chat.
+
 - `spar_get_run_result` and run status now return whole player replies up to 12,000 characters in one call and page longer replies in 12,000-character pages without truncating past 8,192 characters. Reading past offset 5,000 already worked in spar itself (the same checks pass on the previous version), so the Bad Gateway errors seen on 15 Dec most likely came from the connector transport, not from paging; that is tracked separately.
 
 - The warning after a failed Gemini turn that changed its sign-in file now says plainly that your saved sign-in is unchanged and nothing needs doing.

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "spar:text-chat",
+  "title": "spar text chat version 1",
+  "type": "object",
+  "required": ["input", "output"],
+  "properties": {
+    "input": {
+      "anyOf": [
+        { "type": "string", "contentMediaType": "text/plain" },
+        { "type": "string", "contentMediaType": "text/markdown" }
+      ]
+    },
+    "output": { "type": "string", "contentMediaType": "text/markdown" }
+  }
+}

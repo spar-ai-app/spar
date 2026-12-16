@@ -530,6 +530,7 @@ module.exports = function checkPlan(ok, run) {
   assert.match(lines[1], /^2\. Make an icon \(image, small\) -> codex {2}codex: best at image/);
   assert.match(lines[2], /^3\. Find prior art \(research, small\) -> (claude|codex) /);
   assert.match(lines[3], /^4\. Review the parser \(review, small, after 1\) -> /);
+  assert.match(lines[0], /Model class: language/);
   assert.equal(lines.at(-1), 'Plan only. Nothing was run.');
   const calls = r.log.trim().split('\n').filter(line => line.startsWith('claude '));
   assert.equal(calls.length, 1, 'one planner turn');
@@ -545,6 +546,7 @@ module.exports = function checkPlan(ok, run) {
   const json = JSON.parse(r.stdout);
   assert.equal(json.version, 1);
   assert.equal(json.ok, true);
+  assert.deepEqual(json.model_class, ['language']);
   assert.equal(json.planner, 'codex');
   assert.equal(json.fallback, null);
   assert.deepEqual(json.players, ['claude', 'codex']);
