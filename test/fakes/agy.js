@@ -7,7 +7,8 @@ const state = process.env.FAKE_AGY_STATE || process.env.FAKE_STATE;
 const value = flag => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
 const emit = event => console.log(JSON.stringify(event));
 
-if (args[0] === '--help') { console.log('--model'); process.exit(0); }
+// FAKE_AGY_NO_MODEL: an agy whose help does not list --model.
+if (args[0] === '--help') { console.log(process.env.FAKE_AGY_NO_MODEL ? 'help' : '--model'); process.exit(0); }
 if (args.includes('--version')) { console.log(process.env.FAKE_AGY_VERSION || '1.5.23'); process.exit(0); }
 fs.appendFileSync(path.join(state, 'keys-agy'), JSON.stringify(Object.keys(process.env)) + '\n');
 if (args[0] === 'usage') {

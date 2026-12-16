@@ -284,6 +284,9 @@ function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env
   ok('subscription selectors preserve case and reject unknown or unsupported choices before any task');
 }
 
+// The model values one fake agy launch was given with --model.
+const modelsIn = call => call.args.flatMap((arg, i) => arg === '--model' ? [call.args[i + 1]] : []);
+
 require('./image')(ok, run, hasSqlite);
 require('./usage')(ok);
 if (process.platform !== 'win32') {
@@ -292,7 +295,7 @@ if (process.platform !== 'win32') {
   ok('Gemini launcher shares across processes, excludes redirects, reaps stale locks and recovers from interrupts');
 
   // A command code mode does not allow: the turn resumes the same conversation, never with more allowed.
-  const deniedMatch = (mode, turns) => {
+  const deniedMatch = (mode, turns, extraEnv = {}) => {
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-gemdenied-'));
     const state = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-gemdenied-state-'));
     const g = args => spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
@@ -301,7 +304,7 @@ if (process.platform !== 'win32') {
     const r = spawnSync(process.execPath, [path.join(__dirname, 'gemini-denied.js'), repo, String(turns)], {
       encoding: 'utf8', timeout: 60000,
       env: { ...process.env, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH,
-        FAKE_AGY_STATE: state, FAKE_AGY_DENY: mode, NO_COLOR: '1' },
+        FAKE_AGY_STATE: state, FAKE_AGY_DENY: mode, NO_COLOR: '1', ...extraEnv },
     });
     assert.equal(r.status, 0, r.stderr || r.error?.message);
     const calls = fs.readFileSync(path.join(state, 'agy.log'), 'utf8').trim().split('\n').map(JSON.parse);
@@ -467,6 +470,16 @@ if (process.platform !== 'win32') {
   // A step with no tool name does not throw.
   assert.deepStrictEqual(geminiDeniedCommands(['read_file'], [{ argument: 'npm ci' }]), ['read_file npm ci']);
   ok('Gemini code turn: mixed explicit and bare denied actions each name their own command, and a step without a tool is safe');
+
+  // A model chosen for Gemini reaches every code launch exactly, the resume after a denial included.
+  const codeModel = 'Gemini-Fixture.3';
+  const modelled = deniedMatch('code-once', 2, { SPAR_TEST_MODEL: codeModel });
+  assert.equal(modelled.ended, 'limit', modelled.stderr);
+  assert.equal(modelled.calls.length, 2, 'the first launch and the resume');
+  for (const call of modelled.calls) assert.deepStrictEqual(modelsIn(call), [codeModel]);
+  assert.deepStrictEqual(modelled.calls[1].args.filter(a => a !== '--conversation' && a !== 'gemini-code-conversation'), modelled.calls[0].args);
+  for (const call of once.calls) assert.deepStrictEqual(modelsIn(call), [], 'no model chosen, none passed');
+  ok('Gemini code turn: the chosen model reaches the launch and its resume exactly, and none is passed when none was chosen');
 }
 require('./connector-probe')(ok);
 require('./active')(ok, run);
@@ -509,6 +522,39 @@ require('./audit')(ok, { sqlite: hasSqlite });
   const received = fs.readFileSync(path.join(launch.state, 'keys-agy'), 'utf8');
   for (const key of Object.keys(keys)) assert.ok(!received.includes(key), key);
   ok('Gemini uses plan mode and streams a large prompt without inherited Google credential overrides');
+
+  // The terminal chat turn gets the chosen model exactly (case kept), however it was chosen, and so does
+  // the model check. An agy that cannot take a model is refused before any turn. Nothing is ignored.
+  const chatModel = 'Gemini-Fixture.2';
+  for (const [how, args] of [
+    ['--right gemini:', ['--right', `gemini:${chatModel}`]],
+    ['--right agy:', ['--right', `agy:${chatModel}`]],
+    ['--left agy:', ['--left', `agy:${chatModel}`, '--right', 'claude']],
+    ['--players agy:', ['--players', `claude,agy:${chatModel}`]],
+    ['--right-model', ['--right', 'gemini', '--right-model', chatModel]],
+  ]) {
+    const chosen = run(['--auto', '--turns', '2', '--no-web', ...args, 'answer this']);
+    assert.strictEqual(chosen.status, 0, `${how}: ${chosen.stderr}`);
+    const chat = calls(chosen);
+    assert.ok(chat.length >= 1, how);
+    for (const call of chat) {
+      assert.deepStrictEqual(modelsIn(call), [chatModel], how);
+      assert.strictEqual(call.args[call.args.indexOf('--mode') + 1], 'plan', how);
+    }
+    const checked = fs.readFileSync(path.join(chosen.state, 'agy-models'), 'utf8').trim().split('\n');
+    assert.deepStrictEqual(checked, [chatModel], `${how}: the model check names the same model`);
+    assert.match(chosen.stderr, /gemini model Gemini-Fixture\.2\. The check and match use your plan and may cost more\./, how);
+  }
+  const unchosen = run(['--auto', '--turns', '2', '--no-web', '--right', 'gemini', 'answer this']);
+  assert.strictEqual(unchosen.status, 0, unchosen.stderr);
+  for (const call of calls(unchosen)) assert.deepStrictEqual(modelsIn(call), [], 'no model chosen, none passed');
+  assert.ok(!fs.existsSync(path.join(unchosen.state, 'agy-models')));
+  const noModelFlag = run(['--auto', '--no-web', '--right', `agy:${chatModel}`, 'answer this'], { env: { FAKE_AGY_NO_MODEL: '1' } });
+  assert.notStrictEqual(noModelFlag.status, 0);
+  assert.match(noModelFlag.stderr, /agy does not support model selection\. Update it or omit the model\./);
+  assert.ok(!fs.existsSync(path.join(noModelFlag.state, 'agy.log')), 'no Gemini turn ran');
+  assert.ok(!fs.existsSync(path.join(noModelFlag.state, 'count')), 'no turn of any player ran');
+  ok('terminal Gemini chat: gemini:<model>, agy:<model> and --right-model reach the turn and the model check exactly, and an agy without --model is refused first');
 
   const hub = path.join(tmp, 'hub');
   const env = { SPAR_HUB_DIR: hub, FAKE_AGY_DENY: 'once' };
