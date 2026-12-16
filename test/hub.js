@@ -76,6 +76,9 @@ module.exports = function testHub(ok) {
         require('../lib/hub/runs').initialize(hub);
         require('../lib/hub/runs').createChats(hub);
         const id = addAccount(hub, 'local', 'Empty');
+        assert.equal(spawnCli(['history', 'cross-account-resume', 'Empty', 'on'], undefined, undefined, { SPAR_HUB_DIR: home }).status, 0);
+        const resumeKey = hub.prepare('SELECT 1 FROM connector_run_settings WHERE key = ?');
+        assert.ok(resumeKey.get('cross-account-resume:' + id));
         const grants = hub.prepare('SELECT project_id FROM access_grants WHERE provider_account_id = ?');
         assert.equal(grants.get(id).project_id, chatsId);
         const result = account('remove', 'Empty');
@@ -83,6 +86,7 @@ module.exports = function testHub(ok) {
         assert.equal(result.stderr, '');
         assert.deepEqual(JSON.parse(result.stdout), { removed: true, id, label: 'Empty', grants_removed: 1, synced: false });
         assert.equal(grants.get(id), undefined);
+        assert.equal(resumeKey.get('cross-account-resume:' + id), undefined, 'the cross-account resume switch goes with the account');
         assert.deepEqual(JSON.parse(account('list').stdout), { accounts: [] });
         refused('Empty', 'No account called "Empty"');
         addAccount(hub, 'remote', 'Phone');
