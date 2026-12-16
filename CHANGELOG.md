@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- CI runs jobs independently, skips Node 20 on macOS and limits each job to 30 minutes.
+- CI runs jobs independently and limits each job to 30 minutes.
 
 - Find chats with missing files using `spar account attachments-missing <label> --json`. Reimporting a chat can now fill missing or inaccessible files without replacing saved files.
 

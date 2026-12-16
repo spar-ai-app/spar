@@ -2763,10 +2763,11 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
   const ci = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'ci.yml'), 'utf8').replace(/\r\n/g, '\n');
   const testJob = ci.match(/^  test:\n((?:^    .*\n?)*)/m)?.[1] || '';
   assert.match(testJob, /^      fail-fast: false$/m);
-  assert.match(testJob, /^        exclude:\n          - os: macos-latest\n            node: 20$/m);
+  // Every os/node pair is a required check in the main ruleset, so none may be excluded.
+  assert.doesNotMatch(testJob, /^        exclude:/m);
   const jobTimeout = Number(testJob.match(/^    timeout-minutes: (\d+)$/m)?.[1]);
   assert.ok(jobTimeout >= 20 && jobTimeout <= 60, 'CI test job timeout must be 20 to 60 minutes');
-  ok('CI runs jobs independently, excludes macOS Node 20 and limits test time');
+  ok('CI runs jobs independently, keeps every required job and limits test time');
 
   // Public CI uses only the synthetic canary list, never a secret; the canary is caught.
   const wf = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'private-material.yml'), 'utf8');
