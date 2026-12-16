@@ -1,3 +1,214 @@
+## 2026-12-16: Hub sync carries attachment files
+
+**Goal:** Open an imported file on either paired computer without repeating the
+import or waiting for gigabytes of files before the next message arrives.
+
+**Not doing:** No provider fetch, new service, grant change, sync of local-only
+match captures, or upload of the SQLite database. Keep Decision 24 pairing,
+key storage, recovery and permanent deletes. This is a proposal only.
+
+**Approach**
+
+- Keep the chained history journal and its size limits unchanged. In
+  `lib/hub/sync-data.js` reuse message identities and deletion records.
+- Add `lib/hub/sync-files.js` for encrypted manifests and content-addressed
+  parts in a separate versioned directory beside the journal. A stalled
+  download cannot hold up the next history sequence. Old clients ignore it.
+- In `lib/hub/sync.js` run bounded file work under the existing worker lease
+  after history. Share it across automatic sync and explicit sync.
+- Reuse storage and validation from `import.js`, `import-payload.js` and
+  `artifacts.js`. Readers continue to use local rows and local permissions.
+- Extend `lib/hub/cli.js` status. Both peers must upgrade for files to cross.
+  Before enabling, show the owner the estimated volume and Dropbox impact.
+
+### Data and identity
+
+- Define A as SHA-256 of canonical JSON ["attachment", message wire identity,
+  attachment source_id]. Use the existing account, segment and message key,
+  including its position fallback. Never use a local UUID, name or file hash
+  as the slot. Two equal files on one message can be distinct attachments.
+- Carry source_id inside the encrypted manifest for future import retries.
+  Resolve the parent first, then look up type attachment in import_keys.
+  Adopt its local row only under that parent. Otherwise create one UUID and
+  provenance together. Quarantine contradictory mappings or absent provenance
+  on eligible rows. Never guess from a filename. Report these counts.
+- In migrateSync add local file_slots(A TEXT PRIMARY KEY, local_id TEXT UNIQUE,
+  parent TEXT, winner TEXT, digest TEXT, size INTEGER, generation INTEGER),
+  file_jobs(group_id, A, generation, direction, phase, offset, hash_state,
+  retry_at) keyed by group, slot, generation and direction, and private
+  staging parts keyed by job and integer position with BLOB content.
+- Index attachment provenance by type and local_id and attachments by parent.
+  Keep per-group seed and directory cursors, published manifest fingerprints,
+  verified part receipts and byte counters locally. No columns added to
+  attachments. Create tables idempotently, including on already paired hubs.
+- Serialize adoption with imports in one write transaction. Recheck provenance,
+  parent, generation and tombstones at commit. Suppress receive-side capture.
+  A later local fill still queues a new generation.
+
+**Acceptance and tests** in test/hub-sync-files.js, registered in test/test.js
+
+- `same import twice` independently imports on Mac and PC with different UUIDs,
+  races receipt with import, then replays. Expect one row and one working fill key.
+- `distinct slots` keeps identical names and bytes with different source IDs,
+  separates accounts, and rejects a source bound to another message.
+
+### Stored bytes and transport
+
+- Read only committed name, kind, note, status and stored payload. Use inline
+  content including a zero-length BLOB, or attachment_chunks in position order.
+  For imported spar-file also check artifact_sources and artifact_blobs by
+  message and checksum. Enforce the stored size and SHA-256 from its note.
+- A spar-file without a retained copy advertises metadata only. Never follow
+  its path, restore omitted text, read an export again or contact a provider.
+  Reject gaps and inconsistent copies. Exclude local_only_messages and the
+  same legacy match artifacts excluded by wireRow, on seed and live capture.
+- Preserve stored redaction byte for byte, including binary data. No second
+  text conversion. Send no extra path, environment, raw input or credentials.
+  Keep names, notes, source IDs and digests out of clear headers and logs.
+- Each immutable manifest contains version, group, parent conversation and
+  message identities, A, provenance, stored fields and optional (SHA-256,
+  length, part count). Hash the whole stored stream before publication.
+  Publish the manifest first so even interrupted uploads have an owner.
+- Under a group-keyed HMAC of A, address manifests by keyed canonical record
+  hash and parts by keyed (A, whole digest, position). Scope reuse to one
+  slot so deleting it cannot strand another reference. Split into 1 MiB
+  plaintext parts, no total file cap. Empty files have zero parts and a digest.
+- Derive separate naming, manifest and part keys via HKDF from the group key.
+  Use AES-256-GCM with fresh random 96-bit nonces. Authenticate version,
+  group, object type and relative object key as associated data. Bind each
+  part to digest, index and length. Include parent identities, A and digest
+  inside each sealed part so a late part remains collectible even after its
+  manifest disappears. Use only derived hex names and indices.
+- Apply journal path and regular-file checks. Stage only sealed bytes in
+  Dropbox, publish atomically without overwrite, authenticate an existing
+  object before reuse. Reconcile concurrent Dropbox copies by validated
+  identity. Reject unknown versions, unsafe lengths and mismatched addresses.
+- Verify tags before staging locally. Check exact count, length and full
+  SHA-256 in order before exposing a copy. Persist incremental SHA-256 state
+  with each offset in private SQLite, version it and test against node:crypto.
+  Node Hash objects cannot be serialized. Restart invalid state from zero.
+- For large files stage chunks under a hidden generation and switch the
+  visible generation atomically. Adapt all chunk readers, export and cleanup
+  to resolve that pointer, with existing attachment_id as the default.
+  Keep the attachment_chunks foreign key valid by using a separate generation
+  table for staged and switched chunks. Retire old generations in pages.
+  Small copies use the normal inline or artifact store.
+
+**Acceptance and tests**
+
+- `stored bytes only` compares decrypted data to redacted inline and streamed
+  text, binary, empty, omitted and retained spar-file copies. Change the source
+  on disk. Assert no source reads, local-only rows or plaintext in folder
+  files, temporary names or diagnostics.
+- `restart every part` interrupts hashing, publication, download and commit,
+  including a file larger than a tick. Expect identical export, bounded
+  memory and no repeated completed writes. Test SHA padding boundaries.
+- `reject bad parts` swaps groups and indices, truncates, corrupts tags and
+  supplies validly sealed bytes with a wrong whole digest. No partial reads.
+
+### States, conflicts and deletes
+
+- Rank missing below inaccessible below present. Within present prefer a
+  verified copy over metadata alone. Break ties by lexicographically smallest
+  SHA-256 of the canonical manifest, independent of clocks and arrival order.
+  Compare the local candidate too. Keep the winning fields together.
+- Pending bytes are a job state. Show missing or the prior usable state until
+  verification succeeds. Never replace present with a lower rank. Keep an
+  existing copy readable while a winning replacement downloads. Surface
+  conflicting digests and keep the losing local copy until verified swap.
+- Defer unknown parents without blocking other jobs. A permanent message or
+  conversation tombstone wins over every manifest, even before parent arrival.
+  Check ancestor deletes on discovery, transfer and final commit.
+- Extend owner deletion and sync-data removalPlan/removeRow to retain parent
+  identities before removal, cancel jobs, unlink provenance and slots, remove
+  rows and cascade chunks. Drop artifact sources and reclaim blobs only at
+  zero references. Hide deleted data immediately and page physical cleanup.
+- Retain tombstones through compact, join and restore. Every enabled peer
+  sweeps the current group in bounded pages. Remove parts before manifests
+  for tombstoned slots, including late uploads from offline peers. Repeat
+  sweeps indefinitely. Preserve deletion evidence even after files vanish.
+- For superseded data require a verified durable winning manifest and copy
+  (when applicable). Remove losing parts only if the winner uses another
+  digest. Record retired digests per slot in encrypted, durable markers
+  before unlinking, so later sweeps can identify delayed losing parts.
+  Reap abandoned sealed temp files after seven days, retry lost
+  publishes from local data. Never expire live files by age or peer silence.
+  An absent listing alone proves nothing. Recheck tombstones on every replay.
+  Dropbox retention and disconnected old groups require owner cleanup.
+
+**Acceptance and tests**
+
+- `fill lattice` runs all three #64 transitions, stale missing, simultaneous
+  different present copies and reversed replay. Both peers converge.
+- `delete during transfer` deletes a message and a conversation from opposite
+  ends, rejoins a stale peer, restores a snapshot and runs two sweeps. Expect
+  no resurrection, orphan bytes or import keys. Deliver a part after its
+  manifest is collected and verify reclamation. Keep a shared live copy.
+
+### Seeding, limits and failure modes
+
+- Install insert, update and delete capture before starting a keyset scan.
+  Queue IDs transactionally, read bytes only after import commits. Coalesce
+  by generation. Seed all statuses, including existing pairs with empty
+  outboxes. Scan 64 rows at a time, saving cursor and jobs together.
+- About 3,700 copies already occupy 2.66 GB, with about 12,000 fills pending.
+  Skip unchanged published fingerprints. Page discovery by keyed directory
+  prefixes with recurring rescans for late entries. Repair missing parts
+  from any verified peer. Pause retains progress, leave clears private jobs.
+- Join and restore discover all live manifests independently of history
+  snapshots. Compact retains this directory. Rotation seeds all survivors
+  under fresh keys in the new folder. Never reuse old receipts across groups.
+  Finish outstanding downloads before rotation or warn which copies are absent.
+- Within the existing roughly 7.5 second tick, service history pull and push
+  first. Spend at most 2 seconds and 8 MiB combined payload I/O on files,
+  including hashing, retries and cleanup. Limit metadata work to 64 entries.
+  Stop at the earlier deadline, yield between parts and respect connector
+  pacing. Alternate upload and download, giving new fills priority over seed.
+- Keep blocking cloud reads in a cancellable helper outside database locks.
+  Skip known macOS dataless and Windows offline placeholders. Count them,
+  advise making the folder available offline and retry with backoff up to
+  one hour. For an unavailable journal batch keep its cursor and chain intact,
+  continue other peers and local publishing. Never treat absence as deletion.
+- Pause file writes below 256 MiB free plus the next part or on ENOSPC,
+  quota or permission errors. Preserve progress, retry after space returns.
+  Local free space cannot establish Dropbox cloud quota or remote delivery.
+- `spar hub sync status` reports indexed logical bytes, unique stored part
+  bytes per slot, pending send/receive bytes, online-only and failed counts,
+  last reason and retry time. Show indexing until totals are complete,
+  zero for empty and unknown for unavailable sizes. Use cached counters.
+
+**Acceptance and tests**
+
+- `upgrade and recover` seeds a populated pair twice with a concurrent fill,
+  then joins, restores, compacts and rotates. Count one publication per
+  unchanged object per group. Verify the new key and fresh device identity.
+- `history first` uses fake time and measured I/O during a multi-GB backlog.
+  New messages cross before seed completes. Check limits and restart cursors.
+- `offline and full` injects placeholders, slow reads, denied access and disk
+  exhaustion on both systems. Assert accurate status and automatic recovery.
+- `both directions` runs Mac to Windows and back for every provider and
+  account, using terminal sync and background sync. Check terminal export,
+  chat connector resume context and MCP file listing and reads locally,
+  on phone and through remote access on either host. Compare bytes and
+  enforce existing tool availability, scans and project grants, including
+  denied access and deletion. Repeat on real Dropbox before release.
+
+### Ordered PRs and rollback
+
+1. Add local indexing, capture and status totals. Test same import and slots.
+2. Add private staging, verified storage and deletion cleanup. Test stored
+   bytes, generation swaps and interrupted reads through every reader.
+3. Add sealed object transport and resumable hashing behind disabled file
+   sync. Test restart and corruption with temporary paired folders.
+4. Add merge, tombstone handling and collection. Test fill and delete races.
+5. Integrate bounded workers, seed, recovery and diagnostics. Run upgrade,
+   history and offline tests. Enable only after both-direction checks pass.
+
+Run npm test for each PR. Back up local hubs before migration. Pause file
+work independently on failure. Before downgrading, materialize switched
+generations in legacy storage and verify checksums or restore the backup.
+Keep history and keys intact. Collection is irreversible in the live folder.
+
 ## 2026-12-15 Fill missing chat attachments
 
 - Background imports can retry files across providers on Mac and PC. Share the storage path in import.js and count committed fills. Preserve present files, identity and spar-file checks.
