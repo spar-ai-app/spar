@@ -36,6 +36,9 @@ async function privateSession(write, runsOnly) {
     serverLogs.push(args.join(' '));
     if (!capturingSecrets) print(...args);
   };
+  const realNow = Date.now;
+  let offset = 0;
+  Date.now = () => realNow() + offset;
   const start = runRemote(['start', runsOnly ? '--runs' : '--private']);
   start.catch(() => {});
   const monitor = new AbortController();
@@ -101,13 +104,14 @@ async function privateSession(write, runsOnly) {
       const original = { ...record };
       for (const [changes, reason] of [
         [{ revoked: true }, /expired or revoked client/],
-        [{ created: new Date(Date.now() - 660_000).toISOString() }, /expired or revoked client/],
+        [{ pending_since: undefined, created: new Date(Date.now() - 660_000).toISOString() }, /expired or revoked client/],
         [{ created: undefined }, /Private remote registrations are invalid/],
         [{ created: 'not-a-date' }, /Private remote registrations are invalid/]
       ]) {
         Object.assign(record, original, changes);
         store.saveConfig(config, 'PRIVATE');
         await assert.rejects(runRemote(['approve', approval, ...runFlag]), reason);
+        await assert.rejects(runRemote(['approve', approval]), reason);
         assert.deepEqual(store.pending(approvalRun, Date.now()), initialRequests);
       }
       Object.assign(record, original);
@@ -155,6 +159,39 @@ async function privateSession(write, runsOnly) {
     }, true);
     const { access_token: token } = await tokenResponse.json();
     assert.ok(token);
+    async function staleSignIns() {
+      // Reuse a registration that sat unfinished overnight, then finish through the CLI.
+      for (const method of ['none', 'client_secret_post']) {
+        const registration = await post('/register', { redirect_uris: [redirect], token_endpoint_auth_method: method });
+        const { client_id, client_secret } = await registration.json();
+        const lookup = id => store.config({ mode: store.state().mode }).clients.find(c => c.id === id);
+        const created = lookup(client_id).created;
+        offset = 19 * 60 * 60_000;
+        try {
+          if (method === 'client_secret_post') {
+            const oldPage = await (await authorize(client_id)).text();
+            const oldId = oldPage.match(/name="request_id" value="([^"]+)"/)[1];
+            offset += 5 * 60_000;
+            await assert.rejects(runRemote(['approve', oldId]), /expired approval request/);
+          }
+          const page = await (await authorize(client_id)).text();
+          const request_id = page.match(/name="request_id" value="([^"]+)"/)[1];
+          const csrf = page.match(/name="csrf" value="([^"]+)"/)[1];
+          assert.equal((await post('/register', { redirect_uris: [redirect] })).status, 201);
+          assert.equal(lookup(client_id).created, created);
+          assert.equal(lookup(client).approved, true);
+          await runRemote(['approve', request_id, ...(method === 'none' ? ['--like', client] : [])]);
+          const consent = await post('/authorize', { request_id, csrf }, true);
+          assert.equal(consent.status, 200);
+          const code = handoffUrl(await consent.text()).searchParams.get('code');
+          const exchange = await post('/token', {
+            grant_type: 'authorization_code', client_id, redirect_uri: redirect, code, code_verifier: verifier,
+            ...(client_secret && { client_secret })
+          }, true);
+          assert.ok((await exchange.json()).access_token);
+        } finally { offset = 0; }
+      }
+    }
     const tool = async (name, args) => {
       const response = await post('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call',
         params: { name: 'spar_' + name, arguments: args } }, false, token);
@@ -406,11 +443,14 @@ async function privateSession(write, runsOnly) {
         const created = record.created;
         record.created = new Date(Date.now() - 601_000).toISOString();
         store.saveConfig(config, 'RUNS');
-        const expired = await plain((await nextForm()).request_id);
+        const renewed = await nextForm();
+        const expired = await plain(renewed.request_id);
+        const source = client.slice(-8);
         record.created = created;
         store.saveConfig(config, 'RUNS');
         assert.deepEqual({ locked, expired, afterAuthorize }, {
-          locked: 'Request approved.', expired: 'Request approved.', afterAuthorize: ['continuity:run']
+          locked: 'Request approved.', afterAuthorize: ['continuity:run'],
+          expired: `Missing access for Test connector. ${source} had chat saving in Chosen. To copy all its grants now, run spar remote approve ${renewed.request_id} --like ${source} (after sign-in: spar remote grant-like ${next.slice(-8)} ${source})\nRequest approved.`
         });
         const denied = await nextForm();
         await runRemote(['approve', denied.request_id, '--like', client]);
@@ -424,6 +464,7 @@ async function privateSession(write, runsOnly) {
         assert.equal((await post('/authorize', accepted, true)).status, 200);
         assert.deepEqual(scopes(), ['continuity:history:write', 'continuity:run']);
       } finally { ledgerCopy.close(); }
+      await staleSignIns();
       await runRemote(['revoke', client]);
       const revoked = await post('/mcp', { jsonrpc: '2.0', id: 3, method: 'tools/list' }, false, token);
       assert.equal(revoked.status, 401);
@@ -476,7 +517,8 @@ async function privateSession(write, runsOnly) {
           finally { db.close(); }
           assert.deepEqual(grantCounts(abandoned), [globalGrants + 1, 1]);
           const config = store.config({ mode: 'PRIVATE' });
-          config.clients.find(record => record.id === abandoned).created = new Date(Date.now() - 660_000).toISOString();
+          const stale = config.clients.find(record => record.id === abandoned);
+          stale.created = stale.pending_since = new Date(Date.now() - 660_000).toISOString();
           store.saveConfig(config, 'PRIVATE');
           assert.equal((await register()).status, 201);
           assert.ok(!store.config({ mode: 'PRIVATE' }).clients.some(record => record.id === abandoned));
@@ -654,6 +696,7 @@ async function privateSession(write, runsOnly) {
     assert.deepEqual(copy.projects, JSON.parse(await capture(['clients'])).find(row => row.id === client).projects);
     runOwner(['ungrant', second, 'chosen', 'continuity:history:write']);
     assert.equal((await listing()).canSave, false);
+    await staleSignIns();
     const beforeRevoke = fs.readFileSync(tokensFile, 'utf8');
     await runRemote(['revoke', client]);
     await runRemote(['grant-like', second.slice(-8), client]);
@@ -675,6 +718,7 @@ async function privateSession(write, runsOnly) {
     process.emit('SIGINT');
     await closingWatch;
   } finally {
+    Date.now = realNow;
     console.log = print;
     monitor.abort();
     await watching;

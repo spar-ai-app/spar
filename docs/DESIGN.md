@@ -1,3 +1,10 @@
+## 2026-12-15 Reused remote sign-ins
+
+- A validated authorization request starts a new ten-minute window for an unapproved client. This avoids relying on apps to register again after an error. Keep the original registration date.
+- Store optional pending_since in the client JSON. Older records use created. Share the expiry check in oauth.js across registration cleanup, CLI approval and consent. Existing fronts accept extra fields and reload OAuth.
+- Keep replacement, grant cleanup, five-minute request expiry, callback, CSRF and PKCE checks. A retry cannot revive a previous request. Rolling back restores the original registration cutoff.
+- Test stale registration through token exchange, expired requests, cleanup and approved clients in PRIVATE and RUNS. Covers terminal approval on Mac and PC for ChatGPT and claude.ai on web, phone and desktop, and Gemini on web and phone.
+
 ## 2026-12-14 Remote chat labels
 
 - Show the saving app in terminal and connector history for Gemini, ChatGPT and Claude web and phone, plus Claude Desktop custom connectors on Mac and PC.

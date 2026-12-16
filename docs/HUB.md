@@ -255,6 +255,8 @@ Each failure adds one JSON line to `~/.spar/logs/mcp-errors.log`: the time, proc
 
 ### Add spar to a chat app
 
+If a chat app reuses an old, unfinished sign-in, spar gives you a new request to approve in your terminal within five minutes.
+
 For Claude Desktop, add a `spar` entry to `mcpServers` in the local app configuration. Use the absolute path to Node as `command` and `["/absolute/path/to/spar", "mcp", "--as", "My chat connector"]` as `args`. Node 22.5 or later is required for these hub tools.
 
 Use a different machine name on each computer, for example `--machine "PC"` on the PC. If a phone or claude.ai web chat sees both the local connector and the custom **SPAR** connector, the local tools tell it to use **SPAR** unless you ask for that machine. In Claude Desktop, you can use the local connector as usual. Its tools identify the computer, for example `office_pc_spar_consult` for `Office PC`. Use names that also produce distinct prefixes, since spaces, dashes and underscores all become underscores.
