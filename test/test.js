@@ -70,7 +70,10 @@ const hasSqlite = Boolean(require('../lib/hub/store').sqlite());
     const cliPlayer = /^(claude|codex)(@|$)|^gemini$/.test(id);
     assert.equal(d.provider_kind, cliPlayer ? 'subscription_cli' : destination === 'openrouter' ? 'router' : 'api_key');
     assert.deepEqual(d.units, cliPlayer ? ['requests', 'seconds'] : ['tokens', 'requests', 'seconds', 'usd']);
-    assert.deepEqual(d.hard_bounds, { tokens: !cliPlayer, seconds: true, requests: true, usd: true, frames: false });
+    // Subscription CLIs bound usd only when sign-in, stripped keys and overage are verified per call, and
+    // OpenRouter only on a pinned provider, so neither promises a usd bound up front.
+    assert.deepEqual(d.hard_bounds, { tokens: !cliPlayer, seconds: true, requests: true,
+      usd: !cliPlayer && destination !== 'openrouter', frames: false });
   }
   const d = descriptorFor('codex');
   const handle = { version: 1, ref: 'sha256:' + 'a'.repeat(64), media_type: 'image/png', bytes: 1 };
