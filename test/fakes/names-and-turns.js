@@ -187,7 +187,7 @@ const text = reply => {
     // (b) A player that spoke twice keeps both turns in the result, in order, each paged on its own.
     const stamp = new Date().toISOString();
     const relay = startMatch({ players: ['claude', 'codex'], files: [], models: {}, efforts: {} }, 'Relay task', false);
-    const replies = ['Opening '.repeat(1500), 'Middle reply', 'Closing reply'];
+    const replies = ['Opening '.repeat(3500), 'Middle reply', 'Closing reply'];
     relay.turns = replies.map((reply, index) => ({ turn: index + 1, sequence: index + 1, round: index < 2 ? 1 : 2,
       side: relay.players[index % 2].side, attempts: [{ prompt: 'Relay task', started_at: stamp, ended_at: stamp, reply }] }));
     Object.assign(relay, { connector_project: chats, connector_account: account, status: 'finished', ended_at: stamp,
@@ -200,8 +200,8 @@ const text = reply => {
     assert.deepEqual(result.turns.map(({ player, turn }) => [player, turn]), [['claude', 1], ['codex', 2], ['claude', 3]]);
     assert.deepEqual(result.player_replies.map(({ player, turn }) => [player, turn]), [['claude', 3], ['codex', 2]]);
     assert.equal(result.reply, 'Closing reply');
-    assert.equal(result.turns[0].reply, replies[0].slice(0, 5000));
-    assert.equal(result.turns[0].next_offset, 5000);
+    assert.equal(result.turns[0].reply, replies[0].slice(0, 12_000));
+    assert.equal(result.turns[0].next_offset, 12_000);
     assert.match(result.next, /turn set to its turn and offset set to its next_offset/);
     let full = result.turns[0].reply;
     for (let offset = result.turns[0].next_offset; offset !== null;) {
@@ -234,7 +234,7 @@ const text = reply => {
     assert.equal(soloResult.player_replies, undefined);
     assert.equal(soloResult.reply, 'Solo closing');
     const soloPage = text(await rpc(call, 'get_run_result', { run_id: solo.id, turn: 1, offset: soloResult.turns[0].next_offset }));
-    assert.equal(soloPage.turns[0].reply, replies[0].slice(soloResult.turns[0].next_offset, 10000));
+    assert.equal(soloPage.turns[0].reply, replies[0].slice(soloResult.turns[0].next_offset, 24_000));
     // Long turns are cut to fit the remote response limit, with the paging hint.
     const longRelay = startMatch({ players: ['claude', 'codex'], files: [], models: {}, efforts: {} }, 'Long relay task', false);
     longRelay.turns = Array.from({ length: 6 }, (_, index) => ({ turn: index + 1, sequence: index + 1, side: longRelay.players[index % 2].side,

@@ -192,23 +192,23 @@ const within = (promise, ms, what) => Promise.race([promise, delay(ms).then(() =
     const stamp = new Date().toISOString();
     completed.turns = completed.players.map(({ side }, index) => ({
       turn: index + 1, sequence: index + 1, side, round: 1,
-      attempts: [{ prompt: 'Held run', started_at: stamp, ended_at: stamp, reply: String(index).repeat(9000) }]
+      attempts: [{ prompt: 'Held run', started_at: stamp, ended_at: stamp, reply: String(index).repeat(15_000) }]
     }));
     delete completed.run_mode;
     saveMatch(db, completed);
     const unfinished = text(await rpc(call, 'get_run_result', { run_id: completed.id }));
-    assert.equal(unfinished.reply, '1'.repeat(5000));
+    assert.equal(unfinished.reply, '1'.repeat(12_000));
     assert.equal(unfinished.player_replies, undefined);
     completed.run_mode = 'fast';
     completed.result = { sequence: 1, player: completed.players[0].id };
-    completed.notices = ['\\'.repeat(6000)];
+    completed.notices = ['\\'.repeat(4250)];
     completed.warnings = ['W'.repeat(7500)];
     finish(completed, { ended_reason: 'limit', completed_turns: 2 });
     const result = text(await rpc(call, 'get_run_result', { run_id: completed.id }));
-    assert.equal(result.reply.length, 5000);
+    assert.equal(result.reply.length, 12_000);
     assert.deepEqual(result.notices, completed.notices);
     assert.deepEqual(result.warnings, completed.warnings);
-    assert.equal(result.next_offset, 5000);
+    assert.equal(result.next_offset, 12_000);
     assert.deepEqual(result.player_replies.map(({ turn }) => turn), [1, 2]);
     assert.ok(result.player_replies.every(({ reply, next_offset }) => reply.length === next_offset && next_offset > 0));
     assert.match(result.next, /with player set to its ID and offset set to its next_offset/);
@@ -225,7 +225,7 @@ const within = (promise, ms, what) => Promise.race([promise, delay(ms).then(() =
         full += page.player_replies[0].reply;
         offset = page.player_replies[0].next_offset;
       }
-      assert.equal(full, String(index).repeat(9000));
+      assert.equal(full, String(index).repeat(15_000));
     }
     assert.match(text(await rpc(call, 'get_run_result', { run_id: completed.id, player: 'unknown' })).error, /Unknown player/);
     let boundary = 15_000;

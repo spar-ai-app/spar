@@ -343,23 +343,23 @@ module.exports = async function testRunEngine(ok) {
       assert.equal(reapedRepeat.outcome.completed_turns, 3);
       ok('independent fast runs play one parallel round, and repeated closers reference their opening without showing its text again');
 
-      const long = context([async ({ effort }) => ({ text: (effort === 'low' ? 'A' : 'B').repeat(4999) + '🐦 done' }), async () => ({ text: 'Peer reply' })]);
+      const long = context([async ({ effort }) => ({ text: (effort === 'low' ? 'A' : 'B').repeat(11_999) + '🐦 done' }), async () => ({ text: 'Peer reply' })]);
       await runFast(long);
       // The selector still works for a saved record with duplicate display turn numbers.
       long.record.turns[1].turn = long.record.turns[0].turn;
       const longResult = result(long, { ended_reason: 'limit', completed_turns: 3 });
       assert.deepEqual(longResult.player_replies.map(({ player, turn, next_offset }) => [player, turn, next_offset]),
-        [['claude', 3, 4999], ['claude@second', 1, null]]);
+        [['claude', 3, 11_999], ['claude@second', 1, null]]);
       const events = args => tools.get('spar_get_run_events').run({ run_id: long.record.id, ...args });
       const firstEvent = events({ limit: 1 }).items[0];
       assert.equal(firstEvent.sequence, 1);
-      assert.equal(firstEvent.next_offset, 4999);
+      assert.equal(firstEvent.next_offset, 11_999);
       assert.deepEqual(events({ sequence: firstEvent.sequence, text_offset: firstEvent.next_offset }).items.map(item => item.reply),
         ['🐦 done']);
       assert.deepEqual(events({ sequence: 2 }).items.map(item => item.reply), ['Peer reply']);
       assert.throws(() => events({ sequence: 6 }), /No such turn/);
-      assert.throws(() => events({ sequence: 1, text_offset: 9999 }), /No such turn/);
-      const page = tools.get('spar_get_run_result').run({ run_id: long.record.id, player: 'claude', offset: 4999 });
+      assert.throws(() => events({ sequence: 1, text_offset: 19_999 }), /No such turn/);
+      const page = tools.get('spar_get_run_result').run({ run_id: long.record.id, player: 'claude', offset: 11_999 });
       assert.deepEqual(page.player_replies, [{ player: 'claude', turn: 3, round: 2, reply: '🐦 done', next_offset: null }]);
       assert.equal(page.next, null);
       assert.throws(() => tools.get('spar_get_run_result').run({ run_id: long.record.id, player: 'unknown' }), /Unknown player/);
