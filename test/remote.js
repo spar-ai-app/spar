@@ -171,6 +171,7 @@ async function testRemote(ok = console.log, { http = true } = {}) {
       }), /synthetic remote hub/i);
     }
     ok('local hub commands refuse direct, relative and symlink aliases of the synthetic hub');
+    testStaleToolList(home, flags, ok);
     if (!http) return;
 
     const clockFile = path.join(home, 'clock');
@@ -624,7 +625,9 @@ async function testRemote(ok = console.log, { http = true } = {}) {
     for (const entry of entries) {
       assert.deepEqual(Object.keys(entry), entry.event === 'initialize'
         ? ['time', 'client_id', 'event', 'client_name', 'client_version', 'capabilities_declared', 'capabilities']
-        : ['time', 'client_id', 'tool', 'project', 'result', 'bytes', 'progress_token', 'accept', 'protocol_version', 'response', 'progress_sent', ...(['spar_search_history', 'spar_search_memory', 'spar_search_project_files'].includes(entry.tool) ? ['query_length'] : [])]);
+        : entry.event === 'tools_list'
+          ? ['time', 'client_id', 'event', 'tools_hash']
+          : ['time', 'client_id', 'tool', 'project', 'result', 'bytes', 'progress_token', 'accept', 'protocol_version', 'response', 'progress_sent', ...(['spar_search_history', 'spar_search_memory', 'spar_search_project_files'].includes(entry.tool) ? ['query_length'] : [])]);
     }
     if (process.platform !== 'win32') assert.equal(fs.statSync(auditPath).mode & 0o777, 0o600);
     const configPath = path.join(root, 'config.json');
@@ -697,6 +700,307 @@ async function testRemote(ok = console.log, { http = true } = {}) {
       await exited;
     }
     fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+function testStaleToolList(parentHome, flags, ok) {
+  const { createMcpHandler, toolListFingerprint, visibleRemoteTools } = require('../lib/remote/bridge');
+  const { openHub, addAccount, grant } = require('../lib/hub/store');
+  const { initialize } = require('../lib/hub/runs');
+  const { storage } = require('../lib/remote/state');
+
+  const expectedNote = "Note for the user: spar's tools changed since this chat app loaded them, so some options are missing. To fix it, open this app's connector settings for spar and choose Refresh tool list (or disconnect and reconnect spar).";
+  const sixHours = 6 * 60 * 60 * 1000;
+
+  assert.equal(typeof toolListFingerprint, 'function', 'toolListFingerprint must be exported');
+  assert.equal(typeof visibleRemoteTools, 'function', 'visibleRemoteTools must be exported');
+
+  // 1. Fingerprint canonicalization: sorted by name, canonical schema keys, ignores descriptions and annotations.
+  const fpA = toolListFingerprint([
+    { name: 'b_tool', description: 'desc 1', annotations: { readOnlyHint: true }, inputSchema: { type: 'object', properties: { z: { type: 'string' }, a: { type: 'number' } }, required: ['z'] } },
+    { name: 'a_tool', description: 'desc 2', annotations: { readOnlyHint: false }, inputSchema: { required: [], type: 'object', properties: {} } }
+  ]);
+  const fpB = toolListFingerprint([
+    { name: 'a_tool', description: 'changed desc', annotations: { readOnlyHint: true }, inputSchema: { properties: {}, required: [], type: 'object' } },
+    { name: 'b_tool', description: 'different desc', annotations: { readOnlyHint: false }, inputSchema: { required: ['z'], properties: { a: { type: 'number' }, z: { type: 'string' } }, type: 'object' } }
+  ]);
+  assert.match(fpA, /^[a-f0-9]{16}$/);
+  assert.equal(fpA, fpB);
+  const fpChanged = toolListFingerprint([
+    { name: 'a_tool', description: 'changed desc', annotations: { readOnlyHint: true }, inputSchema: { properties: { chat: { type: 'string' } }, required: [], type: 'object' } },
+    { name: 'b_tool', description: 'different desc', annotations: { readOnlyHint: false }, inputSchema: { required: ['z'], properties: { a: { type: 'number' }, z: { type: 'string' } }, type: 'object' } }
+  ]);
+  assert.notEqual(fpA, fpChanged);
+
+  const staleHome = path.join(parentHome, 'stale-tools');
+  fs.mkdirSync(staleHome, { recursive: true, mode: 0o700 });
+  const env = { ...process.env, HOME: staleHome, USERPROFILE: staleHome, NO_COLOR: '1', SPAR_HUB_DIR: path.join(staleHome, '.spar', 'hub') };
+  delete env.SPAR_REMOTE_SYNTHETIC_DIR;
+  delete env.SPAR_REMOTE_PUBLIC_URL;
+  const runCli = (...args) => {
+    const res = spawnSync(process.execPath, [...flags, bin, 'remote', ...args], { env, encoding: 'utf8', timeout: 10_000 });
+    assert.equal(res.status, 0, res.stderr || res.error?.message);
+    return res.stdout;
+  };
+  runCli('init');
+  const prevHome = process.env.HOME;
+  const prevUserProfile = process.env.USERPROFILE;
+  const prevHub = process.env.SPAR_HUB_DIR;
+  const prevSynth = process.env.SPAR_REMOTE_SYNTHETIC_DIR;
+  process.env.HOME = staleHome;
+  process.env.USERPROFILE = staleHome;
+  process.env.SPAR_HUB_DIR = env.SPAR_HUB_DIR;
+  delete process.env.SPAR_REMOTE_SYNTHETIC_DIR;
+  let db;
+  try {
+    const realStore = storage();
+    ({ db } = realStore.openSynthetic(realStore.syntheticLocation(), true));
+    initialize(db);
+
+    const makeClientId = hex => 'spar_client_' + hex.repeat(24);
+    const registerInDb = (id, label) => {
+      db.prepare("INSERT INTO provider_accounts (id, provider, label, created_at) VALUES (?, 'remote', ?, ?)")
+        .run(id, label, new Date().toISOString());
+    };
+    const cidA = makeClientId('aa');
+    const cidB = makeClientId('bb');
+    const cidC = makeClientId('cc');
+    const cidD = makeClientId('dd');
+    const cidE = makeClientId('ee');
+    registerInDb(cidA, 'Client A');
+    registerInDb(cidB, 'Client B');
+    registerInDb(cidC, 'Client C');
+    registerInDb(cidD, 'Client D');
+    registerInDb(cidE, 'Client E');
+
+    let nowMs = Date.parse('2026-12-16T10:00:00.000Z');
+    const clock = () => nowMs;
+    const audits = [];
+    let saves = 0;
+    let failSaveConfig = false;
+    const fakeStore = {
+      audit: entry => audits.push(entry),
+      saveConfig: () => {
+        if (failSaveConfig) throw new Error('EACCES: config read-only');
+        saves++;
+      }
+    };
+    const handler = createMcpHandler({ activation: { mode: 'SYNTHETIC' }, db, store: fakeStore, clock });
+    const rpc = (client, method, params = {}) => {
+      let captured;
+      handler.handle(client, JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), { clients: [client] },
+        (status, body) => {
+          assert.equal(status, 200);
+          captured = { raw: body, parsed: JSON.parse(body) };
+        },
+        (status, body) => {
+          assert.equal(status, 200);
+          captured = { raw: JSON.stringify(body), parsed: body };
+        },
+        undefined, undefined, undefined, () => ({}));
+      return captured;
+    };
+
+    // 2. tools/list stores tools_seen equal to fingerprint; second identical call does not save again; audit written.
+    const clientA = { id: cidA, name: 'Anthropic/ClaudeAI', last_used: new Date(nowMs).toISOString() };
+    const list1 = rpc(clientA, 'tools/list');
+    const expectedFp = toolListFingerprint(list1.parsed.result.tools);
+    assert.equal(clientA.tools_seen, expectedFp);
+    assert.equal(clientA.tools_seen_at, new Date(nowMs).toISOString());
+    assert.equal(saves, 1);
+    assert.deepEqual(audits.at(-1), { client_id: cidA, event: 'tools_list', tools_hash: expectedFp });
+
+    nowMs += 30_000;
+    rpc(clientA, 'tools/list');
+    assert.equal(saves, 1, 'identical tools/list must not save config again');
+    assert.equal(clientA.tools_seen_at, '2026-12-16T10:00:00.000Z');
+    assert.deepEqual(audits.at(-1), { client_id: cidA, event: 'tools_list', tools_hash: expectedFp });
+
+    // 3. tools/call with matching tools_seen: no note (including on error).
+    const okCall = rpc(clientA, 'tools/call', { name: 'spar_list_projects', arguments: {} });
+    assert.equal(okCall.parsed.result.content.length, 1);
+    const errCall = rpc(clientA, 'tools/call', { name: 'spar_not_a_tool', arguments: {} });
+    assert.equal(errCall.parsed.result.isError, true);
+    assert.equal(errCall.parsed.result.content.length, 1);
+
+    // 4. Visible tool set changes (checkpoint-write grant makes spar_create_checkpoint visible):
+    //    note appears as last item, suppressed within 6h, returns after 6h.
+    grant(db, cidA, 'fake-orchard');
+    db.prepare('INSERT INTO remote_checkpoint_grants VALUES (?, ?)').run(cidA, 'fake-orchard');
+    const staleCall1 = rpc(clientA, 'tools/call', { name: 'spar_list_projects', arguments: {} });
+    assert.notEqual(staleCall1.parsed.result.isError, true);
+    assert.equal(JSON.parse(staleCall1.parsed.result.content[0].text).items[0].id, 'fake-orchard');
+    assert.equal(staleCall1.parsed.result.content.length, 2);
+    assert.deepEqual(staleCall1.parsed.result.content[1], { type: 'text', text: expectedNote });
+
+    nowMs += 60_000;
+    clientA.last_used = new Date(nowMs).toISOString();
+    const staleCall2 = rpc(clientA, 'tools/call', { name: 'spar_list_projects', arguments: {} });
+    assert.equal(staleCall2.parsed.result.content.length, 1, 'second call within 6h must have no note');
+
+    nowMs += sixHours - 60_000 - 1;
+    clientA.last_used = new Date(nowMs).toISOString();
+    const staleCallBefore = rpc(clientA, 'tools/call', { name: 'spar_list_projects', arguments: {} });
+    assert.equal(staleCallBefore.parsed.result.content.length, 1, 'call 1ms before 6h must have no note');
+
+    nowMs += 1;
+    clientA.last_used = new Date(nowMs).toISOString();
+    const staleCallAfter = rpc(clientA, 'tools/call', { name: 'spar_list_projects', arguments: {} });
+    assert.equal(staleCallAfter.parsed.result.content.length, 2, 'after 6h note must come back');
+    assert.deepEqual(staleCallAfter.parsed.result.content[1], { type: 'text', text: expectedNote });
+
+    // Error results stay isError: true with note appended at the end.
+    nowMs += sixHours;
+    clientA.last_used = new Date(nowMs).toISOString();
+    const staleErr = rpc(clientA, 'tools/call', { name: 'spar_not_a_tool', arguments: {} });
+    assert.equal(staleErr.parsed.result.isError, true);
+    assert.equal(staleErr.parsed.result.content.length, 2);
+    assert.equal(staleErr.parsed.result.content[0].text, 'Tool request invalid, unavailable or access denied.');
+    assert.deepEqual(staleErr.parsed.result.content[1], { type: 'text', text: expectedNote });
+
+    // Refreshing via tools/list clears staleness and saves config once.
+    const list2 = rpc(clientA, 'tools/list');
+    assert.equal(saves, 2);
+    assert.equal(clientA.tools_seen, toolListFingerprint(list2.parsed.result.tools));
+    assert.notEqual(clientA.tools_seen, expectedFp);
+    nowMs += sixHours;
+    clientA.last_used = new Date(nowMs).toISOString();
+    const refreshedCall = rpc(clientA, 'tools/call', { name: 'spar_list_projects', arguments: {} });
+    assert.equal(refreshedCall.parsed.result.content.length, 1);
+
+    // 5. Client with no tools_seen gets the note across SYNTHETIC, PRIVATE and RUNS modes.
+    const clientB = { id: cidB, name: 'ChatGPT', last_used: new Date(nowMs).toISOString() };
+    const noSeenSynth = rpc(clientB, 'tools/call', { name: 'spar_list_projects', arguments: {} });
+    assert.equal(noSeenSynth.parsed.result.content.length, 2);
+    assert.deepEqual(noSeenSynth.parsed.result.content[1], { type: 'text', text: expectedNote });
+
+    for (const mode of ['PRIVATE', 'RUNS']) {
+      const modeHandler = createMcpHandler({ activation: { mode }, db, store: fakeStore, clock });
+      const modeClient = { id: cidB, name: 'Gemini', images: false, last_used: new Date(nowMs).toISOString() };
+      const callMode = (method, params = {}) => {
+        let out;
+        modeHandler.handle(modeClient, JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), { clients: [modeClient] },
+          (s, b) => { assert.equal(s, 200); out = JSON.parse(b); },
+          (s, b) => { assert.equal(s, 200); out = b; },
+          undefined, undefined, undefined, () => ({}));
+        return out.result;
+      };
+      const first = callMode('tools/call', { name: 'spar_list_projects', arguments: {} });
+      assert.equal(first.content.length, 2, `${mode}: missing tools_seen must get note`);
+      assert.deepEqual(first.content[1], { type: 'text', text: expectedNote });
+      // After tools/list with images: false, tools/call must not falsely see image tools as a mismatch.
+      callMode('tools/list');
+      nowMs += sixHours;
+      modeClient.last_used = new Date(nowMs).toISOString();
+      const matched = callMode('tools/call', { name: 'spar_list_projects', arguments: {} });
+      assert.equal(matched.content.length, 1, `${mode}: matching tools_seen with images=false must have no note`);
+      // Enabling images changes the visible tool list and triggers the note.
+      modeClient.images = true;
+      const imageChanged = callMode('tools/call', { name: 'spar_list_projects', arguments: {} });
+      assert.equal(imageChanged.content.length, 2, `${mode}: enabling images must trigger note`);
+      assert.deepEqual(imageChanged.content[1], { type: 'text', text: expectedNote });
+    }
+
+    // 6. Note skipped when it would push body past maxResponse; never added to response-size-cap error.
+    grant(db, cidC, 'fake-orchard');
+    grant(db, cidD, 'fake-orchard');
+    const insertSeg = db.prepare(`INSERT INTO conversation_segments (id, conversation_id, provider_account_id, native_id, created_at, native_title)
+      VALUES (?, 'fake-orchard-chat', ?, ?, '2099-01-01T00:00:00.000Z', ?)`);
+    for (let i = 1; i <= 4; i++) insertSeg.run(`cap-seg-${i}`, cidC, `cap-seg-${i}`, 'a'.repeat(7800));
+    insertSeg.run('cap-seg-5', cidC, 'cap-seg-5', 'b'.repeat(100));
+    const measureClient = { id: cidC, name: 'Measure', last_used: new Date(nowMs).toISOString() };
+    rpc(measureClient, 'tools/list');
+    const baseline = rpc(measureClient, 'tools/call', { name: 'spar_get_conversation', arguments: { conversation: 'fake-orchard-chat' } });
+    const pad = (40_000 - 80) - baseline.raw.length + 100;
+    assert.ok(pad > 0 && pad <= 8000, `unexpected pad ${pad}`);
+    db.prepare('UPDATE conversation_segments SET native_title = ? WHERE id = ?').run('b'.repeat(pad), 'cap-seg-5');
+    const nearCapClient = { id: cidD, name: 'Near Cap', last_used: new Date(nowMs).toISOString() };
+    const nearCap = rpc(nearCapClient, 'tools/call', { name: 'spar_get_conversation', arguments: { conversation: 'fake-orchard-chat' } });
+    assert.notEqual(nearCap.parsed.result.isError, true);
+    assert.ok(nearCap.raw.length <= 40_000 && nearCap.raw.length + expectedNote.length > 40_000);
+    assert.equal(nearCap.parsed.result.content.length, 1, 'note must be skipped when it would pass maxResponse');
+    // Skipping the note must not consume the 6h cooldown.
+    const smallAfterSkip = rpc(nearCapClient, 'tools/call', { name: 'spar_list_projects', arguments: {} });
+    assert.equal(smallAfterSkip.parsed.result.content.length, 2, 'skipped note must not burn cooldown');
+    assert.deepEqual(smallAfterSkip.parsed.result.content[1], { type: 'text', text: expectedNote });
+    // Response-size-cap error never gets the note.
+    db.prepare('UPDATE conversation_segments SET native_title = ? WHERE id = ?').run('b'.repeat(pad + 500), 'cap-seg-5');
+    const overCapClient = { id: cidE, name: 'Over Cap', last_used: new Date(nowMs).toISOString() };
+    grant(db, cidE, 'fake-orchard');
+    const overCap = rpc(overCapClient, 'tools/call', { name: 'spar_get_conversation', arguments: { conversation: 'fake-orchard-chat' } });
+    assert.equal(overCap.parsed.result.isError, true);
+    assert.match(overCap.parsed.result.content[0].text, /Response too large/);
+    assert.equal(overCap.parsed.result.content.length, 1, 'size-cap error must never get the note');
+
+    // 7. Config save failure during tools/list still returns the tool list.
+    const clientFail = { id: cidE, name: 'Fail Save', last_used: new Date(nowMs).toISOString() };
+    failSaveConfig = true;
+    try {
+      const failList = rpc(clientFail, 'tools/list');
+      assert.ok(Array.isArray(failList.parsed.result.tools) && failList.parsed.result.tools.length > 0);
+      assert.equal(clientFail.tools_seen, undefined);
+      assert.ok(audits.some(entry => entry.client_id === cidE && entry.event === 'tools_list' && /^[a-f0-9]{16}$/.test(entry.tools_hash)));
+    } finally {
+      failSaveConfig = false;
+    }
+
+    // 8. spar remote status and spar remote clients show tool_list current / old / unknown and tools_seen_at.
+    const seenAt = '2026-12-16T10:00:00.000Z';
+    const currentHashB = toolListFingerprint(visibleRemoteTools({ db, mode: 'SYNTHETIC', client: { id: cidB } }));
+    const cfg = realStore.config();
+    const baseClient = (id, name, extra = {}) => ({
+      id, name, created: seenAt, last_used: seenAt, approved: true, revoked: false,
+      redirects: ['https://example.invalid/callback'], ...extra
+    });
+    cfg.clients = [
+      baseClient(cidB, 'Current App', { tools_seen: currentHashB, tools_seen_at: seenAt }),
+      baseClient(cidC, 'Old App', { tools_seen: '0000000000000000', tools_seen_at: seenAt }),
+      baseClient(cidD, 'Unknown App')
+    ];
+    realStore.saveConfig(cfg);
+    db.close();
+    db = null;
+
+    for (const cmd of ['status', 'clients']) {
+      const parsed = JSON.parse(runCli(cmd));
+      const rows = cmd === 'clients' ? parsed : parsed.clients;
+      const byId = id => rows.find(c => c.id === id);
+      assert.equal(byId(cidB).tool_list, 'current', `${cmd}: current`);
+      assert.equal(byId(cidB).tools_seen_at, seenAt);
+      assert.equal(byId(cidC).tool_list, 'old', `${cmd}: old`);
+      assert.equal(byId(cidC).tools_seen_at, seenAt);
+      assert.equal(byId(cidD).tool_list, 'unknown', `${cmd}: unknown`);
+      assert.equal(byId(cidD).tools_seen_at, null);
+    }
+
+    // Granting checkpoint-write changes cidB's visible tools -> tool_list flips from current to old.
+    runCli('grant', cidB, 'fake-orchard', '--checkpoint-write');
+    for (const cmd of ['status', 'clients']) {
+      const parsed = JSON.parse(runCli(cmd));
+      const rows = cmd === 'clients' ? parsed : parsed.clients;
+      assert.equal(rows.find(c => c.id === cidB).tool_list, 'old', `${cmd}: flipped to old after grant`);
+    }
+
+    // When the hub cannot be opened, status and clients still succeed and report tool_list: 'unknown'.
+    const unopenable = path.join(staleHome, 'missing-synth');
+    const missingEnv = { ...env, SPAR_REMOTE_SYNTHETIC_DIR: unopenable };
+    for (const cmd of ['status', 'clients']) {
+      const res = spawnSync(process.execPath, [...flags, bin, 'remote', cmd], { env: missingEnv, encoding: 'utf8', timeout: 10_000 });
+      assert.equal(res.status, 0, res.stderr || res.error?.message);
+      const parsed = JSON.parse(res.stdout);
+      const rows = cmd === 'clients' ? parsed : parsed.clients;
+      for (const id of [cidB, cidC, cidD]) {
+        assert.equal(rows.find(c => c.id === id).tool_list, 'unknown', `${cmd}: hub unavailable must report unknown`);
+      }
+    }
+    ok('remote detects stale tool lists, throttles chat notes, respects maxResponse, audits tools/list and reports status');
+  } finally {
+    db?.close();
+    if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = prevUserProfile;
+    if (prevHub === undefined) delete process.env.SPAR_HUB_DIR; else process.env.SPAR_HUB_DIR = prevHub;
+    if (prevSynth === undefined) delete process.env.SPAR_REMOTE_SYNTHETIC_DIR; else process.env.SPAR_REMOTE_SYNTHETIC_DIR = prevSynth;
+    fs.rmSync(staleHome, { recursive: true, force: true });
   }
 }
 
