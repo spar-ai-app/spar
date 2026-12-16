@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `spar account list` now reports `latest_conversation_updated_at` for each account so sync can start from the newest conversation already in the hub.
+
 - Chat apps can now finish signing in when they reuse an old registration that you never approved.
 
 - Gemini chats registered as Google now show Gemini. Older Remote labels update when the connector identifies the app.

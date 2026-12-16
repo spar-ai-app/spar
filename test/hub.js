@@ -117,8 +117,8 @@ module.exports = function testHub(ok) {
     const listed = command('account', 'list');
     assert.equal(listed.status, 0, listed.stderr);
     const accounts = [
-      { id: outsider, label: 'Outsider', provider: 'chatgpt', created_at: accountByLabel(db, 'Outsider').created_at },
-      { id: reader, label: 'Reader', provider: 'codex', created_at: accountByLabel(db, 'Reader').created_at }
+      { id: outsider, label: 'Outsider', provider: 'chatgpt', created_at: accountByLabel(db, 'Outsider').created_at, latest_conversation_updated_at: null },
+      { id: reader, label: 'Reader', provider: 'codex', created_at: accountByLabel(db, 'Reader').created_at, latest_conversation_updated_at: null }
     ];
     assert.equal(listed.stdout, JSON.stringify({ accounts }) + '\n');
     assert.equal(listed.stderr, '');
@@ -1319,6 +1319,24 @@ module.exports = function testHub(ok) {
 
     require('./hub-files')({ db, cli, command, mcp, ok });
     require('./hub-search')(db, cli, mcp, reader, date, ok, dir);
+
+    const newest = '2026-03-04T12:34:56.789Z';
+    const datesFile = path.join(dir, 'account-dates.jsonl');
+    fs.writeFileSync(datesFile, [
+      { type: 'account', id: 'a', provider: 'chatgpt', label: 'Amber' },
+      { type: 'account', id: 'b', provider: 'claude', label: 'Birch' },
+      { type: 'account', id: 'c', provider: 'gemini', label: 'Cedar' },
+      { type: 'conversation', id: 'shared', updated_at: newest },
+      { type: 'segment', id: 'one', conversation_id: 'shared', provider_account_id: 'a', native_id: 'one' },
+      { type: 'segment', id: 'two', conversation_id: 'shared', provider_account_id: 'b', native_id: 'two' },
+      { type: 'conversation', id: 'older', updated_at: '2026-01-02T00:00:00.000Z' },
+      { type: 'segment', id: 'three', conversation_id: 'older', provider_account_id: 'a', native_id: 'three' }
+    ].map(row => JSON.stringify(row)).join('\n') + '\n');
+    assert.equal(importCanonical(db, datesFile).status, 'completed');
+    const dates = new Map(cli('account', 'list').accounts.map(a => [a.label, a.latest_conversation_updated_at]));
+    assert.deepEqual(['Amber', 'Birch', 'Cedar'].map(label => [label, dates.get(label)]),
+      [['Amber', newest], ['Birch', newest], ['Cedar', null]]);
+    ok('account list reports the latest imported conversation for each segment owner');
   } finally {
     db.close();
     fs.rmSync(dir, { recursive: true, force: true });

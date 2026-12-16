@@ -23,7 +23,7 @@ spar resume --as Work --project Garden
 spar mcp --as Work
 ```
 
-`spar account list` opens the existing hub read-only as the local owner. It prints one JSON object with an `accounts` array sorted by label. Each account contains only `id`, `label`, `provider` and `created_at`. An initialized hub with no accounts prints `{"accounts":[]}`.
+`spar account list` opens the existing hub read-only as the local owner. It prints one JSON object with an `accounts` array sorted by label. Each account contains `id`, `label`, `provider`, `created_at` and `latest_conversation_updated_at`. The last field is the newest stored `updated_at` among conversations where the account owns a segment, or `null` if there are none. A shared conversation counts for every account that owns a segment in it. An initialized hub with no accounts prints `{"accounts":[]}`.
 
 ### Search history and memory
 
