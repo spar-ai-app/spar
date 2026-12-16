@@ -266,6 +266,23 @@ async function check() {
     const refreshed = JSON.parse(fs.readFileSync(token, 'utf8'));
     assert.equal(refreshed.token.access_token, 'refreshed synthetic access');
     assert.equal(refreshed.token.refresh_token, 'synthetic refresh');
+    fs.writeFileSync(token, signIn);
+
+    // A failed turn never saves the copy. The warning is plain, harmless and only shown when the copy differed.
+    const failedTurn = async mode => {
+      process.env.FAKE_AGY_WINDOWS_FIXTURE = mode;
+      const warnings = [];
+      await assert.rejects(play({ onWarning: text => warnings.push(text) }), /did not finish the connector turn/);
+      assert.equal(fs.readFileSync(token, 'utf8'), signIn, 'the saved sign-in stays untouched');
+      return warnings;
+    };
+    assert.deepEqual(await failedTurn('fail'), []);
+    assert.deepEqual(await failedTurn('refresh-fail'), [
+      'Gemini changed its sign-in file during a turn that failed, so spar did not keep the change. ' +
+      'Your saved Gemini sign-in is unchanged and nothing needs doing.'
+    ]);
+    process.env.FAKE_AGY_WINDOWS_FIXTURE = 'normal';
+    assert.equal((await play()).text, 'Gemini connector answer');
 
     function grantEveryone(entry, grant) {
       const icacls = path.win32.join(process.env.SystemRoot, 'System32', 'icacls.exe');
