@@ -2760,6 +2760,14 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
   r = node(CHECK, ['--stdin'], { input: 'nothing to see\n', env: { SPAR_PRIVATE_FINGERPRINTS: full } }); assert.equal(r.status, 0);
   ok('--stdin reads the list from SPAR_PRIVATE_FINGERPRINTS and accepts full 64-character fingerprints');
 
+  const ci = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'ci.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const testJob = ci.match(/^  test:\n((?:^    .*\n?)*)/m)?.[1] || '';
+  assert.match(testJob, /^      fail-fast: false$/m);
+  assert.match(testJob, /^        exclude:\n          - os: macos-latest\n            node: 20$/m);
+  const jobTimeout = Number(testJob.match(/^    timeout-minutes: (\d+)$/m)?.[1]);
+  assert.ok(jobTimeout >= 20 && jobTimeout <= 60, 'CI test job timeout must be 20 to 60 minutes');
+  ok('CI runs jobs independently, excludes macOS Node 20 and limits test time');
+
   // Public CI uses only the synthetic canary list, never a secret; the canary is caught.
   const wf = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'private-material.yml'), 'utf8');
   assert.ok(!/secrets\./.test(wf), 'the public private-material workflow must not read secrets');
