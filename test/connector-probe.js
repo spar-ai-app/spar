@@ -676,7 +676,8 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             };
             const warnings = [];
             await assert.rejects(play(true, { onWarning: warning => warnings.push(warning) }), { lockdownUnverified: true });
-            assert.deepEqual(warnings, ['Gemini changed its sign-in file during a failed turn. spar discarded the copy.']);
+            assert.deepEqual(warnings, ['Gemini changed its sign-in file during a turn that failed, so spar did not keep the change. ' +
+              'Your saved Gemini sign-in is unchanged and nothing needs doing.']);
             launch = checkedLaunch;
             assert.ok(!fs.existsSync(path.dirname(home)));
             assert.equal(fs.readFileSync(tokenFile, 'utf8'), syntheticToken);
@@ -687,7 +688,9 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 emit(options, active('search_web'));
                 throw failure;
               };
-              await assert.rejects(play(true), error => error === failure);
+              const unchanged = [];
+              await assert.rejects(play(true, { onWarning: warning => unchanged.push(warning) }), error => error === failure);
+              assert.deepEqual(unchanged, [], 'a failed turn that left the sign-in copy alone shows no warning');
             }
             launch = async (_bin, _args, options) => {
               emit(options, active('search_web'));

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The warning after a failed Gemini turn that changed its sign-in file now says plainly that your saved sign-in is unchanged and nothing needs doing.
+
 - Added a zero-dependency code style lint (`node scripts/lint.js`) that runs first in `npm test`, and short coding rules in `docs/CODING.md`.
 
 - CI runs jobs independently and limits each job to 30 minutes.
