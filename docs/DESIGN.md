@@ -196,6 +196,12 @@ key storage, recovery and permanent deletes. This is a proposal only.
 ### Ordered PRs and rollback
 
 1. Add local indexing, capture and status totals. Test same import and slots.
+   Use the smallest source ID for the initial A. Keep all IDs in import_keys.
+   Adopt on any shared ID under the same parent and retain the smaller of
+   the two slot addresses. Reuse that pinned address on later scans.
+   Run `node lib/hub/sync-files.js` for the read-only count before upgrade.
+   The terminal reports local totals on either host across accounts and
+   providers. Chat, phone, remote and PC readers keep their current behavior.
 2. Add private staging, verified storage and deletion cleanup. Test stored
    bytes, generation swaps and interrupted reads through every reader.
 3. Add sealed object transport and resumable hashing behind disabled file

@@ -167,7 +167,17 @@ module.exports = function testMigrations(dir, ok) {
 };
 
 // Used by migration tests that rebuild an older schema from a populated hub.
+function dropFiles(db) {
+  db.exec(`DROP TRIGGER IF EXISTS file_INSERT; DROP TRIGGER IF EXISTS file_UPDATE; DROP TRIGGER IF EXISTS file_DELETE;
+      DROP TRIGGER IF EXISTS file_private; DROP TRIGGER IF EXISTS file_applied;
+      DROP TRIGGER IF EXISTS file_key_INSERT; DROP TRIGGER IF EXISTS file_key_DELETE;
+      DROP TABLE IF EXISTS file_slots; DROP TABLE IF EXISTS file_changes; DROP INDEX IF EXISTS attachment_keys;`);
+}
+
+module.exports.dropFiles = dropFiles;
+
 function dropSync(db) {
+  dropFiles(db);
   for (const table of Object.keys(require('../lib/hub/sync-data').tables)) {
     for (const event of ['INSERT', 'UPDATE', 'DELETE']) db.exec(`DROP TRIGGER IF EXISTS sync_${table}_${event}`);
     db.exec(`DROP VIEW sync_identity_${table}`);
