@@ -162,6 +162,571 @@ Precondition for checks 1 to 3 (and the local stdio part of check 4): the owner 
 5. **Cross-account gate off (negative check, Mac and Windows PC):** Repeat checks 1 and 2 with `cross-account-resume` turned off for the receiving account, and read the handoff files too. Pass: the tool sees repo, branch, commits and open tasks but no other-account session summary, and it gets a one-line hint on how to enable it (`spar history cross-account-resume "<account>" on`). Turning it back on shows the summaries.
 
 **Rollback:** Schema v12 is additive and backed up first with a new private `pre-v12` copy of the v11 hub (never the older `pre-v11` file). Reverting PRs 1 to 5 leaves existing `projects`, `conversations`, `messages`, `checkpoints`, `project_folders` and sync journals intact; local `~/.spar/handoffs/` and opt-in `.spar/handoff.md` files can be deleted without affecting hub history. Rollback restores `pre-v12`, which drops anything saved after the upgrade, so run `spar hub export` first if you need that. Before downgrading a synced hub below PR 5, restore the `pre-v12` backup or run `spar hub sync compact` from an older schema peer only after pausing sync on upgraded peers.
+## 2026-12-16: Projects travel between Claude, ChatGPT and Gemini (SI-2)
+
+**Goal:** A claude.ai Project (instructions, files, chats), a ChatGPT Project
+and a Gemini Gem or notebook map to one spar project, with its instructions,
+files and chats readable from every app (claude.ai, ChatGPT and Gemini on web
+and phone, Claude Desktop, terminal, and paired Mac and PC hubs).
+
+**Not doing:** No writing or pushing edits, files or instructions back to
+claude.ai, ChatGPT or Gemini. No silent merges of unrelated projects by name.
+No OCR, PDF or Office text parsing in spar (Node built-ins only, Decision 2).
+No browser cookies, session tokens or provider scraping in spar (capture stays
+in the separate private `spar-app` repo, Decision 1). No syncing local disk
+`project_folders` bytes across machines (Decision 17). No live crawling of
+Google Drive, Docs or web URLs. No weakening of existing project grants,
+remote `Chats` exclusion, `local_only_messages`, single-project private tunnel
+boundaries or connector run lockdown (Decisions 12, 16, 23, 26, 27, 38, 43).
+This is a design only, with no code changes here.
+
+**Approach**
+
+- Keep `projects` as the canonical spar project and add `project_sources` to
+  link one spar project to any number of provider projects (`claude_project`,
+  `chatgpt_project`, `gemini_gem`, `gemini_notebook`) across any account, with
+  provenance and separate instructions per source.
+- Keep local disk `project_folders` and `project_files` unchanged for local
+  folders. Add `project_source_files`, `project_source_file_chunks` and
+  contentless `project_source_files_fts` for hub-stored provider project files,
+  reusing streaming base64 redaction and 48 KiB chunk storage from
+  `lib/hub/import-payload.js`.
+- Extend `lib/hub/import.js` (both `importCanonical` and `importInboxCanonical`)
+  and `lib/hub/owner.js` (`exportCanonical`, `redactHub`, `rebuildIndex`,
+  `deleteConversation`) so provider project links, instructions, files and
+  segment provenance round-trip cleanly and never silently merge projects.
+- Unify the MCP read path in `lib/hub/files.js`, `lib/hub/continuity.js`,
+  `lib/hub/search.js`, `lib/hub/mcp-tools.js`, `lib/hub/mcp.js`, `lib/hub/runs.js`
+  and `lib/remote/bridge.js` across local stdio and remote HTTP, enforcing
+  grants, `private` row exclusions, redaction, paging and the 40,000-byte
+  remote response limit.
+- Sync links, instructions, conversation assignments, project file metadata and
+  verified file chunks between Mac and PC through the existing encrypted `v2`
+  journal in `lib/hub/sync-data.js` and `lib/hub/sync.js` (journal schema 4).
+
+### Data model and linking
+
+- **Schema v12** in `lib/hub/store.js` (triggers automatic `pre-v11` backup via
+  `backupDatabase` because `schemaVersion > 11`):
+  - `ALTER TABLE projects ADD COLUMN private INTEGER NOT NULL DEFAULT 0 CHECK(private IN (0, 1))`:
+    marks a whole spar project local-owner-only when set to `1`. Keep
+    `projects.instructions` as the owner's canonical spar instructions so
+    linking providers never overwrites them.
+  - `project_sources(id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id), provider_account_id TEXT NOT NULL REFERENCES provider_accounts(id), provider_kind TEXT NOT NULL CHECK(provider_kind IN ('claude_project', 'chatgpt_project', 'gemini_gem', 'gemini_notebook')), native_id TEXT NOT NULL, native_name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', instructions TEXT NOT NULL DEFAULT '', instructions_updated_at TEXT, status TEXT NOT NULL CHECK(status IN ('linked', 'pending', 'unlinked', 'rejected')), link_origin TEXT NOT NULL CHECK(link_origin IN ('owner', 'import', 'proposal')), proposed_project_id TEXT REFERENCES projects(id), match_reason TEXT, private INTEGER NOT NULL DEFAULT 0 CHECK(private IN (0, 1)), remote_deleted INTEGER NOT NULL DEFAULT 0 CHECK(remote_deleted IN (0, 1)), first_seen_at TEXT NOT NULL, last_synced_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(provider_account_id, provider_kind, native_id))`,
+    with indexes on `(project_id, status)` and `(status, proposed_project_id)`.
+    Never store raw provider URLs that could carry query tokens.
+  - `project_source_files(id TEXT PRIMARY KEY, project_source_id TEXT NOT NULL REFERENCES project_sources(id), native_file_id TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('text', 'binary')), mime_type TEXT, status TEXT NOT NULL CHECK(status IN ('present', 'missing', 'inaccessible')), size INTEGER, sha256 TEXT, content BLOB, private INTEGER NOT NULL DEFAULT 0 CHECK(private IN (0, 1)), remote_deleted INTEGER NOT NULL DEFAULT 0 CHECK(remote_deleted IN (0, 1)), note TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(project_source_id, native_file_id))`,
+    plus `project_source_file_chunks(file_id TEXT NOT NULL REFERENCES project_source_files(id) ON DELETE CASCADE, position INTEGER NOT NULL CHECK(position >= 0), content BLOB NOT NULL, PRIMARY KEY(file_id, position)) WITHOUT ROWID`.
+    Files up to 1 MiB store inline in `content` (empty files use `zeroblob(0)`);
+    larger files store 48 KiB chunks in `project_source_file_chunks`, matching
+    `lib/hub/import-payload.js`.
+  - Contentless FTS5 `project_source_files_fts USING fts5(name, body, content='', contentless_delete=1)`
+    keyed by `project_source_files.rowid`, indexing filename and redacted
+    UTF-8/UTF-16 text up to 1 MiB (`maxIndex`) only when `status = 'present'`,
+    `remote_deleted = 0` and `private = 0` (and its parent source and project
+    are not private). Triggers or transaction helpers delete its FTS row
+    immediately on delete, update, `remote_deleted = 1` or `private = 1`.
+  - `ALTER TABLE conversation_segments ADD COLUMN project_source_id TEXT REFERENCES project_sources(id)`
+    with index `conversation_segments_project_source`. Keeping source provenance
+    on `conversation_segments` preserves origin even when one canonical
+    conversation spans multiple providers via `spar_append_segment`.
+- **Provenance and cardinality:** One spar project (for example `Cedar Mill`)
+  can link to a `claude_project` from `Claude Personal`, a `chatgpt_project`
+  from `ChatGPT Personal`, a `gemini_gem` and a `gemini_notebook` from
+  `Gemini Personal`, and even a second account's project (`Claude Work`) if the
+  owner links it explicitly. Each `(provider_account_id, provider_kind, native_id)`
+  links to at most one spar project at a time, so separate accounts on the same
+  provider never collide.
+- **No silent merges (linking and proposals):**
+  - Existing canonical `type: "project"` records keep their current exact-name
+    behavior for owner backups and restores (`lib/hub/import.js`), while
+    provider projects use the new `type: "project_source"` record keyed by
+    `(provider_account_id, provider_kind, native_id)` so provider imports never
+    merge by name. A known `(provider_account_id, provider_kind, native_id)`
+    updates its `native_name`, `description`, `instructions`, `last_synced_at`
+    and `updated_at` in place without changing its `project_id` or `status`,
+    even if the user renamed it on the provider.
+  - When a brand-new `project_source` arrives and matches an existing spar
+    project by exact name, case-insensitive trimmed name or verified search
+    alias (`lib/hub/aliases.js`), spar NEVER merges it. It inserts the source
+    with `status = 'pending'`, `project_id = NULL`,
+    `proposed_project_id = <existing>`, `link_origin = 'proposal'` and
+    `match_reason`. Its incoming conversations stay unfiled
+    (`conversations.project_id = NULL`) with `conversation_segments.project_source_id`
+    recorded, and its files stay attached to the pending source, hidden from
+    the target project until the owner approves.
+  - When a brand-new `project_source` has no name or alias match against any
+    existing spar project (and is not named `global` or a reserved name),
+    import creates one dedicated spar project for that single source
+    (`status = 'linked'`, `link_origin = 'import'`, no merge with any other
+    project). For inbox imports this grants no other accounts or remote
+    connectors automatically; for `--as <account>` imports it grants only the
+    importing account, matching existing `import.js` rules. If a second provider
+    later imports a project with the same name (`Cedar Mill`), the name now
+    exists, so the second source becomes `pending` and waits for owner
+    approval.
+  - Owner terminal commands in `lib/hub/cli.js` (new helper module
+    `lib/hub/project-sources.js`):
+    - `spar project links [--project <name>] [--pending]`: list sources,
+      provenance, status, proposed target, file counts and conversation counts.
+    - `spar project link <spar-project> <source-id>`: link an unlinked,
+      pending or rejected source to an existing spar project in one
+      transaction, setting `status = 'linked'`, `link_origin = 'owner'`, and
+      backfilling `conversations.project_id` only for unfiled conversations
+      (`project_id IS NULL`) whose segments carry that `project_source_id`
+      (never moving a conversation the owner already filed elsewhere; report
+      filed vs skipped counts).
+    - `spar project link approve <source-id>`: accept `proposed_project_id`
+      through the same transaction.
+    - `spar project link reject <source-id>`: set `status = 'rejected'`,
+      keeping `proposed_project_id` recorded so future syncs never re-propose
+      the same pair.
+    - `spar project link new <source-id> <new-project-name>`: create a distinct
+      spar project (for example `Cedar Mill Archive`) and link the source there.
+    - `spar project unlink <source-id> [--unfile]`: set `status = 'unlinked'`,
+      `project_id = NULL` (keeping the source row so re-sync does not re-link
+      it); leave existing conversations filed unless `--unfile` is passed.
+    - `spar project private <project> on|off` and
+      `spar project source private <source-id> on|off` and
+      `spar project file private <source-file-id> on|off`: toggle `private`
+      flags locally.
+  - Local-only chat proposal tool `spar_propose_project_link` (same model as
+    `spar_propose_alias` in `lib/hub/aliases.js`: local stdio only, never
+    registered on remote connectors, capped at 100 pending proposals per
+    account, never confirms whether an ungranted project exists).
+- **Redaction and canonical backup:**
+  - Every `project_sources.instructions`, `description`, `native_name`,
+    `project_source_files.note`, and text file payload runs through
+    `lib/hub/redact.js` (`redactor` / `redactBytes` / `redactedChunks`) before
+    SQLite insert or FTS indexing (Decision 31).
+  - Extend `lib/hub/owner.js` `redactHub` to scan `project_sources` and
+    `project_source_files`, `rebuildIndex` to rebuild `project_source_files_fts`,
+    `deleteConversation` to keep `project_sources` intact while cleaning
+    segments and messages, and `exportCanonical` to stream `project_source` and
+    `project_source_file` records (including `private: true` and chunked
+    `content_base64`) before conversations.
+  - Update `lib/hub/import.js` (`importCanonical` and `importInboxCanonical`)
+    so inbox imports resolve optional `segment.project_source_id` only within
+    `inbox.accountId` (never cross-account), file new or unfiled conversations
+    under `project_sources.project_id` when `status = 'linked'`, and keep the
+    existing refusal when a conversation ID already belongs to a different
+    project.
+
+**Acceptance and tests** in `test/hub-projects.js` and `test/hub-projects-import.js` (registered in `test/test.js`)
+
+- `schema migration and backup`: opens a populated schema v11 hub, verifies an
+  automatic `pre-v11` backup is written, upgrades to v12 idempotently, and
+  preserves existing projects, conversations and local `project_folders`.
+- `multi-source provenance`: links a `claude_project`, `chatgpt_project`,
+  `gemini_gem` and `gemini_notebook` (plus a second Claude account) to one
+  spar project `Cedar Mill`, verifying distinct per-source instructions, files
+  and segment provenance without clobbering `projects.instructions`.
+- `never silent merge`: imports `Cedar Mill` from Claude, then imports
+  `Cedar Mill` (and alias `Cedar Mill Q3`) from ChatGPT and Gemini; asserts
+  both land `pending` with unfiled conversations, zero silent merge, rejection
+  suppresses re-proposal, and `approve` or `link` backfills only unfiled
+  conversations in one transaction.
+- `inbox isolation and fill retries`: exercises `importInboxCanonical` with
+  `project_source` and `project_source_file` (missing -> present fill, missing
+  -> inaccessible, refusal to downgrade present or cross accounts, large >1 MiB
+  streamed redacted chunks, empty `zeroblob(0)` file, and `spar hub export` ->
+  owner restore round-trip).
+- `surfaces`: terminal CLI commands run identically on Mac and Windows with
+  isolated `SPAR_HUB_DIR` across every provider and multiple accounts per
+  provider.
+
+### Capture contract (`spar-app` websync, separate private repo)
+
+- **Boundary and handoff:** `spar-app` runs in the owner's signed-in desktop
+  session, never hands cookies, bearer tokens or browser profile paths to spar,
+  and delivers canonical JSONL drops through `importInboxCanonical` (or
+  `spar history import --as <account>`). Spar adds a read-only CLI query
+  `spar account project-files-missing <label> [--limit N] [--after ID] --json`
+  (parallel to `spar account attachments-missing`, limit 1 to 500, sorted by
+  `(project_source_native_id, native_file_id)`) so `spar-app` can page and
+  retry missing project files without opening SQLite directly.
+- **Canonical records `spar-app` must emit:**
+  - `project_source`: `{ type: "project_source", id, provider_account_id, provider_kind, native_id, native_name, description, instructions, instructions_updated_at, remote_deleted, created_at, updated_at }`.
+  - `project_source_file`: `{ type: "project_source_file", id, project_source_id, native_file_id, name, kind, mime_type, status, size, sha256, note, content_base64, remote_deleted, created_at, updated_at }`.
+    Metadata may arrive first with `status: "missing"` so names and file lists
+    appear immediately, followed by incremental fills with `content_base64`
+    (`present`) or permanent provider refusals (`inaccessible` with a plain,
+    secret-free reason code in `note`).
+  - `segment`: adds optional `project_source_id` referencing the source emitted
+    in the same drop or previously imported for that account.
+- **Per-provider fetch contract:**
+  - **claude.ai (`claude_project`)**: list projects for the signed-in account
+    and workspace; fetch stable `project_uuid` (`native_id`), `name`,
+    `description`, `prompt_template` (`instructions`), `updated_at`, and all
+    project knowledge docs and uploaded files (stable `uuid`, filename, MIME,
+    timestamp, UTF-8 text or raw bytes). Tag every project conversation segment
+    with its `project_uuid`, including chats moved into a project later. The
+    same record shape also imports official Claude export ZIPs
+    (`projects.json` + `conversations.json` `project_uuid`).
+  - **ChatGPT (`chatgpt_project`)**: list user ChatGPT Projects (gizmo-backed
+    project containers, `g-p-...` `gizmo_id` as `native_id`, excluding
+    unrelated third-party GPT store bots); fetch title, description, project
+    custom instructions, `updated_at`, and uploaded project knowledge files
+    (stable file ID, filename, MIME, size, bytes; mark expired or
+    provider-only files `inaccessible`). Tag every conversation whose
+    `gizmo_id` matches a captured project. Official ChatGPT exports carrying
+    `gizmo_id` map into the same canonical records.
+  - **Gemini (`gemini_gem` and `gemini_notebook`)**:
+    - For **Gems (`gemini_gem`)**: list user-created Gems (excluding unmodified
+      built-in system Gems); fetch stable Gem ID, name, description, Gem
+      instructions, `updated_at`, and attached knowledge files. If a knowledge
+      item points to a Drive file that the web session cannot download directly
+      without extra OAuth, emit `status: "inaccessible"` with a plain note
+      (never fail the whole Gem). Tag conversations started with that Gem.
+    - For **Notebooks (`gemini_notebook`)**: list user NotebookLM notebooks;
+      fetch stable notebook ID, title, notebook instructions or notes if
+      present, and notebook sources (uploaded files, pasted text and saved
+      notes as `project_source_files`; web, YouTube or Drive sources emit the
+      provider-extracted text copy if exposed, otherwise `status: "inaccessible"`
+      with metadata only). Tag notebook chat threads with that notebook source.
+- **Pause, safety and completeness rules (same pause rules as existing websync):**
+  - Stop fetching immediately for that provider account on any sign-in redirect
+    or HTTP 401/403 session expiry (`sign_in_required`), CAPTCHA, Cloudflare,
+    anti-bot or MFA challenge (`challenge_required`), or HTTP 429 / provider
+    rate-limit or quota signal (`rate_limited`, honoring Retry-After when
+    present). Never attempt to solve, click through or bypass a challenge, and
+    never tight-loop retries.
+  - Never commit partial file bytes or mark items `remote_deleted = 1` on a
+    paused or incomplete pass. Only a complete, un-paused listing for a project
+    may set `remote_deleted = 1` on vanished sources or files; spar retains the
+    archived copy locally and never auto-deletes user history.
+  - Fetch incrementally using `updated_at` and `project-files-missing`, pace
+    one file at a time with bounded work per background tick so project files
+    never starve conversation capture, and keep cookies, tokens and local
+    browser paths out of JSONL drops, notes and logs.
+
+**Acceptance and tests** (contract fixtures in `test/hub-projects-import.js` and `test/hub.js`; fetcher tests in `spar-app`)
+
+- `missing project files paging`: `spar account project-files-missing <label>`
+  pages deterministically by `(source, file)`, excludes `present` and
+  `inaccessible` rows, validates limit 1 to 500, and rejects unknown labels.
+- `incomplete pass never deletes`: an import drop that omits a previously seen
+  file without `remote_deleted: true` leaves the stored file intact; an
+  explicit `remote_deleted: true` flags it while keeping local archived bytes
+  readable to the owner and removing it from FTS search.
+- `provider contract fixtures`: fixture drops for claude.ai Project, ChatGPT
+  Project (`g-p-...`), Gemini Gem (including an `inaccessible` Drive item) and
+  Gemini notebook all import cleanly on Mac and Windows without credentials.
+
+### Read path, privacy rules, budgets and paging
+
+- **Privacy rules (private rows never leave):**
+  - **Grant boundary:** Every connector read checks `access_grants` (and
+    private remote setup scope: single selected project or `--all-projects`,
+    plus `Chats` exclusion on remote, Decisions 12, 23, 27, 43). `RUNS` mode
+    keeps its runs-only tool set with zero read tools. Ungranted and unknown
+    projects return the identical refusal (`Access denied or unknown project.`).
+  - **Private rows (`private = 1` and `local_only_messages`):** Any project
+    with `projects.private = 1`, any source with `project_sources.private = 1`,
+    any file with `project_source_files.private = 1`, and any row in
+    `local_only_messages` NEVER leaves through any chat connector (local stdio
+    or remote HTTP on web, phone or Desktop), never enters FTS search results,
+    counts or vocabulary/typo probes (`lib/hub/search.js` `visible()`), never
+    matches `selectProject`, `runsEverywhere` or task-named project detection
+    (`lib/hub/runs.js`), never appears in `spar_resume_context`, connector run
+    recall briefs or `spar mcp --recall`, and never enters `spar hub sync`.
+    Only the local owner terminal CLI and local `spar hub export` see private
+    rows on that host.
+  - Note: `spar account remove` (`lib/hub/cli.js`) automatically refuses to
+    remove any account referenced by `project_sources` via its
+    `pragma_foreign_key_list` check.
+  - **Pending, unlinked and rejected sources:** Sources with
+    `status <> 'linked'` (and their files) are invisible through every project
+    read tool until the owner links them. Their unfiled conversations remain
+    unfiled (readable only with a `global` grant when non-private, never inside
+    a proposed project).
+  - **Host privacy and redaction:** All instructions, descriptions, notes,
+    excerpts and file reads are redacted whole before slicing (`lib/hub/redact.js`,
+    Decision 29). Remote responses strip local paths (`withoutSourceFolders`,
+    never expose `project_folders.path`), and remote audit logs remain
+    content-free (tool, client ID, project ID, status, bytes, query length).
+- **What each chat app sees through the connector:**
+  - **`spar_list_projects`**: keeps `{ items, total, has_more }` (default limit
+    20, max 100) and excludes `projects.private = 1`. When `history` is `true`,
+    each item adds `file_count` (local + non-private linked provider files) and
+    `sources` (up to 20 non-private linked sources sorted by `provider_kind`,
+    `account_label`, `native_name`, each with `source_id`, `provider_kind`,
+    `provider`, `account_label`, `native_name`, `has_instructions`,
+    `file_count`, `last_synced_at`, `remote_deleted`). When `history` is
+    `false` (such as local `runs_everywhere` without a history grant), omit
+    `sources` and `file_count`.
+  - **`spar_get_project`**: requires history grant and `projects.private = 0`.
+    Returns canonical `id`, `name`, `instructions`, `created_at`, `updated_at`,
+    plus `sources` (linked non-private sources with provenance,
+    `instructions_chars`, `instructions_updated_at`, `file_count`,
+    `conversation_count`, `remote_deleted`, and per-source `instructions`
+    wrapped with `label: reference`). Accepts optional `source_id`,
+    `instructions_offset` (default 0) and `budget_chars` (default 12,000 local /
+    8,000 remote; max 64,000 local / 16,000 remote). Exclude `spar_get_project`
+    from blind `boundText` truncation in `lib/hub/mcp.js` (like
+    `spar_resume_context` and `spar_read_project_file`) so it enforces its own
+    whole-redacted budget without splitting surrogate pairs and returns
+    `instructions_truncated: true` + `next_instructions_offset` when paging is
+    needed, staying under `maxResponse` (40,000 bytes remote).
+  - **`spar_list_project_files`**: unifies `origin: "local_folder"` (existing
+    `project_files`) and `origin: "provider_source"` (linked non-private
+    `project_source_files`). Accepts optional `path_prefix`, `origin`
+    (`"all" | "local_folder" | "provider_source"`, default `"all"`),
+    `source_id`, `offset` (default 0) and `limit` (default 20, max 100). Returns
+    `{ label: reference, items, total, has_more }` sorted deterministically by
+    `(relative_path/name, origin, folder_id/source_file_id)`. Provider items
+    include `source_file_id`, `source_id`, `provider_kind`, `provider`,
+    `account_label`, `source_name`, `relative_path` (set to `name`), `mime_type`,
+    `kind`, `status` (`present`, `missing`, `inaccessible`), `size`, `sha256`,
+    `updated_at`, `remote_deleted` and non-secret `note`. Listing shows
+    `missing` and `inaccessible` provider files with their status so apps know
+    the file exists instead of claiming it is absent.
+  - **`spar_search_project_files`**: searches both `project_files_fts` (local
+    folders) and `project_source_files_fts` (linked, non-private, `present`,
+    non-`remote_deleted` provider files) under the acting account's grants.
+    Accepts `query`, optional `project`, `origin`, `source_id`, `offset` and
+    `limit` (default 20, max 100). Excerpts (max 512 chars) are cut from whole
+    redacted bytes using the same in-memory FTS5 tokenizer as `lib/hub/files.js`.
+  - **`spar_read_project_file`**: accepts `project` plus one selector: integer
+    `file_id` (local folder, unchanged), string `source_file_id` (provider
+    file), or `relative_path` with optional `folder_id` or `source_id`. If
+    `relative_path` matches more than one file across folders or sources,
+    refuse and ask for `source_file_id` or `folder_id`. Supports 1-based
+    inclusive `start_line`, `end_line` and UTF-8 byte `offset`, returning
+    `{ label: reference, ..., status, text, next_offset }` with existing page
+    caps (`64 KiB` local stdio, `8 KiB` remote HTTP), never splitting a UTF-8
+    character. Returns `status: "missing"`, `"inaccessible"` or `"binary"` with
+    a plain message when unreadable. Extend connector run `files` evidence
+    (`lib/hub/runs.js`) to accept `source_file_id` with the same grant, privacy
+    and redaction gates; keep `spar mcp --recall` (CLI match recall) without
+    file tools per Decision 29.
+  - **Chats (`spar_list_conversations`, `spar_get_conversation`,
+    `spar_get_messages`, `spar_search_history`, `spar_resume_context`)**:
+    filter out `projects.private = 1` and segments linked to
+    `project_sources.private = 1`. Return unified chats across Claude, ChatGPT
+    and Gemini for a project, adding `project_source_id`, `provider_kind` and
+    `source_name` provenance on segments. `spar_resume_context` keeps
+    `budget_chars` (default 12,000, max 100,000 local / 16,000 remote) and
+    includes canonical instructions, a budgeted linked-source summary (and
+    bounded source instructions if room remains after checkpoint), recent
+    messages, verified memory, and a compact list of available project files
+    (names, origins, statuses and IDs, without stuffing full file bodies into
+    resume).
+- **Surface behavior:**
+  - **claude.ai, ChatGPT and Gemini (web and phone)** use the PRIVATE remote
+    MCP bridge (`lib/remote/bridge.js`, 8 KiB file read pages, 16,000-char
+    resume cap, 40,000-byte response ceiling, `tools_seen` stale-tool nudge,
+    client-secret refresh preserved for Gemini).
+  - **Claude Desktop (Mac and PC)** works through both local stdio (`spar mcp
+    --as <label>` with optional `--machine`, 64 KiB file read pages, live hub
+    replacement reload, `spar_propose_project_link`) and the custom `SPAR`
+    remote connector.
+
+**Acceptance and tests** in `test/hub-projects-mcp.js` and `test/remote-private.js`
+
+- `cross-provider connector read`: one spar project `Cedar Mill` linked to
+  Claude, ChatGPT, Gemini Gem and local disk folder; tests `spar_list_projects`,
+  `spar_get_project` (including paged multi-source instructions > 20,000 chars),
+  `spar_list_project_files`, `spar_search_project_files`,
+  `spar_read_project_file` (line bounds, UTF-8 byte offsets, filename collision
+  refusal, binary/missing/inaccessible statuses), `spar_list_conversations`,
+  `spar_search_history` and `spar_resume_context` over both local stdio and
+  private HTTP bridge (single-project and `--all-projects`).
+- `private rows never leave`: marks a project, a source, a file and a message
+  `private = 1` / `local_only`; verifies zero leakage through local stdio MCP,
+  remote HTTP MCP, FTS search counts, vocabulary/typo expansion, resume
+  context, connector run evidence and `RUNS` mode.
+- `budgets and remote ceiling`: exercises huge instructions and large text
+  files through `lib/remote/bridge.js`, asserting every page stays at or below
+  40,000 bytes, advances cleanly with `next_instructions_offset` /
+  `next_offset`, and strips all local paths from remote responses and audits.
+
+### Sync to the PC through the existing encrypted journal
+
+- **Reuse the encrypted `v2` journal (`lib/hub/sync.js`, `lib/hub/sync-data.js`):**
+  Keep Decision 24 pairing, X25519 fingerprints, Keychain / Windows DPAPI /
+  key-file storage, AES-256-GCM + HKDF per-batch encryption, chained SHA-256
+  `head`, batch limits (`limits.file = 64 MiB`, `limits.bytes = 4 MiB`,
+  `limits.changes = 2048`), 7.5-second slice / 4-minute catch-up worker,
+  connector pacing (25 ms / 250 ms), and online-only placeholder handling.
+- **Journal schema 4:** Bump `schema` in `lib/hub/sync.js` from `3` to `4`.
+  Emit `header.schema = 4` only when a batch contains SI-2 entities or a
+  non-null `conversation_segments.project_source_id`; keep `2` or `3` for
+  legacy-only batches. Older receivers already return `{ newer: true }` and
+  wait cleanly without counting a failure. Both Mac and PC must upgrade to
+  sync SI-2 data.
+- **New synced entities and wire identities (parent-first order):**
+  1. `project_sources`: identity
+     `hash(json_array('project_source', account_wire_identity, provider_kind, native_id))`.
+     Wire fields: `project_id`, `provider_account_id`, `provider_kind`,
+     `native_id`, `native_name`, `description`, `instructions`,
+     `instructions_updated_at`, `status`, `link_origin`, `proposed_project_id`,
+     `match_reason`, `remote_deleted`, `first_seen_at`, `last_synced_at`,
+     `updated_at`.
+  2. `conversation_segments`: add nullable `project_source_id` (wire identity
+     of `project_sources`, or `NULL` when absent or private). If a referenced
+     `project_source` has not yet arrived from another peer, `apply()` defers
+     with `SPAR_SYNC_MISSING`; if that `project_source` is tombstoned, `apply()`
+     sets `project_source_id = NULL` rather than deleting the conversation
+     segment. `conversations` already syncs `project_id`, so linking a source
+     on Mac and backfilling `conversations.project_id` automatically syncs the
+     project assignment to the PC.
+  3. `project_source_files`: identity
+     `hash(json_array('project_source_file', project_source_wire_identity, native_file_id))`.
+     Wire fields: `project_source_id`, `native_file_id`, `name`, `kind`,
+     `mime_type`, `status`, `size`, `sha256`, `chunk_count`, `inline_base64`
+     (only when `status = 'present'` and `size <= 256 KiB`), `remote_deleted`,
+     `note`, `created_at`, `updated_at`. Extend `validate()` in
+     `lib/hub/sync-data.js` to validate integer fields (`size`, `chunk_count`,
+     `position`, `remote_deleted` in `0..1`) alongside string and 64-hex
+     reference fields.
+  4. `project_source_file_chunks`: identity
+     `hash(json_array('project_source_file_chunk', project_source_file_wire_identity, sha256, position))`
+     for `present` files larger than `256 KiB` up to `25 MiB` (wire chunk size
+     `256 KiB` raw -> ~`342 KiB` base64, fitting comfortably inside the 4 MiB
+     batch budget). Files above `25 MiB` sync metadata with `status: 'missing'`
+     and a plain size note until the attachment `sync-files` side-channel
+     (previous design section) is enabled, at which point large binaries can
+     reuse it without changing `project_source_files` identities.
+- **Verified chunk reassembly on receive:** Receiver stages incoming chunks in
+  a local staging table (`project_file_sync_stage`) outside visible reads. Only
+  once all `chunk_count` chunks for the winning `sha256` arrive, total byte
+  length matches `size` and computed whole-file SHA-256 matches `sha256` does
+  one write transaction re-cut the bytes into 48 KiB `project_source_file_chunks`
+  rows, flip `project_source_files.status` to `present`, and index UTF-8/UTF-16
+  text up to 1 MiB into `project_source_files_fts`. Readers on the PC never see
+  partial or corrupt bytes.
+- **Private rows, conflicts, deletes and recovery:**
+  - **Private exclusion:** Any row with `private = 1` (project, source or file)
+    never enters `sync_outbox` or snapshots. Flipping a previously synced
+    `project_source` or `project_source_file` to `private = 1` clears its
+    outbox entries and publishes a delete tombstone so paired peers remove
+    their synced copy (clearing `conversation_segments.project_source_id` on
+    peers without deleting chat history); because sync tombstones are
+    permanent, the CLI warns that hiding a previously synced source or file
+    from sync is one-way and old Dropbox journal files retain prior ciphertext
+    until `spar hub sync rotate`. Keep `projects` in `undeletable`
+    (`lib/hub/sync-data.js`) so no `projects` tombstone can break receiver
+    foreign keys: flipping a previously synced project to `private = 1` stops
+    future sync of its rows, tombstones its synced sources and files, and
+    warns the owner that peers keep the empty project shell locally unless
+    rotated or cleared.
+  - **Conflict resolution:** `project_sources` uses the existing per-row
+    `(clock, device)` winner, independent of wall clocks; if Mac and PC linked
+    the same source to different spar projects concurrently, both converge on
+    the higher `(clock, device)` and record a local link-conflict notice in
+    `spar project links` and `spar hub sync status`. `project_source_files`
+    ranks `missing < inaccessible < present` and breaks `present` ties by
+    higher `(clock, device)` so stale `missing` never downgrades a `present`
+    copy. Existing local text is never overwritten when wire forms match
+    (`sameRow` redaction preservation).
+  - **Snapshots, compact, join, restore and rotate:** Snapshot `phases` place
+    `project_sources` before `conversation_segments` for schema-4 snapshots
+    (preventing avoidable `SPAR_SYNC_MISSING` retries on initial sync),
+    followed by `project_source_files`, `project_source_file_chunks` and their
+    reverse-order tombstones. Deleting a source or file (or a parent project
+    change) records permanent tombstones that survive `compact`, `join`,
+    `restore` and `rotate` and clean up chunks and FTS entries on peers.
+  - **Local grants stay local:** Syncing `Cedar Mill` to the PC never copies
+    Mac's `access_grants` or remote registrations (Decision 24); the PC grants
+    its own local and remote accounts explicitly.
+
+**Acceptance and tests** in `test/hub-sync-projects.js` (registered in `test/test.js`)
+
+- `mac to pc project sync`: pairs two hubs (exercising POSIX and Windows path
+  and ACL helpers), syncs linked Claude/ChatGPT/Gemini sources, instructions,
+  conversations, inline text files and a multi-batch 3 MiB chunked file both
+  ways; verifies exact SHA-256 bytes, FTS searchability and provenance on the
+  receiver and zero visibility until all chunks verify.
+- `private exclusion and privacy flip`: verifies `private = 1` projects,
+  sources and files never appear in journal plaintext/changes; flips a synced
+  source to `private = 1` and verifies the peer deletes its synced copy and FTS
+  entries while the origin keeps its local copy.
+- `conflicts, deletes and lifecycle`: tests concurrent link conflicts,
+  fill-lattice rank preservation, corrupt chunk SHA-256 rejection, permanent
+  delete tombstones, `compact`, `join`, `restore`, `rotate`, and an older
+  schema-3 peer waiting cleanly on a schema-4 batch without incrementing
+  failure counts.
+
+### Ordered PRs, live checks and rollback
+
+**Ordered small PRs (each shippable, with `npm test` and `node scripts/lint.js` green):**
+
+1. **PR 1: Schema v12, link model and terminal CLI.** Add `projects.private`,
+   `project_sources`, `project_source_files`, `project_source_file_chunks`,
+   `project_source_files_fts`, `conversation_segments.project_source_id`,
+   `lib/hub/project-sources.js`, owner CLI commands in `lib/hub/cli.js`
+   (including `spar account project-files-missing`), and `lib/hub/owner.js`
+   updates (`redactHub`, `rebuildIndex`, `exportCanonical`). Tests:
+   `test/hub-projects.js`.
+2. **PR 2: Canonical import and inbox contract.** Extend `lib/hub/import.js`
+   and `lib/hub/import-payload.js` for `project_source`, `project_source_file`
+   (fill retries, streamed redacted chunks, empty files) and
+   `segment.project_source_id` with no-silent-merge proposals and account-scoped
+   inbox isolation. Tests: `test/hub-projects-import.js`.
+3. **PR 3: Unified connector read path and privacy gates.** Update
+   `lib/hub/files.js`, `lib/hub/continuity.js`, `lib/hub/search.js`,
+   `lib/hub/mcp-tools.js`, `lib/hub/mcp.js`, `lib/hub/runs.js` and
+   `lib/remote/bridge.js` for unified project/instructions/file/chat reads,
+   budgets, paging, `private = 1` invisibility, connector run `source_file_id`
+   evidence, and local-only `spar_propose_project_link`. Tests:
+   `test/hub-projects-mcp.js` and `test/remote-private.js`.
+4. **PR 4: Encrypted journal sync (schema 4, Mac and PC).** Extend
+   `lib/hub/sync-data.js` and `lib/hub/sync.js` for SI-2 entities, 256 KiB
+   verified file chunks, conflict notices, privacy tombstones, snapshot
+   ordering and older-peer wait. Tests: `test/hub-sync-projects.js`.
+5. **PR 5: `spar-app` websync provider fetchers (separate private repo).**
+   Implement claude.ai Project, ChatGPT Project (`g-p-...`) and Gemini
+   Gem/notebook instruction and file capture meeting the contract and pause
+   rules above, dropping canonical JSONL into spar and polling
+   `spar account project-files-missing`.
+
+**Live check per direction (required before shipping SI-2):**
+
+Create one fictional project `Cedar Mill` with unique canary instructions, one
+text file, one binary file and one chat in each of claude.ai (`claude-plan.md`,
+"Cedar Claude kickoff"), ChatGPT (`chatgpt-notes.md`, "Cedar GPT review") and
+Gemini Gem/notebook (`gemini-brief.md`, "Cedar Gem check"), plus a `private = 1`
+canary (`Private Vault`) and an ungranted project (`Hidden Quarry`). Confirm
+the second and third sources arrive `pending` (no silent merge) and link all
+three to `Cedar Mill` on Mac. Then verify all 8 live directions and capture
+pause rules:
+
+1. **Claude -> ChatGPT**: claude.ai (web and phone) and Claude Desktop (local
+   stdio and custom connector) read ChatGPT Project instructions,
+   `chatgpt-notes.md` and "Cedar GPT review".
+2. **Claude -> Gemini**: claude.ai (web and phone) and Claude Desktop read
+   Gemini Gem/notebook instructions, `gemini-brief.md` and "Cedar Gem check".
+3. **ChatGPT -> Claude**: ChatGPT (web and phone) reads claude.ai Project
+   instructions, `claude-plan.md` and "Cedar Claude kickoff".
+4. **ChatGPT -> Gemini**: ChatGPT (web and phone) reads Gemini Gem/notebook
+   instructions, `gemini-brief.md` and "Cedar Gem check".
+5. **Gemini -> Claude**: Gemini (web and phone) reads claude.ai Project
+   instructions, `claude-plan.md` and "Cedar Claude kickoff".
+6. **Gemini -> ChatGPT**: Gemini (web and phone) reads ChatGPT Project
+   instructions, `chatgpt-notes.md` and "Cedar GPT review".
+7. **Mac -> PC sync**: `spar hub sync now` over real Dropbox; PC terminal, PC
+   Claude Desktop (`spar mcp`) and a remote connector served from the PC read
+   all three providers' instructions, files (exact SHA-256) and chats in
+   `Cedar Mill`, while `Private Vault` and `Hidden Quarry` never appear on any
+   connector and `Private Vault` never enters the PC hub.
+8. **PC -> Mac sync**: link or update a source and file on PC, sync back to
+   Mac, and verify Mac terminal, Mac Claude Desktop and remote web/phone apps
+   see the update. Also trigger sign-in expiry, challenge and 429 in `spar-app`
+   for each provider and confirm immediate pause with zero partial rows.
+
+**Risks and rollback:**
+
+- Schema v12 takes an automatic `pre-v11` backup before migrating; rolling back
+  PR 1 restores that backup (or drops the new additive tables/columns on a
+  copy before downgrading).
+- Rolling back PR 2 or PR 3 leaves stored hub data intact and falls back to
+  existing local-folder-only file reads and flat `projects.instructions`.
+- Rolling back PR 4 pauses sync cleanly: older peers wait on schema-4 batches
+  without losing history or keys, and `spar hub sync compact` on the downgraded
+  version or restoring the pre-upgrade backup recovers cleanly (note that
+  previously published Dropbox journal files remain encrypted until
+  `spar hub sync rotate`).
 
 ## 2026-12-16: Hub sync carries attachment files
 
