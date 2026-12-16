@@ -13,6 +13,7 @@ spar hub init
 spar hub status
 spar account add codex Work
 spar account list
+spar account attachments-missing Work [--limit N] [--after ID] --json
 spar project add Garden
 spar grant Work Garden
 spar grant Work global
@@ -24,6 +25,8 @@ spar mcp --as Work
 ```
 
 `spar account list` opens the existing hub read-only as the local owner. It prints one JSON object with an `accounts` array sorted by label. Each account contains `id`, `label`, `provider`, `created_at` and `latest_conversation_updated_at`. The last field is the newest stored `updated_at` among conversations where the account owns a segment, or `null` if there are none. A shared conversation counts for every account that owns a segment in it. An initialized hub with no accounts prints `{"accounts":[]}`.
+
+`spar account attachments-missing <label> [--limit N] [--after ID] --json` reads the existing hub as the local owner. It lists only segments owned by that account with files still marked `missing`. Each entry in `conversations` gives the segment’s `native_id`, the conversation’s `updated_at` and the number `missing`. Files marked `inaccessible` are excluded. Results are sorted by native ID, with 50 per page by default and a limit of 1 to 500. Pass `next_after` as `--after` to continue after that ID. A null cursor means you reached the end. An unknown label is an error.
 
 ### Search history and memory
 
@@ -368,14 +371,14 @@ Both commands wait for a newline before importing the last event, remember their
 
 Write one UTF-8 JSON object per line. Each line may be at most 256 MiB. Any record may carry `created_at` and `updated_at` (ISO 8601); when present they are kept as the original times, otherwise the import time is used. Each record has a `type` and a stable string `id` unique within that type across exports for the same hub. Use source-qualified IDs to avoid collisions. Reference other records by these IDs. An account-scoped import assigns hub UUIDs and keeps the source mappings for later imports. Owner import preserves canonical IDs so checkpoint references survive a restore into an empty hub.
 
-Declare accounts and projects before using them. Put each conversation in a contiguous block starting with its `conversation` record, with its segments, messages, attachments and conversation memory in reference order. A blank line or a new account, project or conversation record ends a block. Put standalone memory outside the conversation blocks. Imports stop at the first invalid record. The current conversation rolls back and earlier commits remain. Fix the source and rerun. Existing identities keep their stored data. Reimport can refresh explicitly supplied branch links and the current leaf. Owner restores can put conversation memory after the conversation blocks.
+Declare accounts and projects before using them. Put each conversation in a contiguous block starting with its `conversation` record, with its segments, messages, attachments and conversation memory in reference order. A blank line or a new account, project or conversation record ends a block. Put standalone memory outside the conversation blocks. Imports stop at the first invalid record. The current conversation rolls back and earlier commits remain. Fix the source and rerun. Existing identities generally keep their stored data. Reimport can refresh explicitly supplied branch links and the current leaf. Owner restores can put conversation memory after the conversation blocks.
 
 - **account** requires `provider` and `label`. An existing label must match the provider.
 - **project** requires `name`. Supply optional `instructions` for new projects. Reserve `global` for grants.
 - **conversation** accepts `project_id` (or null) and `title`.
 - **segment** requires `conversation_id`, `provider_account_id` and `native_id`. It accepts `native_title`, `imported_from` (defaults to the source file path), and nullable `current_leaf_native_id`. Map a Claude export’s `current_leaf_message_uuid` to this field.
 - **message** requires `segment_id`, nonnegative integer `position`, `role` and string `content`. It accepts `native_id`, nullable `parent_native_id`, `model` and `raw_json`. Map a Claude export’s `parent_message_uuid` to `parent_native_id`. Parent and leaf IDs refer to native message IDs in the same segment. Encode the original JSON, including tool calls, as a string in `raw_json` to preserve its formatting verbatim. Messages use the native ID when supplied and the position within the segment otherwise.
-- **attachment** requires `message_id` and `name`. It accepts `kind`, `note`, `status` and `content_base64` (standard padded base64). Content is required for `present`. The report lists attachments stored as `missing` or `inaccessible`.
+- **attachment** requires `message_id` and `name`. It accepts `kind`, `note`, `status` and `content_base64` (standard padded base64). Content is required for `present`. The report lists attachments stored as `missing` or `inaccessible`. Reimport the same attachment ID from the same source on the same message with valid `content_base64` to fill either status, including an empty file. The report counts these separately in `counts.attachments_filled`. Send `inaccessible` without bytes to record a failed attempt on a missing file. Retries preserve the name, kind and any present file. They cannot reset an inaccessible file to missing or fill a `spar-file` copy.
 - **memory** requires `scope` (global, project, conversation or agent), `kind` (fact, preference, decision, observation or working), `status` (verified, pending or rejected) and `content`. Include `project_id` for project memory, `conversation_id` and its matching `project_id` for conversation memory, and `provider_account_id` for agent memory. Agent memory may also carry project or conversation scope references. It accepts `source`, `source_message_id` from the same project and `supersedes_id` from the same scope.
 
 - **checkpoint** requires `project_id`, `created_by_account_id` and `objective`. It accepts `conversation_id` and the string-list fields used by checkpoint save, using underscores in their names. Owner restore only.

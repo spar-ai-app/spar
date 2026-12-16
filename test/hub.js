@@ -179,6 +179,76 @@ module.exports = function testHub(ok) {
     assert.equal(fs.readFileSync(file, 'utf8'), repaired);
     ok('hub import rolls back a malformed conversation, records its problems, and retries without duplicates');
 
+    const fillDir = path.join(dir, 'fill');
+    const filling = openHub(fillDir);
+    try {
+      filling.prepare(`INSERT INTO sync_config (singleton, enabled, device, folder, group_id)
+        VALUES (1, 1, 'device', ?, 'group')`).run(fillDir);
+      const retry = (...files) => {
+        write([prefix[0], conversation('A', null), segment('A'), message('A'),
+          ...files.map(({ id, ...fields }) => record('attachment', id, { message_id: 'mA', name: id, ...fields })),
+          conversation('B', null), segment('B'), message('B'),
+          record('attachment', 'other', { message_id: 'mB', name: 'other' })]);
+        return importCanonical(filling, file, null, true);
+      };
+      const info = id => filling.prepare('SELECT * FROM attachments WHERE id = ?').get(id);
+      const artifact = { id: 'copy', kind: 'spar-file', note: JSON.stringify({
+        sha256: createHash('sha256').update('abc').digest('hex'), size: 3, name: 'copy', path: 'copy'
+      }) };
+      assert.equal(retry({ id: 'one' }, { id: 'zero' }, { id: 'large' }, artifact).status, 'completed');
+      retry({ id: 'one', status: 'inaccessible' });
+      assert.equal(info('one').status, 'inaccessible');
+      retry({ id: 'one', status: 'missing' });
+      assert.equal(info('one').status, 'inaccessible');
+      const query = (label, ...args) => spawnCli(['account', 'attachments-missing', label, '--json', ...args],
+        undefined, undefined, { SPAR_HUB_DIR: fillDir });
+      const page = (...args) => JSON.parse(query('Author', ...args).stdout);
+      const updated = filling.prepare("SELECT updated_at FROM conversations WHERE id = 'cA'").get().updated_at;
+      assert.deepEqual(page('--limit', '1'), {
+        conversations: [{ native_id: 'chat-A', updated_at: updated, missing: 3 }], next_after: 'chat-A'
+      });
+      const last = page('--after', 'chat-A');
+      assert.equal(last.next_after, null);
+      assert.deepEqual(last.conversations.map(c => c.native_id), ['chat-B']);
+      assert.equal(query('unknown').status, 2);
+      for (const n of ['0', '501', '1.5']) assert.equal(query('Author', '--limit', n).status, 2);
+      const one = { id: 'one', name: 'changed', kind: 'image', content_base64: 'YWJj' };
+      const conflict = retry(one, { id: 'other' });
+      assert.equal(conflict.status, 'failed');
+      assert.match(conflict.problems.at(-1).message, /different message/);
+      assert.equal(conflict.counts.attachments_filled, 0);
+      assert.equal(info('one').status, 'inaccessible');
+      assert.equal(retry({ ...artifact, content_base64: 'YWJk' }).status, 'failed');
+      const large = Buffer.from('x'.repeat(4194305) + ' password=exampleSecret123').toString('base64');
+      const result = retry(one, { id: 'zero', content_base64: '' }, { id: 'large', content_base64: large },
+        { id: 'copy', content_base64: 'YWJj' });
+      assert.equal(result.counts.attachments_filled, 3);
+      assert.equal(info('copy').status, 'missing');
+      assert.ok(filling.prepare("SELECT 1 FROM sync_outbox WHERE entity = 'messages'").get());
+      assert.equal(filling.prepare("SELECT 1 FROM sync_outbox WHERE entity LIKE 'attachment%'").get(), undefined);
+      addAccount(filling, 'claude', 'Elsewhere');
+      assert.deepEqual(JSON.parse(query('Elsewhere').stdout), { conversations: [], next_after: null });
+      assert.deepEqual(page().conversations.map(c => c.missing), [1, 1]);
+      assert.equal(info('zero').content.length, 0);
+      assert.equal(info('one').name, 'one');
+      assert.equal(info('one').kind, 'file');
+      const chunks = filling.prepare("SELECT content FROM attachment_chunks WHERE attachment_id = 'large' ORDER BY position").all();
+      assert.ok(Buffer.concat(chunks.map(row => row.content)).toString().endsWith('[redacted]'));
+      for (const fields of [{ content_base64: 'ZA==' }, { status: 'missing' }, { status: 'inaccessible' }]) {
+        const repeat = retry({ id: 'one', ...fields });
+        assert.equal(repeat.status, 'completed');
+        assert.equal(repeat.counts.attachments_filled, 0);
+      }
+      const context = resumeContext(filling, null, { conversation: 'cA', owner: true });
+      assert.ok(context.reference_material.files.some(f => f.content === 'abc'));
+      const exported = path.join(fillDir, 'owner.jsonl');
+      require('../lib/hub/owner').exportCanonical(filling, exported);
+      const rows = fs.readFileSync(exported, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      assert.equal(rows.find(row => row.id === 'one').content_base64, 'YWJj');
+      ok('hub pages missing files and fills them once for resume and export');
+    } finally { filling.close(); }
+    write([...prefix, ...suffix]);
+
     const mergeDir = path.join(dir, 'merge');
     const merging = openHub(mergeDir);
     try {
@@ -269,7 +339,7 @@ module.exports = function testHub(ok) {
         const result = importCanonical(isolated, chunkedFile, null, true, options);
         assert.equal(result.status, 'completed');
         assert.deepEqual(result.counts, { account: 1, project: 1, conversation: 1, segment: 1,
-          message: 1, attachment: 0, memory: 0, checkpoint: 0, grant: 0 });
+          message: 1, attachment: 0, attachments_filled: 0, memory: 0, checkpoint: 0, grant: 0 });
         assert.deepEqual(result.problems, []);
         assert.equal(isolated.prepare('SELECT content FROM messages WHERE id = ?').get('mX').content, unicode);
         assert.equal(isolated.prepare('SELECT source_sha256 FROM import_runs WHERE id = ?').get(result.id).source_sha256,

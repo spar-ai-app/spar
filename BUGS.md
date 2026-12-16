@@ -165,3 +165,5 @@ The reason given for choosing option (b) is thin | docs/DESIGN.md "Reused remote
 Anyone who knows a client_id can keep an unapproved registration alive forever by calling GET /authorize | oauth.js:356 | Those registrations count toward the cap of 30 unapproved clients. The risk is low because /register could already fill that cap every 10 minutes. | spar/20261215-230455
 Nothing has been tested live with the real apps or on Windows | ChatGPT, claude.ai, Gemini; PC | The tests only exercise the connector code, not the actual app sign-ins. | spar/20261215-230455
 Full `npm test` and a Node 18 run were not verified in either turn | whole suite | the brief requires `npm test` to pass on Node 18, so it should be run once where local ports are allowed | spar/20261216-043237
+a retry marked "inaccessible" never replaces the note on the row | lib/hub/import.js:240 | the reason for a failed try is lost (the brief allows this but does not require it) | spar/20261216-053838
+the command's text in the help table in `bin/spar.js` has no short description, unlike the lines around it | bin/spar.js:55 | the help output looks inconsistent | spar/20261216-053838

@@ -1,3 +1,10 @@
+## 2026-12-15 Fill missing chat attachments
+
+- Background imports can retry files across providers on Mac and PC. Share the storage path in import.js and count committed fills. Preserve present files, identity and spar-file checks.
+- In cli.js page missing counts by account and native ID through the read-only hub. Reject bad limits and unknown labels. Return an empty page when done.
+- Test retries, rollback, chunks, empty files, resume and owner export in test/hub.js. Existing chat, phone and remote MCP readers use the same storage and grants. Device sync stays unchanged.
+- No migration. Reverting the code leaves filled files readable.
+
 ## 2026-12-15 Latest conversation per account
 
 - Let spar-app on Mac and PC seed sync from the terminal account list. Append the maximum stored conversation update across each account's segments with a read-only query. No migration.
