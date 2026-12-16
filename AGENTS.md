@@ -9,6 +9,7 @@ The rulebook for every AI agent working in this repo: Claude Code, Codex and Cur
 ## Commands
 
 - `npm test`: the whole suite (`node test/test.js`). Uses stand-in CLIs from `test/fakes/`, no accounts needed. Creates temporary fixture repos only.
+- `node scripts/lint.js`: the code style rules (also the first check in `npm test`). Coding rules are in `docs/CODING.md`.
 - `node bin/spar.js doctor`: checks the real Claude Code and Codex on this computer.
 - `node bin/spar.js --code --auto --turns 4 "<task>"`: a real code match, run inside a throwaway git repo. Uses the real plans.
 
@@ -40,6 +41,7 @@ Small fixes (a typo, a one-line bug) skip planning. Use judgement.
 ## Definition of done
 
 - `npm test` passes. Run it; never claim it passes without running it.
+- Lint passes (`node scripts/lint.js`).
 - New behaviour has a test. Bug fixes get a test that failed before the fix (run the new test against the old code and say so).
 - Code-mode changes keep the exact-argument tests for both CLIs (`claudeCodeArgs`, `codexCodeArgs` in `test/test.js`) in step with `lib/agents.js`.
 - Anything that depends on real Claude Code or Codex behaviour was checked with the real CLIs, with the raw output saved, or you say plainly that it wasn't.
