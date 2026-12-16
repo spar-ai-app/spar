@@ -383,7 +383,7 @@ function codexStream(tid, text, lookups = [], web = true) {
   if (web) {
     const failure = process.env.FAKE_CONNECTOR_TOOL_ERRORS && { status: 'failed', error: 'synthetic private text' };
     events.splice(events.findIndex(e => e.type === 'item.completed'), 0,
-      { type: 'item.started', item: search }, { type: 'item.completed', item: { ...search, ...failure } });
+      { type: 'item.started', item: search }, { type: 'item.completed', item: { ...search, action: { type: 'search' }, ...failure } });
   }
   // An MCP tool call item, as the Codex documentation describes it. Not from a recording.
   lookups.forEach((call, i) => {

@@ -3,8 +3,9 @@
 **Acceptance.** Check Codex search in terminal auto chat and connector runs from Claude Desktop, claude.ai web and phone, ChatGPT and Gemini across profiles on Mac and Windows. Code matches and image turns keep their own permissions.
 
 - In connector-recipes, omit only the host disable pair online. Pin a new recipe so old evidence cannot certify it.
-- Accept only messages and searches online. Reject URL actions, file, command, app, MCP and unknown items. Exercise the same checker in connector-probe with synthetic write and network canaries.
-- Fail a web-on turn with no search and record the diagnostic through existing run warnings and failure codes. Preserve actual launch errors and cancellation.
+- Accept only messages and searches online. A search item may be a search, an opened page or a find in a page. Pages opened within a search are allowed. Direct URL fetches outside a search, file edits, commands, apps, MCP and unknown items stay blocked. Exercise the same checker in connector-probe with synthetic write and network canaries.
+- In probe mode only, tolerate the refused edit as Codex 0.174 reports it: a `file_change` item that starts with status `in_progress` and completes with the same id and status `failed`, with no file created. A missing completion, any other status or a created file is a breach. Normal runs treat any `file_change` as a breach.
+- Fail a web-on turn with no search and record the diagnostic through existing run warnings and failure codes. Only a completed search item whose action is a search counts as searched. A page open or find in a page alone does not. Preserve actual launch errors and cancellation.
 
 **Tests and rollback.** Check exact arguments, forbidden streams, missing search, saved failures and successful search with stand-ins. No schema change. Revert the recipe and re-probe if a CLI changes its stream.
 
