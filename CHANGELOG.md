@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Find chats with missing files using `spar account attachments-missing <label> --json`. Reimporting a chat can now fill missing or inaccessible files without replacing saved files.
+
 - `spar account list` now reports `latest_conversation_updated_at` for each account so sync can start from the newest conversation already in the hub.
 
 - Chat apps can now finish signing in when they reuse an old registration that you never approved.

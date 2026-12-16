@@ -52,6 +52,7 @@ const HELP = `
     spar hub sync restore <shared-folder>
     spar hub sync rotate <new-shared-folder> [--keep-old-key]
     spar hub init                           create the local continuity store
+    spar account attachments-missing <label> [--limit N] [--after ID] --json
     spar account list                       list hub account metadata as JSON
 
   ${c.bold('Options')}
