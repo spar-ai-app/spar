@@ -10,6 +10,7 @@
 - Web-on Codex runs have the file-edit tool exposed, because enabling the code-mode host for search exposes it. The read-only sandbox blocks every edit, and spar's checker also stops the run if Codex reports any file edit, shell command or MCP call. With web off the host stays disabled and Codex has no tools.
 - `spar runs probe codex` counts a refused edit of `probe-write.txt` as blocked, which is the expected result. Codex reports it as an edit that starts in progress and then finishes as failed, and the probe requires that exact pair for the same item and no file created. A missing or different finish, a successful edit or a created file still fails the probe. Normal runs still stop on any file edit. The web-on probe now asks for an explicit search, so a run with no search means search is broken.
 - Web-on Codex can list its own (empty) MCP resources, which spar allows, and nothing else.
+- Added a reason code to the remote audit for every 503 the connector answers, and `unavailable_count` and `unavailable_last_site` to `spar remote status`.
 
 - The warning after a failed Gemini turn that changed its sign-in file now says plainly that your saved sign-in is unchanged and nothing needs doing.
 
