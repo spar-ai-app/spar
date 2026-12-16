@@ -309,3 +309,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Treat Remote as provisional when a connector identifies itself. Synced hubs can have different account IDs for the same connection.
 - Chat apps can reuse an unfinished registration hours later. Test the age of the registration and the age of the approval request separately.
 - Initialize the Chats project before testing automatic grants in a fresh hub. Set SPAR_HUB_DIR for isolated CLI tests.
+
+- A web-on probe needs a completed search event. A normal reply alone can hide a disabled Codex search host.

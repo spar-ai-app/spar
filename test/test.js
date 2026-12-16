@@ -630,6 +630,24 @@ assert.ok(webOn.startsWith('codex') && webOn.includes('"--search"') && !webOn.in
 assert.match(fs.readFileSync(path.join(r.state, 'codex-persona.md'), 'utf8'), /search the web/);
 const claudeWebArgs = JSON.parse(claudeWebOn.slice('claude '.length));
 assert.match(claudeWebArgs[claudeWebArgs.indexOf('--system-prompt') + 1], /search the web/);
+for (const [env, reason] of [[{ FAKE_CODEX_NO_SEARCH: '1' }, /Codex reported no web_search items/],
+  [{ FAKE_CODEX_ITEM: 'file_change' }, /unlisted tool or item/]]) {
+  const hub = fs.mkdtempSync(path.join(TEST_TEMP, 'codex-search-'));
+  const refused = run(['--auto', '--swap', '--web', 'x'], { pass: 2, history: hasSqlite, env: { ...env, SPAR_HUB_DIR: hub } });
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, reason);
+  if (hasSqlite) {
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(path.join(hub, 'spar.db'), { readOnly: true });
+    try {
+      const row = db.prepare("SELECT raw_json FROM messages WHERE json_extract(raw_json, '$.side') = 'left'").get();
+      const [attempt] = JSON.parse(row.raw_json).attempts;
+      assert.match(attempt.error, reason);
+      assert.equal(attempt.reply, undefined);
+      assert.equal(attempt.provider.assistant_messages, undefined);
+    } finally { db.close(); }
+  }
+}
 ok('Web-on chat keeps the web-search instruction and Codex keeps unrelated tools off');
 
 r = run(['--auto', 'summarise this'], { input: 'SECRET MATERIAL 123', pass: 2 });

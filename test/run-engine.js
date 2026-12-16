@@ -840,11 +840,20 @@ module.exports = async function testRunEngine(ok) {
     {
       const { recipes, connectorCommand } = require('../lib/connector-recipes');
       const codex = connectorCommand('codex', 'Question', [...recipes.codex.lockdownArgs(false), ...recipes.codex.effortArgs('low')]).args;
+      const disabled = ['shell_tool', 'unified_exec', 'unified_exec_tty', 'apps', 'browser_use', 'browser_use_external',
+        'browser_use_full_cdp_access', 'computer_use', 'image_generation', 'in_app_browser', 'in_app_local_automation',
+        'plugins', 'remote_plugin', 'skill_search', 'skill_mcp_dependency_install', 'hooks', 'view_image', 'code_mode_host',
+        'tool_suggest', 'sleep_tool', 'goals', 'mcp_connection_sharing', 'workspace_dependencies', 'shell_snapshot'];
+      for (const web of [false, true]) {
+        assert.deepEqual(recipes.codex.lockdownArgs(web), ['--ignore-rules', '-s', 'read-only',
+          ...disabled.flatMap(name => web && name === 'code_mode_host' ? [] : ['--disable', name]),
+          '-c', 'project_doc_max_bytes=0', '-c', 'mcp_servers={}', '-c', web ? 'web_search="live"' : 'web_search="disabled"']);
+      }
       assert.deepEqual(codex.slice(-3), ['-c', 'model_reasoning_effort=low', '-']);
       const gemini = connectorCommand('gemini', 'Question', [...recipes.gemini.lockdownArgs(), ...recipes.gemini.effortArgs('medium')]).args;
       assert.deepEqual(gemini.slice(-2), ['--effort', 'medium']);
       assert.deepEqual([recipes.codex.effortArgs(undefined), recipes.gemini.effortArgs(undefined)], [[], []]);
-      assert.deepEqual([recipes.codex.id, recipes.gemini.id], ['codex-exec-readonly-2', 'gemini-reentry-24']);
+      assert.deepEqual([recipes.codex.id, recipes.gemini.id], ['codex-exec-readonly-3', 'gemini-reentry-24']);
     }
     ok('Codex and Gemini connector commands carry the effort the way CLI matches do, and both recipes are bumped');
   } finally {

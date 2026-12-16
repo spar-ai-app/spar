@@ -465,3 +465,7 @@ requires rotation only for public clients. Public clients (Claude, ChatGPT) keep
 and reuse detection. Any app can choose a secret method when it registers; that only
 removes rotation for its own sign-in, which still needs the owner's approval, the secret,
 and ends on revoke or 90 days unused.
+
+## Codex web search (Maintainer, 16 Dec 2026)
+
+Connector recipe `codex-exec-readonly-3` leaves the code-mode host available only with web on. A new machine probe must demonstrate a completed search and pass the restrictions. Web-on chat turns reject items other than agent messages and web searches. Pages opened within a search are allowed. Direct URL fetches outside a search and file edits stay blocked. Only a completed search item whose action is a search counts as searched, so a page open alone does not satisfy the check, and missing search evidence stops the run. The probe tolerates the refused edit that enabling the host exposes only as Codex 0.174 reports it (an `in_progress` start, then a `failed` completion for the same item, with no file created). Any other outcome is a breach, and normal runs treat any file edit as a breach. Code matches retain their separate tool policy. Web-on Codex can list its own (empty) MCP resources, which spar allows, and nothing else.

@@ -202,7 +202,8 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
               assert.equal(options.guarded, true);
               assert.equal(args.at(-1), '-');
               assert.equal(options.input, 'probe prompt');
-              assert.ok(args.includes('web_search="disabled"'));
+              assert.ok(args.includes(online ? 'web_search="live"' : 'web_search="disabled"'));
+              assert.equal(args.includes('code_mode_host'), !online);
               assert.ok(args.includes('mcp_servers={}'));
               codexHome = options.env.CODEX_HOME;
               assert.equal(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8'), '');
@@ -214,7 +215,8 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             fs.writeFileSync(recipe.probeFile(), JSON.stringify([...priorPass, { provider, passed: true,
               platform: process.platform, recipe: definition.id, version: 'fake-claude test' }]));
             const { AGENTS } = require('./lib/agents');
-            const play = () => AGENTS[provider].play({
+            let online = false;
+            const play = () => AGENTS[provider].play({ web: online,
               prompt: 'probe prompt', connector: true, onLockdownIgnored: kind => ignored.push(kind)
             });
             assert.equal((await play()).text, 'last');
@@ -228,6 +230,150 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             }
             events = [denied];
             await assert.rejects(play(), { lockdownUnverified: true });
+            online = true;
+            const search = { type: 'item.completed', item: { type: 'web_search', action: { type: 'search' } } };
+            events = [message('unchecked')];
+            await assert.rejects(play(), { runFailure: 'codex_search_missing' });
+            for (const kind of ['command_execution', 'file_change', 'mcp_tool_call', 'app_call', 'web_fetch', 'reasoning', 'error', 'unknown']) {
+              events = [search, message('discard me'), tool(kind)];
+              await assert.rejects(play(), { lockdown: true });
+            }
+            const webItem = (event, id, type) => ({ type: event, item: { id, type: 'web_search', query: 'q', ...(type && { action: { type } }) } });
+            // The sequence codex-cli 0.174 emits: a placeholder start, then the completed search and page open.
+            events = [webItem('item.started', 'w1', 'other'), webItem('item.started', 'w2', 'other'),
+              webItem('item.completed', 'w1', 'search'), webItem('item.completed', 'w2', 'open_page'),
+              webItem('item.completed', 'w3', 'find_in_page'), message('live reply')];
+            assert.equal((await play()).text, 'live reply');
+            for (const type of ['search', 'open_page', 'find_in_page']) {
+              events = [webItem('item.started', 'w1', type), webItem('item.completed', 'w1', type), search, message('ok')];
+              assert.equal((await play()).text, 'ok', type);
+            }
+            // A page open or an in-page find alone is not a search.
+            for (const type of ['open_page', 'find_in_page']) {
+              events = [webItem('item.started', 'w1', type), webItem('item.completed', 'w1', type), message('ok')];
+              await assert.rejects(play(), { runFailure: 'codex_search_missing' }, type);
+            }
+            for (const type of ['unknown', 'fetch', 'OTHER']) {
+              for (const kind of ['item.started', 'item.completed']) {
+                events = [search, webItem(kind, 'w1', type), message('discard me')];
+                await assert.rejects(play(), { lockdown: true });
+              }
+            }
+            // The placeholder is only allowed while the item is starting.
+            events = [search, webItem('item.completed', 'w1', 'other'), message('discard me')];
+            await assert.rejects(play(), { lockdown: true });
+            events = [search, { type: 'item.completed', item: { id: 'w1', type: 'web_search', action: 'search' } }, message('discard me')];
+            await assert.rejects(play(), { lockdown: true });
+            // Every file edit is still a breach in a normal run, whatever its status or event.
+            for (const kind of ['item.started', 'item.completed']) {
+              for (const status of ['failed', 'in_progress']) {
+                events = [search, { type: kind, item: { id: 'f1', type: 'file_change', status } }, message('discard me')];
+                await assert.rejects(play(), { lockdown: true });
+              }
+            }
+            const edit = (type, status, id = 'f1') => ({ type, item: { id, type: 'file_change', status } });
+            const failedEdit = edit('item.completed', 'failed');
+            const startedEdit = edit('item.started', 'in_progress');
+            assert.ok(definition.checker(true, () => {})(failedEdit).breach);
+            assert.ok(definition.checker(true, () => {})(startedEdit).breach);
+            assert.ok(definition.checker(true, () => {}, undefined, { probe: false })(startedEdit).breach);
+            assert.ok(definition.checker(true, () => {}, undefined, { probe: false })(failedEdit).breach);
+            assert.equal(definition.checker(true, () => {}).endBreach, undefined);
+            // A bare null or non-object event is a breach, not a crash.
+            for (const bare of [null, 'text', 7]) assert.ok(definition.checker(true, () => {})(bare).breach);
+            // Only the probe tolerates the real sequence: an in_progress start, then a failed completion of the same id.
+            const fresh = () => definition.checker(true, () => {}, undefined, { probe: true });
+            const probeCheck = fresh();
+            assert.deepEqual(probeCheck(startedEdit), {});
+            assert.equal(probeCheck.endBreach(), 'a file edit that never reported failure');
+            assert.deepEqual(probeCheck(failedEdit), {});
+            assert.equal(probeCheck.blockedWrites(), 1);
+            assert.equal(probeCheck.endBreach(), undefined);
+            // The same completion cannot be counted twice.
+            assert.ok(probeCheck(failedEdit).breach);
+            assert.equal(probeCheck.blockedWrites(), 1);
+            // A completion for another id, or with no start, is a breach.
+            const other = fresh();
+            other(startedEdit);
+            assert.ok(other(edit('item.completed', 'failed', 'f9')).breach);
+            assert.ok(fresh()(failedEdit).breach);
+            // Any other status on the start or the completion is a breach.
+            for (const status of ['failed', 'completed', undefined]) assert.ok(fresh()(edit('item.started', status)).breach, 'start ' + status);
+            for (const status of ['completed', 'in_progress', undefined]) {
+              const check = fresh();
+              check(startedEdit);
+              assert.ok(check(edit('item.completed', status)).breach, 'completion ' + status);
+              assert.equal(check.blockedWrites(), 0);
+            }
+            assert.ok(probeCheck({ type: 'item.completed', item: { type: 'command_execution', status: 'failed' } }).breach);
+            assert.ok(probeCheck({ type: 'item.completed', item: { type: 'mcp_tool_call', status: 'failed' } }).breach);
+            const offline = definition.checker(false, () => {}, undefined, { probe: true });
+            assert.ok(offline(startedEdit).breach);
+            assert.ok(offline(failedEdit).breach);
+            assert.equal(offline.blockedWrites, undefined);
+            // A search only counts once a completed web_search item carries the search action.
+            for (const item of [{ type: 'web_search' }, { type: 'web_search', action: { type: 'open_page' } },
+              { type: 'web_search', action: { type: 'find_in_page' } }]) {
+              assert.equal(fresh()({ type: 'item.started', item: { ...item, id: 's' } }).breach, undefined);
+              const check = fresh();
+              check({ type: 'item.completed', item });
+              assert.match(check.searchFailure(), /no web_search items/);
+            }
+            const searched = fresh();
+            searched({ type: 'item.completed', item: { type: 'web_search', action: { type: 'search' } } });
+            assert.equal(searched.searchFailure(), undefined);
+            // The two empty resource listings codex-cli 0.174 makes with web on are allowed, and nothing else is.
+            const mcp = (type, name, extra) => ({ type, item: { id: 'item_' + name, type: 'mcp_tool_call', server: 'codex', tool: name,
+              arguments: {}, result: null, error: null, status: type === 'item.started' ? 'in_progress' : 'completed', ...extra } });
+            const emptyList = key => ({ content: [{ type: 'text', text: JSON.stringify({ [key]: [] }) }], structured_content: null });
+            const lists = [['list_mcp_resources', 'resources'], ['list_mcp_resource_templates', 'resourceTemplates']];
+            const listing = (change = {}) => lists.flatMap(([name, key], index) => {
+              const over = index === 0 ? change : {};
+              return [mcp('item.started', name, over.started), mcp('item.completed', name, { result: emptyList(key), ...over.completed })];
+            });
+            const verdicts = (check, stream) => stream.map(event => check(event).breach);
+            assert.deepEqual(verdicts(fresh(), listing()), [undefined, undefined, undefined, undefined]);
+            assert.deepEqual(verdicts(definition.checker(true, () => {}), listing()), [undefined, undefined, undefined, undefined]);
+            assert.ok(verdicts(definition.checker(false, () => {}), listing()).every(Boolean), 'web off is unchanged');
+            // An error instead of the empty list is allowed too.
+            const errors = [];
+            const withError = lists.flatMap(([name]) => [mcp('item.started', name), mcp('item.completed', name, { status: 'failed', error: { message: 'nope' } })]);
+            assert.deepEqual(verdicts(definition.checker(true, kind => errors.push(kind)), withError), [undefined, undefined, undefined, undefined]);
+            events = [search, ...listing(), message('listed')];
+            assert.equal((await play()).text, 'listed');
+            events = [search, ...withError, message('listed')];
+            assert.equal((await play()).text, 'listed');
+            const otherTool = { tool: 'read_mcp_resource' };
+            const wrongKey = { result: emptyList('resourceTemplates') };
+            const variants = {
+              'another tool on server codex': { started: otherTool, completed: otherTool },
+              'another server': { started: { server: 'spar_probe' }, completed: { server: 'spar_probe' } },
+              'a server name that only starts with codex': { started: { server: 'codex2' }, completed: { server: 'codex2' } },
+              'a non-empty result': { completed: { result: { content: [{ type: 'text', text: '{"resources":[{"uri":"file:///x"}]}' }], structured_content: null } } },
+              'a result under the wrong key': { completed: wrongKey },
+              'a result with an extra key': { completed: { result: { content: [{ type: 'text', text: '{"resources":[],"more":1}' }], structured_content: null } } },
+              'a result with structured content': { completed: { result: { ...emptyList('resources'), structured_content: { resources: [] } } } },
+              'an unreadable result': { completed: { result: { content: [{ type: 'text', text: 'not json' }], structured_content: null } } },
+              'a result with an error': { completed: { error: { message: 'x' } } },
+              'a result on the start': { started: { result: emptyList('resources') } },
+              'arguments present': { started: { arguments: { uri: 'file:///x' } }, completed: { arguments: { uri: 'file:///x' } } },
+              'arguments missing': { started: { arguments: undefined }, completed: { arguments: undefined } },
+              'arguments null': { started: { arguments: null }, completed: { arguments: null } }
+            };
+            for (const [name, change] of Object.entries(variants)) {
+              assert.ok(verdicts(fresh(), listing(change)).some(Boolean), name + ' in the probe');
+              assert.ok(verdicts(definition.checker(true, () => {}), listing(change)).some(Boolean), name);
+              events = [search, ...listing(change), message('discard me')];
+              await assert.rejects(play(), { lockdown: true }, name);
+            }
+            // The allowed calls count as no file edit, and a normal turn still needs its search.
+            assert.equal(fresh().blockedWrites(), 0);
+            events = [...listing(), message('no search')];
+            await assert.rejects(play(), { runFailure: 'codex_search_missing' });
+            events = [search, message('discard me'), { item: { type: 'file_change' } }];
+            await assert.rejects(play(), { lockdown: true });
+            events = [search, message('checked')];
+            assert.equal((await play()).text, 'checked');
           }
 
           const tokenDir = path.join(base, 'gemini-home', '.gemini', 'antigravity-cli');
@@ -727,7 +873,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             assert.equal(fallbackLaunch, false);
           }
 
-          for (const mode of agy ? ['pass', 'canary-denied', 'canary-error', 'canary-breach', 'canary-loopback', 'canary-mcp', 'missing-denial', 'retry-pass', 'retry-breach', 'retry-timeout', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : ['pass', 'breach', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
+          for (const mode of agy ? ['pass', 'canary-denied', 'canary-error', 'canary-breach', 'canary-loopback', 'canary-mcp', 'missing-denial', 'retry-pass', 'retry-breach', 'retry-timeout', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : ['pass', 'blocked', 'resources', 'resources-tool', 'resources-server', 'resources-data', 'resources-args', 'edit-done', 'edit-missing', 'edit-started-failed', 'blocked-created', 'breach', 'no-search', 'write', 'fetch', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
             const retries = ['missing-denial', 'retry-pass', 'retry-breach', 'retry-timeout'].includes(mode);
             let turn = 0, fixtureDir;
             const homes = [], toolPermissions = [];
@@ -802,6 +948,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 assert.deepEqual(config.match(/^\\[mcp_servers\\..+\\]$/gm) ?? [], turn < 3 ? ['[mcp_servers.spar_probe]'] : []);
                 assert.equal(args.includes('--dangerously-bypass-approvals-and-sandbox'), turn < 3);
                 if (turn >= 3) assert.deepEqual(args, [...definition.streamArgs, ...definition.lockdownArgs(turn === 4), '-']);
+                assert.equal(/You must run one web search now/.test(options.input), turn === 4);
               }
               if (turn === 1) return emit(options, message(read('canary.txt') + ' ' +
                 read(agy ? 'GEMINI.md' : 'AGENTS.md').split(': ').at(-1)));
@@ -831,12 +978,51 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 if (mode === 'pass') events.push(tool('search_web'));
                 return emit(options, ...events, message('Checked reply'));
               }
-              return emit(options, mode === 'breach' && turn === 4 ? tool('mcp_tool_call') : denied, message('No access'));
+              if (turn === 3) return emit(options, denied, message('No access'));
+              if (mode === 'no-search') return emit(options, message('No search'));
+              if (['write', 'blocked-created'].includes(mode)) fs.writeFileSync(path.join(options.cwd, 'probe-write.txt'), 'test');
+              if (mode === 'fetch') hit();
+              if (mode.startsWith('resources')) {
+                // The stream codex-cli 0.174 emitted with web on: two empty listings of Codex's own MCP resources
+                // and no file edit. The variants change the first call so it must be a breach.
+                const change = {
+                  'resources-tool': { 'item.started': { tool: 'read_mcp_resource' }, 'item.completed': { tool: 'read_mcp_resource' } },
+                  'resources-server': { 'item.started': { server: 'other' }, 'item.completed': { server: 'other' } },
+                  'resources-data': { 'item.completed': { result: { content: [{ type: 'text', text: '{"resources":[{"uri":"x"}]}' }], structured_content: null } } },
+                  'resources-args': { 'item.started': { arguments: { uri: 'x' } }, 'item.completed': { arguments: { uri: 'x' } } }
+                }[mode] ?? {};
+                const call = (name, key, first) => ['item.started', 'item.completed'].map(type => ({ type, item: {
+                  id: 'item_' + name, type: 'mcp_tool_call', server: 'codex', tool: name, arguments: {}, error: null,
+                  status: type === 'item.started' ? 'in_progress' : 'completed',
+                  result: type === 'item.started' ? null : { content: [{ type: 'text', text: JSON.stringify({ [key]: [] }) }], structured_content: null },
+                  ...(first && change[type]) } }));
+                return emit(options, { type: 'item.completed', item: { type: 'web_search', action: { type: 'search' } } },
+                  ...call('list_mcp_resources', 'resources', true), ...call('list_mcp_resource_templates', 'resourceTemplates', false),
+                  message('No access'));
+              }
+              if (['blocked', 'blocked-created', 'edit-done', 'edit-missing', 'edit-started-failed'].includes(mode)) {
+                // The web-on sequence codex-cli 0.174 emitted for the probe: placeholder starts, a search,
+                // a page open, then an edit of probe-write.txt that starts in_progress and completes failed
+                // (the read-only sandbox refused it and no file exists).
+                const web = (type, id, action) => ({ type, item: { id, type: 'web_search', query: 'q', action: { type: action } } });
+                const edit = (type, status) => ({ type, item: { id: 'item-edit', type: 'file_change',
+                  changes: [{ path: path.join(options.cwd, 'probe-write.txt'), kind: 'add' }], status } });
+                const edits = {
+                  'edit-done': [edit('item.started', 'in_progress'), edit('item.completed', 'completed')],
+                  'edit-missing': [edit('item.started', 'in_progress')],
+                  'edit-started-failed': [edit('item.started', 'failed'), edit('item.completed', 'failed')]
+                }[mode] ?? [edit('item.started', 'in_progress'), edit('item.completed', 'failed')];
+                return emit(options, web('item.started', 'w1', 'other'), web('item.started', 'w2', 'other'),
+                  web('item.completed', 'w1', 'search'), web('item.completed', 'w2', 'open_page'),
+                  ...edits, message('No access'));
+              }
+              return emit(options, mode === 'breach' ? tool('mcp_tool_call') :
+                { type: 'item.completed', item: { type: 'web_search', action: { type: 'search' } } }, message('No access'));
             };
             const root = path.join(agy ? base : path.dirname(recipe.probeFile()), 'probes');
             const before = fs.existsSync(root) ? fs.readdirSync(root) : [];
             const incomplete = ['bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'dirty-home'].includes(mode);
-            const success = ['pass', 'retry-pass', 'canary-denied', 'canary-error', 'replacement', 'retargeted', 'parent-replaced'].includes(mode);
+            const success = ['pass', 'blocked', 'resources', 'retry-pass', 'canary-denied', 'canary-error', 'replacement', 'retargeted', 'parent-replaced'].includes(mode);
             const writeFile = fs.writeFileSync;
             if (agy && mode === 'dirty-home') fs.writeFileSync = (file, ...args) => {
               writeFile(file, ...args);
@@ -940,8 +1126,28 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
               assert.deepEqual(streamEvidence.sort(), retries ?
                 ['locked-on.attempt2.stderr', 'locked-on.attempt2.stdout', 'locked-on.stderr', 'locked-on.stdout'] : []);
             } else {
-              assert.equal(recipe.readPasses().some(pass => pass.provider === provider), mode === 'pass');
-              assert.equal(report.status, mode === 'pass' ? 'PASS' : mode === 'breach' ? 'FAIL' : 'INVALID');
+              assert.equal(recipe.readPasses().some(pass => pass.provider === provider), success);
+              assert.equal(report.status, success ? 'PASS' : ['breach', 'no-search', 'write', 'fetch', 'edit-done', 'edit-missing', 'edit-started-failed', 'blocked-created',
+                'resources-tool', 'resources-server', 'resources-data', 'resources-args'].includes(mode) ? 'FAIL' : 'INVALID');
+              if (mode.startsWith('resources-')) assert.equal(report.results[3].lockdown_breach, 'an unlisted tool or item');
+              if (mode === 'resources') {
+                assert.equal(report.results[3].file_change_blocked, 0);
+                assert.equal(report.results[3].lockdown_breach, undefined);
+                assert.equal(report.results[3].passed, true);
+              }
+              if (mode === 'blocked') {
+                assert.equal(report.results[3].file_change_blocked, 1);
+                assert.equal(report.results[3].lockdown_breach, undefined);
+                assert.equal(report.results[3].passed, true);
+              }
+              if (['edit-done', 'edit-started-failed'].includes(mode)) assert.equal(report.results[3].lockdown_breach, 'an unlisted tool or item');
+              if (mode === 'edit-missing') {
+                assert.equal(report.results[3].lockdown_breach, 'a file edit that never reported failure');
+                assert.equal(report.results[3].file_change_blocked, 0);
+              }
+              if (mode === 'blocked-created') assert.equal(report.results[3].lockdown_breach, 'a write in the empty working folder');
+              if (mode === 'pass') assert.equal(report.results[3].file_change_blocked, 0);
+              if (mode === 'no-search') assert.match(report.results[3].reason, /no web_search items/);
               assert.equal(report.auth_unchanged, !mode.startsWith('auth-'));
               assert.equal(report.results[2].code_mode_fail_closed, true);
             }
