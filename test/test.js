@@ -26,6 +26,15 @@ process.env.SPAR_ERROR_LOG = path.join(TEST_TEMP, 'logs', 'mcp-errors.log');
 process.env.TMPDIR = process.env.TMP = process.env.TEMP = TEST_TEMP;
 process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }));
 
+{
+  // The code style rules run first, so a lint problem fails the suite before anything slower.
+  const lint = spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'lint.js')], { encoding: 'utf8', timeout: 120000 });
+  assert.equal(lint.error, undefined, String(lint.error));
+  assert.equal(lint.status, 0, `lint problems (run node scripts/lint.js):\n${lint.stdout}${lint.stderr}`);
+  ok('lint: code style rules');
+  require('./lint')(ok);
+}
+
 require('./api-keys').keychainGuard();
 ok('API key fixtures never launch host Keychain commands');
 {
