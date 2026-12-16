@@ -287,6 +287,30 @@ module.exports = async function testRunResultPaging(ok = () => {}) {
     assert.equal(syncedPast.turns[0].reply, '');
     assert.equal(syncedPast.turns[0].next_offset, null);
 
+    // 7. The 8,192 cap is lifted only for reply fields of spar_get_run_result and spar_get_run.
+    // Every other string, and every string of any other tool, is still cut at 8,192.
+    const long = 'y'.repeat(12_000);
+    const through = (name, result) => {
+      const tools = new Map([[name, { inputSchema: { required: [], properties: {} }, run: () => result }]]);
+      return JSON.parse(callTool(tools, { name, arguments: {} }).content[0].text);
+    };
+    const paged = through('spar_get_run_result', { reply: long, label: long, turns: [{ reply: long, next: long }] });
+    assert.equal(paged.reply.length, 12_000, 'spar_get_run_result keeps a whole reply field');
+    assert.equal(paged.turns[0].reply.length, 12_000, 'spar_get_run_result keeps a whole turn reply');
+    assert.equal(paged.label.length, 8192, 'spar_get_run_result still cuts a non-reply string');
+    assert.equal(paged.turns[0].next.length, 8192, 'spar_get_run_result still cuts a non-reply string in a turn');
+    const summary7 = through('spar_get_run', { result: { reply: long }, next: long });
+    assert.equal(summary7.result.reply.length, 12_000, 'spar_get_run keeps a whole reply field');
+    assert.equal(summary7.next.length, 8192, 'spar_get_run still cuts a non-reply string');
+    // The other run tools return paged reply fields too (their paging would leave a gap if cut), but only reply fields.
+    for (const name of ['spar_get_run_events', 'spar_run', 'spar_start_run', 'spar_consult']) {
+      assert.equal(through(name, { items: [{ reply: long, text: long }] }).items[0].reply.length, 12_000, `${name} keeps a whole reply field`);
+      assert.equal(through(name, { items: [{ reply: long, text: long }] }).items[0].text.length, 8192, `${name} still cuts a non-reply string`);
+    }
+    // A tool with no paged replies is cut everywhere, including a field named reply.
+    assert.equal(through('spar_list_projects', { reply: long, text: long }).reply.length, 8192);
+    assert.equal(through('spar_list_projects', { reply: long, text: long }).text.length, 8192);
+
     ok('spar_get_run_result returns whole replies up to 12,000 chars, pages 30,000-char replies with no gaps or overlaps, and handles offsets at and past the end');
   } finally {
     db.close();
