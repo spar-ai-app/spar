@@ -1,3 +1,8 @@
+## 2026-12-15 Latest conversation per account
+
+- Let spar-app on Mac and PC seed sync from the terminal account list. Append the maximum stored conversation update across each account's segments with a read-only query. No migration.
+- Check label and field order, two imported dates, shared ownership and null for empty accounts.
+
 ## 2026-12-15 Reused remote sign-ins
 
 - A validated authorization request starts a new ten-minute window for an unapproved client. This avoids relying on apps to register again after an error. Keep the original registration date.
