@@ -221,8 +221,20 @@ process.stdin.on('end', async () => {
       if (args.includes('-o')) fs.writeFileSync(args[args.indexOf('-o') + 1], 'picture.png');
       return;
     }
-    if (args.includes('-o')) fs.writeFileSync(args[args.indexOf('-o') + 1], out);
+    const hangAfterStream = (process.env.FAKE_STREAM_THEN_HANG || '').split(',').includes(who);
+    if (!hangAfterStream && args.includes('-o')) fs.writeFileSync(args[args.indexOf('-o') + 1], out);
     const ri = args.indexOf('resume'); const tid = ri >= 0 ? args[args.indexOf('-', ri) - 1] : `thread-${who}-${n}`;
+    if (hangAfterStream && args.includes('--json')) {
+      const partial = process.env.FAKE_STREAM_PARTIAL || `Partial streamed reply from ${who}`;
+      const streamEvents = [
+        { type: 'thread.started', thread_id: tid },
+        { type: 'turn.started' },
+        { type: 'item.updated', item: { id: 'item-partial', type: 'agent_message', text: partial } },
+      ];
+      process.stdout.write(lines(streamEvents));
+      setInterval(() => {}, 1000);
+      return;
+    }
     if (args.includes('--json')) {
       const events = codexStream(tid, out, lookups,
         !args.includes('code_mode_host') && !process.env.FAKE_CODEX_NO_SEARCH &&
@@ -318,6 +330,18 @@ process.stdin.on('end', async () => {
       process.stdout.write(lines([...events.slice(0, at), call(breach.tool)]));
       // The real CLI would run the tool next. Leave a mark if spar has not stopped this process by then.
       setTimeout(() => { fs.writeFileSync(survived, ''); process.stdout.write(lines(events.slice(at))); }, 500);
+      return;
+    }
+    if ((process.env.FAKE_STREAM_THEN_HANG || '').split(',').includes(who)) {
+      const partial = process.env.FAKE_STREAM_PARTIAL || `Partial streamed reply from ${who}`;
+      const partialEvents = [
+        events[0],
+        { type: 'stream_event', event: { type: 'message_start', message: { id: 'msg-partial', type: 'message', role: 'assistant', content: [] } }, session_id: sid },
+        { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, session_id: sid },
+        { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: partial } }, session_id: sid },
+      ];
+      process.stdout.write(lines(partialEvents));
+      setInterval(() => {}, 1000);
       return;
     }
     let stream = lines(events);

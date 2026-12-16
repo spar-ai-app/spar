@@ -3304,6 +3304,7 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
       await require('./mcp-errors')(ok, run);
       await require('./run-engine')(ok);
       await require('./run-result-paging')(ok);
+      await require('./deadline-partial')(ok);
       await require('./run-access')(ok);
       require('./remote-private')(ok);
       await require('./remote-oauth')(ok);
