@@ -171,6 +171,8 @@ function dropFiles(db) {
   db.exec(`DROP TRIGGER IF EXISTS file_INSERT; DROP TRIGGER IF EXISTS file_UPDATE; DROP TRIGGER IF EXISTS file_DELETE;
       DROP TRIGGER IF EXISTS file_private; DROP TRIGGER IF EXISTS file_applied;
       DROP TRIGGER IF EXISTS file_key_INSERT; DROP TRIGGER IF EXISTS file_key_DELETE;
+      DROP TRIGGER IF EXISTS file_stage_gone; DROP TRIGGER IF EXISTS file_stage_private;
+      DROP TABLE IF EXISTS file_stage_parts; DROP TABLE IF EXISTS file_stage_jobs;
       DROP TABLE IF EXISTS file_slots; DROP TABLE IF EXISTS file_changes; DROP INDEX IF EXISTS attachment_keys;`);
 }
 
