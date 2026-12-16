@@ -284,7 +284,10 @@ process.stdout.write(String(won));`;
     try {
       code('ledger_busy', () => ledger.reserve(db, { chain: a, amounts: { tokens: 1 }, ctx: { run_id: 'busy' }, expiresMs: expires }));
     } finally { holder.exec('ROLLBACK'); holder.close(); }
-    assert.ok(Date.now() - started < 6500);
+    // The busy wait is 5 s. Slow CI runners add several seconds around it, so CI gets a wider limit; the
+    // point is that the reservation refuses instead of waiting forever on a lock that is never released.
+    const waited = Date.now() - started;
+    assert.ok(waited >= 4000 && waited < (process.env.CI ? 30000 : 6500), `busy refusal took ${waited} ms`);
     ok('ledger: a reservation refuses with ledger_busy when the ledger stays locked, within the busy wait');
 
     // CLI parsing and the owner-only commands.
