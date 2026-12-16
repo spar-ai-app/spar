@@ -63,9 +63,12 @@ const { callTool } = require('../../lib/hub/mcp');
     state.budget = true;
     const fable = 'anthropic:claude-fable-5-2';
     const task = 'Review this patch';
+    const otherApis = runPlayers.budgetIds().filter(id => id !== fable).map(id => `skipped: ${id}, requires an explicit selection`);
+    const gemini = 'skipped: Gemini, roster limit 2';
     const review = await run({ task });
     assert.deepEqual(review.players, [fable, 'codex']);
-    assert.deepEqual(review.notices, ['Picked Fable (Claude API budget): the task is a review.',
+    assert.deepEqual(review.notices, ['skipped: Claude, provider already represented', gemini, ...otherApis,
+      'Picked Fable (Claude API budget): the task is a review.',
       `This run is billed to API key anthropic@default on ${os.hostname()}.`]);
     assert.ok(!state.checked.includes('claude'));
     state.autoOff = true;
@@ -73,23 +76,25 @@ const { callTool } = require('../../lib/hub/mcp');
     state.autoOff = false;
     const plain = await run({ task: 'Implement pagination' });
     assert.deepEqual(plain.players, ['claude', 'codex']);
-    assert.deepEqual(plain.notices, []);
+    const apiSkips = reason => runPlayers.budgetIds().map(id =>
+      `skipped: ${id}, ${id === fable ? reason : 'requires an explicit selection'}`);
+    assert.deepEqual(plain.notices, [gemini, ...apiSkips('task did not match Fable')]);
     state.webBudget = false;
     const webReview = await run({ task, web: true });
     assert.deepEqual(webReview.players, ['claude', 'codex']);
-    assert.deepEqual(webReview.notices, []);
+    assert.deepEqual(webReview.notices, [gemini, ...apiSkips('API budget unavailable')]);
     assert.match((await run({ task, web: true, players: ['FaBlE', 'codex'] })).error, /No web budget/);
     state.budget = false;
     const noBudget = await run({ task });
     assert.deepEqual(noBudget.players, ['claude', 'codex']);
-    assert.deepEqual(noBudget.notices, []);
+    assert.deepEqual(noBudget.notices, [gemini]);
     const keys = require('../../lib/api-keys');
     const resolveConfigured = keys.resolveConfigured;
     keys.resolveConfigured = () => ({ id: 'missing-secret', auto: true });
     try {
       const unbound = await run({ task });
       assert.deepEqual(unbound.players, ['claude', 'codex']);
-      assert.deepEqual(unbound.notices, ['Fable was skipped because its API key could not be bound.']);
+      assert.deepEqual(unbound.notices, ['Fable was skipped because its API key could not be bound.', gemini]);
     } finally {
       keys.resolveConfigured = resolveConfigured;
     }

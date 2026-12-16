@@ -70,7 +70,7 @@ run.pinCli = () => '/fake/cli';
 run.cliVersion = () => 'fake 1.0';
 run.managedClaudeSources = () => [];
 require('../../lib/usage').createUsage = () => ({
-  rank: list => state.rankReverse ? [...list].reverse() : [...list],
+  rank: list => (state.rankReverse ? [...list].reverse() : list).filter(id => id !== state.limited),
   refusal: () => undefined, describe: id => { state.described?.push(id); return 'unknown'; },
   overage: id => state.overage === id
 });
@@ -240,14 +240,27 @@ const fable = 'anthropic:claude-fable-5-2';
     state.spendAfterBudget = false;
     console.log('a named Fable alias refuses at plan time and stops a relay or fast run when a later budget check fails');
 
+    const remote = new Map();
+    addRunTools(db, { id: account }, remote, { remote: true });
     for (const turns of [4, undefined]) {
       always('off');
+      state.rankReverse = turns === undefined;
+      state.limited = 'codex@four';
       db.exec("INSERT INTO connector_run_settings VALUES ('approval')");
-      const picked = await call('run', {
-        project, task: 'Review this patch', ...(turns !== undefined && { turns }), wait_seconds: 0
-      });
+      const args = { project, task: 'Review this patch', ...(turns !== undefined && { turns }) };
+      const preview = await call('plan_run', args, remote);
+      const skip = state.rankReverse ? 'skipped: ChatGPT, roster limit 2' : 'skipped: Gemini, roster limit 2';
+      assert.ok(preview.notices?.includes(skip), JSON.stringify(preview));
+      db.prepare('DELETE FROM connector_runs WHERE id = ?').run(preview.plan_id);
+      const picked = await call('run', { ...args, wait_seconds: 0 });
       assert.equal(picked.status, 'approval_required', JSON.stringify(picked));
-      assert.deepEqual(storedPlan(picked.plan_id).players, [fable, 'codex']);
+      const partner = state.rankReverse ? 'gemini' : 'codex';
+      assert.deepEqual(storedPlan(picked.plan_id).players, [fable, partner]);
+      assert.ok(picked.notices.includes(skip));
+      assert.ok(picked.notices.includes('skipped: Claude, provider already represented'));
+      assert.ok(picked.notices.includes('skipped: ChatGPT@four, usage limit reached'));
+      state.rankReverse = false;
+      state.limited = undefined;
       db.exec("DELETE FROM connector_run_settings WHERE key = 'approval'");
       // Changing the setting after picking must not change how the saved roster is described.
       always(fable);
@@ -255,7 +268,9 @@ const fable = 'anthropic:claude-fable-5-2';
       const pickedStatus = await finish(picked.plan_id);
       assert.ok(pickedStatus.notices.includes(`Picked player ${fable} was skipped for the rest of this run. The Claude API budget is spent.`),
         JSON.stringify(pickedStatus.notices));
-      assert.equal(pickedStatus.result.player, 'codex');
+      assert.equal(pickedStatus.result.player, partner);
+      const result = await call('get_run_result', { run_id: picked.plan_id }, remote);
+      assert.deepEqual(result.notices.filter(line => line.startsWith('skipped:')), preview.notices.filter(line => line.startsWith('skipped:')));
       state.spendAfterBudget = false;
       state.budget = true;
     }
@@ -405,8 +420,6 @@ const fable = 'anthropic:claude-fable-5-2';
       assert.deepEqual(finished.turns.map(turn => turn.tool_errors),
         [{ web_search: 1 }, { web_search: 1 }, undefined, { web_search: 1 }]);
       assert.doesNotMatch(JSON.stringify(finished), /synthetic private text/);
-      const remote = new Map();
-      addRunTools(db, { id: account }, remote, { remote: true });
       for (const transport of [tools, remote]) {
         const run_id = mixed.plan_id;
         const first = await call('get_run_events', { run_id }, transport);

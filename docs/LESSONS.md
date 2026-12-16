@@ -3,6 +3,8 @@
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
 - A connector consult can return on search progress. For final assertions, wait with get_run, progress false and an explicit wait_seconds bound.
+- Compare automatic picks with the original player list. Usage ranking already removed players at their limit.
+
 - When a migration test recreates an older hub, remove dependent triggers before dropping the tables they read.
 - Invalidate attachment totals when a message becomes local-only or history sync deletes the attachment.
 

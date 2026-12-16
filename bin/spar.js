@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { AGENTS, geminiCodeRefusal, geminiCodePreflight, geminiCodeExtraDeny, GEMINI_AGENTAPI, ensureAgentapi, sweepGeminiTurns } = require('../lib/agents');
-const { validPlayer, isNamedPlayer, player, playerIds, playerUsageFallback, runPlayers } = require('../lib/players');
+const { validPlayer, isNamedPlayer, player, playerIds, skippedPlayer, playerUsageFallback, runPlayers } = require('../lib/players');
 const openrouter = require('../lib/openrouter');
 const anthropicBudget = require('../lib/anthropic-budget');
 const apiKeys = require('../lib/api-keys');
@@ -423,16 +423,31 @@ async function runPlan(args) {
   for (const p of planned) {
     for (const r of p.refused) ui.say(c.yellow(`  Piece ${p.id}: ${r.from} asked for ${r.player}, refused: ${r.reason}.`));
   }
+  const assigned = new Set(planned.map(piece => piece.player));
+  const code = o.code || planned.some(piece => piece.type === 'code');
+  const notices = available.filter(p => !assigned.has(p.id)).map(p => {
+    const avoided = directives.some(d => d.type === 'avoid' && plan.matchesPattern(d.player, p.id));
+    const skip = reason => skippedPlayer(p.id, reason);
+    if (avoided) return skip('avoided by a directive');
+    if (usage[p.id].blocked) return skip('usage limit reached');
+    const matching = planned.filter(piece => plan.eligible(p, piece.type, { code }));
+    if (!matching.length) return skip('no matching capability');
+    if (p.billing === 'paid' && !p.optIn) return skip('paid player, not opted in');
+    if (matching.some(piece => piece.source === 'directive')) return skip('a directive chose another player');
+    if (matching.some(piece => piece.source === 'players')) return skip('the planner proposed another player');
+    return skip('another player ranked higher');
+  });
   const ok = !problem && planned.every(p => p.player);
   if (o.json) {
     process.stdout.write(JSON.stringify({ version: plan.VERSION, ok, task, planner, fallback: problem, plan_only: true,
-      players: available.map(p => p.id), directives,
+      players: available.map(p => p.id), directives, ...(notices.length && { notices }),
       pieces: planned.map(p => ({ id: p.id, title: p.title, type: p.type, size: p.size, brief: p.brief, depends: p.depends,
         player: p.player, source: p.source, billing: p.billing, mode: p.mode, cost_estimate: p.cost_estimate,
         score: p.score, score_breakdown: p.score_breakdown, runners_up: p.runners_up, proposed: p.proposed,
         refused: p.refused, reason: p.reason })) }, null, 2) + '\n');
   } else {
     for (const line of plan.formatPlan(planned)) console.log(line);
+    for (const line of notices) console.log(line);
     console.log('Plan only. Nothing was run.');
   }
   return ok ? 0 : 3;
