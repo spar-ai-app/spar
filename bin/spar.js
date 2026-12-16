@@ -606,6 +606,10 @@ async function main() {
     try { return await runPlan(argv.slice(1)); }
     catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
   }
+  if (argv[0] === 'budget') {
+    try { return await require('../lib/ledger-cli').runBudget(argv.slice(1), line => console.log(line)); }
+    catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
+  }
   if (argv[0] === 'players' || argv[0] === 'keys') {
     try { return await runPlayers(argv[0] === 'keys' && argv[1] !== 'budget' ? argv : argv.slice(1), ui.say); }
     catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
