@@ -615,6 +615,10 @@ module.exports = function testHub(ok) {
       return result.stdout.trim().split('\n').map(line => JSON.parse(line).result);
     };
     const [plainInit, plainList] = machineReplies(machineSession());
+    for (const name of ['spar_plan_run', 'spar_run', 'spar_start_run']) {
+      const tool = plainList.tools.find(entry => entry.name === name);
+      assert.equal(tool.inputSchema.properties.wait_for_busy.type, 'boolean');
+    }
     // Snapshot of the pre-machine instructions and full tool list on the same account (includes spar_list_runs).
     assert.equal(createHash('sha256').update(JSON.stringify([plainInit.instructions, plainList])).digest('hex'),
       '7f9a27bef481f237841ae0a9a34f79e3192bf718c24ec518c135f2146ec445ef');

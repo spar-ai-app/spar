@@ -3,7 +3,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { AGENTS, geminiCodeRefusal, geminiCodePreflight, geminiCodeExtraDeny, GEMINI_AGENTAPI, ensureAgentapi, sweepGeminiTurns } = require('../lib/agents');
+const { AGENTS, agyContention, waitForGemini, geminiCodeRefusal, geminiCodePreflight, geminiCodeExtraDeny, GEMINI_AGENTAPI, ensureAgentapi, sweepGeminiTurns } = require('../lib/agents');
 const { validPlayer, isNamedPlayer, player, playerIds, skippedPlayer, playerUsageFallback, runPlayers } = require('../lib/players');
 const openrouter = require('../lib/openrouter');
 const anthropicBudget = require('../lib/anthropic-budget');
@@ -63,6 +63,7 @@ const HELP = `
                                claude, codex, gemini, claude@<profile>, codex@<profile>,
                                or anthropic:<model>[@alias], gemini:<model>[@alias], openai:<model>[@alias], or openrouter:<model>
                                (e.g. openrouter:google/gemini-2.5-pro, with OPENROUTER_API_KEY set)
+        --no-wait-for-busy     refuse a busy Gemini instead of waiting up to 30 minutes
         --key <provider>=<alias>  choose a key for unqualified managed API players
         --swap                 ChatGPT serves, Claude returns
         --code                 code match in the current git repo
@@ -111,6 +112,8 @@ function parseArgs(argv) {
       case '-l': case '--left': o.left = val(); break;
       case '-r': case '--right': o.right = val(); break;
       case '--swap': o.left = 'codex'; o.right = 'claude'; break;
+      case '--wait-for-busy': o.waitForBusy = true; break;
+      case '--no-wait-for-busy': o.waitForBusy = false; break;
       case '--code': o.code = true; break;
       case '-a': case '--auto': o.auto = true; break;
       case '-t': case '--turns': { const v = val(); o.turns = parseInt(v, 10); if (!(o.turns >= 1) || String(o.turns) !== v.trim()) throw new Error(`--turns needs a whole number of 1 or more, not "${v}"`); break; }
@@ -174,6 +177,8 @@ async function doctor() {
     try { found = pinCli(a.bin); }
     catch (e) { if (!a.optional) ok = false; ui.say(`  ${a.optional ? c.dim('·') : c.red('✗')} ${a.name}: ${e.message}`); continue; }
     if (!found) { if (!a.optional) ok = false; ui.say(`  ${a.optional ? c.dim('·') : c.red('✗')} ${a.name}: not installed. ${c.dim(`Install: ${a.install}, then sign in: ${a.login}`)}`); continue; }
+    const held = a.bin === 'agy' && agyContention();
+    if (held) { ui.say('  ' + held.message); continue; }
     // Gemini code turns can write agy's launcher, which agy runs outside the sandbox: repair it if wrong.
     if (a.id === 'gemini' && process.platform === 'darwin') {
       try {
@@ -316,6 +321,8 @@ async function runPlan(args) {
       let found = null;
       try { found = pinCli(a.bin); } catch { /* treated as not installed */ }
       if (!found) return { problem: 'not installed' };
+      const held = a.bin === 'agy' && agyContention();
+      if (held) return { problem: held.message };
       if (a.signedIn && await a.signedIn(false, os.homedir()) === false) return { problem: 'not signed in' };
     }
     let fallback;
@@ -826,6 +833,14 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   // Code matches rely on each agent's OS sandbox; refuse where that hasn't been verified, before
   // checking players or running anything in the repo.
   if (o.code && !CODE_PLATFORMS.includes(process.platform)) { ui.say(c.red("  Code matches aren't supported on this platform yet.")); return refuse('unsupported_platform'); }
+  if ([o.left, o.right].includes('gemini')) {
+    try { await waitForGemini({ progress: note => ui.say('  ' + note), ...(o.waitForBusy === false && { timeout: 0 }) }); }
+    catch (error) {
+      if (!error.agyBusy) throw error;
+      ui.say('  ' + error.message);
+      return refuse('busy');
+    }
+  }
   if (o.code && [o.left, o.right].includes('gemini') && probeStatus('gemini-code', null) === 'no_pass') {
     ui.say(c.red(`  ${geminiCodeRefusal(null)}`));
     return refuse('gemini_code_unverified');

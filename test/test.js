@@ -35,6 +35,11 @@ process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }))
   require('./lint')(ok);
 }
 
+{
+  const busy = spawnSync(process.execPath, [path.join(__dirname, 'agy-busy.js')], { encoding: 'utf8', timeout: 30000 });
+  assert.equal(busy.status, 0, busy.stderr || String(busy.error));
+  ok('Gemini launcher contention is busy, and named runs wait for release');
+}
 require('./api-keys').keychainGuard();
 ok('API key fixtures never launch host Keychain commands');
 {
