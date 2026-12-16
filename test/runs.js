@@ -365,14 +365,12 @@ module.exports = async function testRuns(ok) {
     }
     return { child, closed, request, tool, notifications, progress, replies, cancel, lastId: () => id };
   };
+  // Normal chat replies can arrive on search progress or a finished turn, before the run ends.
+  const waitForEnd = (tool, id) => tool('get_run', { run_id: id, wait_seconds: 50, progress: false });
   const until = async (tool, id, status) => {
-    for (let tries = 0; tries < 100; tries++) {
-      const result = await tool('get_run', { run_id: id });
-      if (result.status === status) return;
-      assert.equal(result.status, 'running', JSON.stringify(result));
-      await delay(30);
-    }
-    assert.fail('Run did not reach ' + status);
+    const result = await waitForEnd(tool, id);
+    assert.equal(result.status, status, JSON.stringify(result));
+    return result;
   };
   const eventsFor = (client, token) => client.progress.filter(event => event.progressToken === token);
   // Slow CI machines can take several seconds to start a worker behind the front.
@@ -1144,8 +1142,9 @@ module.exports = async function testRuns(ok) {
       const authClient = startClient('Caller', { FAKE_AGY_AUTH_RETRY: '1' });
       try {
         await authClient.request('initialize', init);
-        const retry = await authClient.tool('consult', consultArgs);
-        assert.equal(retry.status, 'completed', JSON.stringify(retry));
+        const started = await authClient.tool('consult', { ...consultArgs, wait_seconds: 0 });
+        assert.equal(started.status, 'running', JSON.stringify(started));
+        const retry = await until(authClient.tool, started.run_id, 'completed');
         assert.equal(retry.turns[0].tool_errors, undefined);
         const row = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(retry.run_id);
         const attempts = matchDetails(db, row).turns[0].attempts;
@@ -1187,12 +1186,9 @@ module.exports = async function testRuns(ok) {
       ok('Gemini lists token status without creating directories, refuses web-off runs and discloses successful search in MCP responses');
     }
     const settle = async id => {
-      for (let tries = 0; tries < 300; tries++) {
-        const state = await tool('get_run_result', { run_id: id });
-        if (state.status !== 'running') return state;
-        await delay(30);
-      }
-      assert.fail('Run did not end');
+      const state = await waitForEnd(tool, id);
+      assert.notEqual(state.status, 'running', JSON.stringify(state));
+      return tool('get_run_result', { run_id: id });
     };
     if (canRunClaude) {
       const readRecord = id => require('../lib/hub/matches').matchDetails(db,
