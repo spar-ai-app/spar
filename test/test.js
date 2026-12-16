@@ -56,6 +56,7 @@ if (hasSqlite) {
   require('./hub-sync-files')(ok);
   require('./hub-sync-stage')(ok);
   require('./hub-sync-transfer')(ok);
+  require('./hub-sync-merge')(ok);
   // Async worker cases (heartbeat thread, checkpoints), so they run in their own process.
   const review = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
     path.join(__dirname, 'hub-sync-review.js')], { encoding: 'utf8', timeout: 180000 });

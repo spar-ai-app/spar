@@ -469,8 +469,10 @@ module.exports = function testTransfer(ok) {
       });
       const mentions = word => [...sources(path.join(base, 'lib')), ...sources(path.join(base, 'bin'))]
         .filter(file => fs.readFileSync(file, 'utf8').includes(word)).map(file => path.relative(base, file).split(path.sep).join('/'));
-      assert.deepEqual(mentions('sync-transfer'), []);
-      assert.deepEqual(mentions('sync-objects'), ['lib/hub/sync-transfer.js']);
+      // Only the file sync modules (merge and collection since PR 4) reach the transport, never normal sync.
+      assert.deepEqual(mentions('sync-transfer'), ['lib/hub/sync-collect.js', 'lib/hub/sync-merge.js']);
+      assert.deepEqual(mentions('sync-objects'), ['lib/hub/sync-collect.js', 'lib/hub/sync-manifest.js',
+        'lib/hub/sync-merge.js', 'lib/hub/sync-transfer.js']);
       ok('file sync still reports enabled false, normal sync never creates the file folder or tables, and nothing calls the transport');
     }
 
