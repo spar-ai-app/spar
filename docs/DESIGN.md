@@ -219,7 +219,10 @@ This is a design only, with no code changes here.
     plus `project_source_file_chunks(file_id TEXT NOT NULL REFERENCES project_source_files(id) ON DELETE CASCADE, position INTEGER NOT NULL CHECK(position >= 0), content BLOB NOT NULL, PRIMARY KEY(file_id, position)) WITHOUT ROWID`.
     Files up to 1 MiB store inline in `content` (empty files use `zeroblob(0)`);
     larger files store 48 KiB chunks in `project_source_file_chunks`, matching
-    `lib/hub/import-payload.js`.
+    `lib/hub/import-payload.js`. The incoming `sha256` and `size` only verify the
+    drop. Stored `sha256` and `size` are recomputed over the stored,
+    post-redaction bytes. Sync and `spar_list_project_files` use the stored
+    values.
   - Contentless FTS5 `project_source_files_fts USING fts5(name, body, content='', contentless_delete=1)`
     keyed by `project_source_files.rowid`, indexing filename and redacted
     UTF-8/UTF-16 text up to 1 MiB (`maxIndex`) only when `status = 'present'`,
@@ -290,6 +293,16 @@ This is a design only, with no code changes here.
       `spar project source private <source-id> on|off` and
       `spar project file private <source-file-id> on|off`: toggle `private`
       flags locally.
+    - `spar project show <project> [--source <source-id>]`: print the canonical
+      instructions and each linked source's instructions, or one source's
+      instructions with `--source`. Owner-only; shows private rows.
+    - `spar project files <project> [--source <source-id>]`: list local folder
+      files and provider source files with origin, status, size and
+      `source-file-id`. Owner-only; shows private rows. The existing
+      `spar project files scan <project>` is unchanged.
+    - `spar project file read <source-file-id> [--offset N]`: print a stored
+      provider file body in pages of up to 64 KiB, with the next offset shown
+      when more remains. Owner-only; reads private files too.
   - Local-only chat proposal tool `spar_propose_project_link` (same model as
     `spar_propose_alias` in `lib/hub/aliases.js`: local stdio only, never
     registered on remote connectors, capped at 100 pending proposals per
@@ -303,14 +316,19 @@ This is a design only, with no code changes here.
     `project_source_files`, `rebuildIndex` to rebuild `project_source_files_fts`,
     `deleteConversation` to keep `project_sources` intact while cleaning
     segments and messages, and `exportCanonical` to stream `project_source` and
-    `project_source_file` records (including `private: true` and chunked
-    `content_base64`) before conversations.
+    `project_source_file` records (including chunked `content_base64`) before
+    conversations. Owner export records carry `private` (`true` or `false`) on
+    `type: "project"`, `type: "project_source"` and `type: "project_source_file"`.
+    `spar-app` drops do not send it.
   - Update `lib/hub/import.js` (`importCanonical` and `importInboxCanonical`)
     so inbox imports resolve optional `segment.project_source_id` only within
     `inbox.accountId` (never cross-account), file new or unfiled conversations
     under `project_sources.project_id` when `status = 'linked'`, and keep the
     existing refusal when a conversation ID already belongs to a different
-    project.
+    project. `importCanonical` (owner restore) restores `private` on `project`,
+    `project_source` and `project_source_file` records before any FTS insert or
+    outbox write. `importInboxCanonical` ignores an incoming `private` field and
+    can never clear a stored one.
 
 **Acceptance and tests** in `test/hub-projects.js` and `test/hub-projects-import.js` (registered in `test/test.js`)
 
@@ -330,10 +348,14 @@ This is a design only, with no code changes here.
   `project_source` and `project_source_file` (missing -> present fill, missing
   -> inaccessible, refusal to downgrade present or cross accounts, large >1 MiB
   streamed redacted chunks, empty `zeroblob(0)` file, and `spar hub export` ->
-  owner restore round-trip).
+  owner restore round-trip). Also: export then restore keeps all three private
+  flags; an inbox drop with `private: false` leaves a private row private.
 - `surfaces`: terminal CLI commands run identically on Mac and Windows with
   isolated `SPAR_HUB_DIR` across every provider and multiple accounts per
-  provider.
+  provider. This includes `spar project show` (canonical and per-source
+  instructions), `spar project files` and `spar project file read` (with
+  `--source` and `--offset`), which show private rows to the owner, plus a
+  terminal agent over `spar mcp --as <label>` local stdio that never sees them.
 
 ### Capture contract (`spar-app` websync, separate private repo)
 
@@ -425,13 +447,15 @@ This is a design only, with no code changes here.
     with `projects.private = 1`, any source with `project_sources.private = 1`,
     any file with `project_source_files.private = 1`, and any row in
     `local_only_messages` NEVER leaves through any chat connector (local stdio
-    or remote HTTP on web, phone or Desktop), never enters FTS search results,
+    or remote HTTP on web, phone, Desktop or a terminal agent), never enters FTS search results,
     counts or vocabulary/typo probes (`lib/hub/search.js` `visible()`), never
     matches `selectProject`, `runsEverywhere` or task-named project detection
     (`lib/hub/runs.js`), never appears in `spar_resume_context`, connector run
-    recall briefs or `spar mcp --recall`, and never enters `spar hub sync`.
-    Only the local owner terminal CLI and local `spar hub export` see private
-    rows on that host.
+    recall briefs or `spar mcp --recall`, and never enters `spar hub sync`
+    except as a content-free private marker (see the sync section). Only the
+    local owner terminal CLI (including `spar project show`, `spar project files`
+    and `spar project file read`) and local `spar hub export` see private rows
+    on that host.
   - Note: `spar account remove` (`lib/hub/cli.js`) automatically refuses to
     remove any account referenced by `project_sources` via its
     `pragma_foreign_key_list` check.
@@ -521,6 +545,14 @@ This is a design only, with no code changes here.
     --as <label>` with optional `--machine`, 64 KiB file read pages, live hub
     replacement reload, `spar_propose_project_link`) and the custom `SPAR`
     remote connector.
+  - **Terminal (Mac and PC)** uses the owner commands `spar project show
+    <project> [--source <source-id>]`, `spar project files <project> [--source
+    <source-id>]` and `spar project file read <source-file-id> [--offset N]`
+    (see the owner terminal commands above). They are owner-only and see private
+    rows. Terminal agents (for example Claude Code or Codex running in a
+    terminal) use `spar mcp --as <label>` over local stdio with the same grants,
+    `private` gates and 64 KiB file read pages as Claude Desktop, so they never
+    see private rows. `spar mcp --recall` stays without file tools.
 
 **Acceptance and tests** in `test/hub-projects-mcp.js` and `test/remote-private.js`
 
@@ -564,8 +596,9 @@ This is a design only, with no code changes here.
      `match_reason`, `remote_deleted`, `first_seen_at`, `last_synced_at`,
      `updated_at`.
   2. `conversation_segments`: add nullable `project_source_id` (wire identity
-     of `project_sources`, or `NULL` when absent or private). If a referenced
-     `project_source` has not yet arrived from another peer, `apply()` defers
+     of `project_sources`, or `NULL` when absent; segments of a private source
+     are never sent). If a referenced `project_source` has not yet arrived from
+     another peer, `apply()` defers
      with `SPAR_SYNC_MISSING`; if that `project_source` is tombstoned, `apply()`
      sets `project_source_id = NULL` rather than deleting the conversation
      segment. `conversations` already syncs `project_id`, so linking a source
@@ -591,31 +624,42 @@ This is a design only, with no code changes here.
 - **Verified chunk reassembly on receive:** Receiver stages incoming chunks in
   a local staging table (`project_file_sync_stage`) outside visible reads. Only
   once all `chunk_count` chunks for the winning `sha256` arrive, total byte
-  length matches `size` and computed whole-file SHA-256 matches `sha256` does
+  length matches `size` and computed whole-file SHA-256 matches `sha256` (both
+  the stored, post-redaction values) does
   one write transaction re-cut the bytes into 48 KiB `project_source_file_chunks`
   rows, flip `project_source_files.status` to `present`, and index UTF-8/UTF-16
   text up to 1 MiB into `project_source_files_fts`. Readers on the PC never see
   partial or corrupt bytes.
 - **Private rows, conflicts, deletes and recovery:**
-  - **Private exclusion:** Any row with `private = 1` (project, source or file)
-    never enters `sync_outbox` or snapshots. Flipping a previously synced
-    `project_source` or `project_source_file` to `private = 1` clears its
-    outbox entries and publishes a delete tombstone so paired peers remove
-    their synced copy (clearing `conversation_segments.project_source_id` on
-    peers without deleting chat history); because sync tombstones are
-    permanent, the CLI warns that hiding a previously synced source or file
-    from sync is one-way and old Dropbox journal files retain prior ciphertext
-    until `spar hub sync rotate`. Keep `projects` in `undeletable`
-    (`lib/hub/sync-data.js`) so no `projects` tombstone can break receiver
-    foreign keys: flipping a previously synced project to `private = 1` stops
-    future sync of its rows, tombstones its synced sources and files, and
-    warns the owner that peers keep the empty project shell locally unless
-    rotated or cleared.
+  - **Private exclusion:** Private state syncs as a content-free marker (wire
+    identity plus `private = 1`, no names, instructions or bytes) for projects,
+    sources and files. A marker beats any non-private version regardless of
+    clock. On receipt the peer sets `private = 1` locally, drops file bytes and
+    FTS rows, and applies the same read gates. Segments whose source is private,
+    and conversations whose project is private, never enter `sync_outbox`.
+    Because a marker is permanent for sync, like a tombstone, `private off`
+    clears the flag only on the hub where it is run; the CLI warns that a
+    paired hub already holding the marker must run `off` too. Later captures of
+    the same source on either hub stay private, because the marker is kept.
+    Chats already synced to a peer stay on its disk for its owner but are hidden
+    from connectors by the read gates, and old Dropbox journal files retain
+    prior ciphertext until `spar hub sync rotate`; the CLI warns about this
+    before the flip. Keep `projects` in `undeletable` (`lib/hub/sync-data.js`)
+    so no `projects` tombstone can break receiver foreign keys: a marker never
+    deletes a row.
   - **Conflict resolution:** `project_sources` uses the existing per-row
     `(clock, device)` winner, independent of wall clocks; if Mac and PC linked
     the same source to different spar projects concurrently, both converge on
     the higher `(clock, device)` and record a local link-conflict notice in
-    `spar project links` and `spar hub sync status`. `project_source_files`
+    `spar project links` and `spar hub sync status`. `projects` sync by name
+    (`json_array('project', name)` in `lib/hub/sync-data.js`), so two unrelated
+    projects with the same name captured on different hubs before they sync
+    converge into one project row. If `apply()` would leave two
+    `link_origin = 'import'` sources from different devices on one spar project,
+    the lower `(clock, device)` source is set to `pending` with
+    `proposed_project_id` pointing at that project, and its auto-filed
+    conversations are unfiled. Owner-linked sources are never demoted. Both hubs
+    pick the same source because the rule uses only `(clock, device)`. `project_source_files`
     ranks `missing < inaccessible < present` and breaks `present` ties by
     higher `(clock, device)` so stale `missing` never downgrades a `present`
     copy. Existing local text is never overwritten when wire forms match
@@ -635,18 +679,33 @@ This is a design only, with no code changes here.
 
 - `mac to pc project sync`: pairs two hubs (exercising POSIX and Windows path
   and ACL helpers), syncs linked Claude/ChatGPT/Gemini sources, instructions,
-  conversations, inline text files and a multi-batch 3 MiB chunked file both
-  ways; verifies exact SHA-256 bytes, FTS searchability and provenance on the
-  receiver and zero visibility until all chunks verify.
+  conversations, inline text files, a file containing a redacted secret and a
+  multi-batch 3 MiB chunked file both ways; verifies exact SHA-256 bytes (of the
+  stored, post-redaction bytes, so the redacted file reaches `present` on the
+  receiver), FTS searchability and provenance on the receiver and zero
+  visibility until all chunks verify.
 - `private exclusion and privacy flip`: verifies `private = 1` projects,
-  sources and files never appear in journal plaintext/changes; flips a synced
-  source to `private = 1` and verifies the peer deletes its synced copy and FTS
-  entries while the origin keeps its local copy.
+  sources and files never appear in journal plaintext/changes except as
+  content-free markers; flips a synced source to `private = 1` and verifies the
+  peer sets `private = 1`, drops file bytes and FTS rows and stops serving the
+  source, while the origin keeps its local copy. Also covers two cases:
+  - A project with synced chats is flipped private on Mac: the PC marks the
+    project private, its connectors stop serving the chats, and new chats in it
+    never enter `sync_outbox`.
+  - A source is flipped private on Mac and the PC's own `spar-app` then captures
+    the same source as `private = 0`: the marker wins regardless of clock, the
+    PC row ends at `private = 1`, and its segments and files are not served.
+    Segments of a private source and conversations of a private project never
+    enter `sync_outbox`.
 - `conflicts, deletes and lifecycle`: tests concurrent link conflicts,
   fill-lattice rank preservation, corrupt chunk SHA-256 rejection, permanent
   delete tombstones, `compact`, `join`, `restore`, `rotate`, and an older
   schema-3 peer waiting cleanly on a schema-4 batch without incrementing
-  failure counts.
+  failure counts. Also covers two unrelated same-name projects: Mac captures a
+  Claude `Cedar Mill` and the PC captures a ChatGPT `Cedar Mill` before they
+  sync; after sync the lower `(clock, device)` source is `pending` with
+  `proposed_project_id` set and its auto-filed conversations are unfiled on both
+  hubs, and an owner-linked source is never demoted.
 
 ### Ordered PRs, live checks and rollback
 
@@ -656,14 +715,22 @@ This is a design only, with no code changes here.
    `project_sources`, `project_source_files`, `project_source_file_chunks`,
    `project_source_files_fts`, `conversation_segments.project_source_id`,
    `lib/hub/project-sources.js`, owner CLI commands in `lib/hub/cli.js`
-   (including `spar account project-files-missing`), and `lib/hub/owner.js`
-   updates (`redactHub`, `rebuildIndex`, `exportCanonical`). Tests:
-   `test/hub-projects.js`.
+   (link, unlink and private commands, the terminal read commands
+   `spar project show`, `spar project files` and `spar project file read`, and
+   `spar account project-files-missing`), and `lib/hub/owner.js` updates
+   (`redactHub`, `rebuildIndex`, `exportCanonical`). Tests:
+   `test/hub-projects.js`, including the `surfaces` test.
 2. **PR 2: Canonical import and inbox contract.** Extend `lib/hub/import.js`
    and `lib/hub/import-payload.js` for `project_source`, `project_source_file`
    (fill retries, streamed redacted chunks, empty files) and
    `segment.project_source_id` with no-silent-merge proposals and account-scoped
-   inbox isolation. Tests: `test/hub-projects-import.js`.
+   inbox isolation. Also ships canonical JSONL fixture drops shaped like
+   converted Claude and ChatGPT exports. spar has no official export importer:
+   `lib/hub/import.js` reads only canonical JSONL, so spar gains no export or
+   ZIP parsing here (Decision 2, Node built-ins only). Tests:
+   `test/hub-projects-import.js`, using those fixture drops. They give PRs 2 to
+   4 canonical-shaped data to check before any fetcher exists. The real
+   export-to-canonical conversion is owned by 5a and 5b.
 3. **PR 3: Unified connector read path and privacy gates.** Update
    `lib/hub/files.js`, `lib/hub/continuity.js`, `lib/hub/search.js`,
    `lib/hub/mcp-tools.js`, `lib/hub/mcp.js`, `lib/hub/runs.js` and
@@ -673,47 +740,67 @@ This is a design only, with no code changes here.
    `test/hub-projects-mcp.js` and `test/remote-private.js`.
 4. **PR 4: Encrypted journal sync (schema 4, Mac and PC).** Extend
    `lib/hub/sync-data.js` and `lib/hub/sync.js` for SI-2 entities, 256 KiB
-   verified file chunks, conflict notices, privacy tombstones, snapshot
+   verified file chunks, conflict notices, private markers, snapshot
    ordering and older-peer wait. Tests: `test/hub-sync-projects.js`.
-5. **PR 5: `spar-app` websync provider fetchers (separate private repo).**
-   Implement claude.ai Project, ChatGPT Project (`g-p-...`) and Gemini
-   Gem/notebook instruction and file capture meeting the contract and pause
-   rules above, dropping canonical JSONL into spar and polling
-   `spar account project-files-missing`.
+5. **PR 5: `spar-app` websync provider fetchers (separate private repo).** Four
+   separate PRs, each meeting the contract and pause rules above, dropping
+   canonical JSONL into spar and polling `spar account project-files-missing`.
+   Each has recorded-fixture tests and tests for the three pause reasons
+   (`sign_in_required`, `challenge_required`, `rate_limited`), each with zero
+   partial rows, and its own live directions:
+   - **5a: claude.ai Project.** Also converts the official Claude export
+     (`projects.json` and `conversations.json` `project_uuid`) into canonical
+     `project_source`, `project_source_file` and `segment` records, with recorded
+     Claude export fixtures and conversion tests. Live directions 3 and 5.
+   - **5b: ChatGPT Project (`g-p-...`).** Also converts the official ChatGPT
+     export (`gizmo_id`) into the same canonical records, with recorded ChatGPT
+     export fixtures and conversion tests. Live directions 1 and 6.
+   - **5c: Gemini Gem.** Live directions 2 and 4.
+   - **5d: Gemini notebook.** Live directions 2 and 4.
 
 **Live check per direction (required before shipping SI-2):**
 
 Create one fictional project `Cedar Mill` with unique canary instructions, one
 text file, one binary file and one chat in each of claude.ai (`claude-plan.md`,
-"Cedar Claude kickoff"), ChatGPT (`chatgpt-notes.md`, "Cedar GPT review") and
-Gemini Gem/notebook (`gemini-brief.md`, "Cedar Gem check"), plus a `private = 1`
-canary (`Private Vault`) and an ungranted project (`Hidden Quarry`). Confirm
-the second and third sources arrive `pending` (no silent merge) and link all
-three to `Cedar Mill` on Mac. Then verify all 8 live directions and capture
+"Cedar Claude kickoff"), ChatGPT (`chatgpt-notes.md`, "Cedar GPT review"), a
+Gemini Gem (`gemini-brief.md`, "Cedar Gem check") and a Gemini notebook
+(`gemini-notes.md`, "Cedar Notebook check"). Both a Gem and a notebook are
+required, since both are acceptance criteria. Also create a `private = 1` canary
+(`Private Vault`) and an ungranted project (`Hidden Quarry`). Confirm the
+second, third and fourth sources arrive `pending` (no silent merge) and link
+all four to `Cedar Mill` on Mac. Then verify all 8 live directions and capture
 pause rules:
 
 1. **Claude -> ChatGPT**: claude.ai (web and phone) and Claude Desktop (local
    stdio and custom connector) read ChatGPT Project instructions,
    `chatgpt-notes.md` and "Cedar GPT review".
 2. **Claude -> Gemini**: claude.ai (web and phone) and Claude Desktop read
-   Gemini Gem/notebook instructions, `gemini-brief.md` and "Cedar Gem check".
+   the Gem and notebook instructions, `gemini-brief.md`, `gemini-notes.md`,
+   "Cedar Gem check" and "Cedar Notebook check".
 3. **ChatGPT -> Claude**: ChatGPT (web and phone) reads claude.ai Project
    instructions, `claude-plan.md` and "Cedar Claude kickoff".
-4. **ChatGPT -> Gemini**: ChatGPT (web and phone) reads Gemini Gem/notebook
-   instructions, `gemini-brief.md` and "Cedar Gem check".
+4. **ChatGPT -> Gemini**: ChatGPT (web and phone) reads the Gem and notebook
+   instructions, `gemini-brief.md`, `gemini-notes.md`, "Cedar Gem check" and
+   "Cedar Notebook check".
 5. **Gemini -> Claude**: Gemini (web and phone) reads claude.ai Project
    instructions, `claude-plan.md` and "Cedar Claude kickoff".
 6. **Gemini -> ChatGPT**: Gemini (web and phone) reads ChatGPT Project
    instructions, `chatgpt-notes.md` and "Cedar GPT review".
-7. **Mac -> PC sync**: `spar hub sync now` over real Dropbox; PC terminal, PC
-   Claude Desktop (`spar mcp`) and a remote connector served from the PC read
-   all three providers' instructions, files (exact SHA-256) and chats in
-   `Cedar Mill`, while `Private Vault` and `Hidden Quarry` never appear on any
-   connector and `Private Vault` never enters the PC hub.
+7. **Mac -> PC sync**: `spar hub sync now` over real Dropbox; the PC terminal
+   (`spar project show`, `spar project files` and `spar project file read`, plus
+   a terminal agent over `spar mcp --as <label>`), PC Claude Desktop
+   (`spar mcp`) and a remote connector served from the PC read all three
+   providers' instructions, files (the SHA-256 of the stored, post-redaction
+   bytes) and chats in `Cedar Mill`, while `Hidden Quarry` never appears on any
+   connector. `Private Vault` content never enters the PC hub, and after
+   flipping `Cedar Mill`'s ChatGPT source private on Mac, the PC connector stops
+   serving its instructions, files and chats.
 8. **PC -> Mac sync**: link or update a source and file on PC, sync back to
-   Mac, and verify Mac terminal, Mac Claude Desktop and remote web/phone apps
-   see the update. Also trigger sign-in expiry, challenge and 429 in `spar-app`
-   for each provider and confirm immediate pause with zero partial rows.
+   Mac, and verify the Mac terminal (`spar project show`, `files` and `file
+   read`, plus a terminal agent over `spar mcp --as <label>`), Mac Claude
+   Desktop and remote web/phone apps see the update. Also trigger sign-in
+   expiry, challenge and 429 in `spar-app` for each provider and confirm
+   immediate pause with zero partial rows.
 
 **Risks and rollback:**
 
