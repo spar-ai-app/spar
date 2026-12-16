@@ -8,9 +8,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   test:
+    # macOS arm64 runners are scarce: jobs that GitHub never starts are cancelled after about
+    # 15 minutes with no log, which looked like a hanging test. So macOS skips Node 20 (fewer
+    # runner requests), one failing job no longer cancels the others (fail-fast off), and a real
+    # hang stops at 30 minutes with its log kept (the slowest normal job takes about 15).
     timeout-minutes: 30
-    # Stop hangs after 30 minutes and let other jobs finish if one fails.
-    # Skip Node 20 on macOS to request fewer scarce arm64 runners.
     strategy:
       fail-fast: false
       matrix:
