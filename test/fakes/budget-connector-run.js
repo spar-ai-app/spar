@@ -636,7 +636,8 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   keyPresent = true;
   const ready = listed().find(item => item.id === fable);
   assert.deepEqual(ready, { id: fable, provider: 'anthropic', billing: 'api_budget', signed_in: null, signed_in_note: 'API key access is checked when the player runs.', usage: 'unknown',
-    available: true, busy: false, key_alias: 'default', budget_left_usd: 100, budget_until: until, aliases: ['fable'] });
+    available: true, busy: false, key_alias: 'default', budget_left_usd: 100, budget_until: until, aliases: ['fable'],
+    descriptor: require('../../lib/model-descriptor').descriptorFor(fable) });
   console.log('connector listing shows Claude API players unavailable with the fix command, then available with the budget left');
 
   // The managed legacy entry is present when the connector needs to pin it.
