@@ -518,6 +518,11 @@ module.exports = function checkPlan(ok, run) {
   // End to end with the stand-in CLIs: the planner is one ordinary chat turn on the least used player.
   const reply = '<answer>' + JSON.stringify([piece('Write the parser', 'code'), piece('Make an icon', 'image', 'small'),
     piece('Find prior art', 'research', 'small'), piece('Review the parser', 'review', 'small', [0])]) + '</answer>';
+  const namedModel = run(['plan', '--players', 'codex:Finch.2,claude', '--json', 'build a parser'],
+    { history: true, env: { FAKE_REPLY: reply } });
+  assert.equal(namedModel.status, 0, namedModel.stderr);
+  assert.deepEqual(JSON.parse(namedModel.stdout).models, { codex: 'Finch.2' });
+  assert.match(namedModel.log.trim().split('\n').at(-1), /"-m","Finch.2"/);
   // A low Gemini reading with no verified account cannot outrank the first candidate.
   const automatic = run(['plan', 'build a parser with an icon'], { history: true, env: { FAKE_REPLY: reply } });
   assert.match(automatic.stderr, /Asking claude to split the task/);

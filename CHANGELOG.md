@@ -15,6 +15,8 @@
 ### Other changes
 
 - `spar_get_run_result` and run status now return whole player replies up to 12,000 characters in one call and page longer replies in 12,000-character pages without truncating past 8,192 characters. Reading past offset 5,000 already worked in spar itself (the same checks pass on the previous version), so the Bad Gateway errors seen on 15 Dec most likely came from the connector transport, not from paging; that is tracked separately.
+- Choose subscription models in terminal matches, plans and connector runs with `codex:<model>`, `claude:<model>` or `gemini:<model>`. Billing can change with the model. The short validation request also uses quota. Existing Gemini API catalog names still use the API budget. Use `agy:<model>` for the subscription when names overlap.
+
 - Codex connector runs with web on now allow the code-mode host for search. Shell commands, file writes, MCP, apps and direct URL fetches stay blocked. With web off the host stays disabled. Run `spar runs probe codex` again on each machine.
 - Web-on Codex chat turns accept only messages and web searches. A turn with no completed search fails and records the reason, even if Codex chose to answer without searching.
 - Codex connector runs with web on now allow the code-mode host for search. Pages opened within a search are allowed. Shell commands, file edits, MCP, apps and direct URL fetches outside a search stay blocked. With web off the host stays disabled. Run `spar runs probe codex` again on each machine.

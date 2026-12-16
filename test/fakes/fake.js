@@ -23,9 +23,10 @@ if (who === 'codex' && args[0] === 'features' && args[1] === 'list') {
   process.exit(0);
 }
 if (who === 'codex' && args[0] === 'exec' && args[1] === '--help') {
-  console.log('--ignore-rules --ignore-user-config');
+  console.log('--ignore-rules --ignore-user-config', process.env.FAKE_NO_MODEL ? '' : '-m, --model');
   process.exit(0);
 }
+if (args[0] === '--help') { console.log(process.env.FAKE_NO_MODEL ? 'help' : '--model'); process.exit(0); }
 const keyNames = Object.keys(process.env);
 fs.appendFileSync(path.join(state, `keys-${who}`), JSON.stringify(keyNames) + '\n');
 // Sign-in checks: answered before anything is logged, like the real CLIs do.
@@ -52,6 +53,8 @@ const personaFile = args.find(arg => arg.startsWith("model_instructions_file='")
 if (who === 'codex' && personaFile) {
   fs.copyFileSync(personaFile.slice("model_instructions_file='".length, -1), path.join(state, 'codex-persona.md'));
 }
+const selectedModel = args[args.indexOf(who === 'codex' ? '-m' : '--model') + 1];
+if (selectedModel === 'missing-blue') { console.error('Unknown model missing-blue'); process.exit(1); }
 fs.appendFileSync(path.join(state, 'args.log'), `${who} ${JSON.stringify(args)}\n`);
 fs.writeFileSync(path.join(state, `path-${who}`), process.env.PATH || '');
 fs.writeFileSync(path.join(state, `nodeopts-${who}`), process.env.NODE_OPTIONS || '');
@@ -66,6 +69,16 @@ let prompt = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', d => { prompt += d; });
 process.stdin.on('end', async () => {
+  if (prompt.trim() === 'Reply only with OK.') {
+    if (who === 'claude') {
+      console.log(JSON.stringify({ type: 'system', subtype: 'init', tools: [], mcp_servers: [] }));
+      console.log(JSON.stringify({ type: 'result', subtype: 'success', result: 'OK' }));
+    } else {
+      if (args.includes('-o')) fs.writeFileSync(args[args.indexOf('-o') + 1], 'OK');
+      console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'OK' } }));
+    }
+    return;
+  }
   const cf = path.join(state, 'count'); const n = (fs.existsSync(cf) ? +fs.readFileSync(cf, 'utf8') : 0) + 1; fs.writeFileSync(cf, String(n));
   const mcpAt = args.indexOf('--mcp-config');
   const mcpArg = mcpAt >= 0 ? args[mcpAt + 1] : '';

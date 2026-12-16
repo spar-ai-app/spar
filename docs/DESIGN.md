@@ -9,6 +9,14 @@ Check local-only titles and segment titles as well as messages and match headers
 - Use only matching readings up to two hours old for ranking and limits. Keep API key budgets and live billing guards intact. Leave missing meters unknown.
 - Recheck Claude sign-in before using cached limits. Treat unverified accounts and old profile labels as unknown. Test a Max to Team switch on the same player.
 - Test old, missing and mismatched readings, fresh limits, successful refresh and JSON. A failed read keeps its original timestamp. Rollback can ignore added fields.
+## 2026-12-16 Subscription model selection
+
+Acceptance covers terminal chat, code and plan, Claude Desktop, claude.ai web and phone, ChatGPT and Gemini connectors on Mac and PC, including profiles.
+
+- Separate the requested model from the account before usage, sign-in and lease checks. Preserve existing Gemini API catalog selectors and aliases. Allow agy for overlapping names.
+- Pass only explicit choices. Show billing and the requested model in plans and history. Keep automatic rosters unchanged.
+- Check the installed CLI with a short fixed prompt before sending any task, after connector approval and usage checks. Fail closed on unsupported flags, timeout or rejection. Never expose arbitrary diagnostics to remote callers.
+- Test stand-in refusals, exact chat and code arguments, connector plans, notices and saved results. Use existing history fields and optional plan metadata. No migration. Revert selector handling to roll back.
 
 ## 2026-12-16: Codex web search (M1)
 

@@ -7,6 +7,7 @@ const state = process.env.FAKE_AGY_STATE || process.env.FAKE_STATE;
 const value = flag => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
 const emit = event => console.log(JSON.stringify(event));
 
+if (args[0] === '--help') { console.log('--model'); process.exit(0); }
 if (args.includes('--version')) { console.log(process.env.FAKE_AGY_VERSION || '1.5.23'); process.exit(0); }
 fs.appendFileSync(path.join(state, 'keys-agy'), JSON.stringify(Object.keys(process.env)) + '\n');
 if (args[0] === 'usage') {
@@ -245,6 +246,7 @@ if (value('--mode') === 'accept-edits') {
 if (args[0] === '-p' || args.includes('--sandbox') || process.env.FAKE_AGY_WINDOWS_FIXTURE) {
   const prompt = args[0] === '-p' ? args[1] : JSON.parse(fs.readFileSync(0, 'utf8')).message.content;
   fs.writeFileSync(path.join(state, 'agy-connector-prompt.txt'), prompt);
+  if (value('--model')) fs.appendFileSync(path.join(state, 'agy-models'), value('--model') + '\n');
   if (process.env.FAKE_AGY_WINDOWS_FIXTURE) {
     const mode = process.env.FAKE_AGY_WINDOWS_FIXTURE;
     const assert = require('node:assert/strict');

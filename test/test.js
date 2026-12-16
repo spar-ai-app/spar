@@ -174,17 +174,17 @@ const CODEX_PROFILE_VARS = [
 const CODE_TESTS = ['Bash(npm test:*)', 'Bash(pnpm test:*)', 'Bash(yarn test:*)', 'Bash(pytest:*)', 'Bash(python -m pytest:*)', 'Bash(cargo test:*)', 'Bash(go test:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)'];
 const CLAUDE_CREDENTIAL_DENIES = ['Read', 'Glob', 'Grep', 'Write', 'Edit'].flatMap(tool =>
   ['~/.spar/profiles', '~/.spar/profiles/**', '~/.claude/.credentials.json', '~/.codex/auth.json'].map(file => `${tool}(${file})`));
-function claudeCodeArgs(root, resume, web) {
+function claudeCodeArgs(root, resume, web, model) {
   const r = root.replace(/^\/+/, '');
   const settings = JSON.stringify({ permissions: { deny: [`Edit(//${r}/.git)`, `Edit(//${r}/.git/**)`, ...CLAUDE_CREDENTIAL_DENIES] },
     sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [], network: { allowedDomains: [] } } });
   return ['claude', '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-prompts', 'none', ...(resume ? ['--resume', resume] : []),
-    '--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'acceptEdits', '--tools', 'Read,Glob,Grep,Edit,Write,Bash' + (web ? ',WebSearch' : ''),
+    ...(model ? ['--model', model] : []), '--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'acceptEdits', '--tools', 'Read,Glob,Grep,Edit,Write,Bash' + (web ? ',WebSearch' : ''),
     '--disallowedTools', 'WebFetch,mcp__*', '--settings', settings, '--allowedTools', ['Read', 'Glob', 'Grep', 'Edit', 'Write', ...CODE_TESTS, ...(web ? ['WebSearch'] : [])].join(',')];
 }
-function codexCodeArgs(resume, web, named) {
+function codexCodeArgs(resume, web, named, model) {
   const pre = ['codex', ...(named ? ['-c', 'cli_auth_credentials_store=keyring'] : []), '-c', 'approval_policy=never', '-c', `web_search="${web ? 'live' : 'disabled'}"`];
-  const tail = ['-c', 'sandbox_workspace_write.network_access=false', '-c', 'sandbox_workspace_write.writable_roots=[]'];
+  const tail = ['-c', 'sandbox_workspace_write.network_access=false', '-c', 'sandbox_workspace_write.writable_roots=[]', ...(model ? ['-m', model] : [])];
   return resume
     ? [...pre, 'exec', 'resume', '--json', '--skip-git-repo-check', '--ignore-user-config', '-o', 'OUT', '-c', 'sandbox_mode=workspace-write', ...tail, resume, '-']
     : [...pre, 'exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '-o', 'OUT', '--sandbox', 'workspace-write', ...tail, '-'];
@@ -257,6 +257,31 @@ function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env
   const result = spawnSync(process.execPath, [path.join(bin, 'spar.js'), '--unknown-option'], { encoding: 'utf8' });
   assert.match(result.stderr, /See npx github:spar-ai-app\/spar --help/);
   ok('npx hints point to the GitHub package');
+}
+
+{
+  const chosen = run(['--auto', '--no-web', '--players', 'claude:River-X,codex:Finch.2', 'check'], { pass: 2 });
+  assert.equal(chosen.status, 0, chosen.stderr);
+  assert.match(chosen.stderr, /Finch\.2/);
+  const calls = chosen.log.trim().split('\n').map(parseCall);
+  assert.equal(calls.length, 4);
+  for (const [index, args] of calls.entries()) {
+    const flag = index % 2 ? '-m' : '--model';
+    assert.equal(args.filter(arg => arg === flag).length, 1);
+    assert.equal(args[args.indexOf(flag) + 1], index % 2 ? 'Finch.2' : 'River-X');
+  }
+  const plain = run(['--auto', '--no-web', '--players', 'claude,codex', 'check'], { pass: 2 });
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.equal(plain.log.trim().split('\n').length, 2);
+  assert.doesNotMatch(plain.log, /"(-m|--model)"/);
+  const unknown = run(['--auto', '--right', 'codex:missing-blue', 'private task']);
+  assert.notEqual(unknown.status, 0);
+  assert.match(unknown.stderr, /Unknown model missing-blue/);
+  assert.ok(!fs.existsSync(path.join(unknown.state, 'count')));
+  const unsupported = run(['--auto', '--left', 'claude:River-X', 'check'], { env: { FAKE_NO_MODEL: '1' } });
+  assert.match(unsupported.stderr, /does not support model selection/);
+  assert.equal(unsupported.log, '');
+  ok('subscription selectors preserve case and reject unknown or unsupported choices before any task');
 }
 
 require('./image')(ok, run, hasSqlite);
@@ -624,7 +649,9 @@ assert.doesNotMatch(r.stderr, /You called it/);
 ok('turn limit stops the match and keeps the latest version');
 
 r = run(['--auto', '--swap', '--left-model', 'gpt-x', '--left-effort', 'high', '--right-model', 'sonnet', '--right-effort', 'max', '--no-web', 'x'], { pass: 2 });
-const [first, second] = r.log.trim().split('\n');
+const [codexCheck, claudeCheck, first, second] = r.log.trim().split('\n');
+assert.match(codexCheck, /"-m","gpt-x"/);
+assert.match(claudeCheck, /"--model","sonnet"/);
 assert.ok(first.startsWith('codex') && first.includes('"-m","gpt-x"') && first.includes('"model_reasoning_effort=high"') && !first.includes('--search') && first.includes('"-c","web_search=disabled"') && first.includes('"-c","features.code_mode_host=false"') && ['apps', 'plugins', 'remote_plugin', 'in_app_browser', 'computer_use', 'browser_use', 'browser_use_external', 'browser_use_full_cdp_access'].every(f => first.includes(`"-c","features.${f}=false"`)));
 assert.ok(second.startsWith('claude') && second.includes('"--model","sonnet"') && second.includes('"--effort","max"') && !second.includes('WebSearch'));
 const codexOfflinePersona = fs.readFileSync(path.join(r.state, 'codex-persona.md'), 'utf8');
@@ -774,6 +801,10 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
       assert.deepStrictEqual(fs.readdirSync(dir), []);
       if (process.platform !== 'win32') assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
     }
+    const profileModels = run(['--auto', '--players', 'claude@personal:River-X,codex@work:Finch.2', 'check'], { env, pass: 2 });
+    assert.equal(profileModels.status, 0, profileModels.stderr);
+    assert.deepEqual(configs(profileModels).filter(([, op]) => op === 'play').map(([, , dir]) => dir),
+      [personal, work, personal, work]);
     const quotedHome = path.join(profileHome, "O'‘’‚‛Connor");
     fs.mkdirSync(quotedHome);
     // Exercise the Windows hint generator on every test platform without launching a CLI.
@@ -1281,6 +1312,17 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   assert.deepStrictEqual(calls[2], claudeCodeArgs(root, 'sess-claude-1'), 'turn 3: Claude resumed');
   assert.deepStrictEqual(calls[3], codexCodeArgs('thread-codex-2'), 'turn 4: Codex resumed');
   assert.ok(!r.log.includes('--search') && !r.log.includes('WebSearch'), 'web is off by default in code mode');
+  const modelRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-model-code-'));
+  assert.equal(hg(['clone', '-q', '.', modelRepo]).status, 0);
+  const modelRoot = fs.realpathSync(modelRepo);
+  const selected = run(['--code', '--auto', '--turns', '4', '--players', 'claude:River-X,codex:Finch.2', 'check'], { cwd: modelRepo });
+  assert.equal(selected.status, 0, selected.stderr);
+  const checked = selected.log.trim().split('\n').map(parseCall);
+  assert.ok(checked[0].includes('River-X') && checked[1].includes('Finch.2'));
+  assert.deepStrictEqual(checked.slice(2), [
+    claudeCodeArgs(modelRoot, null, false, 'River-X'), codexCodeArgs(null, false, false, 'Finch.2'),
+    claudeCodeArgs(modelRoot, 'sess-claude-1', false, 'River-X'), codexCodeArgs('thread-codex-2', false, false, 'Finch.2')
+  ]);
   // A fresh repo for --web, so the two matches can't collide on a branch name within one second.
   const wr = fs.mkdtempSync(path.join(os.tmpdir(), 'sparweb-'));
   const wg = a => spawnSync('git', a, { cwd: wr, encoding: 'utf8' });
