@@ -53,6 +53,7 @@ ok('API key fixtures never launch host Keychain commands');
 const hasSqlite = Boolean(require('../lib/hub/store').sqlite());
 if (hasSqlite) {
   require('./hub-sync-fixes')(ok);
+  require('./hub-sync-files')(ok);
   // Async worker cases (heartbeat thread, checkpoints), so they run in their own process.
   const review = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
     path.join(__dirname, 'hub-sync-review.js')], { encoding: 'utf8', timeout: 180000 });

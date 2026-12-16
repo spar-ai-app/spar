@@ -7,6 +7,7 @@
 - CI runs jobs independently and limits each job to 30 minutes.
 - Remove an unused hub label and its grants with `spar account remove <label>`. Accounts with data are protected.
 - Remote connectors detect when a chat app is using an outdated tool list, add a refresh note to a tool result at most once every six hours, and report each client's `tool_list` status and `tools_seen_at` in `spar remote status` and `spar remote clients`.
+- `spar hub sync status` reports eligible saved files and bytes, pending copies, missing import keys and conflicts. File transfers remain disabled.
 
 - Find chats with missing files using `spar account attachments-missing <label> --json`. Reimporting a chat can now fill missing or inaccessible files without replacing saved files.
 
