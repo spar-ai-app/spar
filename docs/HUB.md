@@ -229,7 +229,7 @@ The remote audit log at `~/.spar/remote/audit.jsonl` records tool calls with tim
 - `response` records `json` or `sse`.
 - `progress_sent` counts progress notifications written by the bridge.
 
-Each successful `initialize` adds a session entry (`event: "initialize"`) with `client_name`, `client_version`, `capabilities_declared` and `capabilities` (keys only, capped at 32). The audit omits capability values, request and reply content, progress token values and raw header values.
+Each successful `initialize` adds a session entry (`event: "initialize"`) with `client_name`, `client_version`, `capabilities_declared` and `capabilities` (keys only, capped at 32), and each `tools/list` call adds an entry (`event: "tools_list"`) with `tools_hash`. The audit omits capability values, request and reply content, progress token values and raw header values.
 
 Use `spar_consult` for one player and one question. Get progress and quoted replies with `spar_get_run`, `spar_get_run_events`, or `spar_get_run_result`. Use `spar_cancel_run` to request cancellation. `spar history matches` and `spar history match <id>` show the full roster. The hub allows four concurrent connector runs, one run per CLI player profile and three runs per Claude API budget. Busy players are skipped during automatic selection. A run keeps its profile leases until it stops. Get the time since a player last sent output in `last_output_s`. If the hub stays busy and a turn cannot be saved, spar stops the run and retries saving the reply in the background while the connector process stays open. The hub allows up to six relay turns, 32,000 task characters and 100 starts per UTC day. A consult question still allows up to 4,096 characters. Use `spar runs approval on` and `spar runs approve <plan-id>` for optional per-plan approval. Use `spar runs pause` and `spar runs resume` for all connector runs.
 
@@ -264,6 +264,8 @@ Each failure adds one JSON line to `~/.spar/logs/mcp-errors.log`: the time, proc
 ### Add spar to a chat app
 
 If a chat app reuses an old, unfinished sign-in, spar gives you a new request to approve in your terminal within five minutes.
+
+When a remote chat app keeps using an older copy of spar's tool list after spar updates or permissions change, spar adds a short note to a tool result at most once every six hours. In claude.ai, open Settings, Connectors, spar and choose Refresh tool list (or disconnect and reconnect spar) to load the current tools.
 
 For Claude Desktop, add a `spar` entry to `mcpServers` in the local app configuration. Use the absolute path to Node as `command` and `["/absolute/path/to/spar", "mcp", "--as", "My chat connector"]` as `args`. Node 22.5 or later is required for these hub tools.
 
