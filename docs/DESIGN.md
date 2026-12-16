@@ -193,6 +193,8 @@ key storage, recovery and permanent deletes. This is a proposal only.
   enforce existing tool availability, scans and project grants, including
   denied access and deletion. Repeat on real Dropbox before release.
 
+PR 2 note (16 Dec): the swap replaces chunks in place inside one write transaction instead of switching a hidden generation, re-cutting staged parts into the importer's 48 KiB chunks so existing readers and exports are unchanged. Readers take one snapshot per file, so they never see a mixed copy. Before PR 5 enables file work, cap the in-place size per tick or add the generation pointer, since the swap holds the write lock for the whole file.
+
 ### Ordered PRs and rollback
 
 1. Add local indexing, capture and status totals. Test same import and slots.
