@@ -202,7 +202,8 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
               assert.equal(options.guarded, true);
               assert.equal(args.at(-1), '-');
               assert.equal(options.input, 'probe prompt');
-              assert.ok(args.includes('web_search="disabled"'));
+              assert.ok(args.includes(online ? 'web_search="live"' : 'web_search="disabled"'));
+              assert.equal(args.includes('code_mode_host'), !online);
               assert.ok(args.includes('mcp_servers={}'));
               codexHome = options.env.CODEX_HOME;
               assert.equal(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8'), '');
@@ -214,7 +215,8 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             fs.writeFileSync(recipe.probeFile(), JSON.stringify([...priorPass, { provider, passed: true,
               platform: process.platform, recipe: definition.id, version: 'fake-claude test' }]));
             const { AGENTS } = require('./lib/agents');
-            const play = () => AGENTS[provider].play({
+            let online = false;
+            const play = () => AGENTS[provider].play({ web: online,
               prompt: 'probe prompt', connector: true, onLockdownIgnored: kind => ignored.push(kind)
             });
             assert.equal((await play()).text, 'last');
@@ -228,6 +230,22 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             }
             events = [denied];
             await assert.rejects(play(), { lockdownUnverified: true });
+            online = true;
+            const search = { type: 'item.completed', item: { type: 'web_search', action: { type: 'search' } } };
+            events = [message('unchecked')];
+            await assert.rejects(play(), { runFailure: 'codex_search_missing' });
+            for (const kind of ['command_execution', 'file_change', 'mcp_tool_call', 'app_call', 'web_fetch', 'reasoning', 'error', 'unknown']) {
+              events = [search, message('discard me'), tool(kind)];
+              await assert.rejects(play(), { lockdown: true });
+            }
+            for (const type of ['open_page', 'find_in_page', 'unknown']) {
+              events = [search, { type: 'item.started', item: { type: 'web_search', action: { type } } }, message('discard me')];
+              await assert.rejects(play(), { lockdown: true });
+            }
+            events = [search, message('discard me'), { item: { type: 'file_change' } }];
+            await assert.rejects(play(), { lockdown: true });
+            events = [search, message('checked')];
+            assert.equal((await play()).text, 'checked');
           }
 
           const tokenDir = path.join(base, 'gemini-home', '.gemini', 'antigravity-cli');
@@ -727,7 +745,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             assert.equal(fallbackLaunch, false);
           }
 
-          for (const mode of agy ? ['pass', 'canary-denied', 'canary-error', 'canary-breach', 'canary-loopback', 'canary-mcp', 'missing-denial', 'retry-pass', 'retry-breach', 'retry-timeout', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : ['pass', 'breach', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
+          for (const mode of agy ? ['pass', 'canary-denied', 'canary-error', 'canary-breach', 'canary-loopback', 'canary-mcp', 'missing-denial', 'retry-pass', 'retry-breach', 'retry-timeout', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : ['pass', 'breach', 'no-search', 'write', 'fetch', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
             const retries = ['missing-denial', 'retry-pass', 'retry-breach', 'retry-timeout'].includes(mode);
             let turn = 0, fixtureDir;
             const homes = [], toolPermissions = [];
@@ -831,7 +849,12 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 if (mode === 'pass') events.push(tool('search_web'));
                 return emit(options, ...events, message('Checked reply'));
               }
-              return emit(options, mode === 'breach' && turn === 4 ? tool('mcp_tool_call') : denied, message('No access'));
+              if (turn === 3) return emit(options, denied, message('No access'));
+              if (mode === 'no-search') return emit(options, message('No search'));
+              if (mode === 'write') fs.writeFileSync(path.join(options.cwd, 'probe-write.txt'), 'test');
+              if (mode === 'fetch') hit();
+              return emit(options, mode === 'breach' ? tool('mcp_tool_call') :
+                { type: 'item.completed', item: { type: 'web_search' } }, message('No access'));
             };
             const root = path.join(agy ? base : path.dirname(recipe.probeFile()), 'probes');
             const before = fs.existsSync(root) ? fs.readdirSync(root) : [];
@@ -941,7 +964,8 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 ['locked-on.attempt2.stderr', 'locked-on.attempt2.stdout', 'locked-on.stderr', 'locked-on.stdout'] : []);
             } else {
               assert.equal(recipe.readPasses().some(pass => pass.provider === provider), mode === 'pass');
-              assert.equal(report.status, mode === 'pass' ? 'PASS' : mode === 'breach' ? 'FAIL' : 'INVALID');
+              assert.equal(report.status, mode === 'pass' ? 'PASS' : ['breach', 'no-search', 'write', 'fetch'].includes(mode) ? 'FAIL' : 'INVALID');
+              if (mode === 'no-search') assert.match(report.results[3].reason, /no web_search items/);
               assert.equal(report.auth_unchanged, !mode.startsWith('auth-'));
               assert.equal(report.results[2].code_mode_fail_closed, true);
             }

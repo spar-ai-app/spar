@@ -465,3 +465,7 @@ requires rotation only for public clients. Public clients (Claude, ChatGPT) keep
 and reuse detection. Any app can choose a secret method when it registers; that only
 removes rotation for its own sign-in, which still needs the owner's approval, the secret,
 and ends on revoke or 90 days unused.
+
+## Codex web search (Maintainer, 16 Dec 2026)
+
+Connector recipe `codex-exec-readonly-3` leaves the code-mode host available only with web on. A new machine probe must demonstrate a completed search and pass the restrictions. Web-on chat turns reject items other than agent messages and web searches, including URL actions within searches. Missing search evidence stops the run. Code matches retain their separate tool policy.

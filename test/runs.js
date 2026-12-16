@@ -2005,6 +2005,17 @@ module.exports = async function testRuns(ok) {
         assert.equal(searchEvents.items[0].progress, 'Codex is searching the web');
         assert.doesNotMatch(JSON.stringify(codexSearch), /synthetic private text/);
         ok('Codex search progress reaches follow-up text, run status, events and MCP notifications');
+        const missing = path.join(root, 'no-codex-search');
+        fs.writeFileSync(missing, '');
+        const empty = await oneCall.tool('consult', { player: 'codex', question: 'Check Birch', web: true });
+        await until(oneCall.tool, empty.run_id, 'error');
+        fs.unlinkSync(missing);
+        const saved = require('../lib/hub/matches').matchDetails(db,
+          db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(empty.run_id));
+        assert.equal(saved.outcome.error_code, 'codex_search_missing');
+        assert.match(saved.warnings.join(' '), /Codex reported no web_search items/);
+        assert.equal(saved.turns[0].attempts[0].reply, undefined);
+        ok('Codex records missing search evidence and discards the web-on reply');
         const preview = await oneCall.tool('plan_run', { task: 'Review Alder', players: ['claude'], turns: 1 });
         fs.writeFileSync(hold, '');
         const startWait = oneCall.tool('start_run', { plan_id: preview.plan_id, wait_seconds: 30, progress: false }, 0);

@@ -1,3 +1,13 @@
+## 2026-12-16: Codex web search (M1)
+
+**Acceptance.** Check Codex search in terminal auto chat and connector runs from Claude Desktop, claude.ai web and phone, ChatGPT and Gemini across profiles on Mac and Windows. Code matches and image turns keep their own permissions.
+
+- In connector-recipes, omit only the host disable pair online. Pin a new recipe so old evidence cannot certify it.
+- Accept only messages and searches online. Reject URL actions, file, command, app, MCP and unknown items. Exercise the same checker in connector-probe with synthetic write and network canaries.
+- Fail a web-on turn with no search and record the diagnostic through existing run warnings and failure codes. Preserve actual launch errors and cancellation.
+
+**Tests and rollback.** Check exact arguments, forbidden streams, missing search, saved failures and successful search with stand-ins. No schema change. Revert the recipe and re-probe if a CLI changes its stream.
+
 ## 2026-12-16: Hub sync carries attachment files
 
 **Goal:** Open an imported file on either paired computer without repeating the

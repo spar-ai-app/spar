@@ -211,7 +211,11 @@ process.stdin.on('end', async () => {
     const ri = args.indexOf('resume'); const tid = ri >= 0 ? args[args.indexOf('-', ri) - 1] : `thread-${who}-${n}`;
     if (args.includes('--json')) {
       const events = codexStream(tid, out, lookups,
-        !args.includes('--ignore-rules') || args.includes('web_search="live"'));
+        !args.includes('code_mode_host') && !process.env.FAKE_CODEX_NO_SEARCH &&
+        !fs.existsSync(path.join(state, 'no-codex-search')) &&
+        (!args.includes('--ignore-rules') || args.includes('web_search="live"') || args.includes('--search')));
+      const extra = process.env.FAKE_CODEX_ITEM;
+      if (extra) events.push({ type: 'item.completed', item: { type: extra } });
       if (process.env.FAKE_CODEX_USAGE) events.push(JSON.parse(process.env.FAKE_CODEX_USAGE));
       const searchHold = process.env.FAKE_WEB_SEARCH_HOLD;
       const searching = events.findIndex(e => e.type === 'item.started' && e.item.type === 'web_search');
