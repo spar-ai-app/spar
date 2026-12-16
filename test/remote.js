@@ -622,11 +622,17 @@ async function testRemote(ok = console.log, { http = true } = {}) {
       entry.client_name === b && entry.client_version === null && entry.capabilities_declared === false));
     assert.ok(entries.some(entry => entry.client_id === b && entry.tool === 'spar_create_checkpoint' &&
       entry.project === 'fake-harbor' && entry.result === 'ok' && entry.bytes > 0));
+    // The sign-in save that failed above answered 503. The audit says why, with the error class only.
+    const unavailableEntries = entries.filter(entry => entry.event === 'unavailable');
+    assert.deepEqual(unavailableEntries.map(entry => [entry.site, entry.error_class, entry.generation, entry.switched_ms_ago, entry.method]),
+      [['bridge_exception', 'Error', 1, null, 'unknown']]);
     for (const entry of entries) {
       assert.deepEqual(Object.keys(entry), entry.event === 'initialize'
         ? ['time', 'client_id', 'event', 'client_name', 'client_version', 'capabilities_declared', 'capabilities']
         : entry.event === 'tools_list'
           ? ['time', 'client_id', 'event', 'tools_hash']
+          : entry.event === 'unavailable'
+            ? ['time', 'client_id', 'event', 'site', 'generation', 'switched_ms_ago', 'method', 'error_class']
           : ['time', 'client_id', 'tool', 'project', 'result', 'bytes', 'progress_token', 'accept', 'protocol_version', 'response', 'progress_sent', ...(['spar_search_history', 'spar_search_memory', 'spar_search_project_files'].includes(entry.tool) ? ['query_length'] : [])]);
     }
     if (process.platform !== 'win32') assert.equal(fs.statSync(auditPath).mode & 0o777, 0o600);
@@ -642,6 +648,15 @@ async function testRemote(ok = console.log, { http = true } = {}) {
     fs.writeFileSync(configPath, '{invalid');
     assert.equal((await rpc(bToken, 'ping')).status, 503);
     fs.writeFileSync(configPath, config);
+    // spar remote status counts the 503 answers since start and names the last reason, with no client ids.
+    let counted = status();
+    for (let retry = 0; counted.unavailable_count !== 2 && retry < 100; retry++) {
+      await delay(20);
+      counted = status();
+    }
+    assert.equal(counted.unavailable_count, 2);
+    assert.equal(counted.unavailable_last_site, 'bridge_exception');
+    assert.doesNotMatch(JSON.stringify({ ...counted, clients: [] }), /spar_client_/);
     const responses = [];
     for (let i = 0; i < 60; i++) responses.push((await rpc(bToken, 'ping')).status);
     assert.ok(responses.includes(200));

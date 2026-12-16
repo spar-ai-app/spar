@@ -65,6 +65,9 @@ module.exports = (tools, stops, db, account) => {
     stops.add(stop);
     return { pid: process.pid, run_id: record.id };
   } });
+  tools.set('spar_fixture_sleep', { description: 'Answer after a delay.',
+    inputSchema: { type: 'object', properties: { ms: { type: 'integer', minimum: 0, maximum: 5000 } }, required: [], additionalProperties: false },
+    run: args => new Promise(resolve => setTimeout(() => resolve({ pid: process.pid, slept: args.ms ?? 0 }), args.ms ?? 0)) });
   tools.set('spar_fixture_pid', { description: 'Worker pid.', inputSchema: schema,
     run: () => ({ pid: process.pid, version, marker: ${JSON.stringify(extra.marker ?? 'initial')} }) });
   tools.set('spar_fixture_env', { description: 'Worker env flag.', inputSchema: schema,
@@ -172,6 +175,9 @@ childProcess.spawn = (file, args, options) => {
         }
         if (retiring && message.type === 'stop') retirement.stoppedAt ??= retirement.now;
       }
+      // Replays a request that reaches a worker after its retire message, which IPC order prevents in normal use.
+      if (process.env.TEST_SCENARIO === 'sites' && message.type === 'request' &&
+          fs.existsSync(process.env.FIXTURE_GATE + '.retire-first')) send({ type: 'retire' });
       if (message.type === 'retire' && process.env.TEST_RETIRE_SEND_ERROR === '1') {
         queueMicrotask(() => callback(Object.assign(new Error('Fixture send error'), { code: 'EPIPE' })));
         return false;
@@ -543,6 +549,190 @@ async function runScenario() {
     const sse = await openSse(alpha.access_token);
     assert.equal(sse.status, 200);
     assert.equal(sse.events.length, 0);
+
+    const auditFile = path.join(os.homedir(), '.spar', 'remote', 'audit.jsonl');
+    const unavailableAudit = () => (fs.existsSync(auditFile) ? fs.readFileSync(auditFile, 'utf8') : '')
+      .split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(entry => entry.event === 'unavailable');
+    const siteCodes = new Set(['bridge_inactive', 'bridge_stream_error', 'bridge_exception', 'bridge_not_ready', 'bridge_limit',
+      'bridge_stream_limit', 'front_no_worker', 'front_aborted', 'front_send_failed', 'front_worker_closed',
+      'worker_refused_retiring', 'worker_refused_stopping', 'worker_refused_not_ready', 'worker_inactive',
+      'worker_exception', 'worker_no_reply', 'worker_unreported']);
+    const statusAfter = async count => {
+      let current;
+      for (let i = 0; i < 100; i++) {
+        current = await captureStatus();
+        if (current.unavailable_count === count) break;
+        await delay(50);
+      }
+      return current;
+    };
+
+    if (mode === 'sites') {
+      // Each worker side 503 reaches the audit with its own site code. The worker hooks are gate files.
+      const raw503 = async () => {
+        const res = await fetch(issuer + '/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: 'Bearer ' + alpha.access_token },
+          body: JSON.stringify({ jsonrpc: '2.0', id: ++seq, method: 'tools/call', params: { name: 'spar_fixture_pid', arguments: {} } })
+        });
+        return { status: res.status, text: await res.text() };
+      };
+      // The bridge may have answered 503 while it was still verifying. Those are counted too.
+      const prior = unavailableAudit().length;
+      assert.ok(prior < 40, 'too many 503 answers during start up: ' + prior);
+      const force = async (flag, site, errorClass) => {
+        const before = unavailableAudit().length;
+        fs.writeFileSync(gate + '.' + flag, '');
+        const res = await raw503();
+        fs.rmSync(gate + '.' + flag, { force: true });
+        assert.deepEqual(res, { status: 503, text: 'Remote service unavailable.' }, flag);
+        const entries = unavailableAudit();
+        assert.equal(entries.length, before + 1, flag);
+        const entry = entries.at(-1);
+        assert.deepEqual(Object.keys(entry), ['time', 'client_id', 'event', 'site', 'generation', 'switched_ms_ago', 'method',
+          ...(errorClass ? ['error_class'] : [])]);
+        assert.deepEqual([entry.client_id, entry.site, entry.generation, entry.switched_ms_ago, entry.method, entry.error_class],
+          [alpha.client_id, site, 1, null, 'tools/call', errorClass]);
+      };
+      await force('inactive', 'worker_inactive');
+      await force('exception', 'worker_exception', 'TypeError');
+      await force('silent', 'worker_no_reply');
+      // A worker that is already retiring and still owns a held call refuses a request that arrives late.
+      await callTool(alpha.access_token, 'spar_fixture_hold');
+      await force('retire-first', 'worker_refused_retiring');
+      const counted = await statusAfter(prior + 4);
+      assert.equal(counted.unavailable_count, prior + 4);
+      assert.equal(counted.unavailable_last_site, 'worker_refused_retiring');
+      assert.doesNotMatch(JSON.stringify({ ...counted, clients: [] }), /spar_client_/);
+      const audit = fs.readFileSync(auditFile, 'utf8');
+      for (const secret of [alpha.access_token, gate, install, 'fixture secret']) assert.equal(audit.includes(secret), false, secret);
+      // Once the held call ends the retiring worker exits and the front starts a new one.
+      fs.writeFileSync(gate + '.release', '');
+      await waitGone(first.pid, 12_000);
+      for (let i = 0; i < 100 && !stderrText().includes('starting it again'); i++) await delay(20);
+      assert.equal((await callTool(alpha.access_token, 'spar_fixture_pid')).data.pid !== first.pid, true);
+      return;
+    }
+
+    if (mode === 'soak') {
+      // About 20 seconds of claude.ai style traffic while the install is updated five times.
+      const seed = Number(process.env.TEST_SOAK_SEED) || Math.floor(Math.random() * 2 ** 31);
+      let state = seed;
+      const random = () => {
+        state = (state + 0x6D2B79F5) | 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+      const between = (low, high) => low + Math.floor(random() * (high - low));
+      const delta = await signIn('Delta Soak');
+      const echo = await signIn('Echo Soak');
+      const people = [['alpha', alpha], ['bravo', bravo], ['charlie', charlie], ['delta', delta]];
+      const bravoStream = await openSse(bravo.access_token);
+      assert.equal(bravoStream.status, 200);
+      // The bridge may have answered 503 while it was still verifying. Those are counted too.
+      const baseline = unavailableAudit().length;
+      assert.ok(baseline < 40, 'too many 503 answers during start up: ' + baseline);
+      const started = performance.now();
+      const since = () => Math.round(performance.now() - started);
+      const both = 'application/json, text/event-stream';
+      const observed = [];
+      const problems = [];
+      let requests = 0;
+      const post = async (who, token, method, params, { accept = both, expect = 200 } = {}) => {
+        requests++;
+        const body = method.startsWith('notifications/') ? { jsonrpc: '2.0', method } : { jsonrpc: '2.0', id: ++seq, method, params };
+        const at = since();
+        const res = await fetch(issuer + '/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: accept, Authorization: 'Bearer ' + token },
+          body: JSON.stringify(body)
+        });
+        const text = await res.text();
+        const entry = { who, method, status: res.status, at, ms: since() - at };
+        let last = null;
+        if (res.status === 200 && text) {
+          const type = res.headers.get('content-type') || '';
+          last = type.includes('text/event-stream')
+            ? text.split('\n\n').filter(Boolean).map(frame => frame.split('\n').find(line => line.startsWith('data: '))).filter(Boolean)
+              .map(line => JSON.parse(line.slice(6))).at(-1)
+            : JSON.parse(text);
+        }
+        if (res.status === 200 && last?.error?.message === 'Remote service unavailable.') {
+          observed.push({ ...entry, inStream: true });
+        } else if (res.status === 503) {
+          assert.equal(text, 'Remote service unavailable.');
+          observed.push(entry);
+        } else if (res.status !== expect || last?.error || last?.result?.isError) {
+          problems.push({ ...entry, text: text.slice(0, 200) });
+        }
+        return last;
+      };
+      const person = async ([who, client]) => {
+        while (since() < 20_000) {
+          await post(who, client.access_token, 'initialize', {
+            protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'Soak ' + who, version: '1' }
+          });
+          await post(who, client.access_token, 'notifications/initialized', undefined, { expect: 202 });
+          await Promise.all([
+            post(who, client.access_token, 'tools/list', {}),
+            post(who, client.access_token, 'tools/call', { name: 'spar_fixture_pid', arguments: {} }),
+            post(who, client.access_token, 'tools/call', { name: 'spar_fixture_sleep', arguments: { ms: between(100, 600) } })
+          ]);
+          // Each client stays under the 60 requests a minute limit.
+          await delay(between(2200, 3200));
+        }
+      };
+      const longCalls = async () => {
+        while (since() < 20_000) {
+          await post('echo', echo.access_token, 'tools/call', { name: 'spar_fixture_sleep', arguments: { ms: 2500 } });
+        }
+      };
+      const installs = [];
+      const installer = async () => {
+        const times = [between(2000, 5000), between(5500, 6800), between(7200, 8200), between(12_000, 15_000), between(16_000, 19_000)];
+        const wait = async at => { while (since() < at) await delay(10); };
+        for (const [index, at] of times.entries()) {
+          if (index === 2) {
+            // A held call is in progress, so this update waits for it.
+            fs.rmSync(gate + '.release', { force: true });
+            await post('alpha', alpha.access_token, 'tools/call', { name: 'spar_fixture_hold', arguments: {} });
+            setTimeout(() => fs.writeFileSync(gate + '.release', ''), 3500).unref();
+          }
+          await wait(at);
+          update({ marker: 'soak-' + index, newTool: index % 2 === 0 }, '9.9.' + (20 + index));
+          installs.push(since());
+        }
+      };
+      await Promise.all([...people.map(person), longCalls(), installer()]);
+      await delay(300);
+
+      const entries = unavailableAudit().slice(baseline);
+      const sites = {};
+      for (const entry of entries) sites[entry.site] = (sites[entry.site] ?? 0) + 1;
+      const switches = stderrText().match(/switched to updated server/g)?.length ?? 0;
+      const waited = /waited the maximum time for active runs/.test(stderrText());
+      const bySite = Object.entries(sites).map(([site, count]) => site + '=' + count).join(', ') || 'none';
+      console.log(`soak: seed=${seed} requests=${requests} installs=${installs.length} switches=${switches} waited_on_active_call=${waited} ` +
+        `answered_503=${observed.length} (in_stream=${observed.filter(item => item.inStream).length}) sites: ${bySite}`);
+      for (const item of observed) console.log(`soak: 503 at ${item.at}ms ${item.who} ${item.method} after ${item.ms}ms`);
+      assert.deepEqual(problems, [], 'unexpected non-200 answers or errors');
+      assert.equal(installs.length, 5);
+      assert.ok(switches >= 3, `only ${switches} of 5 updates switched workers: ` + stderrText());
+      // The logging works: every 503 seen has an audit entry with a fixed site code, up to 60 a minute.
+      assert.ok(entries.length >= Math.min(observed.length, 60 - baseline) && entries.length <= observed.length,
+        JSON.stringify({ observed, entries }));
+      for (const entry of entries) {
+        assert.ok(siteCodes.has(entry.site), 'unknown site code ' + entry.site);
+        assert.match(entry.client_id, /^spar_client_/);
+      }
+      if (observed.length) {
+        const counted = await statusAfter(baseline + observed.length);
+        assert.equal(counted.unavailable_count, baseline + observed.length);
+        assert.ok(siteCodes.has(counted.unavailable_last_site));
+      }
+      return;
+    }
 
     if (mode === 'idle' || mode === 'wedged') {
       await callTool(alpha.access_token, 'spar_fixture_leak');
@@ -1011,6 +1201,15 @@ async function testRemoteReload(ok = console.log) {
       replaceWorker("if (message.type === 'retire') {", "if (message.type === 'retire') {" +
         " if (require('node:fs').existsSync(process.env.FIXTURE_GATE + '.wedged')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);");
     }
+    if (scenario === 'sites') {
+      // Gate files turn on each worker side 503 for one request.
+      const gated = flag => "require('node:fs').existsSync(process.env.FIXTURE_GATE + '." + flag + "')";
+      replaceWorker('try { active = handler.active(); } catch (error) {', 'try { active = handler.active() && !' + gated('inactive') + '; } catch (error) {');
+      replaceWorker('const config = handler.activeConfig();',
+        'if (' + gated('exception') + ") throw new TypeError('fixture secret ' + process.env.FIXTURE_GATE);\n      const config = handler.activeConfig();");
+      replaceWorker('return handler.handle(client, raw, config, send,',
+        'if (' + gated('silent') + ') return;\n      return handler.handle(client, raw, config, send,');
+    }
     fs.writeFileSync(workerFile, workerSrc);
     // Wire fixture tools into the temp copy of bridge.js inside createMcpHandler.
     const bridgeFile = path.join(install, 'lib', 'remote', 'bridge.js');
@@ -1044,6 +1243,7 @@ async function testRemoteReload(ok = console.log) {
       const result = spawnSync(process.execPath, [...flags, '--require', preload, __filename, '--run-scenario'],
         { env, encoding: 'utf8', timeout: 60_000 });
       assert.equal(result.status, 0, result.error?.message ?? (result.stderr + '\n' + result.stdout));
+      return result;
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -1078,6 +1278,12 @@ async function testRemoteReload(ok = console.log) {
   ok('remote reload preserves legacy background runs when probes miss before reporting active work');
   runSub('maxwait', { ...timing, TEST_RETIRE_SEND_ERROR: '1' });
   ok('remote reload logs retire send and disconnect errors and preserves active work');
+  runSub('sites');
+  ok('remote worker 503 answers record worker_inactive, worker_exception, worker_no_reply and worker_refused_retiring in the audit and in spar remote status');
+  // Real front, real workers and about 20 seconds of claude.ai style traffic while the install is updated five times.
+  const soak = runSub('soak', { SPAR_REMOTE_MAX_WAIT_MS: '1200' });
+  for (const line of soak.stdout.split('\n').filter(text => text.startsWith('soak: '))) console.log('  ' + line);
+  ok('remote soak: any 503 during five updates under overlapping traffic is recorded with a site code');
 }
 
 if (require.main === module && process.argv.includes('--run-scenario')) {
