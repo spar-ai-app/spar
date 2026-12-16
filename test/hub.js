@@ -63,6 +63,77 @@ module.exports = function testHub(ok) {
       assert.equal(result.status, 0, result.stderr + result.stdout);
       return JSON.parse(result.stdout);
     };
+    {
+      const home = path.join(dir, 'remove');
+      const hub = openHub(home);
+      const account = (...args) => spawnCli(['account', ...args], undefined, undefined, { SPAR_HUB_DIR: home });
+      const refused = (label, reason) => {
+        const result = account('remove', label);
+        assert.equal(result.status, 2);
+        assert.ok((result.stdout + result.stderr).includes(reason), result.stdout + result.stderr);
+      };
+      try {
+        require('../lib/hub/runs').initialize(hub);
+        require('../lib/hub/runs').createChats(hub);
+        const id = addAccount(hub, 'local', 'Empty');
+        const grants = hub.prepare('SELECT project_id FROM access_grants WHERE provider_account_id = ?');
+        assert.equal(grants.get(id).project_id, chatsId);
+        const result = account('remove', 'Empty');
+        assert.equal(result.status, 0, result.stderr + result.stdout);
+        assert.equal(result.stderr, '');
+        assert.deepEqual(JSON.parse(result.stdout), { removed: true, id, label: 'Empty', grants_removed: 1, synced: false });
+        assert.equal(grants.get(id), undefined);
+        assert.deepEqual(JSON.parse(account('list').stdout), { accounts: [] });
+        refused('Empty', 'No account called "Empty"');
+        addAccount(hub, 'remote', 'Phone');
+        refused('Phone', 'This account belongs to a remote chat app. Use spar remote revoke <client> instead.');
+
+        const owner = addAccount(hub, 'local', 'Owner');
+        hub.exec("INSERT INTO conversations VALUES ('c', NULL, 'Chat', 'now', 'now')");
+        hub.prepare(`INSERT INTO conversation_segments (id, conversation_id, provider_account_id, native_id, created_at)
+          VALUES ('s', 'c', ?, 'native', 'now')`).run(owner);
+        refused('Owner', 'Account "Owner" still has data (conversation_segments: 1). Nothing was removed.');
+        assert.equal(accountByLabel(hub, 'Owner').id, owner);
+        assert.equal(grants.get(owner).project_id, chatsId);
+
+        const other = addAccount(hub, 'local', 'Other');
+        hub.exec(`CREATE TABLE "future data" (creator TEXT REFERENCES provider_accounts(id) ON DELETE CASCADE,
+          editor TEXT REFERENCES provider_accounts(id))`);
+        hub.prepare('INSERT INTO "future data" VALUES (?, ?)').run(other, other);
+        refused('Other', 'future data: 1');
+        hub.prepare("INSERT INTO connector_runs (id, account_id, project_id, plan, created) VALUES ('r', ?, ?, '{}', 'now')")
+          .run(other, chatsId);
+        refused('Other', 'connector_runs: 1, future data: 1');
+      } finally {
+        hub.close();
+      }
+
+      const syncedHome = path.join(dir, 'synced');
+      const paired = openHub(syncedHome);
+      try {
+        const sync = require('../lib/hub/sync');
+        const shared = fs.mkdirSync(path.join(dir, 'shared'), { recursive: true });
+        const keys = new Map();
+        const keystore = { put: ({ device }, key) => keys.set(device, key), get: ({ device }) => keys.get(device),
+          remove: ({ device }) => keys.delete(device) };
+        sync.init(paired, shared, { keystore, recovery: true });
+        const id = addAccount(paired, 'local', 'Paired');
+        sync.syncIfEnabled(paired, keystore);
+        paired.prepare('UPDATE provider_accounts SET label = ? WHERE id = ?').run('Sent', id);
+        const counts = () => ['sync_versions', 'sync_outbox'].map(table =>
+          paired.prepare(`SELECT count(*) AS n FROM ${table} WHERE entity = 'provider_accounts' AND id = ?`).get(id).n);
+        assert.deepEqual(counts(), [1, 1]);
+        const result = spawnCli(['account', 'remove', 'Sent'], undefined, undefined, { SPAR_HUB_DIR: syncedHome });
+        assert.equal(result.status, 0, result.stderr + result.stdout);
+        assert.equal(JSON.parse(result.stdout).synced, true);
+        assert.equal(result.stderr, 'This account was already sent to your other paired devices. Hub sync does not remove accounts, so run the same command there too.\n');
+        assert.deepEqual(counts(), [0, 0]);
+      } finally {
+        paired.close();
+      }
+      ok('account remove protects data and clears only unused accounts and their local sync records');
+    }
+
     const missingHub = path.join(dir, 'missing');
     const missing = spawnSync(process.execPath, [
       ...sqliteArgs, path.join(__dirname, '../bin/spar.js'), 'account', 'list'

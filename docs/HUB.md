@@ -13,6 +13,7 @@ spar hub init
 spar hub status
 spar account add codex Work
 spar account list
+spar account remove Unused
 spar account attachments-missing Work [--limit N] [--after ID] --json
 spar project add Garden
 spar grant Work Garden
@@ -25,6 +26,10 @@ spar mcp --as Work
 ```
 
 `spar account list` opens the existing hub read-only as the local owner. It prints one JSON object with an `accounts` array sorted by label. Each account contains `id`, `label`, `provider`, `created_at` and `latest_conversation_updated_at`. The last field is the newest stored `updated_at` among conversations where the account owns a segment, or `null` if there are none. A shared conversation counts for every account that owns a segment in it. An initialized hub with no accounts prints `{"accounts":[]}`.
+
+`spar account remove <label>` deletes an unused label and its access grants on this device. If any hub data or connector settings reference the account, spar lists the tables and row counts and leaves everything in place. For remote chat accounts, use `spar remote revoke <client>`.
+
+The JSON result includes the account ID, label, number of grants removed and `synced`. If `synced` is true, run the same command on each paired device. Hub sync does not propagate account deletions.
 
 `spar account attachments-missing <label> [--limit N] [--after ID] --json` reads the existing hub as the local owner. It lists only segments owned by that account with files still marked `missing`. Each entry in `conversations` gives the segment’s `native_id`, the conversation’s `updated_at` and the number `missing`. Files marked `inaccessible` are excluded. Results are sorted by native ID, with 50 per page by default and a limit of 1 to 500. Pass `next_after` as `--after` to continue after that ID. A null cursor means you reached the end. An unknown label is an error.
 

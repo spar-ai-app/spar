@@ -305,3 +305,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Keep remote permissions and sync identities separate from the app name shown in chat history.
 - Treat Remote as provisional when a connector identifies itself. Synced hubs can have different account IDs for the same connection.
 - Chat apps can reuse an unfinished registration hours later. Test the age of the registration and the age of the approval request separately.
+- Initialize the Chats project before testing automatic grants in a fresh hub. Set SPAR_HUB_DIR for isolated CLI tests.

@@ -208,6 +208,11 @@ Run npm test for each PR. Back up local hubs before migration. Pause file
 work independently on failure. Before downgrading, materialize switched
 generations in legacy storage and verify checksums or restore the backup.
 Keep history and keys intact. Collection is irreversible in the live folder.
+## 2026-12-16 Remove unused hub accounts
+
+- Local owner CLI on Mac, Linux and Windows. Keep chat and phone permissions intact and direct remote accounts to remote revoke.
+- In lib/hub/cli.js lock before lookup, count foreign key references and connector IDs without constraints, then remove only grants, account and local sync entries. No schema change or sync deletion on peers.
+- Test in test/hub.js with isolated hubs for grant-only success, segment, future cascade, connector, remote and unknown refusals, and synced cleanup. Errors roll back. Recreating a label needs fresh grants.
 
 ## 2026-12-15 Fill missing chat attachments
 
