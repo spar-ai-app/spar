@@ -84,9 +84,15 @@ key storage, recovery and permanent deletes. This is a proposal only.
   object before reuse. Reconcile concurrent Dropbox copies by validated
   identity. Reject unknown versions, unsafe lengths and mismatched addresses.
 - Verify tags before staging locally. Check exact count, length and full
-  SHA-256 in order before exposing a copy. Persist incremental SHA-256 state
-  with each offset in private SQLite, version it and test against node:crypto.
-  Node Hash objects cannot be serialized. Restart invalid state from zero.
+  digest in order before exposing a copy. The whole-file digest is SHA-256
+  over the ordered 32-byte part digests (fileDigest), the frozen files-v1
+  address format, not a persisted incremental SHA-256. Persist each part
+  digest and sealed receipt in private SQLite, version it and test against
+  node:crypto. No Node Hash object is kept across a restart. Restart invalid
+  state from zero. A send reads each part only while the slot generation and
+  the stored size or layout still match what was measured, and checks them
+  again before it reports done, so a copy that changed mid-send is reported
+  as changed and never published cut to the old size.
 - For large files stage chunks under a hidden generation and switch the
   visible generation atomically. Adapt all chunk readers, export and cleanup
   to resolve that pointer, with existing attachment_id as the default.
@@ -194,6 +200,8 @@ key storage, recovery and permanent deletes. This is a proposal only.
   denied access and deletion. Repeat on real Dropbox before release.
 
 PR 2 note (16 Dec): the swap replaces chunks in place inside one write transaction instead of switching a hidden generation, re-cutting staged parts into the importer's 48 KiB chunks so existing readers and exports are unchanged. Readers take one snapshot per file, so they never see a mixed copy. Before PR 5 enables file work, cap the in-place size per tick or add the generation pointer, since the swap holds the write lock for the whole file.
+
+PR 3 note (16 Dec): `lib/hub/sync-objects.js` seals one part per object under `spar-sync/files-v1/<2 hex>/<64 hex>.obj`, using the journal's AES-256-GCM and the group key from the existing key store, with naming and part keys derived by HKDF (nothing new is stored). The associated data (version, group, type, relative name) is rebuilt by the reader, not stored, so a moved, reordered or cross-group object fails authentication. Objects are written to a private temporary file and linked into place without overwrite, and only a copy that fails authentication is replaced by rename. `lib/hub/sync-transfer.js` hashes and seals a file part by part: part digests are kept in `file_send_parts` (created on first send), because the file digest is the SHA-256 of the part digests and a Node Hash cannot be saved, so a restart continues from the last hashed or sealed part. Parts are re-read and re-checked against their saved digest when sealed. Receiving authenticates each object, checks its header against the offer, stages it and verifies the copy, and reports refusals by fixed word. Not done here: manifests (the offer is passed in), merge and replay of an older whole-file version (PR 4), reaping abandoned temporary files and orphaned objects (PR 4), workers, budgets and enablement (PR 5).
 
 ### Ordered PRs and rollback
 

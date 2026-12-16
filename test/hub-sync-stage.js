@@ -10,7 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { openHub } = require('../lib/hub/store');
 const stage = require('../lib/hub/sync-stage');
-const { exportCanonical, deleteConversation } = require('../lib/hub/owner');
+const { exportCanonical, deleteConversation, redactHub } = require('../lib/hub/owner');
 const { resumeContext } = require('../lib/hub/continuity');
 const { saveChunks } = require('../lib/hub/import-payload');
 const { saveBlob } = require('../lib/hub/artifacts');
@@ -416,6 +416,112 @@ module.exports = function testStage(ok) {
       assert.deepEqual(stage.tick(db), { cleaned: 0, verified: 0, swapped: 1, refused: [], deferred: 0 });
       assert.deepEqual(decoded(exported(db)).t5, Buffer.from('fifth file'));
       ok('a tick cleans, verifies, then swaps last, and a swap that has started finishes after the deadline');
+    }
+
+    // 12 --------------------------------------------------------------------------------------------
+    {
+      const text = Buffer.from('abc');
+      const note = JSON.stringify({ name: 'plan.txt', size: text.length, sha256: sha(text), created: true, match_id: 'match-1' });
+      const build = name => {
+        const db = seed(hub(name), [{ id: 'plan', kind: 'spar-file', status: 'present', note }, { id: 'plain' }]);
+        // The message already keeps a retained copy of some other file.
+        saveBlob(db, 'm', sha('other bytes'), Buffer.from('other bytes'));
+        return db;
+      };
+      const db = build('poison');
+      stageAll(db, 'a-plan', 'plan', text);
+      assert.deepEqual(stage.swap(db, 'a-plan', 1), { swapped: false, reason: 'checksum' });
+      db.exec('BEGIN IMMEDIATE; ROLLBACK');
+      assert.equal(stage.staged(db, 'a-plan', 1), null);
+      assert.deepEqual(db.prepare('SELECT sha256 FROM artifact_sources').all().map(row => row.sha256), [sha('other bytes')]);
+      assert.equal(db.prepare('SELECT count(*) AS n FROM artifact_blobs').get().n, 1);
+
+      // A refusal in one swap leaves the next swap in the same tick unharmed.
+      const again = build('poison-tick');
+      stageAll(again, 'a-plan', 'plan', text);
+      stageAll(again, 'b-plain', 'plain', Buffer.from('plain bytes'));
+      assert.deepEqual(stage.tick(again), { cleaned: 0, verified: 2, swapped: 1, refused: [{ job: 'a-plan', reason: 'checksum' }], deferred: 0 });
+      assert.deepEqual(decoded(exported(again)).plain, Buffer.from('plain bytes'));
+      assert.equal(stagedRows(again).jobs, 0);
+
+      // Any other failure inside a swap is reported for that job and does not stop the rest of the tick.
+      const crash = seed(hub('poison-throw'), [{ id: 'one' }, { id: 'two' }]);
+      stageAll(crash, 'a-one', 'one', Buffer.from('first'));
+      stageAll(crash, 'b-two', 'two', Buffer.from('second'));
+      let thrown = false;
+      const result = stage.tick(crash, { trace: name => {
+        if (name === 'rechecked' && !thrown) {
+          thrown = true;
+          throw new Error('disk problem with private details');
+        }
+      } });
+      assert.deepEqual(result, { cleaned: 0, verified: 2, swapped: 1, refused: [{ job: 'a-one', reason: 'error' }], deferred: 0 });
+      crash.exec('BEGIN IMMEDIATE; ROLLBACK');
+      assert.deepEqual(decoded(exported(crash)).two, Buffer.from('second'));
+      assert.equal(decoded(exported(crash)).one, null);
+      assert.deepEqual(stage.tick(crash), { cleaned: 0, verified: 0, swapped: 1, refused: [], deferred: 0 });
+      assert.deepEqual(decoded(exported(crash)).one, Buffer.from('first'));
+      ok('a retained copy with another checksum is refused and discarded, and one failing swap never stops the others in a tick');
+    }
+
+    // 13 --------------------------------------------------------------------------------------------
+    {
+      const secret = Buffer.from('notes with a token: ghp_' + 'Ab3Cd4'.repeat(6) + '\n');
+      const db = seed(hub('redact'), [{ id: 'verified' }, { id: 'partial' }, { id: 'kept', status: 'present', content: Buffer.from('kept') }]);
+      stageAll(db, 'job-verified', 'verified', secret);
+      assert.equal(stage.verify(db, 'job-verified', 1).ok, true);
+      const half = pattern(partBytes + 10, 6);
+      const list = begin(db, 'job-partial', 'partial', half);
+      stage.stagePart(db, 'job-partial', 1, 0, list[0], sha(list[0]));
+      assert.deepEqual(stagedRows(db), { jobs: 2, parts: 2 });
+
+      const preview = redactHub(db, { dryRun: true });
+      assert.deepEqual(preview.rows, { file_stage_jobs: 2 });
+      assert.deepEqual(stagedRows(db), { jobs: 2, parts: 2 });
+      const report = redactHub(db);
+      assert.equal(report.rows.file_stage_jobs, 2);
+      // Staged bytes were never swept, so none may be swapped in later. Both copies are fetched again.
+      assert.deepEqual(stagedRows(db), { jobs: 0, parts: 0 });
+      assert.deepEqual(stage.swap(db, 'job-verified', 1), { swapped: false, reason: 'gone' });
+      assert.deepEqual(decoded(exported(db)).verified, null);
+      assert.deepEqual(decoded(exported(db)).kept, Buffer.from('kept'));
+      stageAll(db, 'job-verified', 'verified', secret);
+      assert.equal(stage.staged(db, 'job-verified', 1).state, 'staging');
+      // Nothing staged means nothing to report.
+      assert.equal(redactHub(seed(hub('redact-empty'), [{ id: 'x' }])).rows.file_stage_jobs, undefined);
+      ok('a redaction sweep discards staged copies so bytes it never saw are fetched again, and a dry run keeps them');
+    }
+
+    // 14 --------------------------------------------------------------------------------------------
+    {
+      // The recheck refuses a retained-copy conflict exactly where the swap would use the retained path:
+      // a spar-file of one part or less. Everywhere else the swap never throws, so nothing is refused.
+      const note = bytes => JSON.stringify({ name: 'plan.txt', size: bytes.length, sha256: sha(bytes), created: true, match_id: 'match-1' });
+      const text = Buffer.from('abc');
+      const doc = pattern(partBytes + 100, 12);
+      const empty = Buffer.alloc(0);
+      const db = seed(hub('retained'), [
+        { id: 'same', kind: 'spar-file', status: 'present', note: note(text) },
+        { id: 'empty', kind: 'spar-file', message: 'other', status: 'present', note: note(empty) },
+        { id: 'doc', kind: 'spar-file', status: 'present', note: note(doc) }
+      ]);
+      // The retained copy of message m is a different file, so only the large copy (chunked) can swap there.
+      saveBlob(db, 'm', sha('other bytes'), Buffer.from('other bytes'));
+      saveBlob(db, 'other', sha('more other bytes'), Buffer.from('more other bytes'));
+      stageAll(db, 'a-same', 'same', text);
+      stageAll(db, 'b-empty', 'empty', empty);
+      stageAll(db, 'c-doc', 'doc', doc);
+      assert.deepEqual(stage.tick(db), { cleaned: 0, verified: 3, swapped: 1,
+        refused: [{ job: 'a-same', reason: 'checksum' }, { job: 'b-empty', reason: 'checksum' }], deferred: 0 });
+      assert.deepEqual(decoded(exported(db)).doc, doc);
+      assert.equal(stagedRows(db).jobs, 0);
+      // A retained copy that already has the same checksum is fine, and so is no retained copy at all.
+      const fresh = seed(hub('retained-same'), [{ id: 'same', kind: 'spar-file', status: 'present', note: note(text) }]);
+      saveBlob(fresh, 'm', sha(text), text);
+      stageAll(fresh, 'a-same', 'same', text);
+      assert.deepEqual(stage.tick(fresh), { cleaned: 0, verified: 1, swapped: 1, refused: [], deferred: 0 });
+      assert.deepEqual(decoded(exported(fresh)).same, text);
+      ok('a retained copy with another checksum is refused only where the swap would use it, and never thrown from the tick');
     }
   } finally {
     for (const db of open) db.close();
