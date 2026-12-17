@@ -536,6 +536,248 @@ module.exports = async ok => {
     assert(!fs.readFileSync(log, 'utf8').includes(key));
     ok('a live Claude API budget lock is never cleared, and a failed settlement keeps the reservation');
 
+    // A settle that fails on every try (a live lock holder here) after an overrun must not lose the overrun
+    // or claim the budget is off.
+    {
+      const haiku = 'claude-haiku-5-5';
+      const overrunReply = () => plain('Over.', { input_tokens: 100000 }, 'end_turn', 128000);
+      const overrunCost = 100000 * 100 + 128000 * 500; // Above the reservation of a short prompt.
+      const marks = () => fs.readdirSync(dir).filter(name => name.startsWith('anthropic-budget.json.overrun-'));
+      const lastLog = () => JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n').pop());
+      const reserved = text => anthropic.reservationFor(haiku, Buffer.byteLength(SYSTEM + text, 'utf8') + 16 + 64, false);
+      const fresh = () => { configure(['--cap', '100', '--until', until()], () => {}); warnings.length = 0; };
+      const waitBefore = budget.setLockWait(100);
+      try {
+        // 1. Overrun, settle fails every time: the overrun is saved and the next reserve is refused.
+        fresh();
+        const start = readBudget();
+        const text = 'Overrun question';
+        assert.ok(overrunCost > reserved(text));
+        respond = () => {
+          plantLock(process.pid);
+          return overrunReply();
+        };
+        assert.equal((await make(haiku).play({ prompt: text })).text, 'Over.');
+        fs.rmSync(lock, { recursive: true });
+        assert.equal(nano(readBudget().spent_usd), nano(start.spent_usd) + reserved(text));
+        assert.notEqual(readBudget().until, '1970-01-01T00:00:00.000Z');
+        assert.equal(lastLog().cost_usd, overrunCost / 1e9);
+        assert.equal(lastLog().settle_failed, true);
+        assert.equal(warnings.some(line => /now off/.test(line)), false);
+        assert.equal(warnings.length, 1);
+        assert.match(warnings[0], /could not be updated.*saved.*refuses further calls/);
+        assert.equal(marks().length, 1);
+        const markFile = path.join(dir, marks()[0]);
+        assert.equal(fs.statSync(markFile).mode & 0o777, 0o600);
+        const mark = JSON.parse(fs.readFileSync(markFile, 'utf8'));
+        assert.deepEqual([mark.reservation, mark.cost, typeof mark.reservation_id], [reserved(text), overrunCost, 'string']);
+        const sent = requests.length;
+        respond = () => assert.fail('a refused call must not send a request');
+        await assert.rejects(make(haiku).play({ prompt: 'Next' }), /switched off because an earlier call cost more/);
+        assert.equal(requests.length, sent);
+        assert.equal(nano(readBudget().spent_usd), nano(start.spent_usd) + overrunCost);
+        assert.equal(readBudget().until, '1970-01-01T00:00:00.000Z');
+        assert.deepEqual(marks(), []);
+        await assert.rejects(make(haiku).play({ prompt: 'Again' }), /no budget set/);
+        assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.tmp')), []);
+
+        // 2. The same overrun already applied (a crash before the marker was removed) is not counted twice.
+        fresh();
+        const id = '11111111-2222-4333-8444-555555555555';
+        const again = readBudget();
+        fs.writeFileSync(file, JSON.stringify({ ...again, reconciled: [...(again.reconciled ?? []), id] }));
+        fs.writeFileSync(path.join(dir, 'anthropic-budget.json.overrun-' + id), JSON.stringify({ version: 1,
+          reservation_id: id, reservation: 1000, cost: 5000000, exceeded_bound: false, time: new Date().toISOString() }), { mode: 0o600 });
+        respond = () => plain('After a crash.');
+        assert.equal((await make(haiku).play({ prompt: 'Next' })).text, 'After a crash.');
+        assert.equal(nano(readBudget().spent_usd), nano(again.spent_usd) + 50 * 100 + 200 * 500);
+        assert.deepEqual(marks(), []);
+
+        // 3. Settle fails and the overrun is not above the reservation: the reservation stays, no off message.
+        fresh();
+        const small = readBudget();
+        const quiet = 'Quiet question';
+        respond = () => {
+          plantLock(process.pid);
+          return plain('Fine.');
+        };
+        await make(haiku).play({ prompt: quiet });
+        fs.rmSync(lock, { recursive: true });
+        assert.equal(nano(readBudget().spent_usd), nano(small.spent_usd) + reserved(quiet));
+        assert.equal(readBudget().until, small.until);
+        assert.deepEqual(marks(), []);
+        assert.equal(lastLog().cost_usd, reserved(quiet) / 1e9);
+        assert.equal(lastLog().settle_failed, true);
+        assert.deepEqual(warnings, ['WARNING: Claude API spend could not be settled, so the full reservation stays in the budget.']);
+        respond = () => plain('Still open.');
+        assert.equal((await make(haiku).play({ prompt: 'Next' })).text, 'Still open.');
+
+        // 4. Neither settle nor the marker can be written: the overrun is kept in memory and in the spend log,
+        // the warning says so, and the next call applies it and is refused.
+        const failBoth = async () => {
+          respond = () => {
+            plantLock(process.pid);
+            return overrunReply();
+          };
+          const realRename = fs.renameSync;
+          fs.renameSync = (from, to) => {
+            if (String(to).includes('.overrun-')) throw Object.assign(new Error('read-only'), { code: 'EROFS' });
+            return realRename(from, to);
+          };
+          try { await make(haiku).play({ prompt: text }); } finally { fs.renameSync = realRename; }
+          fs.rmSync(lock, { recursive: true });
+        };
+        const ids = () => readBudget().reconciled ?? [];
+        fresh();
+        const blocked = readBudget();
+        const idsBlocked = ids().length;
+        await failBoth();
+        assert.equal(warnings.some(line => /now off/.test(line)), false);
+        assert.equal(warnings.length, 1);
+        assert.match(warnings[0], /could not be updated or saved.*not off.*memory.*spend log.*next spar call.*another one.*applies it.*switches the budget off/);
+        assert.deepEqual(marks(), []);
+        assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.tmp')), []);
+        assert.equal(lastLog().cost_usd, overrunCost / 1e9);
+        assert.equal(lastLog().settle_failed, true);
+        // The log line carries the whole record, so another process can apply it.
+        assert.deepEqual([typeof lastLog().reservation_id, lastLog().reservation, lastLog().cost, lastLog().exceeded_bound],
+          ['string', reserved(text), overrunCost, true]);
+        assert.equal(readBudget().until, blocked.until);
+        const beforeRefusal = requests.length;
+        respond = () => assert.fail('a refused call must not send a request');
+        await assert.rejects(make(haiku).play({ prompt: 'Next' }), /switched off because an earlier call cost more/);
+        assert.equal(requests.length, beforeRefusal);
+        assert.equal(nano(readBudget().spent_usd), nano(blocked.spent_usd) + overrunCost);
+        assert.equal(readBudget().until, '1970-01-01T00:00:00.000Z');
+        assert.equal(ids().length, idsBlocked + 1);
+        fresh(); // Setting the budget again must not count the same overrun a second time.
+        assert.equal(ids().length, idsBlocked + 1);
+        assert.equal(nano(readBudget().spent_usd), nano(blocked.spent_usd) + overrunCost);
+        respond = () => plain('Checked.');
+        assert.equal((await make(haiku).play({ prompt: 'Next' })).text, 'Checked.');
+
+        // 4b. Setting the budget again applies the kept overrun, it never just forgets it.
+        fresh();
+        const kept = readBudget();
+        await failBoth();
+        warnings.length = 0;
+        fresh();
+        assert.equal(nano(readBudget().spent_usd), nano(kept.spent_usd) + overrunCost);
+        assert.notEqual(readBudget().until, '1970-01-01T00:00:00.000Z');
+        respond = () => plain('Checked again.');
+        assert.equal((await make(haiku).play({ prompt: 'Next' })).text, 'Checked again.');
+        const settledOnce = nano(readBudget().spent_usd);
+        fresh();
+        assert.equal(nano(readBudget().spent_usd), settledOnce);
+
+        // 4c. The spend log cannot be written either: the warning says the overrun lives only in this process's
+        // memory and never claims a log record. The next call in this process still applies it and is refused.
+        fresh();
+        const memoryOnly = readBudget();
+        const realWrite = fs.writeSync;
+        fs.writeSync = (fd, data, ...rest) => {
+          if (typeof data === 'string' && data.includes('"settle_failed"')) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+          return realWrite(fd, data, ...rest);
+        };
+        warnings.length = 0;
+        try { await failBoth(); } finally { fs.writeSync = realWrite; }
+        assert.equal(warnings.length, 1);
+        assert.match(warnings[0], /could not be updated or saved.*not off.*only in this spar process's memory.*lost when this process exits.*refuses further calls on this key in this process.*Check the budget.*spar keys budget/);
+        assert.doesNotMatch(warnings[0], /kept in the memory|and in the spend log|saved in the spend log|another one|applies it/);
+        assert.equal(lastLog().settle_failed, undefined); // No record of this overrun reached the log.
+        assert.deepEqual(marks(), []);
+        respond = () => assert.fail('a refused call must not send a request');
+        await assert.rejects(make(haiku).play({ prompt: 'Next' }), /switched off because an earlier call cost more/);
+        assert.equal(nano(readBudget().spent_usd), nano(memoryOnly.spent_usd) + overrunCost);
+
+        // 6. A new spar process (empty memory) reads the overrun from the spend log and refuses.
+        fresh();
+        const crossed = readBudget();
+        await failBoth();
+        warnings.length = 0;
+        const child = spawnSync(process.execPath, ['-e', `
+          const budget = require(${JSON.stringify(path.join(__dirname, '..', 'lib', 'anthropic-budget'))});
+          budget.charge('claude-haiku-5-5', 1000, () => async () => { console.log('SENT'); throw new Error('sent'); })
+            .catch(error => console.log(error.message));`], { env: { ...process.env, HOME: home }, encoding: 'utf8' });
+        assert.doesNotMatch(child.stdout, /SENT/);
+        assert.match(child.stdout, /switched off because an earlier call cost more/);
+        assert.equal(nano(readBudget().spent_usd), nano(crossed.spent_usd) + overrunCost);
+        assert.equal(readBudget().until, '1970-01-01T00:00:00.000Z');
+        // The in-memory copy of this process was already applied by that child, and applies only once.
+        fresh();
+        assert.equal(nano(readBudget().spent_usd), nano(crossed.spent_usd) + overrunCost);
+        // A settle_failed line that is not an overrun, or has no record, changes nothing.
+        const idle = readBudget();
+        fs.appendFileSync(log, JSON.stringify({ time: 't', model: haiku, cost_usd: 1, settle_failed: true }) + '\n');
+        fs.appendFileSync(log, JSON.stringify({ time: 't', model: haiku, cost_usd: 1, settle_failed: true,
+          reservation_id: '99999999-2222-4333-8444-555555555555', reservation: 900, cost: 800, exceeded_bound: false }) + '\n');
+        // A real overrun that belongs to another key (key_id differs from this ledger's, which has none) is not applied.
+        fs.appendFileSync(log, JSON.stringify({ time: 't', model: haiku, cost_usd: 1, settle_failed: true, key_id: 'someone-else',
+          reservation_id: '88888888-2222-4333-8444-555555555555', reservation: 1000, cost: 5000000, exceeded_bound: false }) + '\n');
+        respond = () => plain('Lines ignored.');
+        assert.equal((await make(haiku).play({ prompt: 'Next' })).text, 'Lines ignored.');
+        assert.equal(nano(readBudget().spent_usd), nano(idle.spent_usd) + 50 * 100 + 200 * 500);
+
+        // 7. The settle write landed but releasing the lock failed: the overrun is settled once, with no marker,
+        // no settle_failed line and no "not off yet" message, and it is not applied again later.
+        fresh();
+        const landed = readBudget();
+        const idsLanded = ids().length;
+        let failUnlock = false;
+        respond = () => {
+          failUnlock = true;
+          return overrunReply();
+        };
+        const renameBefore = fs.renameSync;
+        fs.renameSync = (from, to) => {
+          if (failUnlock && from === lock && String(to).endsWith('.old')) throw Object.assign(new Error('busy'), { code: 'EPERM' });
+          return renameBefore(from, to);
+        };
+        try { await make(haiku).play({ prompt: text }); } finally { fs.renameSync = renameBefore; failUnlock = false; }
+        fs.rmSync(lock, { recursive: true, force: true }); // The failed release left this process's own lock behind.
+        assert.equal(nano(readBudget().spent_usd), nano(landed.spent_usd) + overrunCost);
+        assert.equal(readBudget().until, '1970-01-01T00:00:00.000Z');
+        assert.equal(ids().length, idsLanded + 1);
+        assert.deepEqual(marks(), []);
+        assert.equal(lastLog().settle_failed, undefined);
+        assert.equal(lastLog().cost_usd, overrunCost / 1e9);
+        assert.deepEqual(warnings, ['WARNING: Claude API cost exceeded its reservation. The budget is now off.']);
+        const afterLanding = nano(readBudget().spent_usd);
+        fresh();
+        respond = () => plain('Once.');
+        assert.equal((await make(haiku).play({ prompt: 'Next' })).text, 'Once.');
+        assert.equal(nano(readBudget().spent_usd), afterLanding + 50 * 100 + 200 * 500);
+
+        // 8. An overrun that settles normally is remembered as applied, so a saved record for it never counts again.
+        fresh();
+        const idsNormal = ids().length;
+        respond = overrunReply;
+        await make(haiku).play({ prompt: text });
+        assert.equal(ids().length, idsNormal + 1);
+        assert.match(ids().at(-1), /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+
+        // 5. The budget file is gone: the overrun is saved, and setting a new budget starts clean.
+        fresh();
+        respond = () => {
+          fs.rmSync(file);
+          return overrunReply();
+        };
+        await make(haiku).play({ prompt: text });
+        assert.equal(warnings.length, 1);
+        assert.match(warnings[0], /could not be updated.*saved/);
+        assert.equal(marks().length, 1);
+        respond = () => assert.fail('a refused call must not send a request');
+        await assert.rejects(make(haiku).play({ prompt: 'Next' }), /budget file is missing/);
+        fresh();
+        assert.deepEqual(marks(), []);
+        respond = () => plain('New budget.');
+        assert.equal((await make(haiku).play({ prompt: 'Next' })).text, 'New budget.');
+        // The old overrun's log line belongs to the budget that is gone, so it is not applied to the new one.
+        assert.equal(nano(readBudget().spent_usd), 50 * 100 + 200 * 500);
+      } finally { budget.setLockWait(waitBefore); }
+      ok('a settle that fails after an overrun saves the overrun, refuses the next call until it is recorded, logs the real cost and never claims the budget is off');
+    }
+
     // Availability needs the model's smallest reservation, with search when the run has web on.
     const runPlayers = require('../lib/hub/run-players');
     const runLeases = require('../lib/hub/run-leases');
