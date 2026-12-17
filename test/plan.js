@@ -540,6 +540,14 @@ module.exports = function checkPlan(ok, run) {
   assert.match(r.prompt(1), /build a parser with an icon/);
   ok('plan: spar plan runs one cheap planner turn and prints one line per piece');
 
+  const iconOptions = { history: true, env: { FAKE_REPLY: JSON.stringify([piece('Make an icon', 'image')]) } };
+  const single = ['plan', '--players', 'claude,codex', 'make an icon'];
+  const skipped = 'skipped: Claude, no matching capability';
+  r = run(single, iconOptions);
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stdout.split('\n').includes(skipped), r.stdout);
+  assert.deepEqual(JSON.parse(run([...single, '--json'], iconOptions).stdout).notices, [skipped]);
+
   r = run(['plan', '--json', '--planner', 'codex', '--players', 'claude,codex', 'build a parser'], { history: true, env: { FAKE_REPLY: reply } });
   assert.equal(r.status, 0, r.stderr);
   const json = JSON.parse(r.stdout);
@@ -588,7 +596,10 @@ module.exports = function checkPlan(ok, run) {
     assert.equal(r.status, 3, r.stderr);
     assert.match(r.stderr, /Using one piece for the whole task/);
     const out = r.stdout.trim().split('\n');
-    assert.equal(out.length, 2);
+    assert.equal(out.length, 4);
+    assert.ok(out.includes('skipped: Gemini, ' + (code ? 'no matching capability' : 'another player ranked higher')));
+    assert.ok(out.includes('skipped: ChatGPT, another player ranked higher'));
+    assert.equal(out[3], 'Plan only. Nothing was run.');
     assert.match(out[0], code ? /^1\. tidy the readme \(code, medium\) -> (claude|codex) / : /^1\. tidy the readme \(writing, medium\) -> claude /);
   }
   r = run(['plan', '--players', 'gemini', 'tidy the readme'], { history: true, env: { FAKE_SIGNED_OUT: 'agy' } });

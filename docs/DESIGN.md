@@ -8,6 +8,13 @@
 - Fail a web-on turn with no search and record the diagnostic through existing run warnings and failure codes. Only a completed search item whose action is a search counts as searched. A page open or find in a page alone does not. Preserve actual launch errors and cancellation.
 
 **Tests and rollback.** Check exact arguments, forbidden streams, missing search, saved failures and successful search with stand-ins. No schema change. Revert the recipe and re-probe if a CLI changes its stream.
+## 2026-12-16: Explain automatic picks
+
+Terminal plan text and JSON share the skip line with connector notices.
+Task-only MCP previews use the run picker. Saved plans keep the original
+reasons through approval and results on Claude Desktop, claude.ai web and
+phone, ChatGPT and Gemini on local and remote hosts including PCs.
+Selection, named runs and storage schemas are unchanged.
 
 ## 2026-12-16: Hub sync carries attachment files
 

@@ -67,7 +67,7 @@ async function testRemote(ok = console.log, { http = true } = {}) {
       const greeting = wireRequest('initialize', { protocolVersion: '2025-06-18' });
       const listing = wireRequest('tools/list');
       assert.equal(createHash('sha256').update(JSON.stringify([greeting.instructions, listing])).digest('hex'),
-        'd0fc47c0f65f076c7a7a046d0db4fe07e3cf519f08c69393fe3f690ce5d76f00');
+        '889f8dbb52ae000b98bf2f2d03c6c71dde45b556ab2b45f52b20e9ad689e91d7');
       ok('remote MCP keeps its original instructions, tool names and descriptions with SPAR_MACHINE set');
       const auditEntries = [];
       const bridge = createMcpHandler({
