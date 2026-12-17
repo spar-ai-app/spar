@@ -29,7 +29,7 @@ module.exports = function testUsage(ok) {
   const message = /Claude's plan limit is used up until .+ and more turns would bill paid extra usage\. Say if you want to allow it\./;
 
   try {
-    const { createUsage, observation } = require('../lib/usage');
+    const { createUsage, observation, claudeAccount } = require('../lib/usage');
     const allowed = { type: 'rate_limit_event', rate_limit_info: {
       status: 'allowed', rateLimitType: 'five_hour', unifiedWindows: { five_hour: { utilization: 1.05 } }
     } };
@@ -37,9 +37,10 @@ module.exports = function testUsage(ok) {
     {
       const meters = createUsage({ home, now: () => observed });
       const id = 'claude@lake';
+      claudeAccount(id, fixture.signIn);
       const old = observed - 11 * 3600000;
       meters.observe(id, claude, old);
-      assert.match(meters.describe(id), /read 11 h ago, lake, may be out of date/);
+      assert.match(meters.describe(id), /read 11 h ago, Max, may be out of date/);
       assert.deepEqual(meters.rank([id, 'gemini']), [id, 'gemini']);
       assert.equal(meters.refusal(id), undefined);
       assert.equal(meters.overage(id), false);
@@ -50,10 +51,14 @@ module.exports = function testUsage(ok) {
       assert.deepEqual(meters.rank([id, 'gemini']), ['gemini']);
       assert.match(meters.refusal(id), /claude@lake's plan limit is used up/);
       const saved = JSON.parse(fs.readFileSync(file, 'utf8'))[id];
-      fs.writeFileSync(file, JSON.stringify({ 'claude@pine': saved }));
-      assert.deepEqual(meters.rank(['claude@pine', 'gemini']), ['claude@pine', 'gemini']);
-      assert.equal(meters.refusal('claude@pine'), undefined);
-      assert.equal(plan.usageFor(meters, 'claude@pine', undefined, observed).used, null);
+      for (const status of [{ ...fixture.signIn, orgId: 'green-pine' }, undefined]) {
+        claudeAccount(id, status);
+        assert.deepEqual(meters.rank([id, 'gemini']), [id, 'gemini']);
+        assert.equal(meters.refusal(id), undefined);
+        assert.equal(meters.overage(id), false);
+        assert.equal(plan.usageFor(meters, id, undefined, observed).used, null);
+      }
+      claudeAccount(id, fixture.signIn);
       delete saved.latest.account;
       delete saved.latest.read_at;
       fs.writeFileSync(file, JSON.stringify({ [id]: { latest: saved.latest, blocks: { seven_day: { reset } } } }));
@@ -76,6 +81,7 @@ module.exports = function testUsage(ok) {
     for (const memoryOnly of [true, false]) {
       const store = createUsage({ home, memoryOnly, now: () => clock });
       const id = memoryOnly ? 'claude@memory' : 'claude@disk';
+      claudeAccount(id, fixture.signIn);
       store.observe(id, warning, observed);
       store.observe(id, allowed, observed + 1);
       const reader = memoryOnly ? store : createUsage({ home, now: () => clock });
@@ -216,6 +222,22 @@ module.exports = function testUsage(ok) {
     fs.unlinkSync(file);
     ok('a usage writer recovers a lock left by an exited process');
 
+    {
+      const first = run(match, { FAKE_CLAUDE_USAGE: JSON.stringify(claude), FAKE_CLAUDE_PLAN: 'max' });
+      assert.match(first.stderr, message);
+      const switched = run(['--no-history', ...match], { FAKE_CLAUDE_PLAN: 'team' });
+      assert.equal(switched.status, 0, 'Team must not inherit the Max limit: ' + switched.stderr);
+      assert.equal(JSON.parse(fs.readFileSync(file)).claude.latest.account, 'Max');
+      assert.match(run(['usage']).stderr, /read 0 min ago, Max/);
+      assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /blue-lake/);
+      for (const org of ['green-pine', '']) {
+        const other = run(['--no-history', ...match], { FAKE_CLAUDE_ORG: org });
+        assert.equal(other.status, 0, other.stderr);
+      }
+      assert.match(run(['--no-history', ...match]).stderr, message);
+      fs.unlinkSync(file);
+      ok('switching the default Claude sign-in from Max to Team leaves the Max limit behind');
+    }
     result = run(['--no-history', ...match], { FAKE_CLAUDE_USAGE: JSON.stringify(claude) });
     assert.match(result.stderr, message);
     assert.match(result.stderr, /1 turn ·/);
@@ -234,7 +256,7 @@ module.exports = function testUsage(ok) {
     assert.doesNotMatch(result.stderr, /MATCH REPORT/);
     assert.match(run(['players', 'list']).stderr, /seven_day 100% used, resets .+, on paid overage/);
     assert.match(run(['doctor']).stderr, /claude usage: seven_day 100% used, resets .+, on paid overage/);
-    assert.match(run(['usage']).stderr, /seven_day 100% used, resets .+, on paid overage, read 0 min ago, default/);
+    assert.match(run(['usage']).stderr, /seven_day 100% used, resets .+, on paid overage, read 0 min ago, Max/);
     ok('saved private usage blocks later turns and appears in list and doctor');
 
     assert.equal(run(['players', 'overage', 'claude', 'on']).status, 0);
@@ -255,13 +277,14 @@ module.exports = function testUsage(ok) {
     assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).codex.latest.windows[0].used, 24);
     const reading = JSON.parse(fs.readFileSync(file, 'utf8')).codex.latest;
     assert.equal(Date.parse(reading.read_at), reading.observedAt);
-    assert.equal(reading.account, 'default');
+    assert.equal(reading.account, 'account unknown');
     ok('Codex rollout-only usage is collected and no-history leaves an existing usage file untouched');
 
     assert.equal(run(['players', 'overage', 'claude', 'off']).status, 0);
     const store = createUsage({ home });
     const expired = structuredClone(claude);
     expired.rate_limit_info.resetsAt = expired.rate_limit_info.unifiedWindows.seven_day.resetsAt = reset - 7200;
+    claudeAccount('claude', fixture.signIn);
     store.observe('claude', expired);
     result = run(['--no-history', ...match]);
     assert.equal(result.status, 0, result.stderr);
@@ -274,7 +297,7 @@ module.exports = function testUsage(ok) {
     assert.equal(result.status, 0, result.stderr);
     const refreshed = JSON.parse(fs.readFileSync(file, 'utf8')).gemini.latest;
     assert.equal(refreshed.windows.find(window => window.name === 'five_hour').used, 27);
-    assert.equal(refreshed.account, 'default');
+    assert.equal(refreshed.account, 'account unknown');
     assert.equal(Date.parse(refreshed.read_at), refreshed.observedAt);
     const refreshKeys = fs.readFileSync(path.join(state, 'keys-agy'), 'utf8').trim().split('\n').at(-1);
     assert.ok(!JSON.parse(refreshKeys).includes('SPAR_HUB_DIR'), 'Gemini usage refresh must not receive the hub path');
@@ -282,6 +305,7 @@ module.exports = function testUsage(ok) {
 
     const denied = structuredClone(claude);
     denied.rate_limit_info.isUsingOverage = false;
+    for (const id of ['claude@blocked', 'claude@also-blocked']) claudeAccount(id, fixture.signIn);
     store.observe('claude@blocked', denied);
     assert.match(store.refusal('claude@blocked'), /more turns would bill paid extra usage/);
     denied.rate_limit_info.overageStatus = 'rejected';
@@ -295,7 +319,9 @@ module.exports = function testUsage(ok) {
       const assert = require('node:assert/strict');
       const { usageRank } = require('./lib/usage');
       const players = ['claude@blocked', 'codex', 'gemini', 'claude', 'claude@also-blocked'];
-      assert.deepEqual(usageRank(players), ['claude', 'gemini', 'codex']);
+      const { claudeAccount } = require('./lib/usage');
+      for (const id of players.filter(name => name.startsWith('claude'))) claudeAccount(id, require('./test/fixtures/player-usage.json').signIn);
+      assert.deepEqual(usageRank(players), ['claude', 'codex', 'gemini']);
     `], { env, cwd: path.join(__dirname, '..'), encoding: 'utf8' });
     assert.equal(rankTest.status, 0, rankTest.stderr);
     const plain = observation('codex', { ...codex.payload, rate_limits: { primary: { used_percent: 0 } } });
@@ -340,6 +366,13 @@ module.exports = function testUsage(ok) {
           assert.ok(result.reply);
           assert.match(result.warnings[0], /more turns would bill paid extra usage/);
           await assert.rejects(tool('consult', params), /more turns would bill paid extra usage/);
+          const listed = async () => (await tool('list_players', { project })).items.find(item => item.id === 'claude');
+          assert.equal((await listed()).available, false);
+          process.env.FAKE_CLAUDE_PLAN = 'team';
+          const switched = await listed();
+          assert.equal(switched.available, true);
+          assert.equal(switched.account, 'Max');
+          delete process.env.FAKE_CLAUDE_PLAN;
           const { AGENTS } = require('./lib/agents');
           for (const [flag, status, code] of [
             ['guardedStop', 'guarded_stop', undefined],

@@ -37,7 +37,8 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
       let stops = 0;
       run.cliVersion = () => 'fake-claude test';
       run.managedClaudeSources = () => [];
-      run.runCli = (...args) => launch(...args);
+      run.runCli = async (...args) => args[1][0] === 'auth'
+        ? { code: 0, stdout: JSON.stringify(require('./test/fixtures/player-usage.json').signIn) } : launch(...args);
       const recipe = require('./lib/connector-recipes');
       const short = 'Short answer with two examples: <invoke name="one"> and <invoke name="two">.';
       const { runOwner } = require('./lib/hub/run-owner');

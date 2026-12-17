@@ -10,6 +10,7 @@
 - Terminal matches and connector plans and results now warn that Gemini may still search with web off. When you explicitly request no web search, automatic connector rosters skip Gemini and explain why.
 - Add a $0 local chat player with `spar keys add local qwen --url http://127.0.0.1:8080 --from-file <key-file>`. Check it with `spar doctor` and ask it with `spar --left local:qwen --turns 1 "Your question"`. Local-only terminal matches stay out of cloud sync. Mixed debates share replies and sync normally. Local players require an explicit terminal selection. Plain http works only on this machine; a PC on your tailnet needs https and its `.ts.net` name, not an IP address. Local players are never paired with a cloud player unless you name both, and a local endpoint starts with auto-pick off.
 - Usage meters show the account and age in the terminal and chat. Readings older than two hours or without a matching account no longer affect player choice.
+- Usage meters show the account and age in the terminal and chat. Readings older than two hours or without a verified matching sign-in no longer affect player choice.
 
 ### Other changes
 

@@ -181,9 +181,9 @@ Each profile has a private folder under `~/.spar/profiles`. Spar uses the accoun
 
 ### Player usage
 
-Run `spar usage` or `spar players list` to see the last reported limits. The terminal and chat tools show the age and profile of each reading. For example, `93% used, read 11 h ago, personal, may be out of date`. The label `default` means the provider's default sign-in. Use separate named profiles to tell accounts apart.
+Run `spar usage` or `spar players list` to see the last reported limits. The terminal and chat tools show the age and account of each reading. For example, `93% used, read 11 h ago, Max, may be out of date`. Claude shows the plan reported at sign-in. Readings without a recognized label, including older profile names, say `account unknown`.
 
-Only readings from the selected profile that are at most two hours old affect player choice. Older readings say `may be out of date`. Readings saved without a profile say `account unknown`. Successful turns refresh reported limits. API players without a percentage show unknown and keep their separate key budgets.
+Only readings up to two hours old with a verified account match affect player choice. Claude checks the plan and organization. Codex and Gemini readings without a verified account stay visible and do not affect picks. Older readings say `may be out of date`. Successful turns refresh reported limits. API players without a percentage show unknown and keep their separate key budgets.
 
 ### Code matches
 

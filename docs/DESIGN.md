@@ -4,9 +4,10 @@ Use the approved PR 1 plan below. On Mac and PC, test explicit local terminal pl
 Check local-only titles and segment titles as well as messages and match headers in live sync and snapshots. Refresh capture before pending replay. Use test/local-player.js for offline, auth, redirect and interrupted responses. Keep the existing registry and schema versions.
 ## 2026-12-16: Usage age and account
 
-- Store read time and safe player profile with each meter and each Claude limit window in lib/usage.js. Keep old data readable without migration.
+- Store read time and safe provider account with each meter and each Claude limit window in lib/usage.js. Keep old data readable without migration.
 - Show age, account and stale status in terminal usage, lists, runs, plans and image notices and in local and remote MCP for Claude, ChatGPT, Gemini and phone on Mac and PC.
 - Use only matching readings up to two hours old for ranking and limits. Keep API key budgets and live billing guards intact. Leave missing meters unknown.
+- Recheck Claude sign-in before using cached limits. Treat unverified accounts and old profile labels as unknown. Test a Max to Team switch on the same player.
 - Test old, missing and mismatched readings, fresh limits, successful refresh and JSON. A failed read keeps its original timestamp. Rollback can ignore added fields.
 
 ## 2026-12-16: Codex web search (M1)

@@ -23,7 +23,10 @@ agents.connectorRefusal = id => lockdown ? realRefusal(id) : null;
 require('../../lib/run').pinCli = () => process.execPath;
 agents.AGENTS.gemini.signedIn = async () => false;
 agents.AGENTS.codex.signedIn = async () => true;
-agents.AGENTS.claude.signedIn = async () => true;
+agents.AGENTS.claude.signedIn = async () => {
+  require('../../lib/usage').claudeAccount('claude', require('../fixtures/player-usage.json').signIn);
+  return true;
+};
 require('../../lib/openrouter').checkConnectorKey = async () => true;
 let recalled;
 const recall = require('../../lib/hub/recall');
@@ -145,6 +148,7 @@ const text = reply => {
     const usageEvent = structuredClone(require('../fixtures/player-usage.json').claude);
     const reset = Math.floor(Date.now() / 1000) + 3600;
     usageEvent.rate_limit_info.resetsAt = usageEvent.rate_limit_info.unifiedWindows.seven_day.resetsAt = reset;
+    await agents.AGENTS.claude.signedIn();
     require('../../lib/usage').createUsage({ home: root }).observe('claude', usageEvent);
     refused = text(await rpc(call, 'plan_run', { task: 'Question', players: ['Anthropic', 'codex'] }));
     assert.match(refused.error, /^Claude's plan limit is used up .*Players that work right now: gemini, codex, openrouter:test\/model\.$/);

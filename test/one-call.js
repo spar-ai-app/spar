@@ -235,6 +235,7 @@ module.exports = async function testOneCall(ok) {
     const event = structuredClone(require('./fixtures/player-usage.json').claude);
     const reset = Math.floor(Date.now() / 1000) + 3600;
     event.rate_limit_info.resetsAt = event.rate_limit_info.unifiedWindows.seven_day.resetsAt = reset;
+    require('../lib/usage').claudeAccount('claude', require('./fixtures/player-usage.json').signIn);
     usage.observe('claude', event);
     assert.equal(usage.overage('claude'), true);
     assert.equal(usage.overage('codex'), false);

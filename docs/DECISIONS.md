@@ -176,7 +176,7 @@ and warns on stderr. Only an injected test key reader can use a test endpoint.
 
 ## Player usage and paid overage (Maintainer)
 
-16 Dec 2026, maintainer request M5. Show the profile and age of each reading. Use only readings up to two hours old for the same account when ranking players or applying cached limits. Keep each Claude window's own reading time.
+16 Dec 2026, maintainer request M5. Show the provider plan and age of each reading. Match Claude sign-ins by plan and a hash of the organization ID. A profile name alone cannot verify an account. Use only readings up to two hours old for the same account when ranking players or applying cached limits. Keep each Claude window's own reading time.
 
 Store observations per subscription player ID in private local JSON. A no-history match can use saved settings and limits, and its new observations stay in memory. Claude paid overage stops further play unless the owner enabled it for that player. An elapsed provider reset clears the block. Codex utilization informs notices and ranking. API billing retains its own controls.
 
