@@ -161,6 +161,18 @@ childProcess.spawn = (file, args, options) => {
   return child;
 };
 
+// Tests end the fake Funnel the way a crash would: the route goes away and the child closes.
+global.fakeFunnel = {
+  exit() {
+    if (tunnelPort === undefined) return false;
+    tunnelPort = undefined;
+    tailscaleCalls(['crashed']);
+    child.exitCode = 1;
+    queueMicrotask(() => child.emit('close', 1));
+    return true;
+  }
+};
+
 global.fetch = async (url, options = {}) => {
   const target = new URL(url);
   let port;

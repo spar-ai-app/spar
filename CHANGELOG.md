@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- `spar remote start --private` no longer stops when the Tailscale Funnel (or named cloudflared tunnel) exits. It keeps the local server running and restarts the tunnel with backoff (1, 2, 5, 15, 30, then every 60 seconds), and `spar remote status` shows `tunnel`, `tunnel_down_since`, `tunnel_restarts` and `next_tunnel_retry_at`. Runs-only quick tunnels are unchanged and still stop with their tunnel.
+
 - New `spar budget` commands keep hard caps on budget scopes in five units (tokens, seconds, frames, requests, usd). Scopes form a tree: a child can never cap a unit above its parent or end after it, and one reservation checks every scope in its chain at once, so a child can never spend past its parent. The ledger is its own private file on this computer and is not yet connected to player turns (that is the next change).
 - Terminal matches and connector plans and results now warn that Gemini may still search with web off. When you explicitly request no web search, automatic connector rosters skip Gemini and explain why.
 
