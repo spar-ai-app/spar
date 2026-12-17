@@ -632,12 +632,33 @@ module.exports = async function testDeadlinePartial(ok) {
       // searches, streams text, then reports a command the turn must never run (FAKE_STREAM_BREACH).
       const breachEnv = { FAKE_STREAM_THEN_HANG: 'codex', FAKE_STREAM_PARTIAL: 'Unchecked breach text',
         FAKE_STREAM_SEARCHED: '1', FAKE_STREAM_BREACH: 'command_execution' };
-      const breachedTurn = (env, stop) => withEnv({ ...breachEnv, ...env }, async () => {
+      // A gated breach is written by the stand-in only when the test opens the gate, and the test then blocks
+      // until the line is in the output pipe. So the breach is already written, and not yet read, when the turn
+      // is stopped, and spar reads it after the stop on every platform. Nothing depends on a process that
+      // writes after it was killed.
+      const breachGate = name => {
+        const file = path.join(state, `breach-gate-${name}`);
+        fs.rmSync(file, { force: true });
+        fs.rmSync(`${file}.written`, { force: true });
+        return file;
+      };
+      const blockSync = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+      // Opens the gate and blocks this thread until the stand-in has written the breach, and until notBefore.
+      const releaseBreach = (file, notBefore = 0) => {
+        fs.writeFileSync(file, '');
+        const limit = Date.now() + 30_000;
+        while (!fs.existsSync(`${file}.written`) || Date.now() < notBefore) {
+          assert.ok(Date.now() < limit, 'the stand-in never wrote the breach');
+          blockSync(5);
+        }
+      };
+      const breachedTurn = (env, stop, beforeStop) => withEnv({ ...breachEnv, ...env }, async () => {
         const streamed = [];
         const signal = stop ? stop.signal : new AbortController().signal;
         try {
           await AGENTS.codex.play({ prompt: 'Compare maple and birch', cwd: root, web: true, usage: createUsage(), signal,
-            timeoutMs: stop ? 60_000 : cliDeadlineMs, onText: text => { streamed.push(text); stop?.abort(new Error('deadline')); } });
+            timeoutMs: stop ? 60_000 : cliDeadlineMs,
+            onText: text => { streamed.push(text); beforeStop?.(); stop?.abort(new Error('deadline')); } });
         } catch (error) { return { error, streamed }; }
         return assert.fail('a breached turn must throw');
       });
@@ -650,18 +671,30 @@ module.exports = async function testDeadlinePartial(ok) {
       };
       // The breach is seen, but the output stays open until the turn's own timeout fires.
       checkBreach(await breachedTurn({ FAKE_STREAM_HOLD: String(cliDeadlineMs * 3) }), 'breach before the timeout');
-      // The turn is stopped as soon as text arrives, and the breach comes later in output that is still flushing.
-      checkBreach(await breachedTurn({ FAKE_STREAM_BREACH_AFTER: '400' }, new AbortController()), 'breach after the stop');
+      // The turn is stopped as soon as text arrives. The breach is already in the pipe by then, so it is read
+      // in a later chunk, after the stop.
+      const stopGate = breachGate('stop');
+      checkBreach(await breachedTurn({ FAKE_STREAM_BREACH_GATE: stopGate }, new AbortController(), () => releaseBreach(stopGate)), 'breach after the stop');
 
-      // The same breach at a terminal match deadline: the breach reaches spar after the deadline has fired.
-      await withEnv({ ...breachEnv, FAKE_STREAM_BREACH_AFTER: String(cliDeadlineMs + 500) }, async () => {
+      // The same breach at a terminal match deadline: the first text blocks this thread until the breach is in
+      // the pipe and the deadline timer is due, so the timer fires first and the breach is read after it.
+      const deadlineGate = breachGate('deadline');
+      await withEnv({ ...breachEnv, FAKE_STREAM_BREACH_GATE: deadlineGate }, async () => {
         const history = startMatch({ left: 'codex', right: 'codex', files: [], models: {}, efforts: {}, web: true }, 'Breach at deadline', false);
+        let turnStarted = 0, released = false;
         const res = await play({
           task: 'Breach at deadline', left: 'codex', right: 'codex', leftAgent: AGENTS.codex, rightAgent: AGENTS.codex,
           web: true, webExplicit: true, code: false, interactive: false, auto: true, turns: 1,
           models: {}, efforts: {}, history, persistHistory: () => {}, quiet: true, noAnim: true, cwd: root,
-          turnDeadlineMs: cliDeadlineMs
+          turnDeadlineMs: cliDeadlineMs,
+          onTurnStart: () => { turnStarted ||= Date.now(); },
+          onText: () => {
+            if (released) return;
+            released = true;
+            releaseBreach(deadlineGate, turnStarted + cliDeadlineMs + 50);
+          }
         });
+        assert.ok(released, 'the stand-in never streamed text, so the breach at the deadline was not tested');
         const attempt = history.turns[0].attempts[0];
         assert.match(attempt.error, /Codex reported .*The reply was discarded\./, `the breach was not recorded: ${attempt.error}`);
         assert.equal(attempt.reply, undefined, 'a breach at the deadline saved a reply');

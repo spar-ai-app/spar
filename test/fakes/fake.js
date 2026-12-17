@@ -237,21 +237,28 @@ process.stdin.on('end', async () => {
         ...searched,
         { type: 'item.updated', item: { id: 'item-partial', type: 'agent_message', text: partial } },
       ];
-      // FAKE_STREAM_BREACH names an item the turn must never run. It arrives right after the text, or, with
-      // FAKE_STREAM_BREACH_AFTER (ms), later from a detached helper that keeps the output open meanwhile, as
-      // output that is still flushing when the turn is stopped. FAKE_STREAM_HOLD (ms) keeps the output open
-      // after an early breach, so the turn is still running when its timeout expires.
+      // FAKE_STREAM_BREACH names an item the turn must never run. It arrives right after the text, in the same
+      // write. FAKE_STREAM_HOLD (ms) keeps the output open through a detached helper after that early breach, so
+      // the turn is still running when its timeout expires.
+      // With FAKE_STREAM_BREACH_GATE (a file path) the breach is held back instead: this process waits for the
+      // gate file to appear, writes the breach line, then creates "<gate>.written" once the line has been handed
+      // to the output pipe. The test controls the order, so the breach is already in the pipe, unread, when it
+      // stops the turn. The process never writes after it was stopped, so no platform can lose the breach.
       const breach = process.env.FAKE_STREAM_BREACH;
-      if (breach) {
-        const event = { type: 'item.completed', item: { type: breach } };
-        const late = process.env.FAKE_STREAM_BREACH_AFTER;
-        if (late === undefined) streamEvents.push(event);
-        const wait = late === undefined ? +process.env.FAKE_STREAM_HOLD || 0 : +late;
-        const script = `setTimeout(() => { ${late === undefined ? '' : `process.stdout.write(${JSON.stringify(lines([event]))});`} }, ${wait})`;
-        require('child_process').spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'inherit', 'ignore'], detached: true }).unref();
+      const gate = process.env.FAKE_STREAM_BREACH_GATE;
+      const event = breach ? { type: 'item.completed', item: { type: breach } } : null;
+      if (event && !gate) streamEvents.push(event);
+      const hold = +process.env.FAKE_STREAM_HOLD || 0;
+      if (event && !gate && hold) {
+        require('child_process').spawn(process.execPath, ['-e', `setTimeout(() => {}, ${hold})`], { stdio: ['ignore', 'inherit', 'ignore'], detached: true }).unref();
       }
       process.stdout.write(lines(streamEvents));
-      setInterval(() => {}, 1000);
+      let sent = false;
+      setInterval(() => {
+        if (!event || !gate || sent || !fs.existsSync(gate)) return;
+        sent = true;
+        process.stdout.write(lines([event]), () => fs.writeFileSync(`${gate}.written`, ''));
+      }, gate ? 10 : 1000);
       return;
     }
     if (args.includes('--json')) {
