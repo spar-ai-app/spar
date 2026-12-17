@@ -23,7 +23,8 @@ if (who === 'codex' && args[0] === 'features' && args[1] === 'list') {
   process.exit(0);
 }
 if (who === 'codex' && args[0] === 'exec' && args[1] === '--help') {
-  console.log('--ignore-rules --ignore-user-config', process.env.FAKE_NO_MODEL ? '' : '-m, --model');
+  // FAKE_CODEX_NO_IGNORE_FLAG stands in for an older Codex whose exec has no --ignore-user-config.
+  console.log(process.env.FAKE_CODEX_NO_IGNORE_FLAG ? '--ignore-rules' : '--ignore-rules --ignore-user-config', process.env.FAKE_NO_MODEL ? '' : '-m, --model');
   process.exit(0);
 }
 if (args[0] === '--help') { console.log(process.env.FAKE_NO_MODEL ? 'help' : '--model'); process.exit(0); }
@@ -227,6 +228,19 @@ process.stdin.on('end', async () => {
         !args.includes('code_mode_host') && !process.env.FAKE_CODEX_NO_SEARCH &&
         !fs.existsSync(path.join(state, 'no-codex-search')) &&
         (!args.includes('--ignore-rules') || args.includes('web_search="live"') || args.includes('--search')));
+      // Recorded Codex steps (FAKE_CODEX_WEB_EVENTS) go in just before the final answer. A user MCP server
+      // (FAKE_CODEX_USER_MCP) stands for one in the user's config.toml, and it is called as real Codex 0.174
+      // does: -c mcp_servers={} is merged into that config and stops nothing. Only --ignore-user-config, or
+      // a CODEX_HOME whose config.toml is empty (a connector run's isolated home), leaves the server out.
+      const answerAt = events.findIndex(e => e.type === 'item.completed' && e.item?.type === 'agent_message');
+      const recorded = JSON.parse(process.env.FAKE_CODEX_WEB_EVENTS || '[]');
+      const homeConfig = config && path.join(config, 'config.toml');
+      const emptyHome = homeConfig && fs.existsSync(homeConfig) && !fs.readFileSync(homeConfig, 'utf8').trim();
+      if (process.env.FAKE_CODEX_USER_MCP && !args.includes('--ignore-user-config') && !emptyHome) {
+        const call = JSON.parse(process.env.FAKE_CODEX_USER_MCP);
+        recorded.push({ type: 'item.started', item: { id: 'item-user-mcp', type: 'mcp_tool_call', ...call, status: 'in_progress' } });
+      }
+      if (recorded.length && answerAt >= 0) events.splice(answerAt, 0, ...recorded);
       const extra = process.env.FAKE_CODEX_ITEM;
       if (extra) events.push({ type: 'item.completed', item: { type: extra } });
       if (process.env.FAKE_CODEX_USAGE) events.push(JSON.parse(process.env.FAKE_CODEX_USAGE));

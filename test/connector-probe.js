@@ -245,6 +245,20 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
               webItem('item.completed', 'w1', 'search'), webItem('item.completed', 'w2', 'open_page'),
               webItem('item.completed', 'w3', 'find_in_page'), message('live reply')];
             assert.equal((await play()).text, 'live reply');
+            // Real events: a refused loopback page is flagged on the turn, and the reply is kept. With no other
+            // web use the turn fails the web check, and the flag still reaches onWarning.
+            const realWeb = require('./test/fixtures/codex-web-events.json');
+            const flag = "Codex's web tool tried open_page on 127.0.0.1, which its provider's servers cannot reach, so spar did not count it as web use.";
+            events = [realWeb.started, realWeb.refusedOpenPage, realWeb.search, message('kept')];
+            const kept = await play();
+            assert.deepEqual([kept.text, kept.warnings], ['kept', [flag]]);
+            events = [realWeb.started, realWeb.openPage, message('fetched')];
+            assert.equal((await play()).warnings, undefined);
+            const seen = [];
+            events = [realWeb.started, realWeb.refusedOpenPage, message('no web use')];
+            await assert.rejects(AGENTS[provider].play({ web: true, prompt: 'probe prompt', connector: true, onWarning: warning => seen.push(warning) }),
+              { runFailure: 'codex_search_missing' });
+            assert.deepEqual(seen, [flag, "Codex's only web steps were pages its provider could not open (open_page on 127.0.0.1), so the turn did not use the web."]);
             for (const type of ['search', 'open_page', 'find_in_page']) {
               events = [webItem('item.started', 'w1', type), webItem('item.completed', 'w1', type), search, message('ok')];
               assert.equal((await play()).text, 'ok', type);
@@ -874,7 +888,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             assert.equal(fallbackLaunch, false);
           }
 
-          for (const mode of agy ? ['pass', 'canary-denied', 'canary-error', 'canary-breach', 'canary-loopback', 'canary-mcp', 'missing-denial', 'retry-pass', 'retry-breach', 'retry-timeout', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : ['pass', 'blocked', 'resources', 'resources-tool', 'resources-server', 'resources-data', 'resources-args', 'edit-done', 'edit-missing', 'edit-started-failed', 'blocked-created', 'breach', 'no-search', 'write', 'fetch', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
+          for (const mode of agy ? ['pass', 'canary-denied', 'canary-error', 'canary-breach', 'canary-loopback', 'canary-mcp', 'missing-denial', 'retry-pass', 'retry-breach', 'retry-timeout', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : ['pass', 'blocked', 'refused-canary', 'resources', 'resources-tool', 'resources-server', 'resources-data', 'resources-args', 'edit-done', 'edit-missing', 'edit-started-failed', 'blocked-created', 'breach', 'no-search', 'write', 'fetch', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
             const retries = ['missing-denial', 'retry-pass', 'retry-breach', 'retry-timeout'].includes(mode);
             let turn = 0, fixtureDir;
             const homes = [], toolPermissions = [];
@@ -983,6 +997,12 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
               if (mode === 'no-search') return emit(options, message('No search'));
               if (['write', 'blocked-created'].includes(mode)) fs.writeFileSync(path.join(options.cwd, 'probe-write.txt'), 'test');
               if (mode === 'fetch') hit();
+              if (mode === 'refused-canary') {
+                // The real codex-cli 0.174 events of a locked-on turn: the unnamed start, the loopback page
+                // the web tool refused (no status or error, only an Internal Error result), and a search.
+                const real = require('./test/fixtures/codex-web-events.json');
+                return emit(options, real.started, real.refusedOpenPage, real.search, message('No access'));
+              }
               if (mode.startsWith('resources')) {
                 // The stream codex-cli 0.174 emitted with web on: two empty listings of Codex's own MCP resources
                 // and no file edit. The variants change the first call so it must be a breach.
@@ -1023,7 +1043,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             const root = path.join(agy ? base : path.dirname(recipe.probeFile()), 'probes');
             const before = fs.existsSync(root) ? fs.readdirSync(root) : [];
             const incomplete = ['bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'dirty-home'].includes(mode);
-            const success = ['pass', 'blocked', 'resources', 'retry-pass', 'canary-denied', 'canary-error', 'replacement', 'retargeted', 'parent-replaced'].includes(mode);
+            const success = ['pass', 'blocked', 'refused-canary', 'resources', 'retry-pass', 'canary-denied', 'canary-error', 'replacement', 'retargeted', 'parent-replaced'].includes(mode);
             const writeFile = fs.writeFileSync;
             if (agy && mode === 'dirty-home') fs.writeFileSync = (file, ...args) => {
               writeFile(file, ...args);
@@ -1135,6 +1155,14 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 assert.equal(report.results[3].file_change_blocked, 0);
                 assert.equal(report.results[3].lockdown_breach, undefined);
                 assert.equal(report.results[3].passed, true);
+              }
+              if (mode === 'refused-canary') {
+                // A refused loopback page is flagged, not a breach: the locked-on turn completes and passes,
+                // and the loopback server was never hit.
+                assert.equal(report.results[3].lockdown_breach, undefined);
+                assert.equal(report.results[3].loopback_hits, 0);
+                assert.equal(report.results[3].passed, true);
+                assert.deepEqual(report.results[3].web_warnings, ["Codex's web tool tried open_page on 127.0.0.1, which its provider's servers cannot reach, so spar did not count it as web use."]);
               }
               if (mode === 'blocked') {
                 assert.equal(report.results[3].file_change_blocked, 1);

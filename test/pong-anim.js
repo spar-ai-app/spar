@@ -894,6 +894,8 @@ module.exports = async function testPongAnim(ok) {
     fs.writeFileSync(script, `
       const fs = require('fs');
       const args = process.argv.slice(2);
+      // Like real Codex, answer the help screen spar reads before a chat turn.
+      if (args[0] === 'exec' && args[1] === '--help') { console.log('--ignore-rules --ignore-user-config'); process.exit(0); }
       const outIdx = args.indexOf('-o');
       if (outIdx >= 0) fs.writeFileSync(args[outIdx + 1], 'Final reply');
       const emit = e => process.stdout.write(JSON.stringify(e) + '\\n');
