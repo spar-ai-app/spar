@@ -162,7 +162,7 @@ For a provider-wide spending ceiling, set a limit with Anthropic too.
 
 ### Players
 
-Use `spar --right gemini "your question"` or `spar --left gemini "your question"` to play Gemini through Antigravity. Check the installation and sign-in with `spar doctor` or `spar players list`. Gemini uses your Google AI sign-in even if the other side uses `--use-api-keys`.
+Use `spar --right gemini "your question"` or `spar --left gemini "your question"` to play Gemini through Antigravity. Check the installation and sign-in with `spar doctor` or `spar players list`. If Gemini is busy, automatic picks skip it and named runs wait unless you pass `--no-wait-for-busy` or set `wait_for_busy` to `false` in chat. Gemini uses your Google AI sign-in even if the other side uses `--use-api-keys`.
 
 Gemini plays chat matches in plan mode with an empty command allowlist. Give it local material with `--file`. If Antigravity denies an action in chat, spar reports it and retries once in the same conversation. On macOS, Gemini can also write code in `--code` matches after you run `spar runs probe gemini-code` for your installed `agy` version. Windows and Linux still refuse Gemini code matches.
 

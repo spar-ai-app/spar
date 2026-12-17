@@ -19,6 +19,11 @@
 - Web-on Codex can list its own (empty) MCP resources, which spar allows, and nothing else.
 - Added a reason code to the remote audit for every 503 the connector answers, and `unavailable_count` and `unavailable_last_site` to `spar remote status`.
 - Automatic plans and connector runs now name skipped players and give one reason for each. Omit players from `spar_plan_run` to preview automatic picks.
+### Fixed
+
+- Gemini now shows as busy during another match, and runs that name Gemini wait for it to finish.
+
+### Other changes
 
 - The warning after a failed Gemini turn that changed its sign-in file now says plainly that your saved sign-in is unchanged and nothing needs doing.
 
