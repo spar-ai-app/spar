@@ -12,7 +12,8 @@ module.exports = function testGemini(ok) {
   const state = path.join(root, 'state');
   fs.mkdirSync(state);
   const fakes = path.join(__dirname, 'fakes', 'bin');
-  const saved = { PATH: process.env.PATH, FAKE_STATE: process.env.FAKE_STATE };
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE,
+    PATH: process.env.PATH, FAKE_STATE: process.env.FAKE_STATE, FAKE_AGY_QUOTA: process.env.FAKE_AGY_QUOTA };
   const later = hours => new Date(Date.now() + hours * 3600000).toISOString();
   try {
     // Part 1: usage.
@@ -36,8 +37,16 @@ module.exports = function testGemini(ok) {
     const start = Date.parse('2026-12-06T06:00:00Z');
     let clock = start, reads = 0;
     const read = async () => { reads++; return { type: 'agy_usage', text: good.replace('69%', '5%') }; };
+    process.env.HOME = process.env.USERPROFILE = home;
+    process.env.PATH = fakes + path.delimiter + saved.PATH;
+    process.env.FAKE_STATE = state;
+    const signIn = async accountId => {
+      process.env.FAKE_AGY_QUOTA = JSON.stringify(accountId ? { accountId, plan: 'Pro' } : { models: [] });
+      assert.equal(await require('../lib/agents').AGENTS.gemini.signedIn(false, state), true);
+    };
     const store = createUsage({ home, now: () => clock });
     return Promise.resolve().then(async () => {
+      await signIn('blue-lake');
       assert.equal((await store.refresh('gemini', read)).windows[1].used, 95);
       clock += GEMINI_USAGE_TTL - 1;
       await store.refresh('gemini', read);
@@ -66,9 +75,19 @@ module.exports = function testGemini(ok) {
       fs.writeFileSync(path.join(stale, '.spar', 'usage.json'), JSON.stringify({ gemini: { checkedAt: clock } }), { mode: 0o600 });
       assert.equal((await createUsage({ home: stale, now: () => clock }).refresh('gemini', read)).windows[1].used, 95);
       assert.equal(reads, 7, 'a checkedAt without usage blocked the read');
-      clock = start;
       assert.match(store.notice('gemini'), /^gemini usage: five_hour 95% used/);
       assert.deepEqual(store.rank(['gemini', 'codex']), ['codex', 'gemini']);
+      assert.match(store.describe('gemini'), /read 0 min ago, Pro/);
+      assert.doesNotMatch(fs.readFileSync(path.join(home, '.spar', 'usage.json'), 'utf8'), /blue-lake/);
+      clock += 11 * 3600000;
+      assert.match(store.describe('gemini'), /read 11 h ago, Pro, may be out of date/);
+      assert.deepEqual(store.rank(['gemini', 'codex']), ['gemini', 'codex']);
+      clock -= 11 * 3600000;
+      await signIn('green-pine');
+      assert.deepEqual(store.rank(['gemini', 'codex']), ['gemini', 'codex']);
+      await signIn();
+      assert.deepEqual(store.rank(['gemini', 'codex']), ['gemini', 'codex']);
+      ok('Gemini usage affects ranking only for the verified account that reported it');
       const memory = createUsage({ home: path.join(root, 'memory-home'), memoryOnly: true, now: () => clock });
       await memory.refresh('gemini', read);
       await memory.refresh('gemini', read);
@@ -125,8 +144,6 @@ module.exports = function testGemini(ok) {
       ok('players list retries a failed agy usage read, never saves a failed read, and skips usage when signed out');
 
       // Part 2: capture.
-      process.env.PATH = fakes + path.delimiter + saved.PATH;
-      process.env.FAKE_STATE = state;
       const { openHub, addAccount, grant } = require('../lib/hub/store');
       const { captureGemini } = require('../lib/hub/capture');
       const { joinUpdates } = require('../lib/hub/acp-gemini');

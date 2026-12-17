@@ -13,7 +13,7 @@ if (args[0] === 'usage') {
   // Plain `agy usage` runs are logged, signed in or not.
   if (!args.includes('--json')) fs.appendFileSync(path.join(state, 'agy-usage.log'), 'usage\n');
   if (process.env.FAKE_SIGNED_OUT === 'agy') { console.error('authentication required'); process.exit(1); }
-  if (args.includes('--json')) { emit({ models: [] }); process.exit(0); }
+  if (args.includes('--json')) { emit(JSON.parse(process.env.FAKE_AGY_QUOTA || '{"models":[]}')); process.exit(0); }
   // Plain `agy usage`, in the tab-separated shape agy 1.5.25 prints.
   // FAKE_AGY_USAGE_FAILS=n: the first n plain `agy usage` runs fail with no output.
   if (process.env.FAKE_AGY_USAGE_FAILS) {
