@@ -4,7 +4,7 @@ const http = require('node:http');
 const { setTimeout: delay } = require('node:timers/promises');
 
 function fixture(options = {}) {
-  const state = { inFlight: 0, maxConcurrency: 0, requests: 0, chats: [] };
+  const state = { inFlight: 0, maxConcurrency: 0, requests: 0, posts: 0, chats: [] };
   const server = http.createServer(async (req, res) => {
     state.requests++;
     const end = (status, data = {}) => {
@@ -19,7 +19,11 @@ function fixture(options = {}) {
     if (req.url === '/health') return end(200, { status: 'ok' });
     if (req.url === '/v1/models') return end(200, { data: [{ id: 'fixture-qwen', context_length: 262144 }] });
     if (req.method !== 'POST' || req.url !== '/v1/chat/completions') return end(404);
-    if (state.inFlight || options.busy) return end(503);
+    state.posts++;
+    if (state.inFlight || options.busy) {
+      if (options.retryAfter) res.setHeader('Retry-After', options.retryAfter);
+      return end(503);
+    }
     state.inFlight++;
     state.maxConcurrency = Math.max(state.maxConcurrency, state.inFlight);
     res.once('close', () => { state.inFlight--; });

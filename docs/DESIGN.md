@@ -1,3 +1,8 @@
+## 2026-12-16: QW-3 implementation checks
+
+Follow the approved PR 2 below. In local-slot.js, serialize ticket insertion and dead-owner recovery with a private per-endpoint lock. The first ticket holds the lease. Remove only the caller's ticket on exit. In local-player.js, share the wait budget across queuing and 503 retries and time prefill, stream gaps and total work separately.
+Test FIFO, cancellation, recovery, slow replies and the wait line on Mac and Windows terminal paths, including no-history. Test the shared run engine, status and progress for Claude Desktop, claude.ai, ChatGPT and Gemini on desktop, web and phone, including remote follow limits. Keep tool selection and auto-pick closed until PR 3. No schema changes. Reverting leaves only private slot directories.
+
 ## 2026-12-16: QW-2 implementation checks
 
 Use the approved PR 1 plan below. On Mac and PC, test explicit local terminal players with private key storage, pinned HTTP and HTTPS, streamed replies, $0 plans, recall and replay. Refuse local selection in Claude Desktop, claude.ai, ChatGPT and Gemini on desktop, web and phone through the shared connector path. Keep automatic rosters unchanged.

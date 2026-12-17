@@ -320,3 +320,6 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - A web-on probe needs a completed search event. A normal reply alone can hide a disabled Codex search host.
 
 - The full connector tool descriptions are part of the machine-prefix snapshot in test/hub.js. Check the description change before updating its digest.
+- Check a short wait in a real terminal with NO_COLOR. A step change can disappear between animation frames unless the terminal refreshes immediately.
+- Check a stale ticket against its filename and recheck the token before removal. If ownership changes, keep waiting.
+- Check the player ID type before using string methods in run status. A malformed progress label must leave the status readable.

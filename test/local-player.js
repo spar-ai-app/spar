@@ -193,6 +193,174 @@ async function replay(home, run, ok) {
   ok('local-only recall and replay stay private, mixed debates sync normally');
 }
 
+async function fastTests(agent, pond, state, ok) {
+  const { runFast, fastPlan } = require('../lib/hub/run-engine');
+  const agents = [agent, pond];
+  const plan = players => fastPlan({ agents: players, names: players.map(player => player.id),
+    providerOf: id => id.split(':')[0], systemPrompt: () => '', firstPrompt: (_, text) => text });
+  const cloud = { id: 'claude', kind: 'claude' };
+  const mixed = plan([agent, cloud]);
+  assert.deepEqual(mixed.rounds[0].deadlines_by_player, { [id]: 300, claude: 100 });
+  assert.equal(mixed.rounds[1].deadline_seconds, 240);
+  assert.equal(plan([cloud, agent]).rounds[1].deadline_seconds, 70);
+  const record = { players: agents.map(({ id }, side) => ({ id, side })), turns: [], task: 'Write a note' };
+  const progress = [];
+  const before = state.posts;
+  await runFast({ agents, record, signal: new AbortController().signal, save: async () => {},
+    saveProgress: () => progress.push(record.turns[1].attempts[0]?.waiting_for),
+    web: () => false, prepare: async () => true, systemPrompt: () => '',
+    promptFor: (_, text) => text, recordedPrompt: (_, text) => text, deadlines: { 2: 10 } });
+  assert.deepEqual(progress, ['Pond', undefined]);
+  assert.equal(state.posts, before + 3);
+  assert.equal(record.turns[2].attempts[0].error_code, 'deadline');
+  assert.equal(record.result.sequence, 2);
+  ok('fast local openings queue, slow closer times out and cloud limits stay unchanged');
+}
+
+async function queueTests({ agent, run, options, state, root, url, ok }) {
+  const { setTimeout: delay } = require('node:timers/promises');
+  const { playWatched, timings, watchAttempt } = require('../lib/hub/run-leases');
+  const { summarize, waitForRun, readSince } = require('../lib/hub/run-status');
+  const pond = local.makePlayer('pond');
+  const dir = path.join(root, 'local-slots', require('node:crypto').createHash('sha256').update(url).digest('hex'));
+  const tickets = () => fs.readdirSync(dir).filter(name => name.endsWith('.json'));
+  const until = async ready => {
+    for (let i = 0; i < 1200 && !ready(); i++) await delay(10);
+    assert(ready());
+  };
+  const blocker = new AbortController();
+  options.hang = true;
+  const held = assert.rejects(pond.play({ prompt: 'Hold', signal: blocker.signal }), { name: 'AbortError' });
+  await until(() => state.chats.at(-1)?.messages.at(-1).content === 'Hold');
+  const lease = () => JSON.parse(fs.readFileSync(path.join(dir, tickets().sort()[0]), 'utf8'));
+  const original = lease();
+  assert.equal(original.pid, process.pid);
+  assert(original.acquired_at && original.heartbeat_at && original.token && original.host_hash);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+  delete options.hang;
+  const before = state.posts;
+  const cliTurn = run(['--no-history', '--left', id, '--turns', '1', 'Second']);
+  try {
+    await until(() => fs.existsSync(dir) && tickets().length === 2 || state.posts > before);
+    assert.equal(state.posts, before, 'queued turn must not reach the busy server');
+    const controller = new AbortController();
+    const queued = agent.play({ prompt: 'Cancel', signal: controller.signal });
+    await until(() => tickets().length === 3);
+    controller.abort();
+    await assert.rejects(queued, { name: 'AbortError' });
+    assert.equal(tickets().length, 2);
+    await assert.rejects(agent.play({ prompt: 'Expire', localLimits: { queue: 40 } }),
+      { code: 'local_slot_timeout', message: 'Qwen stayed busy too long.' });
+    assert.equal(tickets().length, 2);
+  } catch (error) {
+    blocker.abort();
+    await Promise.allSettled([held, cliTurn]);
+    throw error;
+  }
+  const attempt = { started_at: new Date().toISOString() };
+  const record = { started_at: attempt.started_at, players: [{ id, side: 'left' }],
+    turns: [{ side: 'left', turn: 1, attempts: [attempt] }], turn_limit: 1 };
+  const details = () => ({ run_id: 'lake', status: 'running', record });
+  const progress = [], saves = [];
+  const signal = new AbortController().signal;
+  const activity = watchAttempt(attempt, signal, () => saves.push(attempt.waiting_for));
+  const silent = timings.silent;
+  timings.silent = 15;
+  try {
+    const third = playWatched(agent, { prompt: 'Third', signal, onWait: activity.onWait }, () => {});
+    await until(() => attempt.waiting_for === 'Qwen');
+    const follow = (marker, extra) => waitForRun(details, { wait_seconds: 0.05 }, new Set(), () => true, null,
+      { follow: marker, remote: true, ...extra });
+    assert.equal(summarize(details()).turns[0].waiting_for, 'Qwen');
+    const notice = await follow(readSince(undefined, 'lake'));
+    assert.match(notice.show_now, /Waiting for Qwen \(another turn is using the local model\)\./);
+    const marker = readSince(notice.since, 'lake');
+    await waitForRun(details, { wait_seconds: 5.2 }, new Set(), () => true, null,
+      { follow: marker, onProgress: text => progress.push(text) });
+    assert.deepEqual(progress, ['Waiting for Qwen', 'Waiting for Qwen']);
+    assert.doesNotMatch((await follow({ ...marker, polls: 7, started: Date.now() - 250000 })).show_now || '', /Still running/);
+    assert.match((await follow({ ...marker, polls: 11 })).show_now, /Still running/);
+    assert.match((await follow({ ...marker, started: Date.now() - 361000 })).show_now, /Still running/);
+    await until(() => lease().heartbeat_at > original.heartbeat_at);
+    blocker.abort();
+    await held;
+    const result = await cliTurn;
+    assert.equal(result.err.match(/Waiting for Qwen\.\.\./g)?.length, 1);
+    assert.equal((await third).text, 'Blue Lake Supply');
+    assert.deepEqual(saves, ['Qwen', undefined]);
+    assert.match((await follow(marker)).show_now, /thinking/);
+    assert.equal(state.posts, before + 2);
+    assert.equal(state.chats.at(-1).messages.at(-1).content, 'Third');
+    assert.equal(state.maxConcurrency, 1);
+    assert.deepEqual(tickets(), []);
+  } finally {
+    activity.finish();
+    timings.silent = silent;
+    blocker.abort();
+  }
+  ok('one slot queue and waiting notice across processes, aliases, run status and progress');
+
+  const dead = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+  await once(dead, 'exit');
+  const token = require('node:crypto').randomUUID();
+  const file = path.join(dir, '1-' + token + '.json');
+  const stale = { token, pid: dead.pid, boot: null,
+    host_hash: require('node:crypto').createHash('sha256').update(os.hostname()).digest('hex'),
+    acquired_at: 1, heartbeat_at: 1 };
+  for (const other of [{ ...stale, pid: process.pid }, { ...stale, host_hash: 'different' }, { ...stale, token: 'replacement' }]) {
+    fs.writeFileSync(file, JSON.stringify(other));
+    await assert.rejects(agent.play({ prompt: 'Wait', localLimits: { queue: 30 } }), { code: 'local_slot_timeout' });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), other);
+  }
+  fs.writeFileSync(file, JSON.stringify(stale));
+  fs.mkdirSync(path.join(dir, 'lock'), { mode: 0o700 });
+  fs.writeFileSync(path.join(dir, 'lock', token), JSON.stringify(stale));
+  await agent.play({ prompt: 'Recover', localLimits: { queue: 1000 } });
+  assert(!fs.existsSync(file));
+  const modes = [], steps = [];
+  options.busy = true;
+  options.retryAfter = '1';
+  const start = Date.now();
+  const count = state.requests;
+  const retry = agent.play({ prompt: 'Busy', onMode: mode => modes.push(mode), onStep: step => steps.push(step),
+    localLimits: { queue: 3000, backoff: 10 } });
+  await until(() => modes.includes('wait'));
+  delete options.busy;
+  delete options.retryAfter;
+  await retry;
+  assert(Date.now() - start >= 950);
+  assert.equal(state.requests, count + 2);
+  assert.deepEqual(steps, ['waiting for Qwen']);
+  assert.equal(modes.at(-1), 'think');
+  options.busy = true;
+  await assert.rejects(agent.play({ prompt: 'Still busy', localLimits: { queue: 80, backoff: 20 } }),
+    { code: 'local_slot_timeout' });
+  delete options.busy;
+  assert.deepEqual(tickets(), []);
+  ok('dead process recovery and HTTP 503 retry with Retry-After');
+
+  const play = localLimits => agent.play({ prompt: 'Slow', localLimits });
+  await play({ prefill: 1000 });
+  for (const [limits, code, message] of [
+    [{ prefill: 10 }, 'local_prefill_timeout', /start/],
+    [{ idle: 25 }, 'local_idle_timeout', /stopped/],
+    [{ total: 10 }, 'deadline', /too long/]
+  ]) {
+    options.delay = 80;
+    await assert.rejects(play(limits), { code, message });
+    await until(() => !state.inFlight);
+    assert.deepEqual(tickets(), []);
+  }
+  options.delay = 5;
+  await play({ idle: 100 });
+  const probes = state.requests;
+  await pond.probe();
+  await local.makePlayer('pond').probe();
+  assert.equal(state.requests, probes + 1);
+  ok('slow local model timeouts release the slot and probes are cached');
+  await fastTests(agent, pond, state, ok);
+}
+
 module.exports = async function localTests(ok, sqlite) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'local-player-'));
   const options = { secret, prefill: 40, delay: 5 };
@@ -325,6 +493,7 @@ module.exports = async function localTests(ok, sqlite) {
     assert.match(waited.answer, /Blue Lake Supply/);
     assert.equal(waited.log[0].truncated, undefined);
     ok('a local turn that waits longer than the terminal deadline still succeeds');
+    await queueTests({ agent, run, options, state, root, url, ok });
     if (sqlite) await replay(home, run, ok);
     else {
       await run(['--left', id, '--turns', '1', 'Private note']);
