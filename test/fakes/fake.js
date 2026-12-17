@@ -221,8 +221,46 @@ process.stdin.on('end', async () => {
       if (args.includes('-o')) fs.writeFileSync(args[args.indexOf('-o') + 1], 'picture.png');
       return;
     }
-    if (args.includes('-o')) fs.writeFileSync(args[args.indexOf('-o') + 1], out);
+    const hangAfterStream = (process.env.FAKE_STREAM_THEN_HANG || '').split(',').includes(who);
+    if (!hangAfterStream && args.includes('-o')) fs.writeFileSync(args[args.indexOf('-o') + 1], out);
     const ri = args.indexOf('resume'); const tid = ri >= 0 ? args[args.indexOf('-', ri) - 1] : `thread-${who}-${n}`;
+    if (hangAfterStream && args.includes('--json')) {
+      const partial = process.env.FAKE_STREAM_PARTIAL || `Partial streamed reply from ${who}`;
+      // With FAKE_STREAM_SEARCHED the turn finished a web search before it stalled, as a real search turn does.
+      const searched = process.env.FAKE_STREAM_SEARCHED ? [
+        { type: 'item.started', item: { id: 'item-search', type: 'web_search', query: 'maple and birch' } },
+        { type: 'item.completed', item: { id: 'item-search', type: 'web_search', query: 'maple and birch', action: { type: 'search' } } },
+      ] : [];
+      const streamEvents = [
+        { type: 'thread.started', thread_id: tid },
+        { type: 'turn.started' },
+        ...searched,
+        { type: 'item.updated', item: { id: 'item-partial', type: 'agent_message', text: partial } },
+      ];
+      // FAKE_STREAM_BREACH names an item the turn must never run. It arrives right after the text, in the same
+      // write. FAKE_STREAM_HOLD (ms) keeps the output open through a detached helper after that early breach, so
+      // the turn is still running when its timeout expires.
+      // With FAKE_STREAM_BREACH_GATE (a file path) the breach is held back instead: this process waits for the
+      // gate file to appear, writes the breach line, then creates "<gate>.written" once the line has been handed
+      // to the output pipe. The test controls the order, so the breach is already in the pipe, unread, when it
+      // stops the turn. The process never writes after it was stopped, so no platform can lose the breach.
+      const breach = process.env.FAKE_STREAM_BREACH;
+      const gate = process.env.FAKE_STREAM_BREACH_GATE;
+      const event = breach ? { type: 'item.completed', item: { type: breach } } : null;
+      if (event && !gate) streamEvents.push(event);
+      const hold = +process.env.FAKE_STREAM_HOLD || 0;
+      if (event && !gate && hold) {
+        require('child_process').spawn(process.execPath, ['-e', `setTimeout(() => {}, ${hold})`], { stdio: ['ignore', 'inherit', 'ignore'], detached: true }).unref();
+      }
+      process.stdout.write(lines(streamEvents));
+      let sent = false;
+      setInterval(() => {
+        if (!event || !gate || sent || !fs.existsSync(gate)) return;
+        sent = true;
+        process.stdout.write(lines([event]), () => fs.writeFileSync(`${gate}.written`, ''));
+      }, gate ? 10 : 1000);
+      return;
+    }
     if (args.includes('--json')) {
       const events = codexStream(tid, out, lookups,
         !args.includes('code_mode_host') && !process.env.FAKE_CODEX_NO_SEARCH &&
@@ -318,6 +356,18 @@ process.stdin.on('end', async () => {
       process.stdout.write(lines([...events.slice(0, at), call(breach.tool)]));
       // The real CLI would run the tool next. Leave a mark if spar has not stopped this process by then.
       setTimeout(() => { fs.writeFileSync(survived, ''); process.stdout.write(lines(events.slice(at))); }, 500);
+      return;
+    }
+    if ((process.env.FAKE_STREAM_THEN_HANG || '').split(',').includes(who)) {
+      const partial = process.env.FAKE_STREAM_PARTIAL || `Partial streamed reply from ${who}`;
+      const partialEvents = [
+        events[0],
+        { type: 'stream_event', event: { type: 'message_start', message: { id: 'msg-partial', type: 'message', role: 'assistant', content: [] } }, session_id: sid },
+        { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, session_id: sid },
+        { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: partial } }, session_id: sid },
+      ];
+      process.stdout.write(lines(partialEvents));
+      setInterval(() => {}, 1000);
       return;
     }
     let stream = lines(events);

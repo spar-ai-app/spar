@@ -1914,7 +1914,9 @@ module.exports = async function testRuns(ok) {
       try {
         db.exec("INSERT OR IGNORE INTO connector_run_settings VALUES ('approval')");
         const approval = await oneCall.tool('run', { task: 'Approve this' });
-        assert.deepEqual(Object.keys(approval).sort(), ['context', 'disclosures', 'notices', 'plan_id', 'status']);
+        // F1: an approval-gated fast plan now carries rounds so the owner sees each round's deadline before approving.
+        assert.deepEqual(Object.keys(approval).sort(), ['context', 'disclosures', 'notices', 'plan_id', 'rounds', 'status']);
+        assert.ok(approval.rounds.every(round => Number.isInteger(round.deadline_seconds) && round.deadline_seconds > 0));
         assert.ok(approval.notices.some(notice => /^Recall: on/.test(notice)));
         assert.equal(approval.status, 'approval_required');
         assert.equal(approval.context.recall, true);

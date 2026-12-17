@@ -346,6 +346,12 @@ if (args[0] === '-p' || args.includes('--sandbox') || process.env.FAKE_AGY_WINDO
     emit({ event: 'error', message: 'authentication required' });
     process.exit(0);
   }
+  if ((process.env.FAKE_STREAM_THEN_HANG || '').split(',').some(name => name === 'agy' || name === 'gemini')) {
+    const partial = process.env.FAKE_STREAM_PARTIAL || 'Partial streamed reply from gemini';
+    emit({ event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'agent_response', text_delta: partial } });
+    setInterval(() => {}, 1000);
+    return;
+  }
   emit({ event: 'result', result: { response: 'Gemini connector answer' } });
   process.exit(0);
 }
@@ -362,6 +368,12 @@ const id = 'gemini-test-conversation';
 const usage = { input_tokens: 23, output_tokens: 9, total_tokens: 32 };
 emit({ event: 'init', conversation_id: id, init: { permission_mode: 'request-review', model: 'reported-gemini' } });
 const step = fields => emit({ event: 'step_update', step_update: { conversation_id: id, ...fields } });
+if ((process.env.FAKE_STREAM_THEN_HANG || '').split(',').some(name => name === 'agy' || name === 'gemini')) {
+  const partial = process.env.FAKE_STREAM_PARTIAL || 'Partial streamed reply from gemini';
+  step({ step_index: 1, state: 'ACTIVE', step_type: 'agent_response', text_delta: partial });
+  setInterval(() => {}, 1000);
+  return;
+}
 const denied = process.env.FAKE_AGY_DENY === 'always' || (process.env.FAKE_AGY_DENY === 'once' && n === 1);
 const result = { conversation_id: id, status: 'SUCCESS', response: '', usage };
 if (denied) {

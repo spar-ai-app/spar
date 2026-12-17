@@ -312,6 +312,19 @@ module.exports = async function localTests(ok, sqlite) {
       options.secret = secret;
     }
     ok('authenticated SSE, split secrets, slow first byte, history, redirects and interrupted replies');
+    // The terminal deadline never counts a local turn's wait for the local server: a turn that waits
+    // longer than the deadline for its first byte still succeeds.
+    options.prefill = 1500;
+    const waited = await require('../lib/match').play({
+      task: 'Local wait', left: id, right: id, leftAgent: agent, rightAgent: agent, web: false, code: false,
+      interactive: false, auto: true, turns: 1, models: {}, efforts: {}, noHistory: true, quiet: true, noAnim: true,
+      cwd: home, turnDeadlineMs: 300,
+    });
+    options.prefill = 40;
+    assert.equal(waited.turns, 1);
+    assert.match(waited.answer, /Blue Lake Supply/);
+    assert.equal(waited.log[0].truncated, undefined);
+    ok('a local turn that waits longer than the terminal deadline still succeeds');
     if (sqlite) await replay(home, run, ok);
     else {
       await run(['--left', id, '--turns', '1', 'Private note']);
