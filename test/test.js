@@ -174,17 +174,17 @@ const CODEX_PROFILE_VARS = [
 const CODE_TESTS = ['Bash(npm test:*)', 'Bash(pnpm test:*)', 'Bash(yarn test:*)', 'Bash(pytest:*)', 'Bash(python -m pytest:*)', 'Bash(cargo test:*)', 'Bash(go test:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)'];
 const CLAUDE_CREDENTIAL_DENIES = ['Read', 'Glob', 'Grep', 'Write', 'Edit'].flatMap(tool =>
   ['~/.spar/profiles', '~/.spar/profiles/**', '~/.claude/.credentials.json', '~/.codex/auth.json'].map(file => `${tool}(${file})`));
-function claudeCodeArgs(root, resume, web) {
+function claudeCodeArgs(root, resume, web, model) {
   const r = root.replace(/^\/+/, '');
   const settings = JSON.stringify({ permissions: { deny: [`Edit(//${r}/.git)`, `Edit(//${r}/.git/**)`, ...CLAUDE_CREDENTIAL_DENIES] },
     sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [], network: { allowedDomains: [] } } });
   return ['claude', '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-prompts', 'none', ...(resume ? ['--resume', resume] : []),
-    '--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'acceptEdits', '--tools', 'Read,Glob,Grep,Edit,Write,Bash' + (web ? ',WebSearch' : ''),
+    ...(model ? ['--model', model] : []), '--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'acceptEdits', '--tools', 'Read,Glob,Grep,Edit,Write,Bash' + (web ? ',WebSearch' : ''),
     '--disallowedTools', 'WebFetch,mcp__*', '--settings', settings, '--allowedTools', ['Read', 'Glob', 'Grep', 'Edit', 'Write', ...CODE_TESTS, ...(web ? ['WebSearch'] : [])].join(',')];
 }
-function codexCodeArgs(resume, web, named) {
+function codexCodeArgs(resume, web, named, model) {
   const pre = ['codex', ...(named ? ['-c', 'cli_auth_credentials_store=keyring'] : []), '-c', 'approval_policy=never', '-c', `web_search="${web ? 'live' : 'disabled'}"`];
-  const tail = ['-c', 'sandbox_workspace_write.network_access=false', '-c', 'sandbox_workspace_write.writable_roots=[]'];
+  const tail = ['-c', 'sandbox_workspace_write.network_access=false', '-c', 'sandbox_workspace_write.writable_roots=[]', ...(model ? ['-m', model] : [])];
   return resume
     ? [...pre, 'exec', 'resume', '--json', '--skip-git-repo-check', '--ignore-user-config', '-o', 'OUT', '-c', 'sandbox_mode=workspace-write', ...tail, resume, '-']
     : [...pre, 'exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '-o', 'OUT', '--sandbox', 'workspace-write', ...tail, '-'];
@@ -259,6 +259,34 @@ function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env
   ok('npx hints point to the GitHub package');
 }
 
+{
+  const chosen = run(['--auto', '--no-web', '--players', 'claude:River-X,codex:Finch.2', 'check'], { pass: 2 });
+  assert.equal(chosen.status, 0, chosen.stderr);
+  assert.match(chosen.stderr, /Finch\.2/);
+  const calls = chosen.log.trim().split('\n').map(parseCall);
+  assert.equal(calls.length, 4);
+  for (const [index, args] of calls.entries()) {
+    const flag = index % 2 ? '-m' : '--model';
+    assert.equal(args.filter(arg => arg === flag).length, 1);
+    assert.equal(args[args.indexOf(flag) + 1], index % 2 ? 'Finch.2' : 'River-X');
+  }
+  const plain = run(['--auto', '--no-web', '--players', 'claude,codex', 'check'], { pass: 2 });
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.equal(plain.log.trim().split('\n').length, 2);
+  assert.doesNotMatch(plain.log, /"(-m|--model)"/);
+  const unknown = run(['--auto', '--right', 'codex:missing-blue', 'private task']);
+  assert.notEqual(unknown.status, 0);
+  assert.match(unknown.stderr, /Unknown model missing-blue/);
+  assert.ok(!fs.existsSync(path.join(unknown.state, 'count')));
+  const unsupported = run(['--auto', '--left', 'claude:River-X', 'check'], { env: { FAKE_NO_MODEL: '1' } });
+  assert.match(unsupported.stderr, /does not support model selection/);
+  assert.equal(unsupported.log, '');
+  ok('subscription selectors preserve case and reject unknown or unsupported choices before any task');
+}
+
+// The model values one fake agy launch was given with --model.
+const modelsIn = call => call.args.flatMap((arg, i) => arg === '--model' ? [call.args[i + 1]] : []);
+
 require('./image')(ok, run, hasSqlite);
 require('./usage')(ok);
 if (process.platform !== 'win32') {
@@ -267,7 +295,7 @@ if (process.platform !== 'win32') {
   ok('Gemini launcher shares across processes, excludes redirects, reaps stale locks and recovers from interrupts');
 
   // A command code mode does not allow: the turn resumes the same conversation, never with more allowed.
-  const deniedMatch = (mode, turns) => {
+  const deniedMatch = (mode, turns, extraEnv = {}) => {
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-gemdenied-'));
     const state = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-gemdenied-state-'));
     const g = args => spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
@@ -276,7 +304,7 @@ if (process.platform !== 'win32') {
     const r = spawnSync(process.execPath, [path.join(__dirname, 'gemini-denied.js'), repo, String(turns)], {
       encoding: 'utf8', timeout: 60000,
       env: { ...process.env, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH,
-        FAKE_AGY_STATE: state, FAKE_AGY_DENY: mode, NO_COLOR: '1' },
+        FAKE_AGY_STATE: state, FAKE_AGY_DENY: mode, NO_COLOR: '1', ...extraEnv },
     });
     assert.equal(r.status, 0, r.stderr || r.error?.message);
     const calls = fs.readFileSync(path.join(state, 'agy.log'), 'utf8').trim().split('\n').map(JSON.parse);
@@ -442,6 +470,16 @@ if (process.platform !== 'win32') {
   // A step with no tool name does not throw.
   assert.deepStrictEqual(geminiDeniedCommands(['read_file'], [{ argument: 'npm ci' }]), ['read_file npm ci']);
   ok('Gemini code turn: mixed explicit and bare denied actions each name their own command, and a step without a tool is safe');
+
+  // A model chosen for Gemini reaches every code launch exactly, the resume after a denial included.
+  const codeModel = 'Gemini-Fixture.3';
+  const modelled = deniedMatch('code-once', 2, { SPAR_TEST_MODEL: codeModel });
+  assert.equal(modelled.ended, 'limit', modelled.stderr);
+  assert.equal(modelled.calls.length, 2, 'the first launch and the resume');
+  for (const call of modelled.calls) assert.deepStrictEqual(modelsIn(call), [codeModel]);
+  assert.deepStrictEqual(modelled.calls[1].args.filter(a => a !== '--conversation' && a !== 'gemini-code-conversation'), modelled.calls[0].args);
+  for (const call of once.calls) assert.deepStrictEqual(modelsIn(call), [], 'no model chosen, none passed');
+  ok('Gemini code turn: the chosen model reaches the launch and its resume exactly, and none is passed when none was chosen');
 }
 require('./connector-probe')(ok);
 require('./active')(ok, run);
@@ -484,6 +522,39 @@ require('./audit')(ok, { sqlite: hasSqlite });
   const received = fs.readFileSync(path.join(launch.state, 'keys-agy'), 'utf8');
   for (const key of Object.keys(keys)) assert.ok(!received.includes(key), key);
   ok('Gemini uses plan mode and streams a large prompt without inherited Google credential overrides');
+
+  // The terminal chat turn gets the chosen model exactly (case kept), however it was chosen, and so does
+  // the model check. An agy that cannot take a model is refused before any turn. Nothing is ignored.
+  const chatModel = 'Gemini-Fixture.2';
+  for (const [how, args] of [
+    ['--right gemini:', ['--right', `gemini:${chatModel}`]],
+    ['--right agy:', ['--right', `agy:${chatModel}`]],
+    ['--left agy:', ['--left', `agy:${chatModel}`, '--right', 'claude']],
+    ['--players agy:', ['--players', `claude,agy:${chatModel}`]],
+    ['--right-model', ['--right', 'gemini', '--right-model', chatModel]],
+  ]) {
+    const chosen = run(['--auto', '--turns', '2', '--no-web', ...args, 'answer this']);
+    assert.strictEqual(chosen.status, 0, `${how}: ${chosen.stderr}`);
+    const chat = calls(chosen);
+    assert.ok(chat.length >= 1, how);
+    for (const call of chat) {
+      assert.deepStrictEqual(modelsIn(call), [chatModel], how);
+      assert.strictEqual(call.args[call.args.indexOf('--mode') + 1], 'plan', how);
+    }
+    const checked = fs.readFileSync(path.join(chosen.state, 'agy-models'), 'utf8').trim().split('\n');
+    assert.deepStrictEqual(checked, [chatModel], `${how}: the model check names the same model`);
+    assert.match(chosen.stderr, /gemini model Gemini-Fixture\.2\. The check and match use your plan and may cost more\./, how);
+  }
+  const unchosen = run(['--auto', '--turns', '2', '--no-web', '--right', 'gemini', 'answer this']);
+  assert.strictEqual(unchosen.status, 0, unchosen.stderr);
+  for (const call of calls(unchosen)) assert.deepStrictEqual(modelsIn(call), [], 'no model chosen, none passed');
+  assert.ok(!fs.existsSync(path.join(unchosen.state, 'agy-models')));
+  const noModelFlag = run(['--auto', '--no-web', '--right', `agy:${chatModel}`, 'answer this'], { env: { FAKE_AGY_NO_MODEL: '1' } });
+  assert.notStrictEqual(noModelFlag.status, 0);
+  assert.match(noModelFlag.stderr, /agy does not support model selection\. Update it or omit the model\./);
+  assert.ok(!fs.existsSync(path.join(noModelFlag.state, 'agy.log')), 'no Gemini turn ran');
+  assert.ok(!fs.existsSync(path.join(noModelFlag.state, 'count')), 'no turn of any player ran');
+  ok('terminal Gemini chat: gemini:<model>, agy:<model> and --right-model reach the turn and the model check exactly, and an agy without --model is refused first');
 
   const hub = path.join(tmp, 'hub');
   const env = { SPAR_HUB_DIR: hub, FAKE_AGY_DENY: 'once' };
@@ -624,7 +695,9 @@ assert.doesNotMatch(r.stderr, /You called it/);
 ok('turn limit stops the match and keeps the latest version');
 
 r = run(['--auto', '--swap', '--left-model', 'gpt-x', '--left-effort', 'high', '--right-model', 'sonnet', '--right-effort', 'max', '--no-web', 'x'], { pass: 2 });
-const [first, second] = r.log.trim().split('\n');
+const [codexCheck, claudeCheck, first, second] = r.log.trim().split('\n');
+assert.match(codexCheck, /"-m","gpt-x"/);
+assert.match(claudeCheck, /"--model","sonnet"/);
 assert.ok(first.startsWith('codex') && first.includes('"-m","gpt-x"') && first.includes('"model_reasoning_effort=high"') && !first.includes('--search') && first.includes('"-c","web_search=disabled"') && first.includes('"-c","features.code_mode_host=false"') && ['apps', 'plugins', 'remote_plugin', 'in_app_browser', 'computer_use', 'browser_use', 'browser_use_external', 'browser_use_full_cdp_access'].every(f => first.includes(`"-c","features.${f}=false"`)));
 assert.ok(second.startsWith('claude') && second.includes('"--model","sonnet"') && second.includes('"--effort","max"') && !second.includes('WebSearch'));
 const codexOfflinePersona = fs.readFileSync(path.join(r.state, 'codex-persona.md'), 'utf8');
@@ -774,6 +847,10 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
       assert.deepStrictEqual(fs.readdirSync(dir), []);
       if (process.platform !== 'win32') assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
     }
+    const profileModels = run(['--auto', '--players', 'claude@personal:River-X,codex@work:Finch.2', 'check'], { env, pass: 2 });
+    assert.equal(profileModels.status, 0, profileModels.stderr);
+    assert.deepEqual(configs(profileModels).filter(([, op]) => op === 'play').map(([, , dir]) => dir),
+      [personal, work, personal, work]);
     const quotedHome = path.join(profileHome, "O'‘’‚‛Connor");
     fs.mkdirSync(quotedHome);
     // Exercise the Windows hint generator on every test platform without launching a CLI.
@@ -1281,6 +1358,17 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   assert.deepStrictEqual(calls[2], claudeCodeArgs(root, 'sess-claude-1'), 'turn 3: Claude resumed');
   assert.deepStrictEqual(calls[3], codexCodeArgs('thread-codex-2'), 'turn 4: Codex resumed');
   assert.ok(!r.log.includes('--search') && !r.log.includes('WebSearch'), 'web is off by default in code mode');
+  const modelRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-model-code-'));
+  assert.equal(hg(['clone', '-q', '.', modelRepo]).status, 0);
+  const modelRoot = fs.realpathSync(modelRepo);
+  const selected = run(['--code', '--auto', '--turns', '4', '--players', 'claude:River-X,codex:Finch.2', 'check'], { cwd: modelRepo });
+  assert.equal(selected.status, 0, selected.stderr);
+  const checked = selected.log.trim().split('\n').map(parseCall);
+  assert.ok(checked[0].includes('River-X') && checked[1].includes('Finch.2'));
+  assert.deepStrictEqual(checked.slice(2), [
+    claudeCodeArgs(modelRoot, null, false, 'River-X'), codexCodeArgs(null, false, false, 'Finch.2'),
+    claudeCodeArgs(modelRoot, 'sess-claude-1', false, 'River-X'), codexCodeArgs('thread-codex-2', false, false, 'Finch.2')
+  ]);
   // A fresh repo for --web, so the two matches can't collide on a branch name within one second.
   const wr = fs.mkdtempSync(path.join(os.tmpdir(), 'sparweb-'));
   const wg = a => spawnSync('git', a, { cwd: wr, encoding: 'utf8' });
@@ -2872,6 +2960,7 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
     await require('./gemini-reprobe')(ok);
     require('./gemini-windows')(ok);
     await require('./windows-connector-job')(ok);
+    await require('./terminal-model-check')(ok);
     await require('./pong-anim')(ok);
     require('./player-fit')(ok);
     if (hasSqlite) {

@@ -3,6 +3,7 @@
 // gemini-launcher.js, so this checks spar's handling of a denied command, not the sandbox. Gemini serves
 // through the real runGeminiCodeTurn; the other side is a stub. Prints the result as JSON on stdout.
 // Usage: node test/gemini-denied.js <repo> <turns>, with FAKE_AGY_STATE and FAKE_AGY_DENY set.
+// SPAR_TEST_MODEL, if set, is the model chosen for Gemini, as --left-model would be.
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
@@ -48,7 +49,7 @@ const persistHistory = saved => {
 play({
   left: 'gemini', right: 'stub', leftAgent: gemini, rightAgent: stub,
   task: 'fix the build', user: 'Tester', materials: [], steer: '', code: true, cwd: repo,
-  models: {}, efforts: {}, keepKeys: false, web: false, webExplicit: false,
+  models: process.env.SPAR_TEST_MODEL ? { left: process.env.SPAR_TEST_MODEL } : {}, efforts: {}, keepKeys: false, web: false, webExplicit: false,
   turns: Number(turns), interactive: false, noHistory: true, history, persistHistory,
 }).then(result => {
   process.stdout.write(JSON.stringify({ ended: result.ended, turns: result.turns, history, stubPrompts, saves }));

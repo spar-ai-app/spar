@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { AGENTS, agyContention, waitForGemini, geminiCodeRefusal, geminiCodePreflight, geminiCodeExtraDeny, GEMINI_AGENTAPI, ensureAgentapi, sweepGeminiTurns } = require('../lib/agents');
-const { validPlayer, isNamedPlayer, player, playerIds, skippedPlayer, playerUsageFallback, runPlayers } = require('../lib/players');
+const { subscriptionChoice, validPlayer, isNamedPlayer, player, playerIds, skippedPlayer, playerUsageFallback, runPlayers } = require('../lib/players');
 const openrouter = require('../lib/openrouter');
 const anthropicBudget = require('../lib/anthropic-budget');
 const apiKeys = require('../lib/api-keys');
@@ -60,6 +60,9 @@ const HELP = `
 
   ${c.bold('Options')}
     -f, --file <path>          give them a file to work with (repeatable)
+        --players a,b          choose both sides, e.g. claude:<model>,codex:<model>
+                               use codex@work:<model> for a profile
+                               use agy:<model> for a Gemini API catalog name on subscription
     -l, --left <player>        who serves first (default: claude)
     -r, --right <player>       who returns (default: the other one of claude/codex)
                                claude, codex, gemini, claude@<profile>, codex@<profile>,
@@ -111,6 +114,12 @@ function parseArgs(argv) {
       case '-h': case '--help': o.help = true; break;
       case '-v': case '--version': o.version = true; break;
       case '-f': case '--file': o.files.push(val()); break;
+      case '--players': {
+        const ids = val().split(',').map(id => id.trim());
+        if (ids.length !== 2 || ids.some(id => !id)) throw new Error('--players needs two players separated by a comma.');
+        [o.left, o.right] = ids;
+        break;
+      }
       case '-l': case '--left': o.left = val(); break;
       case '-r': case '--right': o.right = val(); break;
       case '--swap': o.left = 'codex'; o.right = 'claude'; break;
@@ -152,7 +161,12 @@ function parseArgs(argv) {
   }
   if (o.web === null) o.web = !o.code;   // web is off by default in code matches
   for (const side of ['left', 'right']) {
-    o[side] = codexAlias(o[side]);
+    const { id, model } = subscriptionChoice(codexAlias(o[side]));
+    o[side] = id;
+    if (model) {
+      if (o.models[side] && o.models[side] !== model) throw new Error(`Choose one model for --${side}.`);
+      o.models[side] = model;
+    }
     if (o[side] !== null && !validPlayer(o[side])) throw new Error(`Invalid --${side} player ID. See ${SPAR} players list.`);
   }
   return o;
@@ -287,6 +301,17 @@ async function runPlan(args) {
   if (o.players?.some(id => id.startsWith('local:'))) task = apiKeys.localRedactor()(task);
   o.planner = codexAlias(o.planner);
   if (o.players) o.players = o.players.map(codexAlias);
+  const choices = new Map();
+  function account(selector) {
+    const { id, model } = subscriptionChoice(selector);
+    if (model) {
+      if (choices.has(id) && choices.get(id) !== model) throw new Error(`Choose one model for ${id}.`);
+      choices.set(id, model);
+    }
+    return id;
+  }
+  o.planner = account(o.planner);
+  if (o.players) o.players = o.players.map(account);
   if (o.planner !== null && !validPlayer(o.planner)) throw new Error(`Invalid --planner player ID. See ${SPAR} players list.`);
   if (o.planner !== null && !plan.eligible(o.planner, 'plan')) throw new Error(`${o.planner} can't plan. Use a Claude, Codex or Gemini player.`);
   // Code pieces run only on subscriptions (as in code matches), so a --code plan on API keys could assign nothing.
@@ -381,6 +406,11 @@ async function runPlan(args) {
     if (rule && !named.length) ui.say(c.dim(`  ${rule.from} asked for ${rule.player} to plan, not available.`));
     planner = (named.length ? named : able).sort((a, b) => a.used - b.used || a.i - b.i)[0]?.id ?? null;
   }
+  for (const [id, model] of choices) {
+    if (id !== planner && !available.some(p => p.id === id)) continue;
+    ui.say(c.dim(`  ${id} model ${model}. The model check uses your plan and may cost more.`));
+    await require('../lib/connector-recipes').checkModel(player(id), model);
+  }
   let pieces = null, problem = null;
   if (localOnly) pieces = plan.fallbackPieces(task, o.code);
   else if (!planner) problem = 'no signed-in chat player is available to plan';
@@ -417,7 +447,7 @@ async function runPlan(args) {
     };
     const m = {
       files: [], left: planner, right: planner, web: false, webExplicit: false, code: false, auto: true, turns: 1, save: false,
-      models: kind === 'claude' ? { left: 'haiku' } : {}, efforts: kind === 'claude' ? {} : { left: 'low' }, rest: [], quiet: true,
+      models: choices.has(planner) ? { left: choices.get(planner) } : kind === 'claude' ? { left: 'haiku' } : {}, efforts: kind === 'claude' ? {} : { left: 'low' }, rest: [], quiet: true,
       noAnim: o.noAnim,
       onTurnStart: agent => { setBusy(agent.id); stopPlan?.step(`${agent.name}: splitting task`); },
       onStep: (step, agent) => { stopPlan?.step(`${agent.name}: ${step}`); },
@@ -467,12 +497,13 @@ async function runPlan(args) {
   if (o.json) {
     process.stdout.write(JSON.stringify({ version: plan.VERSION, ok, task, planner, fallback: problem, plan_only: true,
       ...(locals.length && { local_only: localOnly, disclosures: locals }),
-      players: available.map(p => p.id), directives, usage, ...(notices.length && { notices }),
+      players: available.map(p => p.id), ...(choices.size && { models: Object.fromEntries(choices) }), directives, usage, ...(notices.length && { notices }),
       pieces: planned.map(p => ({ id: p.id, title: p.title, type: p.type, size: p.size, brief: p.brief, depends: p.depends,
         player: p.player, source: p.source, billing: p.billing, mode: p.mode, cost_estimate: p.cost_estimate,
         score: p.score, score_breakdown: p.score_breakdown, runners_up: p.runners_up, proposed: p.proposed,
         refused: p.refused, reason: p.reason })) }, null, 2) + '\n');
   } else {
+    for (const [id, model] of choices) console.log(`${id} model ${model}`);
     for (const line of plan.formatPlan(planned)) console.log(line);
     for (const line of notices) console.log(line);
     console.log('Plan only. Nothing was run.');
@@ -1045,6 +1076,13 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     })));
     const out = cli.filter((a, i) => signed[i] === false);
     if (out.length) { for (const a of out) ui.say(c.red(`  ${a.name} isn't signed in.`) + c.dim(` Run: ${a.login}  (uses your ${a.bin === 'claude' ? 'Claude' : a.id === 'gemini' ? 'Google AI' : 'ChatGPT'} plan)`)); return refuse(`signed_out:${out.map(agent => agent.id).join(',')}`); }
+  }
+  for (const [side, agent] of [['left', L], ['right', R]]) {
+    const model = o.models[side];
+    if (!model || agent.api || agent.kind === 'local' || o.kind === 'plan') continue;
+    ui.say(c.dim(`  ${agent.id} model ${model}. The check and match use your ${o.keepKeys && agent.bin !== 'agy' ? 'API key' : 'plan'} and may cost more.`));
+    try { await require('../lib/connector-recipes').checkModel(agent, model, { top: o.code ? top : null, keepKeys: o.keepKeys }); }
+    catch (error) { ui.say(c.red(`  ${error.message}`)); return refuse('model_unavailable'); }
   }
   if (!o.solo && L.name === R.name) R.name += ' 2';
   // Before spending anyone's money: what an OpenRouter turn will roughly cost.

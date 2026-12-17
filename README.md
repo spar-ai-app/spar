@@ -75,6 +75,10 @@ spar plan "add a parser, docs and an icon"         # split a task and pick a pla
 spar plan --prefer review=codex "..."              # steer one plan: reviews go to Codex
 ```
 
+To choose subscription models, use `spar --players 'claude:<model>,codex:<model>' "Review this"` or pass the same IDs in the connector's `players` array. Replace each `<model>` with a name your CLI accepts. Named accounts use `codex@work:<model>` or `claude@work:<model>`. For Gemini, use `gemini:<model>` or `agy:<model>`. Existing Gemini API catalog names and `gemini:<model>@<alias>` stay on the API budget. Use `agy:<model>` to select the subscription for a catalog name.
+
+A named model can use more of your plan. Before sending the task, spar checks each explicit choice with a short request that also counts toward usage. Connector checks wait for any required approval. Omit the model to keep the CLI default in matches.
+
 By default the players decide who does what. To steer a project, add a `SPAR.md` to its folder. Its `spar-players` block applies only to plans made there and changes no setting, and any other text goes to the planner as notes:
 
 ````markdown

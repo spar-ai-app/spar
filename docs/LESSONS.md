@@ -318,3 +318,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Initialize the Chats project before testing automatic grants in a fresh hub. Set SPAR_HUB_DIR for isolated CLI tests.
 
 - A web-on probe needs a completed search event. A normal reply alone can hide a disabled Codex search host.
+
+- The full connector tool descriptions are part of the machine-prefix snapshot in test/hub.js. Check the description change before updating its digest.
