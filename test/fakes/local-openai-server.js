@@ -16,7 +16,8 @@ function fixture(options = {}) {
       res.setHeader('Location', options.redirect);
       return end(302);
     }
-    if (req.url === '/health') return end(200, { status: 'ok' });
+    // stall: accept the health check and never answer it.
+    if (req.url === '/health') return options.stall ? undefined : end(200, { status: 'ok' });
     if (req.url === '/v1/models') return end(200, { data: [{ id: 'fixture-qwen', context_length: 262144 }] });
     if (req.method !== 'POST' || req.url !== '/v1/chat/completions') return end(404);
     state.posts++;

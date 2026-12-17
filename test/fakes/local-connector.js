@@ -1,0 +1,396 @@
+'use strict';
+
+// Local players named in chat apps. The same checks run on every surface: Claude Desktop over spar mcp
+// (with and without --machine) and the remote bridge in RUNS and PRIVATE mode, which serves claude.ai,
+// ChatGPT, Gemini and the Claude Desktop custom connector. Runs in its own process and home folder with
+// fake local servers (test/fakes/local-openai-server.js), so nothing leaves this machine. Names are made up.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { EventEmitter, once } = require('node:events');
+const { Readable } = require('node:stream');
+const { spawn } = require('node:child_process');
+const { createInterface } = require('node:readline');
+const { setTimeout: delay } = require('node:timers/promises');
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-local-connector-'));
+const hubDir = path.join(root, 'hub');
+const errorLog = path.join(root, 'logs', 'mcp-errors.log');
+Object.assign(process.env, { HOME: root, USERPROFILE: root, SPAR_HUB_DIR: hubDir, SPAR_ERROR_LOG: errorLog,
+  SPAR_TEST_DISABLE_API_KEYCHAIN: '1', SPAR_CONNECTOR_OPENROUTER_API_KEY: 'fixture-router-key-value', NO_COLOR: '1' });
+delete process.env.SPAR_MACHINE;
+const keyStore = require('../../lib/api-key-store');
+if (process.platform !== 'win32') keyStore.newRef = () => 'file';
+require('./windows-dpapi');
+const stubs = require.resolve('./local-connector-stubs');
+require('./local-connector-stubs');
+
+let client;
+require('../../lib/remote/oauth').createOAuth = () => ({ authenticate: () => client, challenge: 'Bearer', handle() {}, sync() {} });
+const { attachBridge } = require('../../lib/remote/bridge');
+const { openHub, addAccount } = require('../../lib/hub/store');
+const { initialize, runScope, chatsProject } = require('../../lib/hub/runs');
+const { matchDetails } = require('../../lib/hub/matches');
+const keys = require('../../lib/api-keys');
+const local = require('../../lib/local-player');
+const fixture = require('./local-openai-server');
+
+const secrets = ['fixture-blue-lake-only', 'fixture-pond-secret-key', 'fixture-lake-secret-key'];
+const [secret] = secrets;
+const options = { secret, prefill: 20, delay: 5 };
+const servers = [];
+const transcript = [];
+const audit = [];
+const notes = new Map();
+const note = (message, surface) => notes.set(message, [...(notes.get(message) ?? []), surface.name]);
+
+async function listen(fake) {
+  servers.push(fake.server);
+  fake.server.listen(0, '127.0.0.1');
+  await once(fake.server, 'listening');
+  return 'http://127.0.0.1:' + fake.server.address().port;
+}
+
+// A remote connection, answered by lib/remote/bridge.js with a stand-in store and sign-in.
+function bridge(db, mode) {
+  const server = new EventEmitter();
+  const active = { mode, run: 'test-run', pid: process.pid, dir: root, port: 1 };
+  const store = { state: () => ({ ...active }), lock: work => work(), config: () => ({ clients: [client] }),
+    saveConfig() {}, audit: entry => audit.push(entry), checkSynthetic() {} };
+  attachBridge(server, { activation: active, db, identity: null, store, issuer: 'https://bridge.test', local: 'http://127.0.0.1:1',
+    print() {}, checkRuns() {}, checkPrivate() {}, stops: new Set() });
+  return body => new Promise(resolve => {
+    const req = Readable.from([Buffer.from(JSON.stringify(body))]);
+    Object.assign(req, { url: '/mcp', method: 'POST', complete: true, headers: { host: 'bridge.test',
+      'content-type': 'application/json', authorization: 'Bearer test' } });
+    const res = new EventEmitter();
+    let status;
+    res.writeHead = code => { status = code; res.headersSent = true; };
+    res.write = () => true;
+    res.end = (text = '') => {
+      res.writableEnded = true;
+      resolve({ status, body: JSON.parse(text) });
+      res.emit('finish');
+    };
+    res.destroy = () => { res.destroyed = true; resolve({ status: 'destroyed' }); };
+    server.emit('request', req, res);
+  });
+}
+
+let next = 0;
+function remote(db, mode, account) {
+  const call = bridge(db, mode);
+  const mine = { id: account, approved: true, revoked: false, images: false, last_used: new Date().toISOString() };
+  const send = async (method, params) => {
+    client = mine;
+    const reply = await call({ jsonrpc: '2.0', id: ++next, method, params });
+    assert.equal(reply.status, 200, JSON.stringify(reply));
+    return reply.body.result;
+  };
+  return {
+    name: 'remote ' + mode, remote: true, account,
+    async call(tool, args) {
+      const result = await send('tools/call', { name: 'spar_' + tool, arguments: args });
+      return result.isError ? { error: result.content[0].text } : JSON.parse(result.content[0].text);
+    },
+    async tools() { return (await send('tools/list', {})).tools; },
+    async close() {},
+  };
+}
+
+// Claude Desktop: the real spar mcp over stdio, in a child process.
+async function stdio(machine, account) {
+  const prefix = machine ? machine.toLowerCase().replace(/[^a-z0-9]+/g, '_') + '_' : '';
+  const args = [...process.execArgv.filter(arg => arg === '--experimental-sqlite'), '-r', path.join(__dirname, 'local-cli.js'),
+    '-r', stubs, path.join(__dirname, '..', '..', 'bin', 'spar.js'), 'mcp', '--as', 'Desktop', ...(machine ? ['--machine', machine] : [])];
+  const child = spawn(process.execPath, args, { env: { ...process.env, SPAR_MACHINE: undefined }, stdio: ['pipe', 'pipe', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const pending = new Map();
+  createInterface({ input: child.stdout }).on('line', line => {
+    const message = JSON.parse(line);
+    pending.get(message.id)?.(message);
+    pending.delete(message.id);
+  });
+  let id = 0;
+  const send = (method, params) => new Promise(resolve => {
+    pending.set(++id, resolve);
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+  const reply = await send('initialize', { protocolVersion: '2025-11-25' });
+  assert.ok(reply.result, JSON.stringify(reply));
+  return {
+    name: machine ? 'Claude Desktop with --machine' : 'Claude Desktop', remote: false, account,
+    async call(tool, args) {
+      const message = await send('tools/call', { name: prefix + 'spar_' + tool, arguments: args });
+      assert.ok(message.result, JSON.stringify(message));
+      const { result } = message;
+      return result.isError ? { error: result.content[0].text } : JSON.parse(result.content[0].text);
+    },
+    async tools() { return (await send('tools/list', {})).result.tools; },
+    async close() {
+      child.stdin.end();
+      await once(child, 'close');
+      // What spar mcp wrote to its own error output is a log line too.
+      transcript.push(stderr);
+    },
+  };
+}
+
+const until = async (ready, message = 'timed out') => {
+  for (let i = 0; i < 1500 && !ready(); i++) await delay(10);
+  assert.ok(ready(), message);
+};
+
+async function main() {
+  const qwen = fixture(options);
+  const url = await listen(qwen);
+  keys.add('local', 'qwen', secret, await local.settings('qwen', { url, name: 'Qwen' }, secret));
+  // The same server under a second alias, for a run that names two local players.
+  keys.add('local', 'reef', secret, { url, model: 'reef-model', displayName: 'Reef', contextTokens: 8192, auto: false });
+  // A server that is off: its port is closed.
+  const off = fixture();
+  const offUrl = await listen(off);
+  off.server.close();
+  keys.add('local', 'pond', secrets[1], { url: offUrl, model: 'pond', displayName: 'Pond', contextTokens: 8192, auto: false });
+  // A tailnet name that cannot be reached.
+  keys.add('local', 'lake', secrets[2], { url: 'https://pc.lake.ts.net:8443', model: 'lake', displayName: 'Lake', contextTokens: 8192, auto: false });
+  // Nothing a remote caller sees may show where a local player runs.
+  const hostBits = ['127.0.0.1', ':' + new URL(url).port, ':' + new URL(offUrl).port, 'pc.lake.ts.net', 'ts.net', ':8443'];
+
+  const db = openHub(hubDir);
+  initialize(db);
+  // A private bridge reads this table on every request.
+  db.exec(`CREATE TABLE IF NOT EXISTS remote_checkpoint_grants (
+    account_id TEXT NOT NULL, project_id TEXT NOT NULL, PRIMARY KEY(account_id, project_id))`);
+  const desktop = addAccount(db, 'local', 'Desktop');
+  const phone = addAccount(db, 'remote', 'Phone');
+  const tablet = addAccount(db, 'remote', 'Tablet');
+  const chats = chatsProject(db);
+  for (const account of [phone, tablet]) db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, chats, runScope);
+  db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run('openrouter:test/model', 'test-provider', 2);
+  const count = table => db.prepare(`SELECT count(*) n FROM ${table}`).get().n;
+  const row = runId => matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(runId));
+  const stored = planId => JSON.parse(db.prepare('SELECT plan FROM connector_runs WHERE id = ?').get(planId).plan);
+  const setting = (key, on) => on ? db.prepare('INSERT INTO connector_run_settings VALUES (?)').run(key)
+    : db.prepare('DELETE FROM connector_run_settings WHERE key = ?').run(key);
+  const speakers = record => record.turns.map(turn => record.players.find(entry => entry.side === turn.side).id);
+  const cloud = 'openrouter:test/model';
+
+  // A turn queued behind another on the same server shows "Waiting for Qwen" in status and progress, and
+  // the local follow budget applies to it.
+  async function queue(surface, call) {
+    const blocker = new AbortController();
+    options.hang = true;
+    const held = assert.rejects(local.makePlayer('qwen').play({ prompt: 'Hold', signal: blocker.signal }), { name: 'AbortError' });
+    let runId;
+    try {
+      await until(() => qwen.state.chats.at(-1)?.messages.at(-1).content === 'Hold');
+      delete options.hang;
+      const started = await call('run', { task: 'Queued note', players: ['qwen'], recall: false });
+      runId = started.run_id;
+      assert.equal(started.status, 'running', JSON.stringify(started));
+      assert.equal(started.show_now, 'Waiting for Qwen (another turn is using the local model).');
+      assert.equal((await call('get_run', { run_id: runId })).turns[0].waiting_for, 'Qwen');
+      // Nine polls and 250 seconds in: a cloud run would be paused here, a local one goes on.
+      const since = Buffer.from(JSON.stringify([runId, 'x', [], 9, Date.now() - 250_000])).toString('base64url');
+      const followed = await call('get_run', { run_id: runId, since });
+      assert.doesNotMatch(followed.show_now ?? '', /Still running/);
+      assert.match(followed.show_now, /Waiting for Qwen/);
+    } finally {
+      delete options.hang;
+      blocker.abort();
+    }
+    await held;
+    const finished = await call('get_run', { run_id: runId, wait_seconds: 40, progress: false });
+    assert.equal(finished.status, 'completed', JSON.stringify(finished));
+    assert.equal(finished.result.reply, 'Blue Lake Supply');
+    assert.equal(qwen.state.maxConcurrency, 1);
+    note('a queued local turn shows Waiting for Qwen, keeps the local follow budget and runs when the slot opens', surface);
+  }
+
+  async function suite(surface, queued) {
+    const call = async (tool, args) => {
+      const result = await surface.call(tool, args);
+      transcript.push(JSON.stringify(result));
+      if (surface.remote) for (const bit of hostBits) assert.ok(!JSON.stringify(result).includes(bit), `${surface.name} showed ${bit}`);
+      return result;
+    };
+    const wait = { progress: false, wait_seconds: 40 };
+    const finish = { ...wait, recall: false };
+
+    // The tool descriptions tell the chat app a named local player is allowed.
+    const tools = await surface.tools();
+    const description = tools.find(tool => tool.name.endsWith('spar_run')).inputSchema.properties.players.description;
+    assert.match(description, /local player the owner set up \(see spar_list_players\) is named by its alias or local:<alias>/);
+
+    // 1. Listing: each local key is a player, with reachability from a health check and nothing about where.
+    const before = qwen.state.requests;
+    const listed = await call('list_players', { limit: 100 });
+    const item = id => listed.items.find(entry => entry.id === id);
+    const shown = { kind: 'local', billing: 'local', cost_usd: 0, provider: 'local', busy: false, signed_in: null,
+      signed_in_note: 'A local player needs no sign-in.' };
+    assert.deepEqual(item('local:qwen'), { id: 'local:qwen', name: 'Qwen', ...shown, runs_on: 'this machine (local)',
+      available: true, reachable: true, aliases: ['qwen'] });
+    assert.deepEqual(item('local:pond'), { id: 'local:pond', name: 'Pond', ...shown, runs_on: 'this machine (local)',
+      available: false, reachable: false, reason: 'PC is off, asleep, or Pond is not reachable right now.', aliases: ['pond'] });
+    assert.deepEqual(item('local:lake'), { id: 'local:lake', name: 'Lake', ...shown, runs_on: 'your PC (tailnet-only)',
+      available: false, reachable: false, reason: 'PC is off, asleep, or Lake is not reachable right now.', aliases: ['lake'] });
+    assert.equal(item('local:reef').available, true);
+    // The health check is shared for 30 seconds, so a second listing asks the server nothing new.
+    const asked = qwen.state.requests;
+    assert.ok(asked <= before + 1, 'one health check at most');
+    await call('list_players', { limit: 100 });
+    assert.equal(qwen.state.requests, asked);
+    // Never in a recommendation or the key inventory.
+    assert.ok(!listed.suggested_players.some(id => id.startsWith('local:')), JSON.stringify(listed.suggested_players));
+    assert.ok(!JSON.stringify(listed.key_inventory).includes('local'));
+    note('spar_list_players lists local keys with reachability, kind, cost and where they run, and never an address', surface);
+
+    // 2. Plans: named by id or plain alias, alone or with a cloud player, with their disclosures.
+    const alone = await call('plan_run', { task: 'Write a note', players: ['local:qwen'], recall: false });
+    assert.equal(alone.error, undefined, JSON.stringify(alone));
+    const [disclosure] = alone.disclosures;
+    assert.deepEqual([disclosure.player, disclosure.provider, disclosure.via, disclosure.billing, disclosure.cost_usd, disclosure.runs_on, disclosure.web],
+      ['local:qwen', 'local', 'local_openai', 'local', 0, 'this machine (local)', false]);
+    assert.deepEqual(alone.web_access, [{ player: 'local:qwen', web: 'none' }]);
+    assert.deepEqual(stored(alone.plan_id).players, ['local:qwen']);
+    const plain = await call('plan_run', { task: 'Write a note', players: ['QWEN'], recall: false });
+    assert.deepEqual(stored(plain.plan_id).players, ['local:qwen']);
+    assert.ok(plain.notices.includes('Player names: QWEN means local:qwen.'), JSON.stringify(plain.notices));
+    const fastPlan = await call('plan_run', { task: 'Compare two plans', players: ['qwen', cloud], recall: false, web: true });
+    assert.equal(fastPlan.error, undefined, JSON.stringify(fastPlan));
+    assert.equal(fastPlan.mode, 'fast');
+    assert.equal(fastPlan.rounds[0].deadlines_by_player['local:qwen'], 300);
+    const [fastDisclosure] = fastPlan.disclosures;
+    assert.deepEqual([fastDisclosure.via, fastDisclosure.billing, fastDisclosure.cost_usd, fastDisclosure.runs_on],
+      ['local_openai', 'local', 0, 'this machine (local)']);
+    assert.ok(fastPlan.notices.includes('Qwen has no web search; it answered without the web.'), JSON.stringify(fastPlan.notices));
+    assert.deepEqual(stored(fastPlan.plan_id).player_web, [false, false]);
+    const relayPlan = await call('plan_run', { task: 'Compare two plans', players: [cloud, 'local:qwen'], mode: 'relay', turns: 2, recall: false });
+    assert.equal(relayPlan.error, undefined, JSON.stringify(relayPlan));
+    assert.equal(relayPlan.disclosures[1].billing, 'local');
+    assert.deepEqual(relayPlan.web_access.map(entry => entry.web), ['none', 'none']);
+    note('plans disclose local_openai, billing local, cost 0 and where it runs, alone and with a cloud player', surface);
+
+    // 3. Runs. A local player alone, through the same adapter and slot queue as the terminal.
+    const first = await call('run', { task: 'Write a note', players: ['Qwen'], ...finish });
+    assert.equal(first.status, 'completed', JSON.stringify(first));
+    assert.deepEqual([first.result.player, first.result.reply, first.billing], ['local:qwen', 'Blue Lake Supply', ['local']]);
+    assert.match(qwen.state.chats.at(-1).messages.at(-1).content, /Write a note/);
+    const record = row(first.run_id);
+    assert.deepEqual([record.local_only, record.billing, record.cost_usd, record.players[0].kind, record.players[0].runs_on],
+      [true, 'local', 0, 'local', 'this machine (local)']);
+    assert.equal(record.turns[0].attempts[0].billing, 'local');
+    const messages = db.prepare(`SELECT m.id FROM messages m JOIN conversation_segments s ON s.id = m.segment_id
+      WHERE s.conversation_id = ?`).all(first.run_id);
+    assert.ok(messages.length >= 2);
+    for (const { id } of messages) assert.ok(db.prepare('SELECT 1 FROM local_only_messages WHERE message_id = ?').get(id));
+    const result = await call('get_run_result', { run_id: first.run_id });
+    assert.deepEqual([result.reply, result.billing], ['Blue Lake Supply', ['local']]);
+    const consulted = await call('consult', { player: 'local:qwen', question: 'A quick question', web: true, ...finish });
+    assert.equal(consulted.status, 'completed', JSON.stringify(consulted));
+    assert.ok(consulted.notices.includes('Qwen has no web search; it answered without the web.'), JSON.stringify(consulted.notices));
+    assert.equal(row(consulted.run_id).turns[0].attempts[0].web, false);
+    // With a cloud player, from a stored plan: fast, then relay.
+    const mixed = await call('start_run', { plan_id: fastPlan.plan_id, ...wait });
+    assert.equal(mixed.status, 'completed', JSON.stringify(mixed));
+    assert.equal(row(mixed.run_id).local_only, false);
+    assert.deepEqual(speakers(row(mixed.run_id)), ['local:qwen', cloud, 'local:qwen']);
+    const relayed = await call('start_run', { plan_id: relayPlan.plan_id, ...wait });
+    assert.equal(relayed.status, 'completed', JSON.stringify(relayed));
+    assert.deepEqual(speakers(row(relayed.run_id)), [cloud, 'local:qwen']);
+    assert.equal(relayed.result.player, 'local:qwen');
+    // Two local players on one server take turns on its single slot.
+    const twins = await call('run', { task: 'Two views', players: ['qwen', 'reef'], ...finish });
+    assert.equal(twins.status, 'completed', JSON.stringify(twins));
+    assert.equal(row(twins.run_id).local_only, true);
+    assert.equal(qwen.state.maxConcurrency, 1);
+    note('named local players run alone and with a cloud player, fast and relay, and are recorded like any player', surface);
+
+    // The local key never reaches a reply, a plan, an error or the hub, even when the model repeats it.
+    options.parts = ['The key is ', secret, '.'];
+    const echoed = await call('consult', { player: 'qwen', question: 'Repeat it', ...finish });
+    delete options.parts;
+    assert.equal(echoed.result.reply, 'The key is [redacted].');
+    const plans = count('connector_runs');
+    const pasted = await call('plan_run', { task: 'Use this key ' + secret, players: ['qwen'], recall: false });
+    assert.ok(pasted.error, 'a pasted local key is refused');
+    assert.equal(count('connector_runs'), plans);
+    note('a local key is redacted from replies and refused in tasks', surface);
+
+    // 4. A local player that is off or asleep is refused plainly before anything starts, and never swapped.
+    const state = [count('connector_runs'), count('matches'), qwen.state.posts];
+    const away = 'is unreachable \\(your PC may be off, asleep, or llama-server is not running\\)\\. Start it on your PC or pick another player\\. Players that work right now: ';
+    for (const [name, label, others] of [['pond', 'Pond', 'local:qwen'], ['lake', 'Lake', 'local:qwen'], ['local:POND', 'Pond', 'local:reef']]) {
+      for (const args of [{ task: 'Hello', players: [name] }, { task: 'Hello', players: [name, cloud], web: false }]) {
+        const refused = await call('run', { ...args, recall: false });
+        assert.match(refused.error, new RegExp(`^${label} ${away}.*${others}`), JSON.stringify(refused));
+        assert.doesNotMatch(refused.error.split('right now: ')[1], /local:(pond|lake)/);
+      }
+    }
+    assert.deepEqual([count('connector_runs'), count('matches'), qwen.state.posts], state);
+    // A plan made while it was up is refused at start when it has gone away since.
+    const plan = await call('plan_run', { task: 'Hello', players: ['qwen'], recall: false });
+    db.prepare('UPDATE connector_runs SET plan = ? WHERE id = ?').run(JSON.stringify({ ...stored(plan.plan_id), players: ['local:pond'] }), plan.plan_id);
+    const late = await call('start_run', { plan_id: plan.plan_id, ...wait });
+    assert.match(late.error, /^Pond is unreachable .*Players that work right now: /, JSON.stringify(late));
+    assert.deepEqual([count('matches'), qwen.state.posts], state.slice(1));
+    assert.equal(db.prepare('SELECT started FROM connector_runs WHERE id = ?').get(plan.plan_id).started, null);
+    note('an unreachable named local player is refused before anything starts and is never swapped', surface);
+
+    // 5. Never in automatic rosters, recommendations or the always-player.
+    const automatic = await call('plan_run', { task: 'Compare two designs', recall: false });
+    assert.equal(automatic.error, undefined, JSON.stringify(automatic));
+    assert.ok(!stored(automatic.plan_id).players.some(id => id.startsWith('local:')));
+    assert.doesNotMatch(JSON.stringify(automatic), /qwen|reef|pond|lake/i);
+    setting('always-player:local:qwen', true);
+    const picked = await call('plan_run', { task: 'Compare two designs', recall: false });
+    const named = await call('plan_run', { task: 'Compare two designs', players: ['claude', 'codex'], recall: false });
+    setting('always-player:local:qwen', false);
+    assert.equal(picked.error, undefined, JSON.stringify(picked));
+    assert.ok(!stored(picked.plan_id).players.some(id => id.startsWith('local:')));
+    assert.deepEqual(stored(named.plan_id).players, ['claude', 'codex']);
+    for (const planned of [picked, named]) {
+      assert.ok(planned.notices.includes('Always-player local:qwen is unavailable. Continuing without it.'), JSON.stringify(planned.notices));
+    }
+    // A run of only local players never adds a cloud always-player, so the task stays on this machine.
+    setting('always-player:claude', true);
+    const home = await call('plan_run', { task: 'Keep it home', players: ['qwen', 'reef'], recall: false });
+    setting('always-player:claude', false);
+    assert.deepEqual(stored(home.plan_id).players, ['local:qwen', 'local:reef']);
+    assert.ok(home.notices.some(text => /^Always-player claude was skipped: this run uses only local players/.test(text)), JSON.stringify(home.notices));
+    note('a local player is never in an automatic roster, a recommendation or the always-player', surface);
+
+    if (queued) await queue(surface, call);
+    db.prepare('DELETE FROM connector_runs WHERE started IS NULL AND account_id = ?').run(surface.account);
+  }
+
+  const surfaces = [remote(db, 'RUNS', phone), remote(db, 'PRIVATE', tablet), await stdio(undefined, desktop), await stdio('Office PC', desktop)];
+  try {
+    for (const [index, surface] of surfaces.entries()) await suite(surface, index === 1);
+  } finally {
+    for (const surface of surfaces) await surface.close();
+  }
+
+  // Secrets: not in any answer, plan, run record, audit line, hub row, error output or error log.
+  const everything = JSON.stringify([transcript, audit, db.prepare('SELECT raw_json FROM matches').all(),
+    db.prepare('SELECT plan FROM connector_runs').all(), db.prepare('SELECT content, raw_json FROM messages').all()]);
+  for (const value of secrets) assert.ok(!everything.includes(value), 'a local key reached ' + value.slice(0, 12));
+  for (const bit of hostBits) assert.ok(!JSON.stringify(audit).includes(bit), 'the audit shows ' + bit);
+  const log = fs.existsSync(errorLog) ? fs.readFileSync(errorLog, 'utf8') : '';
+  for (const value of [...secrets, ...hostBits]) assert.ok(!log.includes(value), 'the error log shows ' + value);
+  note('local keys never appear in plans, run records, hub rows, audit lines, error output or mcp-errors.log', { name: 'all surfaces' });
+  db.close();
+}
+
+main().then(() => {
+  for (const [message, names] of notes) console.log(`${message} (${names.join(', ')})`);
+  for (const server of servers) server.closeAllConnections?.();
+  fs.rmSync(root, { recursive: true, force: true });
+  process.exit(0);
+}, error => {
+  console.error(error);
+  process.exit(1);
+});

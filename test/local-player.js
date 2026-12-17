@@ -18,7 +18,8 @@ async function policy(ok) {
   assert.equal(keys.getProvider('local').billing, 'local');
   assert.deepEqual(keys.budgetProviderIds, ['anthropic', 'gemini', 'openai']);
   assert(!runs.budgetIds().includes(id) && !runs.isBudgetPlayer(id));
-  assert.throws(() => runs.realPlayer(id), /only by name in terminal/);
+  // Naming works in any case; automatic paths still refuse (see the connector tests below).
+  assert.equal(runs.realPlayer(' Local:QWEN '), id);
   assert(!require('../lib/players').playerIds().includes(id));
   const plan = require('../lib/plan');
   assert(!plan.assign(plan.fallbackPieces('Write a note', false), [id])[0].player);
@@ -134,13 +135,7 @@ async function replay(home, run, ok) {
   try {
     const project = store.addProject(db, 'Lake');
     for (const name of [id, 'local:pond']) store.grant(db, store.addAccount(db, 'local', name), project);
-    const tools = new Map();
-    require('../lib/hub/runs').addRunTools(db, { id: 'fixture' }, tools, { local: true });
-    await assert.rejects(async () => tools.get('spar_consult').run({ player: id, question: 'Write a note' }), /only by name in terminal/);
-    for (const name of ['spar_plan_run', 'spar_run']) {
-      await assert.rejects(async () => tools.get(name).run({ players: [id], task: 'Write a note' }), /only by name in terminal/);
-    }
-    assert.equal(db.prepare('SELECT count(*) n FROM connector_runs').get().n, 0);
+    require('../lib/hub/runs').initialize(db);
     db.exec("INSERT INTO connector_run_settings VALUES ('always-player:claude')");
     db.prepare(`INSERT INTO memory_entries(id,scope,project_id,kind,status,content,created_at,updated_at)
       VALUES('lake','project',?,'fact','verified','Choose a blue boat','2026','2026')`).run(project);
@@ -361,6 +356,52 @@ async function queueTests({ agent, run, options, state, root, url, ok }) {
   await fastTests(agent, pond, state, ok);
 }
 
+// Chat apps list a local player as reachable or not from GET /health: three seconds at most, one check
+// per endpoint every 30 seconds. A code match is still refused plainly.
+async function reachability(agent, state, run, ok) {
+  await assert.rejects(agent.play({ prompt: 'Change it', code: true }), { message: local.codeRefusal });
+  const health = state.requests;
+  const up = agent.reachable();
+  assert.equal(await up.done, true);
+  assert.equal(local.makePlayer('qwen').reachable(), up);
+  assert.equal(agent.reachable(false), up);
+  assert.equal(state.requests, health + 1);
+  const stalled = fixture({ stall: true });
+  stalled.server.listen(0, '127.0.0.1');
+  await once(stalled.server, 'listening');
+  const address = 'http://127.0.0.1:' + stalled.server.address().port;
+  await run(['keys', 'add', 'local', 'slow', '--url', address, '--model', 'slow', '--name', 'Slow', '--stdin'], 'fixture-slow-pond-key');
+  try {
+    assert.equal(local.makePlayer('slow').reachable(false), undefined);
+    const started = Date.now();
+    assert.equal(await local.makePlayer('slow').reachable().done, false);
+    const elapsed = Date.now() - started;
+    assert(elapsed >= 2900 && elapsed < 8000, String(elapsed));
+    assert.equal(stalled.state.requests, 1);
+    assert.equal(local.makePlayer('slow').reachable(false).ok, false);
+  } finally {
+    stalled.server.closeAllConnections();
+    stalled.server.close();
+    keys.edit('remove', 'local', 'slow', undefined, keys.removalTarget('local', 'slow'));
+  }
+  ok('local reachability is a 3 second health check shared for 30 seconds, and code matches are refused');
+}
+
+// Named local players in Claude Desktop (stdio, with and without --machine) and the remote bridge in
+// RUNS and PRIVATE mode, in their own process and home folder.
+async function connectors(ok) {
+  const child = spawn(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
+    require.resolve('./fakes/local-connector')], { env: { ...process.env, SPAR_TEST_DISABLE_API_KEYCHAIN: '1' } });
+  let out = '', err = '';
+  child.stdout.on('data', chunk => { out += chunk; });
+  child.stderr.on('data', chunk => { err += chunk; });
+  const timer = setTimeout(() => child.kill(), 240_000);
+  const [status] = await once(child, 'close');
+  clearTimeout(timer);
+  assert.equal(status, 0, err + out);
+  for (const line of out.trim().split('\n')) ok(line);
+}
+
 module.exports = async function localTests(ok, sqlite) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'local-player-'));
   const options = { secret, prefill: 40, delay: 5 };
@@ -494,8 +535,11 @@ module.exports = async function localTests(ok, sqlite) {
     assert.equal(waited.log[0].truncated, undefined);
     ok('a local turn that waits longer than the terminal deadline still succeeds');
     await queueTests({ agent, run, options, state, root, url, ok });
-    if (sqlite) await replay(home, run, ok);
-    else {
+    await reachability(agent, state, run, ok);
+    if (sqlite) {
+      await replay(home, run, ok);
+      await connectors(ok);
+    } else {
       await run(['--left', id, '--turns', '1', 'Private note']);
       const pending = path.join(home, '.spar/history-pending');
       assert(fs.readdirSync(pending).some(name => fs.readFileSync(path.join(pending, name), 'utf8').includes('"local_only":true')));

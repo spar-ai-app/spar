@@ -1,3 +1,7 @@
+## 2026-12-16: QW-4 implementation checks (PR 3a, named players)
+
+Local players picked by name work on every connector surface through the shared run tools (`lib/hub/runs.js`): Claude Desktop over stdio with and without `--machine`, and the remote bridge in PRIVATE and RUNS mode (claude.ai, ChatGPT, Gemini on web and phone, the Claude Desktop custom connector). Listing uses a `GET /health` check (3 seconds, cached 30 seconds per endpoint in `lib/local-player.js`) and shows the name, kind, billing, cost and `runs_on`, never an address, host or key. A named player that is unreachable is refused at plan time and again at start, before any run exists, with the working names. Web on: a local player has no search, so it plays without the web and the plan and result carry "<Name> has no web search; it answered without the web." Automatic rosters, recommendations and the always-player stay closed (`getPlayer` still refuses `local:`); a run that names only local players skips a cloud always-player. Auto-pick, roster rules and skip-and-continue are PR 3b. Tests: `test/local-player.js` and `test/fakes/local-connector.js`.
+
 ## 2026-12-16: QW-3 implementation checks
 
 Follow the approved PR 2 below. In local-slot.js, serialize ticket insertion and dead-owner recovery with a private per-endpoint lock. The first ticket holds the lease. Remove only the caller's ticket on exit. In local-player.js, share the wait budget across queuing and 503 retries and time prefill, stream gaps and total work separately.
