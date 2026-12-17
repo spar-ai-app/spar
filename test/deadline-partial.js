@@ -706,28 +706,111 @@ module.exports = async function testDeadlinePartial(ok) {
       });
       ok('a Codex breach with streamed text is a lockdown error that keeps no text, before the timeout, after a stop and at the match deadline');
 
-      // 6. Connector turns (lib/connector-recipes.js). The real Codex recipe runs against the stand-in CLI,
-      // and the test stops the turn itself the moment output arrives, so no timer decides the outcome.
+      // 6. Connector turns (lib/connector-recipes.js). The real Codex recipe runs, and the test stops the turn
+      // itself the moment output arrives, so no timer decides the outcome. The same three cases run two ways:
+      // against the stand-in CLI where it can start (a connector run refuses a .cmd shim on Windows, by design),
+      // and on every platform through a runner stand-in, so the real checker, discard and partial-text logic
+      // are checked on Windows too.
       const { recipes } = require('../lib/connector-recipes');
-      const stoppedCodexTurn = env => withEnv(env, async () => {
+      const stopCodexTurn = async codexRecipe => {
         const stop = new AbortController();
         try {
-          await recipes.codex.play(AGENTS.codex, { prompt: 'Compare maple and birch', web: true, usage: createUsage(),
+          await codexRecipe.play(AGENTS.codex, { prompt: 'Compare maple and birch', web: true, usage: createUsage(),
             signal: stop.signal, onOutput: () => stop.abort(new Error('deadline')) });
         } catch (error) { return error; }
         return assert.fail('a stopped connector turn must throw');
+      };
+      const checkStoppedTurns = (how, { noSearch, breached, searched }) => {
+        assert.equal(noSearch.discardReply, true, `${how}: no search at the deadline must be flagged discardReply: ${noSearch.message}`);
+        assert.equal(noSearch.partialText, undefined, `${how}: no search at the deadline kept partial text`);
+        assert.match(noSearch.message, /no web_search items/, how);
+        assert.equal(breached.lockdown, true, `${how}: a breach must be a lockdown error: ${breached.message}`);
+        assert.equal(breached.discardReply, true, `${how}: a breach at the deadline must be flagged discardReply`);
+        assert.equal(breached.partialText, undefined, `${how}: a breach at the deadline kept partial text`);
+        assert.equal(searched.discardReply, undefined, `${how}: a genuine stop was flagged discardReply: ${searched.message}`);
+        assert.equal(searched.partialText, 'Checked codex text', how);
+      };
+
+      // The real CLI path. On Windows the stand-in is a .cmd shim, so the turn must be refused as section 1
+      // does, instead of being run.
+      if (process.platform === 'win32') {
+        const { runCli } = require('../lib/run');
+        await assert.rejects(runCli(AGENTS.codex.bin, [], { nativeWindows: true }),
+          /requires a native executable for connector runs on Windows/, 'codex: expected the native executable refusal');
+        const refused = await stopCodexTurn(recipes.codex);
+        assert.match(refused.message, /requires a native executable for connector runs on Windows/,
+          `the connector recipe must refuse the .cmd stand-in on Windows: ${refused.message}`);
+        assert.equal(refused.partialText, undefined, 'a refused connector turn kept partial text');
+      } else {
+        const stoppedCodexTurn = env => withEnv(env, () => stopCodexTurn(recipes.codex));
+        checkStoppedTurns('real CLI', {
+          noSearch: await stoppedCodexTurn({ FAKE_STREAM_THEN_HANG: 'codex', FAKE_STREAM_PARTIAL: 'Unchecked codex text' }),
+          breached: await stoppedCodexTurn({ FAKE_CODEX_ITEM: 'command_execution' }),
+          searched: await stoppedCodexTurn({ FAKE_STREAM_THEN_HANG: 'codex', FAKE_STREAM_PARTIAL: 'Checked codex text', FAKE_STREAM_SEARCHED: '1' })
+        });
+      }
+
+      // The runner stand-in. connector-recipes keeps the runCli it finds when it loads (the seam
+      // test/terminal-model-check.js uses), so load a copy that finds this one. It replays the stand-in CLI's
+      // event lines in one chunk, like the real output pipe, then keeps the output open until the turn is
+      // stopped, as the real CLI does when it hangs.
+      const jsonLines = events => events.map(event => JSON.stringify(event)).join('\n') + '\n';
+      const search = { id: 'item-search', type: 'web_search', query: 'maple and birch' };
+      const searchEvents = [{ type: 'item.started', item: search },
+        { type: 'item.completed', item: { ...search, action: { type: 'search' } } }];
+      const startEvents = [{ type: 'thread.started', thread_id: 'thread-codex-1' }, { type: 'turn.started' }];
+      const partialEvent = text => ({ type: 'item.updated', item: { id: 'item-partial', type: 'agent_message', text } });
+      const scenarios = {
+        noSearch: { hang: true, lines: jsonLines([...startEvents, partialEvent('Unchecked codex text')]) },
+        breached: { hang: false, lines: jsonLines([...startEvents, ...searchEvents,
+          { type: 'item.completed', item: { id: 'item-message', type: 'agent_message', text: 'Unchecked breach text' } },
+          { type: 'item.completed', item: { type: 'command_execution' } }]) },
+        searched: { hang: true, lines: jsonLines([...startEvents, ...searchEvents, partialEvent('Checked codex text')]) }
+      };
+      const runnerCalls = [];
+      let scenario;
+      const standInRunCli = (bin, args, options = {}) => new Promise((resolve, reject) => {
+        runnerCalls.push({ bin, args, options });
+        options.signal?.throwIfAborted();
+        const { lines, hang } = scenario;
+        options.onOutput?.();
+        options.onData?.(lines);
+        const finish = code => resolve({ code, stdout: lines, stderr: '' });
+        if (!hang) return finish(0);
+        const timer = setTimeout(() => reject(new Error('the runner stand-in was never stopped')), 30_000);
+        const stopped = () => { clearTimeout(timer); finish(null); };
+        if (options.signal?.aborted) stopped();
+        else options.signal?.addEventListener('abort', stopped, { once: true });
       });
-      const noSearch = await stoppedCodexTurn({ FAKE_STREAM_THEN_HANG: 'codex', FAKE_STREAM_PARTIAL: 'Unchecked codex text' });
-      assert.equal(noSearch.discardReply, true, `no search at the deadline must be flagged discardReply: ${noSearch.message}`);
-      assert.equal(noSearch.partialText, undefined, 'no search at the deadline kept partial text');
-      assert.match(noSearch.message, /no web_search items/);
-      const breached = await stoppedCodexTurn({ FAKE_CODEX_ITEM: 'command_execution' });
-      assert.equal(breached.lockdown, true, `a breach must be a lockdown error: ${breached.message}`);
-      assert.equal(breached.discardReply, true, 'a breach at the deadline must be flagged discardReply');
-      assert.equal(breached.partialText, undefined, 'a breach at the deadline kept partial text');
-      const searched = await stoppedCodexTurn({ FAKE_STREAM_THEN_HANG: 'codex', FAKE_STREAM_PARTIAL: 'Checked codex text', FAKE_STREAM_SEARCHED: '1' });
-      assert.equal(searched.discardReply, undefined, `a genuine stop was flagged discardReply: ${searched.message}`);
-      assert.equal(searched.partialText, 'Checked codex text');
+      const runModule = require('../lib/run');
+      const recipesFile = require.resolve('../lib/connector-recipes');
+      const loadedRecipes = require.cache[recipesFile];
+      const realRunCli = runModule.runCli;
+      let injected;
+      try {
+        runModule.runCli = standInRunCli;
+        delete require.cache[recipesFile];
+        injected = require(recipesFile);
+      } finally {
+        runModule.runCli = realRunCli;
+        if (loadedRecipes) require.cache[recipesFile] = loadedRecipes;
+        else delete require.cache[recipesFile];
+      }
+      assert.notEqual(injected.recipes, recipes, 'the injected recipes must be a fresh load');
+      const injectedTurns = {};
+      for (const name of Object.keys(scenarios)) {
+        scenario = scenarios[name];
+        injectedTurns[name] = await stopCodexTurn(injected.recipes.codex);
+      }
+      checkStoppedTurns('runner stand-in', injectedTurns);
+      assert.equal(runnerCalls.length, 3, 'every connector turn must reach the runner');
+      for (const { bin, args, options } of runnerCalls) {
+        assert.equal(bin, 'codex');
+        assert.ok(args.includes('--json') && args.includes('web_search="live"'), `not the real Codex recipe arguments: ${args}`);
+        assert.equal(options.guarded, true, 'a connector turn must run guarded');
+        assert.equal(options.nativeWindows, true, 'a connector turn must require a native executable on Windows');
+      }
+      assert.equal(realRunCli, require('../lib/run').runCli, 'the real runner was not restored');
       ok('a Codex connector turn that failed the search or a lockdown check is flagged discardReply with no partial text at the deadline, a genuine stop keeps its text');
 
       // The relay and fast handlers get the error a connector turn throws (a stub, no CLI) and must keep
