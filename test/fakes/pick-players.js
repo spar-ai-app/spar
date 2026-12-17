@@ -148,8 +148,22 @@ const { callTool } = require('../../lib/hub/mcp');
     assert.ok(!state.checked.includes('claude@paid'), 'A player on paid overage is not sign-in checked.');
     console.log('spar_run skips a player with no lockdown pass, a signed-out player and one on paid overage');
 
+    state.ids = ['gemini', 'claude', 'codex'];
+    for (const options of [{}, { turns: 2 }]) {
+      const offline = await run({ ...options, web: false });
+      assert.deepEqual(offline.players, ['claude', 'codex']);
+      assert.match(offline.notices.join(' '), /Gemini.*cannot turn web search off/);
+      assert.deepEqual((await run({ ...options, web: true })).players, ['gemini', 'claude']);
+    }
+    db.exec("INSERT INTO connector_run_settings VALUES ('always-player:gemini')");
+    const offline = await run({ players: ['claude', 'codex'], web: false });
+    assert.deepEqual(offline.players, ['claude', 'codex']);
+    assert.match(offline.notices.join(' '), /Gemini.*cannot turn web search off/);
+    db.exec("DELETE FROM connector_run_settings WHERE key GLOB 'always-player:*'");
+
     // Relay: Gemini is left out only for an explicit web: false.
     state.ids = ['claude', 'gemini'];
+    assert.match((await run({ web: false })).error, /Gemini.*cannot turn web search off/);
     assert.match((await run({ turns: 2, web: false })).error, refusal);
     assert.deepEqual((await run({ turns: 2 })).players, ['claude', 'gemini']);
     assert.equal((await run({ turns: 2 })).web, false);

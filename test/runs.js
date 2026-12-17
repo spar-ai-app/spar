@@ -456,6 +456,7 @@ module.exports = async function testRuns(ok) {
     // The chat's recall argument is the primary control, so every run entry point says when to pass it.
     const recallAsk = /Recall is on by default with approved memory from this project and, where this connection is allowed, matching past chats from this project and approved general memory\. If the user asks in any wording not to use their memory, history or past chats, pass recall: false\. If the user asks to dig into their memory or past chats across projects, pass recall: "deep"\. If the task wording only seems to opt out, pass recall: true to keep recall on\./;
     assert.match(greeting.instructions, recallAsk);
+    assert.match(greeting.instructions, /pass web: false and leave Gemini out/);
     for (const name of ['spar_run', 'spar_consult', 'spar_plan_run']) assert.match(descriptions.find(tool => tool.name === name).description, recallAsk);
     const credentialTask = 'Answer this ' + secret;
     // Keep the existing prompt snapshot while testing pasted credentials separately.
@@ -1040,6 +1041,7 @@ module.exports = async function testRuns(ok) {
       fs.chmodSync(token, 0o600);
       await assertGeminiSignIn(true);
       const notice = 'Gemini runs with web search on; agy cannot disable it. Search queries are written by the model and sent to Google, and may include text from your prompt. File, command, URL-fetch and MCP tools remain blocked.';
+      const offlineNotice = 'Gemini may still search the web even when web is off.';
       const geminiArgs = { project, task: 'Review this', players: ['gemini'], turns: 1 };
       const refused = await tool('plan_run', { ...geminiArgs, web: false });
       refusedWith(refused.error, 'Gemini cannot turn web search off. Plan with web: true.');
@@ -1047,7 +1049,7 @@ module.exports = async function testRuns(ok) {
       const unset = await tool('plan_run', geminiArgs);
       assert.equal(unset.web, false, JSON.stringify(unset));
       assert.equal(unset.disclosures[0].web, true);
-      assert.deepEqual(unset.notices, [notice, recallWeb, standardNotice]);
+      assert.deepEqual(unset.notices, [offlineNotice, notice, recallWeb, standardNotice]);
       const recalled = await tool('plan_run', { ...geminiArgs, recall: true });
       assert.match(recalled.notices.join(' '), /Any recalled text in Gemini's prompt/);
       assert.match(recalled.disclosures[0].history_scope, /only the run's project/);
@@ -1061,6 +1063,7 @@ module.exports = async function testRuns(ok) {
       const filesPlan = await tool('plan_run', { ...geminiArgs, files: ['elm.txt'] });
       assert.match(filesPlan.notices.join(' '), /Project file evidence is in Gemini's prompt/);
       const mixedWeb = await tool('plan_run', { ...geminiArgs, players: ['gemini', 'claude'], turns: 2 });
+      assert.match(mixedWeb.web_access[0].web, /may still search the web/);
       assert.deepEqual(mixedWeb.disclosures.map(item => item.web), [true, false]);
       db.prepare('DELETE FROM connector_runs WHERE id = ?').run(mixedWeb.plan_id);
       const consultArgs = { project, player: 'gemini', question: 'Review this' };
@@ -1084,6 +1087,8 @@ module.exports = async function testRuns(ok) {
       assert.ok(longGemini.run_id, JSON.stringify(longGemini));
       await until(refreshTool, longGemini.run_id, 'completed');
       const { matchDetails } = require('../lib/hub/matches');
+      const offlineResult = await refreshTool('get_run_result', { run_id: longGemini.run_id });
+      assert.ok(offlineResult.notices.includes(offlineNotice));
       const geminiRecord = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(longGemini.run_id));
       const fullPrompt = fs.readFileSync(path.join(root, 'agy-connector-prompt.txt'), 'utf8');
       assert.match(fullPrompt, /^Answer as Gemini in a chat\./);
@@ -1158,8 +1163,8 @@ module.exports = async function testRuns(ok) {
       // A fast plan with web off still says Gemini searches: in its notice and in web_access.
       const fastGemini = await tool('plan_run', { project, task: 'Review this', players: ['gemini', 'claude'], web: false });
       db.prepare('DELETE FROM connector_runs WHERE id = ?').run(fastGemini.plan_id);
-      assert.deepEqual([fastGemini.mode, fastGemini.web, fastGemini.notices], ['fast', false, [notice, recallWeb, standardNotice]]);
-      assert.deepEqual(fastGemini.web_access, [{ player: 'gemini', web: 'search only, no URL fetching' }, { player: 'claude', web: 'none' }]);
+      assert.deepEqual([fastGemini.mode, fastGemini.web, fastGemini.notices], ['fast', false, [offlineNotice, notice, recallWeb, standardNotice]]);
+      assert.deepEqual(fastGemini.web_access, [{ player: 'gemini', web: offlineNotice + ' Search only, no URL fetching.' }, { player: 'claude', web: 'none' }]);
       assert.deepEqual(fastGemini.disclosures.map(item => item.web), [true, false]);
       const plan = await tool('plan_run', { ...geminiArgs, web: true });
       assert.deepEqual(plan.notices, [notice, recallWeb, standardNotice]);

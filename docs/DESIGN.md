@@ -1244,6 +1244,15 @@ PR.
 - **Owner only:** `spar budget` is the only way to change scopes, and it refuses whenever `SPAR_RUN_MARKER` is set (a player started by a run). There is no chat connector tool that changes scopes. A grants table (which connection may name which scope) is created now so the next change needs no second migration.
 
 **Tests:** `test/ledger.js`: hierarchy rules in both edit orders, sibling totals against the parent, chain validation, idempotent settle and release, overrun freeze and unfreeze, expiry and late settle in both directions, removal rules, four OS processes racing on each of the five units against one cap (exact totals), `ledger_busy` within the wait, CLI parsing, and the real `spar budget` command refusing inside a run.
+## 2026-12-16: Gemini search disclosure
+
+- Terminal chat and code matches must warn before play and in the report.
+- Fast and relay MCP previews and results must warn for Gemini when web defaults off.
+  Claude Desktop, claude.ai web and phone, ChatGPT and Gemini share these tools on Mac and PC.
+- Explicit web false excludes automatic Gemini picks including the always-player.
+  Explain exclusions even when too few players remain. Preserve named-player rules and web on.
+- Test fake CLI output, both plan formats, results and ranked picks. Use existing notice fields.
+  No stored data migration or launcher change. Revert the text and picker changes together.
 
 ## 2026-12-16: Hub sync carries attachment files
 

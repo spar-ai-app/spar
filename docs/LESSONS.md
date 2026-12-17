@@ -6,6 +6,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Compare automatic picks with the original player list. Usage ranking already removed players at their limit.
 
 - A staged swap changes bytes but leaves the capture generation alone, so any state keyed by generation (saved send digests) must be dropped in the swap.
+- Check explicit web false before applying defaults. Automatic picks must honor it in both fast and relay runs.
 - When a migration test recreates an older hub, remove dependent triggers before dropping the tables they read.
 - Invalidate attachment totals when a message becomes local-only or history sync deletes the attachment.
 
