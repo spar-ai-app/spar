@@ -49,3 +49,7 @@ When spar finds an existing `spar-anthropic-api` Keychain item or private
 enabled. The key, budget, lock and spend log stay in place and can still be
 used by older versions of spar. Removing this key records its removal so spar
 does not register it again.
+
+## Local players in chat apps
+
+A local player such as Qwen (`spar keys add local qwen --url ...`) costs `$0` and has no budget. Chat apps can pick it by name: ask for "Qwen" and the app passes `qwen` or `local:qwen`. It is listed with the other players and is never chosen for you, so name it to use it. Its address and key stay on your computer and are never shown to a chat app. If the PC is off or asleep, the app is told to start it or pick another player. See [Ask a local player from a chat app](REMOTE.md#ask-a-local-player-from-a-chat-app).
