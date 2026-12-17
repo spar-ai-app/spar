@@ -319,6 +319,7 @@ module.exports = async function testDeadlinePartial(ok) {
         budget.configure(['--amount', '100', '--expires', new Date(Date.now() + 7 * 86400_000).toISOString()], () => {}, paths);
         return paths;
       };
+      if (process.platform !== 'win32') {
 
       const secretKey = 'sk-ant-api03-fixturekey1234567890abcdef';
       const claudeApiPlayer = anthropic.makePlayer('claude-haiku-5-5', {
@@ -396,6 +397,7 @@ module.exports = async function testDeadlinePartial(ok) {
         }
       });
       ok('API players (Claude, Gemini, OpenAI, OpenRouter) keep, redact and mark partial text at the deadline');
+      } else console.log('  API player deadline checks skipped on Windows: spar refuses API budget storage without POSIX file permissions.');
 
       // 4. Relay MCP run keeps and marks partial text when a player hits the turn deadline.
       await withEnv({ FAKE_STREAM_THEN_HANG: 'claude', FAKE_STREAM_PARTIAL: 'Partial relay answer' }, async () => {
@@ -436,7 +438,7 @@ module.exports = async function testDeadlinePartial(ok) {
         });
       }
       // Terminal match with an API player hitting the deadline.
-      {
+      if (process.platform !== 'win32') {
         const apiAgent = geminiApi.makePlayer('gemini-2.5-flash-lite', {
           keyReader: () => 'AIzaTerminalFixture12345',
           paths: makePaths('gemini-terminal'),
