@@ -132,7 +132,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     const until = new Date(Date.now() + 2 * 3600000).toISOString();
     const registry = path.join(os.homedir(), '.spar', 'api-keys');
     const expected = [registry, path.join(registry, 'registry.json')];
-    for (const provider of keys.providerIds) {
+    for (const provider of keys.budgetProviderIds) {
       keys.add(provider, 'sample', 'fixture-only-' + provider);
       const ledger = keys.budgetPaths(provider, 'sample');
       configure(['--cap', '100', '--until', until], () => {}, ledger);

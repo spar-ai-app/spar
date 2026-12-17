@@ -31,6 +31,7 @@ const HELP = `
                                             split a task into pieces and pick a player
                                             for each (plan only, nothing is run)
     API key providers: ${apiKeys.providerIds.join(', ')}
+    spar keys add local <alias> --url <base-url> [--model <id>] [--from-file PATH | --stdin]
     spar keys list [<provider>]      show aliases and budgets
     spar keys add <provider> <alias> [--from-file PATH | --stdin]
     spar keys rename <provider> <alias> <new-alias>
@@ -135,8 +136,8 @@ function parseArgs(argv) {
         const provider = value.slice(0, equals);
         const alias = value.slice(equals + 1);
         o.keyOverrides ??= new Map();
-        if (equals < 1 || !apiKeys.getProvider(provider) || o.keyOverrides.has(provider) || !apiKeys.validAlias(alias)) {
-          throw new Error(`Use ${apiKeys.orList(apiKeys.providerIds.map(id => '--key ' + id + '=<alias>'))} once per match.`);
+        if (equals < 1 || !apiKeys.budgetProviderIds.includes(provider) || o.keyOverrides.has(provider) || !apiKeys.validAlias(alias)) {
+          throw new Error(`Use ${apiKeys.orList(apiKeys.budgetProviderIds.map(id => '--key ' + id + '=<alias>'))} once per match.`);
         }
         o.keyOverrides.set(provider, alias);
         break;
@@ -222,7 +223,9 @@ async function doctor() {
     try { ui.say(`  · ${id} usage: ${usage.describe(id, fallback)}`); }
     catch (error) { ui.say(`  · ${id} usage unavailable: ${error.message}`); }
   }
-  for (const id of apiKeys.providerIds) {
+  try { await require('../lib/players').listLocal(line => ui.say('  ' + line)); }
+  catch (error) { ui.say('  ' + error.message); }
+  for (const id of apiKeys.budgetProviderIds) {
     const paths = apiKeys.getProvider(id).legacy?.paths();
     if (paths) ui.say(`  ${anthropicBudget.status({ doctor: true, paths })}`);
     try { require('../lib/api-key-cli').list(id, line => ui.say('  ' + line)); }
@@ -278,8 +281,9 @@ async function runPlan(args) {
     else if (a.startsWith('-') && a.length > 1) throw new Error(`Unknown option ${a}. Use ${PLAN_USAGE}`);
     else o.rest.push(a);
   }
-  const task = o.rest.join(' ').trim();
+  let task = o.rest.join(' ').trim();
   if (!task) throw new Error(`Give a task: ${SPAR} plan "<task>"`);
+  if (o.players?.some(id => id.startsWith('local:'))) task = apiKeys.localRedactor()(task);
   o.planner = codexAlias(o.planner);
   if (o.players) o.players = o.players.map(codexAlias);
   if (o.planner !== null && !validPlayer(o.planner)) throw new Error(`Invalid --planner player ID. See ${SPAR} players list.`);
@@ -307,6 +311,11 @@ async function runPlan(args) {
   const check = async id => {
     let a;
     try { a = player(id); } catch (e) { return { problem: e.message }; }
+    if (a.kind === 'local') {
+      try { await a.probe(); } catch (error) { return { problem: error.message }; }
+      usage[id] = {};
+      return { descriptor: { ...a.descriptor, optIn: true } };
+    }
     if (a.api) {
       if (a.id === 'openrouter' && !process.env.OPENROUTER_API_KEY?.trim()) return { problem: 'no OpenRouter key' };
       const config = apiKeys.selectorProvider(id);
@@ -345,6 +354,14 @@ async function runPlan(args) {
     available.push(descriptor);
   }
 
+  const locals = available.filter(p => p.kind === 'local');
+  const localOnly = Boolean(o.players?.length && o.players.every(id => id.startsWith('local:')));
+  if (localOnly && o.planner) throw new Error('A local-only plan cannot use a cloud planner.');
+  if (localOnly && !locals.length) return 1;
+  if (locals.length) {
+    for (const p of locals) ui.say('  ' + p.id + ' via local_openai | local | $0 | ' + p.runs_on);
+    if (localOnly) ui.say('  Local-only plan. No cloud model calls.');
+  }
   // Planner: --planner (checked like any candidate), else the least used signed-in subscription player that can plan.
   let planner = o.planner;
   if (planner) {
@@ -364,7 +381,8 @@ async function runPlan(args) {
     planner = (named.length ? named : able).sort((a, b) => a.used - b.used || a.i - b.i)[0]?.id ?? null;
   }
   let pieces = null, problem = null;
-  if (!planner) problem = 'no signed-in chat player is available to plan';
+  if (localOnly) pieces = plan.fallbackPieces(task, o.code);
+  else if (!planner) problem = 'no signed-in chat player is available to plan';
   else {
     let reply = null, status;
     // A cheap turn: Claude on haiku; Codex and Gemini on low effort (no model names are guessed).
@@ -447,6 +465,7 @@ async function runPlan(args) {
   const ok = !problem && planned.every(p => p.player);
   if (o.json) {
     process.stdout.write(JSON.stringify({ version: plan.VERSION, ok, task, planner, fallback: problem, plan_only: true,
+      ...(locals.length && { local_only: localOnly, disclosures: locals }),
       players: available.map(p => p.id), directives, ...(notices.length && { notices }),
       pieces: planned.map(p => ({ id: p.id, title: p.title, type: p.type, size: p.size, brief: p.brief, depends: p.depends,
         player: p.player, source: p.source, billing: p.billing, mode: p.mode, cost_estimate: p.cost_estimate,
@@ -645,7 +664,22 @@ async function main() {
     if (o.code) { ui.say(c.red('  doctor checks your setup; run it without --code.')); return 2; }
     return doctor();
   }
+  const named = { left: o.left !== null, right: o.right !== null };
   o.left ??= 'claude';
+  if (o.left.startsWith('local:') && o.turns === 1 && !o.right) {
+    o.solo = true;
+    o.players = [o.left];
+    o.right = o.left;
+  }
+  // A local player is never paired with a cloud player by default, because that would send its
+  // conversation to the cloud without being asked.
+  const missing = o.left.startsWith('local:') && !named.right ? '--right' : o.right?.startsWith('local:') && !named.left ? '--left' : null;
+  // A code match with a local player gets its own refusal further down.
+  if (!o.solo && !o.code && missing) {
+    ui.say(c.red(`  Name the other player with ${missing}. A local player is not paired with a cloud player on its own. ` +
+      'Name another local player to keep the match on your machine.'));
+    return 2;
+  }
   o.right ??= /^claude(?:@|$)/.test(o.left) ? 'codex' : 'claude';
   if (o.keyOverrides) {
     for (const side of ['left', 'right']) o[side] = apiKeys.applyKeyOverride(o[side], o.keyOverrides);
@@ -662,7 +696,41 @@ async function main() {
   let task = o.rest.join(' ').trim();
   if (!task && !piped && ui.TTY) task = ((await ui.ask(`  ${c.bold('What should they spar about?')} › `)) || '').trim();
   if (!task) { if (piped) await readStdin(); ui.say(HELP); return 2; }
+  // Every seated player counts, so one cloud player anywhere keeps the match from being local-only.
+  const seated = (o.players ?? ['left', 'right', 'p3', 'p4'].map(side => o[side])).filter(id => typeof id === 'string');
+  if (seated.some(id => id.startsWith('local:'))) {
+    try {
+      if (o.code) throw new Error(require('../lib/local-player').codeRefusal);
+      o.clean = apiKeys.localRedactor();
+      task = o.clean(task);
+      o.localAgents = {};
+      for (const id of new Set(seated)) {
+        if (!id.startsWith('local:')) continue;
+        const agent = player(id);
+        await agent.probe();
+        o.localAgents[id] = agent;
+      }
+      o.localOnly = seated.every(id => id.startsWith('local:'));
+      if (o.localOnly) {
+        o.web = o.webExplicit = false;
+        localNotice();
+      }
+    } catch (error) { ui.say(error.message); return 1; }
+  }
   return matchWithHistory(o, task, piped);
+}
+
+function localNotice() {
+  let db;
+  try {
+    db = require('../lib/hub/store').openHubReadOnly();
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'connector_run_settings'").get()) return;
+    const always = require('../lib/hub/run-players').alwaysPlayer(db);
+    if (always !== 'off' && !always.startsWith('local:')) {
+      ui.say('  Cloud always-player ' + always + ' was skipped to keep this run local-only.');
+    }
+  } catch { /* A terminal match needs no connector setup or SQLite. */ }
+  finally { db?.close(); }
 }
 
 // A match with its history record and signal handling. spar plan runs its one planner turn through here too.
@@ -699,6 +767,7 @@ async function matchWithHistory(o, task, piped) {
         players: (history || require('../lib/hub/matches').startMatch(o, task, piped)).players,
       });
     } catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
+    if (o.clean && recall.body) recall.body = o.clean(recall.body);
     if (history) history.recall = { project: recall.project };
   }
   if (history) {
@@ -850,7 +919,11 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     return refuse('named_profile_api_keys', 2);
   }
   let L, R;
-  try { L = player(o.left); R = player(o.right); }
+  try {
+    const agent = id => o.localAgents?.[id] ? { ...o.localAgents[id] } : player(id);
+    L = agent(o.left);
+    R = agent(o.right);
+  }
   catch (e) { ui.say(c.red(`  ${e.message}`)); return refuse(e.message, 2); }
 
   const materials = [];
@@ -860,6 +933,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
       materials.push({ name: path.basename(f), text: bytes.toString('utf8') });
       if (history) {
         const artifact = require('../lib/hub/artifacts').fileArtifact(f, bytes);
+        if (artifact?.text && o.clean) artifact.text = o.clean(artifact.text);
         if (artifact) (history.artifacts ||= []).push(artifact);
       }
     }
@@ -869,7 +943,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
 
   const installed = new Map();
   for (const a of [L, R]) {
-    if (a.api && apiKeys.getProvider(a.id)) continue;
+    if (a.kind === 'local' || (a.api && apiKeys.getProvider(a.id))) continue;
     if (a.api) {
       if (!process.env.OPENROUTER_API_KEY) { ui.say(c.red('  No OpenRouter key.') + c.dim(' Get one at https://openrouter.ai/settings/keys and set OPENROUTER_API_KEY.')); return refuse('openrouter_key_missing'); }
       if (o.code) { ui.say(c.red(`  ${a.name} can't edit files.`) + c.dim(' Code matches need Claude Code, Codex or Gemini on both sides.')); return refuse('unsupported_code_player'); }
@@ -970,7 +1044,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     const out = cli.filter((a, i) => signed[i] === false);
     if (out.length) { for (const a of out) ui.say(c.red(`  ${a.name} isn't signed in.`) + c.dim(` Run: ${a.login}  (uses your ${a.bin === 'claude' ? 'Claude' : a.id === 'gemini' ? 'Google AI' : 'ChatGPT'} plan)`)); return refuse(`signed_out:${out.map(agent => agent.id).join(',')}`); }
   }
-  if (L.name === R.name) R.name += ' 2';
+  if (!o.solo && L.name === R.name) R.name += ' 2';
   // Before spending anyone's money: what an OpenRouter turn will roughly cost.
   for (const a of [L, R].filter(x => x.id === 'openrouter')) {
     const web = Boolean(o.web && o.webExplicit);
@@ -992,7 +1066,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     interactive: !o.auto && !piped && ui.TTY && !!process.stdin.isTTY,
     models: o.models, efforts: o.efforts, keepKeys: o.keepKeys, allowDirty: o.allowDirty, allowManagedClaude: o.allowManagedClaude,
     user: USER, cwd: process.cwd(), spar: SPAR, history, persistHistory, noHistory: o.noHistory,
-    recall: live, quiet: Boolean(o.quiet), noAnim: Boolean(o.noAnim),
+    solo: o.solo, clean: o.clean, recall: live, quiet: Boolean(o.quiet), noAnim: Boolean(o.noAnim),
     onStep: o.onStep, onText: o.onText, onTurnStart: o.onTurnStart, onTurnEnd: o.onTurnEnd,
   };
   if (history) history.turn_limit = opts.turns || (opts.interactive ? null : 6);
@@ -1014,7 +1088,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   if (o.capture) { o.capture(res); return res.turns ? 0 : 1; }
   // A branch was made: always show how to keep or undo it, even if no turn finished.
   if (!res.turns && !res.gitInfo && ![L, R].some(a => a.api && apiKeys.getProvider(a.id) && a.spent > 0)) return 1;
-  report(opts, res);
+  if (!o.solo) report(opts, res);
   if (!o.code && res.answer) {
     if (process.stdout.isTTY) ui.say(`  ${c.bold('FINAL ANSWER')}\n`);
     process.stdout.write(res.answer.trim() + '\n');
@@ -1022,7 +1096,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   if (ui.TTY) ui.say(c.dim('\n  Want projects, your chat history and a proper app? https://spar-ai-app.github.io/spar/'));
   // A match spar stopped for safety (disallowed config, a branch switch, .git/hooks changed), or one
   // where no turn finished, exits with an error.
-  return res.refused || !res.turns ? 1 : 0;
+  return res.refused || !res.turns || (o.localAgents && res.ended === 'error') ? 1 : 0;
 }
 
 main().then(code => { process.exitCode = code; }, e => { console.error(e); process.exitCode = 1; });

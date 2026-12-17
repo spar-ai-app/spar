@@ -61,7 +61,7 @@ async function main(home, ok) {
       assert.equal(options.shell, false);
       if (args[0] === '-i') {
         assert.deepEqual(args, ['-i']);
-        const [, service, value] = /^add-generic-password -s (spar-api\/anthropic\/[0-9a-f-]+) -a spar -w ([A-Za-z0-9+/=]+)\n$/.exec(options.input);
+        const [, service, value] = /^add-generic-password -s (spar-api\/(?:anthropic|local)\/[0-9a-f-]+) -a spar -w ([A-Za-z0-9+/=]+)\n$/.exec(options.input);
         installed.set(service, value);
         return { status: 0, stdout: studioKey, stderr: studioKey };
       }
@@ -314,6 +314,16 @@ async function main(home, ok) {
     ok('parallel reservations settle on their original ledgers through rename, default change, budget edit and removal');
     ok('Keychain stdin keeps secrets out of argv and env, and provider text, errors, registry and spend logs stay sanitized');
 
+    keys.add('local', 'orchard', studioKey, { url: 'http://127.0.0.1:8080', model: 'orchard',
+      displayName: 'Orchard', contextTokens: 262144 });
+    const local = keys.resolve('local', 'orchard');
+    assert(installed.has('spar-api/local/' + local.id));
+    assert.equal(keys.read('local', local.id), studioKey);
+    assert(outputIsSafe(fs.readFileSync(registry, 'utf8')));
+    keys.edit('remove', 'local', 'orchard', undefined, local.id);
+    assert(!installed.has('spar-api/local/' + local.id));
+    ok('local Keychain entries round-trip and delete without credentials in arguments');
+
     const disk = path.join(home, 'disk');
     const parent = path.join(disk, provider);
     const dir = path.join(parent, 'fixture');
@@ -431,6 +441,14 @@ function windowsStorage() {
     assert.equal(fileChecks(), 1, 'verify the new secret before returning from write');
     assert.equal(secret.read(), 'fixture');
     assert.equal(fileChecks(), 1, 'the immediate read reuses that check');
+    const localDir = path.join(root, 'local', 'fixture');
+    directory(path.dirname(localDir), true);
+    directory(localDir, true);
+    const localStore = store('local', { id: 'fixture', secretRef: 'dpapi' }, localDir);
+    localStore.write('fixture');
+    assert.equal(localStore.read(), 'fixture');
+    assert.equal(fs.readFileSync(path.join(localDir, 'secret'), 'utf8'), 'encrypted');
+    assert(calls.some(({ args }) => args[0] === path.join(localDir, 'secret')));
     const { privateWindowsAcl, clearWindowsAclCacheForTest } = require('./lib/players');
     const count = exe => calls.filter(call => call.exe === exe).length;
     assert.equal(count('whoami.exe'), 1);
@@ -483,7 +501,7 @@ function windowsStorage() {
     assert.equal(count('whoami.exe'), 1);
     assert(calls.some(({ exe, args }) => exe === 'icacls.exe' && args[0] === dir && args.includes('/grant:r')));
     assert(calls.some(({ exe, args }) => exe === 'icacls.exe' && args[0] === path.join(dir, 'secret')));
-    assert.equal(calls.filter(({ exe }) => exe === 'powershell.exe').length, 2);
+    assert.equal(calls.filter(({ exe }) => exe === 'powershell.exe').length, 4);
     for (const { exe, env } of calls) {
       assert(env, exe + ' must receive an explicit environment');
       assert.equal(env.SystemRoot, process.env.SystemRoot);
@@ -590,8 +608,8 @@ module.exports.cli = ok => {
     const unknown = result([...match, '--left', left + '@missing', '--right', left + '@missing', '--key', 'anthropic=studio', 'Fixture unknown']);
     assert.match(unknown.stderr, /Unknown Claude API key alias/);
     assert.doesNotMatch(unknown.stdout + unknown.stderr, /Selected studio/);
-    assert.match(result(['keys', 'list', 'unknown-provider']).stderr, /Use anthropic, gemini or openai as the API key provider/);
-    assert.match(result(['players', 'budget', 'unknown-provider']).stderr, /Use anthropic, gemini or openai as the API key provider/);
+    assert.match(result(['keys', 'list', 'unknown-provider']).stderr, /Use anthropic, gemini, openai or local as the API key provider/);
+    assert.match(result(['players', 'budget', 'unknown-provider']).stderr, /Use anthropic, gemini, openai or local as the API key provider/);
     assert.match(result(['--key', 'unknown-provider=lab']).stderr, /Use --key anthropic=<alias>, --key gemini=<alias> or --key openai=<alias> once per match/);
     assert.match(result(['--key', 'anthropic=lab', '--key', 'anthropic=studio']).stderr, /once per match/);
     ok('CLI matches honor explicit aliases, run-level keys and defaults, and refuse Claude API code matches');
