@@ -2960,6 +2960,7 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
     await require('./gemini-reprobe')(ok);
     require('./gemini-windows')(ok);
     await require('./windows-connector-job')(ok);
+    await require('./terminal-model-check')(ok);
     await require('./pong-anim')(ok);
     require('./player-fit')(ok);
     if (hasSqlite) {
