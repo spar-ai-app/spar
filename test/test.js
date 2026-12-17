@@ -1050,6 +1050,12 @@ ok('Web-on chat keeps the web-search instruction and Codex keeps unrelated tools
     const sh = (...a) => spawnSync('git', a, { cwd: repo, encoding: 'utf8' });
     sh('init', '-q'); fs.writeFileSync(path.join(repo, 'a.txt'), '1\n'); sh('add', '-A'); sh('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start');
     r = run(['--code', '--auto', '--turns', '4', web ? '--web' : '--no-web', 'x'], { cwd: repo });
+    // Code matches run only on CODE_PLATFORMS (macOS today); elsewhere spar refuses before any launch.
+    if (!require('../lib/run').CODE_PLATFORMS.includes(process.platform)) {
+      assert.equal(r.status, 1); assert.match(r.stderr, /aren't supported on this platform/);
+      assert.deepStrictEqual(codexCalls(r), [], 'no Codex launch on a platform without code matches');
+      continue;
+    }
     assert.equal(r.status, 0, r.stderr);
     const calls = codexCalls(r).map(args => args.map((arg, i) => args[i - 1] === '-o' ? 'OUT' : arg));
     assert.deepStrictEqual(calls, [codexCodeArgs(null, web), codexCodeArgs('thread-codex-2', web)]);
