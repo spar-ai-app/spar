@@ -177,7 +177,13 @@ spar --left claude@business --right codex@work "Review this plan"
 spar --left claude@business --right openrouter:google/gemini-2.5-pro "Review this plan"
 ```
 
-Each profile has a private folder under `~/.spar/profiles`. Spar uses the account you select and never switches accounts when one is signed out or hits a usage limit. A `CLAUDE_CODE_OAUTH_TOKEN` set in your shell is not passed to named Claude profiles. The list shows sign-in status when the provider CLI reports it and observed Codex usage with its timestamp when available.
+Each profile has a private folder under `~/.spar/profiles`. Spar uses the account you select and never switches accounts when one is signed out or hits a usage limit. A `CLAUDE_CODE_OAUTH_TOKEN` set in your shell is not passed to named Claude profiles. The list shows sign-in status when the provider CLI reports it.
+
+### Player usage
+
+Run `spar usage` or `spar players list` to see the last reported limits. The terminal and chat tools show the age and profile of each reading. For example, `93% used, read 11 h ago, personal, may be out of date`. The label `default` means the provider's default sign-in. Use separate named profiles to tell accounts apart.
+
+Only readings from the selected profile that are at most two hours old affect player choice. Older readings say `may be out of date`. Readings saved without a profile say `account unknown`. Successful turns refresh reported limits. API players without a percentage show unknown and keep their separate key budgets.
 
 ### Code matches
 

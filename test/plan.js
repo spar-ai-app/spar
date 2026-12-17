@@ -103,9 +103,11 @@ module.exports = function checkPlan(ok, run) {
   const now = 1_800_000_000_000, future = now / 1000 + 3600, past = now / 1000 - 3600;
   const storeOf = (latest, refusal) => ({ entry: () => (latest ? { latest } : {}), refusal: () => refusal });
   const windows = [{ name: 'five_hour', used: 90, reset: past }, { name: 'seven_day', used: 30, reset: future }, { name: 'primary', used: 10, reset: null }];
-  assert.deepEqual(plan.usageFor(storeOf({ observedAt: 5, windows }), 'claude', undefined, now), { used: 30, window: 'seven_day', blocked: undefined },
+  const fresh = { observedAt: now, account: 'default' };
+  const details = { account: 'default', age_minutes: 0, read_at: new Date(now).toISOString(), stale: false };
+  assert.deepEqual(plan.usageFor(storeOf({ ...fresh, windows }), 'claude', undefined, now), { ...details, used: 30, window: 'seven_day', blocked: undefined },
     'an expired window is ignored; the most used active window counts');
-  assert.deepEqual(plan.usageFor(storeOf({ observedAt: 5, windows: windows.slice(0, 1) }), 'claude', undefined, now), { used: null, window: null, blocked: undefined });
+  assert.deepEqual(plan.usageFor(storeOf({ ...fresh, windows: windows.slice(0, 1) }), 'claude', undefined, now), { ...details, used: null, window: null, blocked: undefined });
   assert.equal(plan.usageFor(storeOf(null, 'limit used up'), 'claude', undefined, now).blocked, 'limit used up');
   const stored = { observedAt: 10, windows: [{ name: 'stored', used: 20, reset: null }] };
   const newer = { observedAt: 20, windows: [{ name: 'fallback', used: 40, reset: null }] };
@@ -579,6 +581,8 @@ module.exports = function checkPlan(ok, run) {
   assert.equal(r.status, 3, r.stderr);
   const fellBack = JSON.parse(r.stdout);
   assert.equal(fellBack.ok, false);
+  assert.equal(fellBack.usage.gemini.account, 'default');
+  assert.equal(fellBack.usage.gemini.stale, false);
   assert.match(fellBack.fallback, /JSON array/);
   assert.match(r.stderr, /Skipping openrouter:a\/b: no OpenRouter key\./);
   assert.match(r.stderr, /Using one piece for the whole task/);

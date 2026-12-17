@@ -34,6 +34,35 @@ module.exports = function testUsage(ok) {
       status: 'allowed', rateLimitType: 'five_hour', unifiedWindows: { five_hour: { utilization: 1.05 } }
     } };
     const observed = Date.now();
+    {
+      const meters = createUsage({ home, now: () => observed });
+      const id = 'claude@lake';
+      const old = observed - 11 * 3600000;
+      meters.observe(id, claude, old);
+      assert.match(meters.describe(id), /read 11 h ago, lake, may be out of date/);
+      assert.deepEqual(meters.rank([id, 'gemini']), [id, 'gemini']);
+      assert.equal(meters.refusal(id), undefined);
+      assert.equal(meters.overage(id), false);
+      assert.equal(meters.stopped, undefined);
+      const plan = require('../lib/plan');
+      assert.equal(plan.usageFor(meters, id, undefined, observed).used, null);
+      meters.observe(id, claude, observed - 7200000);
+      assert.deepEqual(meters.rank([id, 'gemini']), ['gemini']);
+      assert.match(meters.refusal(id), /claude@lake's plan limit is used up/);
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8'))[id];
+      fs.writeFileSync(file, JSON.stringify({ 'claude@pine': saved }));
+      assert.deepEqual(meters.rank(['claude@pine', 'gemini']), ['claude@pine', 'gemini']);
+      assert.equal(meters.refusal('claude@pine'), undefined);
+      assert.equal(plan.usageFor(meters, 'claude@pine', undefined, observed).used, null);
+      delete saved.latest.account;
+      delete saved.latest.read_at;
+      fs.writeFileSync(file, JSON.stringify({ [id]: { latest: saved.latest, blocks: { seven_day: { reset } } } }));
+      assert.match(meters.describe(id), /account unknown/);
+      assert.deepEqual(meters.rank([id, 'gemini']), [id, 'gemini']);
+      assert.equal(meters.refusal(id), undefined);
+      fs.unlinkSync(file);
+      ok('usage shows age and account and only fresh matching limits affect picks');
+    }
     const stale = createUsage({ home, memoryOnly: true });
     stale.observe('claude', allowed, observed);
     stale.observe('claude', claude, observed - 1);
@@ -205,6 +234,7 @@ module.exports = function testUsage(ok) {
     assert.doesNotMatch(result.stderr, /MATCH REPORT/);
     assert.match(run(['players', 'list']).stderr, /seven_day 100% used, resets .+, on paid overage/);
     assert.match(run(['doctor']).stderr, /claude usage: seven_day 100% used, resets .+, on paid overage/);
+    assert.match(run(['usage']).stderr, /seven_day 100% used, resets .+, on paid overage, read 0 min ago, default/);
     ok('saved private usage blocks later turns and appears in list and doctor');
 
     assert.equal(run(['players', 'overage', 'claude', 'on']).status, 0);
@@ -223,6 +253,9 @@ module.exports = function testUsage(ok) {
     result = run(match, { FAKE_HISTORY_ROLLOUT: '1' });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).codex.latest.windows[0].used, 24);
+    const reading = JSON.parse(fs.readFileSync(file, 'utf8')).codex.latest;
+    assert.equal(Date.parse(reading.read_at), reading.observedAt);
+    assert.equal(reading.account, 'default');
     ok('Codex rollout-only usage is collected and no-history leaves an existing usage file untouched');
 
     assert.equal(run(['players', 'overage', 'claude', 'off']).status, 0);
@@ -236,6 +269,14 @@ module.exports = function testUsage(ok) {
     store.observe('codex', codex);
     assert.match(run(['--no-history', ...match]).stderr, /codex usage: primary \(300 min\) 90% used, resets /);
     ok('Claude reset expiry clears the block and stale near-limit notice');
+
+    result = run(['--right', 'gemini', ...match], { FAKE_AGY_FIVE_HOUR: '73%' });
+    assert.equal(result.status, 0, result.stderr);
+    const refreshed = JSON.parse(fs.readFileSync(file, 'utf8')).gemini.latest;
+    assert.equal(refreshed.windows.find(window => window.name === 'five_hour').used, 27);
+    assert.equal(refreshed.account, 'default');
+    assert.equal(Date.parse(refreshed.read_at), refreshed.observedAt);
+    ok('a successful Gemini turn refreshes a cached usage reading');
 
     const denied = structuredClone(claude);
     denied.rate_limit_info.isUsingOverage = false;

@@ -1053,7 +1053,7 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stderr, /^claude@business \| claude \| subscription sign-in \| signed out \| usage unknown$/m);
     assert.match(r.stderr, /^claude@personal \| claude \| subscription sign-in \| signed in \| usage unknown$/m);
-    assert.match(r.stderr, /^codex@work \| codex \| subscription sign-in \| signed in \| usage primary \(300 min\) 42% used, resets unknown$/m);
+    assert.match(r.stderr, /^codex@work \| codex \| subscription sign-in \| signed in \| usage primary \(300 min\) 42% used, resets unknown, read \d+ h ago, work, may be out of date$/m);
     assert.match(r.stderr, /^codex \| codex \| subscription sign-in \| signed in \| usage unknown$/m);
     assert.match(r.stderr, /^openrouter:<provider>\/<model> \| openrouter \| API key reference \(OPENROUTER_API_KEY\)/m);
     assert.doesNotMatch(r.stderr, /99%|30%|claude@work/);

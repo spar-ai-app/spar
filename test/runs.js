@@ -727,6 +727,11 @@ module.exports = async function testRuns(ok) {
     usage.observe('claude', usageEvent);
     const paid = (await tool('list_players', { project })).items.find(item => item.id === 'claude');
     assert.equal(paid.available, false);
+    assert.equal(paid.account, 'default');
+    assert.equal(paid.age_minutes, 0);
+    assert.equal(paid.stale, false);
+    assert.ok(Date.parse(paid.read_at));
+    assert.match(paid.usage, /read 0 min ago, default/);
     assert.match(paid.usage, /seven_day 100% used, resets .+, on paid overage/);
     fs.unlinkSync(path.join(root, '.spar', 'usage.json'));
     ok('hub player discovery reports usage for unavailable players and unknown when no usage was observed');
