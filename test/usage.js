@@ -270,12 +270,14 @@ module.exports = function testUsage(ok) {
     assert.match(run(['--no-history', ...match]).stderr, /codex usage: primary \(300 min\) 90% used, resets /);
     ok('Claude reset expiry clears the block and stale near-limit notice');
 
-    result = run(['--right', 'gemini', ...match], { FAKE_AGY_FIVE_HOUR: '73%' });
+    result = run(['--right', 'gemini', ...match], { FAKE_AGY_FIVE_HOUR: '73%', SPAR_HUB_DIR: path.join(home, 'hub') });
     assert.equal(result.status, 0, result.stderr);
     const refreshed = JSON.parse(fs.readFileSync(file, 'utf8')).gemini.latest;
     assert.equal(refreshed.windows.find(window => window.name === 'five_hour').used, 27);
     assert.equal(refreshed.account, 'default');
     assert.equal(Date.parse(refreshed.read_at), refreshed.observedAt);
+    const refreshKeys = fs.readFileSync(path.join(state, 'keys-agy'), 'utf8').trim().split('\n').at(-1);
+    assert.ok(!JSON.parse(refreshKeys).includes('SPAR_HUB_DIR'), 'Gemini usage refresh must not receive the hub path');
     ok('a successful Gemini turn refreshes a cached usage reading');
 
     const denied = structuredClone(claude);
