@@ -226,11 +226,30 @@ process.stdin.on('end', async () => {
     const ri = args.indexOf('resume'); const tid = ri >= 0 ? args[args.indexOf('-', ri) - 1] : `thread-${who}-${n}`;
     if (hangAfterStream && args.includes('--json')) {
       const partial = process.env.FAKE_STREAM_PARTIAL || `Partial streamed reply from ${who}`;
+      // With FAKE_STREAM_SEARCHED the turn finished a web search before it stalled, as a real search turn does.
+      const searched = process.env.FAKE_STREAM_SEARCHED ? [
+        { type: 'item.started', item: { id: 'item-search', type: 'web_search', query: 'maple and birch' } },
+        { type: 'item.completed', item: { id: 'item-search', type: 'web_search', query: 'maple and birch', action: { type: 'search' } } },
+      ] : [];
       const streamEvents = [
         { type: 'thread.started', thread_id: tid },
         { type: 'turn.started' },
+        ...searched,
         { type: 'item.updated', item: { id: 'item-partial', type: 'agent_message', text: partial } },
       ];
+      // FAKE_STREAM_BREACH names an item the turn must never run. It arrives right after the text, or, with
+      // FAKE_STREAM_BREACH_AFTER (ms), later from a detached helper that keeps the output open meanwhile, as
+      // output that is still flushing when the turn is stopped. FAKE_STREAM_HOLD (ms) keeps the output open
+      // after an early breach, so the turn is still running when its timeout expires.
+      const breach = process.env.FAKE_STREAM_BREACH;
+      if (breach) {
+        const event = { type: 'item.completed', item: { type: breach } };
+        const late = process.env.FAKE_STREAM_BREACH_AFTER;
+        if (late === undefined) streamEvents.push(event);
+        const wait = late === undefined ? +process.env.FAKE_STREAM_HOLD || 0 : +late;
+        const script = `setTimeout(() => { ${late === undefined ? '' : `process.stdout.write(${JSON.stringify(lines([event]))});`} }, ${wait})`;
+        require('child_process').spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'inherit', 'ignore'], detached: true }).unref();
+      }
       process.stdout.write(lines(streamEvents));
       setInterval(() => {}, 1000);
       return;

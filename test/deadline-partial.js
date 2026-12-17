@@ -202,7 +202,8 @@ module.exports = async function testDeadlinePartial(ok) {
 
       for (const [who, agent] of [['claude', AGENTS.claude], ['codex', AGENTS.codex], ['gemini', AGENTS.gemini]]) {
         const partial = `Partial ${who} web answer before stall sk-ant-api03-secretvalue1234567890123456`;
-        await withEnv({ FAKE_STREAM_THEN_HANG: who === 'gemini' ? 'agy' : who, FAKE_STREAM_PARTIAL: partial }, async () => {
+        // A Codex web turn that stalls before any search is refused, so this stand-in searches first.
+        await withEnv({ FAKE_STREAM_THEN_HANG: who === 'gemini' ? 'agy' : who, FAKE_STREAM_PARTIAL: partial, FAKE_STREAM_SEARCHED: '1' }, async () => {
           if (process.platform === 'win32' && who !== 'claude') {
             // On Windows a Codex or Gemini connector turn must start a native .exe: runCli refuses a launch
             // through node or a .cmd shim, because spar cannot prove it stopped everything the turn started.
@@ -420,7 +421,8 @@ module.exports = async function testDeadlinePartial(ok) {
       // 5. Terminal matches (lib/match.js) keep and mark partial streamed text for CLI and API players.
       for (const [who, agent] of [['claude', AGENTS.claude], ['codex', AGENTS.codex], ['gemini', AGENTS.gemini]]) {
         const partial = `Terminal partial ${who} reply`;
-        await withEnv({ FAKE_STREAM_THEN_HANG: who === 'gemini' ? 'agy' : who, FAKE_STREAM_PARTIAL: partial }, async () => {
+        // A web Codex turn that is stopped before any search keeps no text, so this stand-in searches first.
+        await withEnv({ FAKE_STREAM_THEN_HANG: who === 'gemini' ? 'agy' : who, FAKE_STREAM_PARTIAL: partial, FAKE_STREAM_SEARCHED: '1' }, async () => {
           const res = await play({
             task: 'Terminal deadline check', left: who, right: who, leftAgent: agent, rightAgent: agent,
             web: true, webExplicit: true, code: false, interactive: false, auto: true, turns: 1,
@@ -473,7 +475,8 @@ module.exports = async function testDeadlinePartial(ok) {
           models: {}, efforts: {}, noHistory: true, quiet: true, noAnim: true, cwd: root,
           turnDeadlineMs: 300, clean
         });
-        for (const failure of [{}, { partialText: 'Streamed ' + leak }]) {
+        // Streamed text is the fallback only for a plain timeout or abort, or when the adapter attached it.
+        for (const failure of [{ timedOut: true }, { name: 'AbortError' }, { partialText: 'Streamed ' + leak }]) {
           const res = await terminal(streamer('keeper', failure));
           assert.equal(res.turns, 1);
           assert.ok(res.answer.includes('Streamed [redacted]'), res.answer);
@@ -485,8 +488,286 @@ module.exports = async function testDeadlinePartial(ok) {
           assert.equal(res.turns, 0, 'a breach or unverified stream must not keep partial text');
           assert.ok(!res.answer.includes('Streamed'), res.answer);
         }
-        ok('terminal partial text at the deadline is redacted, and a breach or unverified stream keeps none');
+        // An error that is not a plain timeout or abort, and carries no partialText, keeps nothing.
+        const unmarked = await terminal(streamer('unmarked', {}));
+        assert.equal(unmarked.turns, 0, 'an unmarked failure at the deadline kept the streamed text');
+        assert.ok(!unmarked.answer.includes('Streamed') && !JSON.stringify(unmarked.log).includes(leak), unmarked.answer);
+        ok('terminal partial text at the deadline is redacted, and a breach, an unverified stream or an unmarked failure keeps none');
       }
+
+      // A lockdown refusal or search failure keeps no reply, even when text streamed first and the
+      // deadline passed as well. A plain failure at the deadline still keeps its partial text.
+      const streamsThenFails = (makeError, waitForDeadline) => ({
+        ...AGENTS.codex,
+        play: async ({ onText, signal }) => {
+          onText('Unchecked streamed reply');
+          if (waitForDeadline) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+          throw makeError();
+        }
+      });
+      const playWith = async agent => {
+        const history = startMatch({ left: 'codex', right: 'codex', files: [], models: {}, efforts: {}, web: true }, 'Refusal check', false);
+        const res = await play({
+          task: 'Refusal check', left: 'codex', right: 'codex', leftAgent: agent, rightAgent: agent,
+          web: true, webExplicit: true, code: false, interactive: false, auto: true, turns: 1,
+          models: {}, efforts: {}, history, persistHistory: () => {}, quiet: true, noAnim: true, cwd: root,
+          turnDeadlineMs: 300
+        });
+        return { attempt: history.turns[0].attempts[0], res };
+      };
+      const refusals = [
+        ['search failure', () => Object.assign(new Error('Codex reported no web_search items with web on.'), { discardReply: true })],
+        ['breach', () => Object.assign(new Error('Codex reported an unlisted tool or item. The reply was discarded.'), { discardReply: true })],
+        ['lockdown', () => Object.assign(new Error('Claude Code reported an unlisted tool.'), { lockdown: true })],
+      ];
+      for (const [name, makeError] of refusals) {
+        for (const atDeadline of [false, true]) {
+          const { attempt, res } = await playWith(streamsThenFails(makeError, atDeadline));
+          assert.match(attempt.error, /Codex reported|Claude Code reported/, `${name}: error recorded`);
+          assert.equal(res.answer, '', `${name} (deadline ${atDeadline}): a refused turn returned text`);
+          assert.deepEqual(res.log, [], `${name} (deadline ${atDeadline}): a refused turn was logged as a turn`);
+          assert.equal(attempt.reply, undefined, `${name} (deadline ${atDeadline}): a refused turn kept a reply`);
+          assert.equal(attempt.truncated, undefined, `${name} (deadline ${atDeadline}): a refused turn was marked as a deadline`);
+          assert.equal(attempt.provider.reply, undefined);
+          assert.equal(attempt.provider.assistant_messages, undefined);
+        }
+      }
+      const { attempt: genuine, res: genuineRes } = await playWith(streamsThenFails(() => Object.assign(new Error('stopped'), { partialText: 'Kept partial text' }), true));
+      assert.equal(genuine.truncated, 'deadline');
+      assert.ok(genuine.reply.includes('Kept partial text'), genuine.reply);
+      assert.ok(genuineRes.answer.includes('Kept partial text'), `the returned text dropped the partial: ${genuineRes.answer}`);
+      assert.match(genuineRes.answer, /\[Cut off at the \d+s deadline\.\]/);
+      assert.equal(genuineRes.log[0].truncated, 'deadline');
+      assert.ok(!genuineRes.answer.includes('Unchecked streamed reply'), 'unchecked streamed text reached the returned answer');
+      ok('a terminal lockdown refusal or search failure keeps no reply or partial text, a genuine deadline still does');
+
+      // The streamed text is a fallback only for a plain timeout or abort. Any other error at the deadline, and
+      // any adapter that attached no partialText, keeps nothing.
+      const unmarkedFailures = [
+        ['an unflagged refusal', () => new Error('The adapter refused the reply.')],
+        ['an unflagged exit error', () => Object.assign(new Error('ChatGPT (Codex) stopped with an error (exit 1).'), { code: 1, signal: null })],
+      ];
+      for (const [name, makeError] of unmarkedFailures) {
+        const { attempt, res } = await playWith(streamsThenFails(makeError, true));
+        assert.ok(attempt.error, `${name}: error recorded`);
+        assert.equal(res.answer, '', `${name}: returned text at the deadline`);
+        assert.deepEqual(res.log, [], `${name}: was logged as a turn`);
+        assert.equal(attempt.reply, undefined, `${name}: kept a reply`);
+        assert.equal(attempt.truncated, undefined, `${name}: was marked as a deadline cut`);
+      }
+      const plainStops = [
+        ['a timeout', () => Object.assign(new Error('codex timed out after 30 minutes.'), { timedOut: true })],
+        ['an abort', () => Object.assign(new Error('This operation was aborted'), { name: 'AbortError' })],
+      ];
+      for (const [name, makeError] of plainStops) {
+        const { attempt, res } = await playWith(streamsThenFails(makeError, true));
+        assert.equal(attempt.truncated, 'deadline', `${name}: streamed text dropped`);
+        assert.ok(attempt.reply.includes('Unchecked streamed reply'), `${name}: ${attempt.reply}`);
+        assert.ok(res.answer.includes('Unchecked streamed reply'), `${name}: ${res.answer}`);
+      }
+      ok('the streamed fallback at a terminal deadline is used only for a plain timeout or abort');
+
+      // A terminal web Codex turn (not a connector turn) runs against the stand-in CLI and is stopped by its
+      // own timeout once the stand-in has streamed its text. Without a completed search the turn keeps
+      // nothing. With one, the stopped turn keeps the text it streamed. (An abort signal alone does not reach
+      // this code: runCli resolves after killing the child, so that path is not what is tested here.)
+      const timedOutTerminalTurn = env => withEnv(env, async () => {
+        try {
+          await AGENTS.codex.play({ prompt: 'Compare maple and birch', cwd: root, web: true, usage: createUsage(),
+            signal: new AbortController().signal, timeoutMs: cliDeadlineMs });
+        } catch (error) { return error; }
+        return assert.fail('a timed-out terminal turn must throw');
+      });
+      const unsearched = await timedOutTerminalTurn({ FAKE_STREAM_THEN_HANG: 'codex', FAKE_STREAM_PARTIAL: 'Unchecked terminal text' });
+      assert.equal(unsearched.discardReply, true, `a timeout before any search must be flagged discardReply: ${unsearched.message}`);
+      assert.equal(unsearched.partialText, undefined, 'a timeout before any search kept partial text');
+      assert.match(unsearched.message, /no web_search items/);
+      const searchedFirst = await timedOutTerminalTurn({ FAKE_STREAM_THEN_HANG: 'codex', FAKE_STREAM_PARTIAL: 'Checked terminal text', FAKE_STREAM_SEARCHED: '1' });
+      assert.equal(searchedFirst.discardReply, undefined, `a timeout after a search was flagged discardReply: ${searchedFirst.message}`);
+      assert.equal(searchedFirst.partialText, 'Checked terminal text');
+      ok('a timed-out terminal web Codex turn that never searched is flagged discardReply with no partial text, one that searched keeps its text');
+
+      // The abort path: the turn is stopped by its signal the moment its first text arrives. runCli kills the
+      // child and resolves with a non-zero exit, so this reaches the later failure branch, not the catch.
+      const abortedTerminalTurn = env => withEnv(env, async () => {
+        const stop = new AbortController();
+        const streamed = [];
+        try {
+          await AGENTS.codex.play({ prompt: 'Compare maple and birch', cwd: root, web: true, usage: createUsage(),
+            signal: stop.signal, timeoutMs: 60_000, onText: text => { streamed.push(text); stop.abort(new Error('deadline')); } });
+        } catch (error) { return { error, streamed }; }
+        return assert.fail('an aborted terminal turn must throw');
+      });
+      const abortedNoSearch = await abortedTerminalTurn({ FAKE_STREAM_THEN_HANG: 'codex', FAKE_STREAM_PARTIAL: 'Unchecked aborted text' });
+      assert.ok(abortedNoSearch.streamed.length, 'the stand-in never streamed text, so the abort was not tested');
+      assert.equal(abortedNoSearch.error.discardReply, true, `an abort before any search must be flagged discardReply: ${abortedNoSearch.error.message}`);
+      assert.equal(abortedNoSearch.error.partialText, undefined, 'an abort before any search kept partial text');
+      assert.match(abortedNoSearch.error.message, /no web_search items/);
+      const abortedSearched = await abortedTerminalTurn({ FAKE_STREAM_THEN_HANG: 'codex', FAKE_STREAM_PARTIAL: 'Checked aborted text', FAKE_STREAM_SEARCHED: '1' });
+      assert.equal(abortedSearched.error.discardReply, undefined, `an abort after a search was flagged discardReply: ${abortedSearched.error.message}`);
+      assert.equal(abortedSearched.error.partialText, 'Checked aborted text');
+
+      // The same turn at a terminal match deadline saves no reply and returns no text.
+      await withEnv({ FAKE_STREAM_THEN_HANG: 'codex', FAKE_STREAM_PARTIAL: 'Unchecked saved text' }, async () => {
+        const history = startMatch({ left: 'codex', right: 'codex', files: [], models: {}, efforts: {}, web: true }, 'Unsearched deadline', false);
+        const res = await play({
+          task: 'Unsearched deadline', left: 'codex', right: 'codex', leftAgent: AGENTS.codex, rightAgent: AGENTS.codex,
+          web: true, webExplicit: true, code: false, interactive: false, auto: true, turns: 1,
+          models: {}, efforts: {}, history, persistHistory: () => {}, quiet: true, noAnim: true, cwd: root,
+          turnDeadlineMs: cliDeadlineMs
+        });
+        const attempt = history.turns[0].attempts[0];
+        assert.match(attempt.error, /no web_search items/, `the refusal was not recorded: ${attempt.error}`);
+        assert.equal(attempt.reply, undefined, 'a deadline before any search saved a reply');
+        assert.equal(attempt.truncated, undefined);
+        assert.equal(res.answer, '', 'a deadline before any search returned text');
+        assert.deepEqual(res.log, []);
+        assert.ok(!JSON.stringify(history).includes('Unchecked saved text'), 'unchecked text reached the saved record');
+      });
+      ok('an aborted terminal web Codex turn that never searched keeps no text and saves no reply, one that searched keeps its text');
+
+      // A Codex breach after streamed text, with the real Codex path against the stand-in CLI. The stand-in
+      // searches, streams text, then reports a command the turn must never run (FAKE_STREAM_BREACH).
+      const breachEnv = { FAKE_STREAM_THEN_HANG: 'codex', FAKE_STREAM_PARTIAL: 'Unchecked breach text',
+        FAKE_STREAM_SEARCHED: '1', FAKE_STREAM_BREACH: 'command_execution' };
+      const breachedTurn = (env, stop) => withEnv({ ...breachEnv, ...env }, async () => {
+        const streamed = [];
+        const signal = stop ? stop.signal : new AbortController().signal;
+        try {
+          await AGENTS.codex.play({ prompt: 'Compare maple and birch', cwd: root, web: true, usage: createUsage(), signal,
+            timeoutMs: stop ? 60_000 : cliDeadlineMs, onText: text => { streamed.push(text); stop?.abort(new Error('deadline')); } });
+        } catch (error) { return { error, streamed }; }
+        return assert.fail('a breached turn must throw');
+      });
+      const checkBreach = ({ error, streamed }, name) => {
+        assert.ok(streamed.length, `${name}: the stand-in never streamed text, so the breach was not tested`);
+        assert.match(error.message, /Codex reported .*The reply was discarded\./, `${name}: ${error.message}`);
+        assert.equal(error.lockdown, true, `${name}: a breach must be a lockdown error`);
+        assert.equal(error.discardReply, true, `${name}: a breach must discard the reply`);
+        assert.equal(error.partialText, undefined, `${name}: a breach kept partial text`);
+      };
+      // The breach is seen, but the output stays open until the turn's own timeout fires.
+      checkBreach(await breachedTurn({ FAKE_STREAM_HOLD: String(cliDeadlineMs * 3) }), 'breach before the timeout');
+      // The turn is stopped as soon as text arrives, and the breach comes later in output that is still flushing.
+      checkBreach(await breachedTurn({ FAKE_STREAM_BREACH_AFTER: '400' }, new AbortController()), 'breach after the stop');
+
+      // The same breach at a terminal match deadline: the breach reaches spar after the deadline has fired.
+      await withEnv({ ...breachEnv, FAKE_STREAM_BREACH_AFTER: String(cliDeadlineMs + 500) }, async () => {
+        const history = startMatch({ left: 'codex', right: 'codex', files: [], models: {}, efforts: {}, web: true }, 'Breach at deadline', false);
+        const res = await play({
+          task: 'Breach at deadline', left: 'codex', right: 'codex', leftAgent: AGENTS.codex, rightAgent: AGENTS.codex,
+          web: true, webExplicit: true, code: false, interactive: false, auto: true, turns: 1,
+          models: {}, efforts: {}, history, persistHistory: () => {}, quiet: true, noAnim: true, cwd: root,
+          turnDeadlineMs: cliDeadlineMs
+        });
+        const attempt = history.turns[0].attempts[0];
+        assert.match(attempt.error, /Codex reported .*The reply was discarded\./, `the breach was not recorded: ${attempt.error}`);
+        assert.equal(attempt.reply, undefined, 'a breach at the deadline saved a reply');
+        assert.equal(attempt.truncated, undefined, 'a breach at the deadline was marked as a deadline cut');
+        assert.equal(res.answer, '', 'a breach at the deadline returned text');
+        assert.deepEqual(res.log, []);
+        assert.equal(res.turns, 0);
+        assert.ok(!JSON.stringify(history).includes('Unchecked breach text'), 'breached text reached the saved record');
+      });
+      ok('a Codex breach with streamed text is a lockdown error that keeps no text, before the timeout, after a stop and at the match deadline');
+
+      // 6. Connector turns (lib/connector-recipes.js). The real Codex recipe runs against the stand-in CLI,
+      // and the test stops the turn itself the moment output arrives, so no timer decides the outcome.
+      const { recipes } = require('../lib/connector-recipes');
+      const stoppedCodexTurn = env => withEnv(env, async () => {
+        const stop = new AbortController();
+        try {
+          await recipes.codex.play(AGENTS.codex, { prompt: 'Compare maple and birch', web: true, usage: createUsage(),
+            signal: stop.signal, onOutput: () => stop.abort(new Error('deadline')) });
+        } catch (error) { return error; }
+        return assert.fail('a stopped connector turn must throw');
+      });
+      const noSearch = await stoppedCodexTurn({ FAKE_STREAM_THEN_HANG: 'codex', FAKE_STREAM_PARTIAL: 'Unchecked codex text' });
+      assert.equal(noSearch.discardReply, true, `no search at the deadline must be flagged discardReply: ${noSearch.message}`);
+      assert.equal(noSearch.partialText, undefined, 'no search at the deadline kept partial text');
+      assert.match(noSearch.message, /no web_search items/);
+      const breached = await stoppedCodexTurn({ FAKE_CODEX_ITEM: 'command_execution' });
+      assert.equal(breached.lockdown, true, `a breach must be a lockdown error: ${breached.message}`);
+      assert.equal(breached.discardReply, true, 'a breach at the deadline must be flagged discardReply');
+      assert.equal(breached.partialText, undefined, 'a breach at the deadline kept partial text');
+      const searched = await stoppedCodexTurn({ FAKE_STREAM_THEN_HANG: 'codex', FAKE_STREAM_PARTIAL: 'Checked codex text', FAKE_STREAM_SEARCHED: '1' });
+      assert.equal(searched.discardReply, undefined, `a genuine stop was flagged discardReply: ${searched.message}`);
+      assert.equal(searched.partialText, 'Checked codex text');
+      ok('a Codex connector turn that failed the search or a lockdown check is flagged discardReply with no partial text at the deadline, a genuine stop keeps its text');
+
+      // The relay and fast handlers get the error a connector turn throws (a stub, no CLI) and must keep
+      // nothing from it, even when the error still carries text. A plain deadline error keeps its text.
+      const unchecked = 'Unchecked partial text from a refused turn';
+      const refusalCases = [
+        ['no search', () => Object.assign(new Error('Codex reported no web_search items with web on.'), { discardReply: true, partialText: unchecked }), false],
+        ['breach', () => Object.assign(new Error('Codex reported an unlisted tool or item. The reply was discarded.'), { lockdown: true, discardReply: true, partialText: unchecked }), true],
+      ];
+      const savedJson = id => db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(id)?.raw_json ?? '';
+      const stopsAtDeadline = makeError => ({
+        id: 'codex', bin: 'codex',
+        play: ({ signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(makeError()), { once: true }))
+      });
+      const fastRun = async makeError => {
+        const record = startMatch({ players: ['codex', 'claude@second'], files: [], models: {}, efforts: {}, web: true }, 'Fast refusal check', false);
+        record.run_mode = 'fast';
+        record.closer = false;
+        const peer = { id: 'claude@second', bin: 'claude', play: async () => ({ text: 'Complete peer reply' }) };
+        let thrown;
+        try {
+          await runFast({
+            record, agents: [stopsAtDeadline(makeError), peer], signal: new AbortController().signal, usage: createUsage(), save: () => {},
+            prepare: async () => true, web: () => true,
+            promptFor: (_a, t) => t, recordedPrompt: (_a, p) => p, systemPrompt: () => undefined,
+            deadlines: { 1: 300 }
+          });
+        } catch (error) { thrown = error; }
+        return { record, thrown, attempt: record.turns[0].attempts.at(-1) };
+      };
+      for (const [name, makeError, stopsRun] of refusalCases) {
+        const { record, thrown, attempt } = await fastRun(makeError);
+        assert.equal(Boolean(thrown), stopsRun, `fast ${name}: unexpected run outcome ${thrown?.message}`);
+        assert.equal(attempt.reply, undefined, `fast ${name}: a refused turn kept a reply`);
+        assert.equal(attempt.truncated, undefined, `fast ${name}: a refused turn was marked as a deadline cut`);
+        assert.ok(!(record.warnings ?? []).some(w => w.includes('partial reply was kept')), `fast ${name}: a partial reply was reported as kept`);
+        const read = await saveAndRead({ record });
+        assert.ok(!JSON.stringify(read).includes(unchecked), `fast ${name}: text reached the run result`);
+        assert.ok(!savedJson(record.id).includes(unchecked), `fast ${name}: text reached the saved record`);
+      }
+      const fastGenuine = await fastRun(() => Object.assign(new Error('stopped'), { partialText: 'Kept fast partial text' }));
+      assert.equal(fastGenuine.attempt.truncated, 'deadline');
+      assert.ok(fastGenuine.attempt.reply.includes('Kept fast partial text'), fastGenuine.attempt.reply);
+
+      const realCodexPlay = AGENTS.codex.play;
+      const relayRun = async makeError => {
+        AGENTS.codex.play = stopsAtDeadline(makeError).play;
+        try {
+          const relayTools = new Map();
+          addRunTools(db, { id: account }, relayTools, { stops: new Set(), turnDeadlineMs: 300 });
+          const started = await relayTools.get('spar_consult').run({
+            project, player: 'codex', question: 'Relay refusal check', web: true, wait_seconds: 10, progress: false
+          });
+          let final = started;
+          const limit = Date.now() + 10_000;
+          while (final.status === 'running' && Date.now() < limit) {
+            await delay(100);
+            final = await relayTools.get('spar_get_run').run({ run_id: started.run_id });
+          }
+          const result = await relayTools.get('spar_get_run_result').run({ run_id: started.run_id });
+          const events = await relayTools.get('spar_get_run_events').run({ run_id: started.run_id });
+          return { id: started.run_id, final, result, events };
+        } finally { AGENTS.codex.play = realCodexPlay; }
+      };
+      for (const [name, makeError] of refusalCases) {
+        const { id, final, result, events } = await relayRun(makeError);
+        assert.notEqual(final.status, 'completed', `relay ${name}: a refused turn completed the run (${final.status})`);
+        assert.ok(!JSON.stringify({ final, result, events }).includes(unchecked), `relay ${name}: text reached the run result`);
+        assert.ok(!savedJson(id).includes(unchecked), `relay ${name}: text reached the saved record`);
+      }
+      const relayGenuine = await relayRun(() => Object.assign(new Error('stopped'), { partialText: 'Kept relay partial text' }));
+      assert.equal(relayGenuine.final.status, 'completed', `relay genuine deadline ended as ${relayGenuine.final.status}`);
+      assert.equal(relayGenuine.result.truncated, 'deadline');
+      assert.ok(relayGenuine.result.reply?.includes('Kept relay partial text'), relayGenuine.result.reply);
+      ok('relay and fast deadline handlers keep no text for a discardReply error and still keep it for a genuine deadline');
     });
   } finally {
     if (orServer) {
