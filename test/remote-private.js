@@ -727,6 +727,137 @@ async function privateSession(write, runsOnly) {
   }
 }
 
+// Private remote over the fake Tailscale Funnel: the Funnel child ends, spar remote keeps running and restarts it.
+async function funnelRestartSession() {
+  const { tailscaleLog } = require('./fakes/remote-runtime');
+  const { runRemote } = require('../lib/remote/cli');
+  const { storage } = require('../lib/remote/state');
+  const store = storage();
+  const statusFile = path.join(os.homedir(), 'tailscale-status');
+  const goodStatus = fs.readFileSync(statusFile, 'utf8');
+  const lines = [];
+  const print = console.log;
+  console.log = (...args) => lines.push(args.join(' '));
+  const start = runRemote(['start', '--private']);
+  start.catch(() => {});
+  const until = async (what, check) => {
+    for (let tries = 0; tries < 400; tries++) {
+      if (await check()) return;
+      await delay(20);
+    }
+    throw new Error('Timed out waiting for ' + what + '. Log: ' + lines.join(' | '));
+  };
+  const local = () => fetch('http://127.0.0.1:8787/.well-known/oauth-authorization-server').then(r => r.status, () => 0);
+  const status = async () => {
+    const before = console.log;
+    const out = [];
+    console.log = line => out.push(line);
+    try { await runRemote(['status']); } finally { console.log = before; }
+    return JSON.parse(out.join('\n'));
+  };
+  try {
+    await until('the first Funnel', () => store.state().tunnel === 'up');
+    assert.equal((await status()).tunnel, 'up');
+    assert.equal(global.fakeFunnel.exit(), true);
+    await until('restarting', () => store.state().tunnel === 'restarting');
+    // The local server keeps answering while the Funnel is gone.
+    assert.equal(await local(), 200);
+    assert.equal(store.state().mode, 'PRIVATE');
+    await until('the Funnel to return', () => store.state().tunnel === 'up');
+    let shown = await status();
+    assert.deepEqual([shown.running, shown.tunnel, shown.tunnel_restarts, shown.tunnel_down_since, shown.next_tunnel_retry_at],
+      [true, 'up', 1, null, null]);
+    assert.equal(await local(), 200);
+    assert.equal(lines.filter(line => /Tailscale Funnel stopped; restarting \(attempt 1, next try in 1 s\)/.test(line)).length, 1);
+    assert.equal(lines.filter(line => /Tailscale Funnel is back\./.test(line)).length, 1);
+
+    // Signed out at restart time: a failed attempt, retried, and nothing that changes settings runs.
+    fs.writeFileSync(statusFile, JSON.stringify({ BackendState: 'NeedsLogin' }));
+    assert.equal(global.fakeFunnel.exit(), true);
+    await until('a second attempt', () => lines.some(line => /\(attempt 2, next try in 2 s\)/.test(line)));
+    await until('down', () => store.state().tunnel === 'down' && store.state().next_tunnel_retry_at);
+    shown = await status();
+    assert.equal(shown.tunnel, 'down');
+    assert.equal(shown.tunnel_restarts, 1);
+    assert.match(shown.tunnel_down_since, /^\d{4}-\d\d-\d\dT/);
+    assert.match(shown.next_tunnel_retry_at, /^\d{4}-\d\d-\d\dT/);
+    assert.equal(await local(), 200);
+    fs.writeFileSync(statusFile, goodStatus);
+    await until('the Funnel to return again', () => store.state().tunnel === 'up');
+    assert.equal((await status()).tunnel_restarts, 2);
+    const calls = fs.readFileSync(tailscaleLog, 'utf8').trim().split('\n');
+    const read = /^(?:funnel --help|status --json|serve status --json|funnel --bg=false --https=443 http:\/\/127\.0\.0\.1:8787|stopped|crashed)$/;
+    assert.deepEqual(calls.filter(call => !read.test(call)), []);
+    assert.equal(lines.filter(line => /Tailscale Funnel stopped; restarting/.test(line)).length, 3);
+
+    // A deliberate stop ends the Funnel and tries nothing more.
+    const spawns = () => fs.readFileSync(tailscaleLog, 'utf8').match(/^funnel --bg=false/gm).length;
+    const before = spawns();
+    await runRemote(['stop']);
+    await start;
+    await delay(1300);
+    assert.equal(spawns(), before);
+    assert.equal(lines.filter(line => /Tailscale Funnel stopped; restarting/.test(line)).length, 3);
+    assert.equal(store.state().mode, 'LOCAL');
+  } finally {
+    console.log = print;
+    if (store.state().mode !== 'LOCAL') await runRemote(['stop']);
+    await start.catch(() => {});
+  }
+}
+
+// The restart schedule, with a fake clock and sleep. No process starts.
+async function testSupervisor() {
+  const { superviseTunnel } = require('../lib/remote/tunnel');
+  const build = ({ launch, abort = new AbortController(), now = () => 0 }) => {
+    const waits = [];
+    const logs = [];
+    const updates = [];
+    const supervisor = superviseTunnel({
+      label: 'Tailscale Funnel', launch, signal: abort.signal, log: line => logs.push(line), update: patch => updates.push(patch), now,
+      sleep: async ms => { waits.push(ms); await delay(0); if (abort.signal.aborted) throw new Error('aborted'); }
+    });
+    return { supervisor, waits, logs, updates, abort };
+  };
+  // Always failing: the schedule, then 60 s for as long as it runs, and one line per attempt.
+  const failing = new AbortController();
+  let tries = 0;
+  const bad = build({ abort: failing, launch: async () => { if (++tries === 8) failing.abort(); throw new Error('Start Tailscale and sign in to your tailnet yourself.'); } });
+  bad.supervisor.started();
+  bad.supervisor.exited();
+  await bad.supervisor.idle();
+  assert.deepEqual(bad.waits, [1000, 2000, 5000, 15_000, 30_000, 60_000, 60_000, 60_000]);
+  assert.equal(bad.logs.length, 8);
+  assert.match(bad.logs[2], /^spar remote: Tailscale Funnel stopped; restarting \(attempt 3, next try in 5 s\)\./);
+  assert.match(bad.logs[3], /\(attempt 4, next try in 15 s\)\. Last problem: Start Tailscale/);
+  const down = bad.updates.filter(u => u.tunnel === 'down').at(-1);
+  assert.match(down.tunnel_down_since, /^1970-01-01T/);
+  assert.equal(down.tunnel_restarts, 0);
+  // A Funnel that stays up for 5 minutes resets the schedule. A quick flap does not.
+  let clock = 0;
+  const stable = new AbortController();
+  const good = build({ abort: stable, now: () => clock, launch: async () => {} });
+  good.supervisor.exited();
+  await good.supervisor.idle();
+  clock += 60_000;
+  good.supervisor.exited();
+  await good.supervisor.idle();
+  clock += 5 * 60_000;
+  good.supervisor.exited();
+  await good.supervisor.idle();
+  assert.deepEqual(good.waits, [1000, 2000, 1000]);
+  assert.equal(good.updates.at(-1).tunnel_restarts, 3);
+  assert.equal(good.updates.at(-1).tunnel, 'up');
+  // A deliberate stop: nothing is attempted.
+  const halted = new AbortController();
+  let launched = 0;
+  const idle = build({ abort: halted, launch: async () => { launched++; } });
+  halted.abort();
+  idle.supervisor.exited();
+  await idle.supervisor.idle();
+  assert.deepEqual([launched, idle.waits.length, idle.logs.length], [0, 0, 0]);
+}
+
 function testPrivate(ok = console.log) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-private-test-'));
   const root = path.join(home, '.spar', 'remote');
@@ -918,6 +1049,9 @@ function testPrivate(ok = console.log) {
     assert.equal(funnelCalls.match(/^funnel --bg=false/gm).length, 4);
     assert.equal(funnelCalls.match(/^stopped$/gm).length, 4);
     assert.doesNotMatch(funnelCalls, /(?:reset| off| login)/);
+    pass(command('', __filename, '--supervisor'));
+    pass(command('', __filename, '--funnel-restart-session'));
+    ok('a Funnel that exits is restarted with backoff while the local server keeps running, and a failed check is retried');
     const quick = pass(command('', __filename, '--runs-session'));
     assert.match(quick, /https:\/\/test-connector.trycloudflare.com\/mcp/);
     assert.match(quick, /Runs-only loopback bridge is ready\.\nQuick tunnel and OAuth discovery is ready\./);
@@ -1060,6 +1194,8 @@ function testPrivate(ok = console.log) {
 
 if (require.main === module) {
   if (['--session', '--runs-session'].includes(process.argv[2])) privateSession(process.argv.includes('--write'), process.argv.includes('--runs-session')).catch(error => { console.error(error); process.exitCode = 1; });
+  else if (process.argv[2] === '--supervisor') testSupervisor().then(() => process.exit(0), error => { console.error(error); process.exit(1); });
+  else if (process.argv[2] === '--funnel-restart-session') funnelRestartSession().then(() => process.exit(0), error => { console.error(error); process.exit(1); });
   else testPrivate();
 }
 module.exports = testPrivate;

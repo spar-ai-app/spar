@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- `spar remote start --private` no longer stops when the Tailscale Funnel (or named cloudflared tunnel) exits. It keeps the local server running and restarts the tunnel with backoff (1, 2, 5, 15, 30, then every 60 seconds), and `spar remote status` shows `tunnel`, `tunnel_down_since`, `tunnel_restarts` and `next_tunnel_retry_at`. Runs-only quick tunnels are unchanged and still stop with their tunnel.
+
 - New `spar budget` commands keep hard caps on budget scopes in five units (tokens, seconds, frames, requests, usd). Scopes form a tree: a child can never cap a unit above its parent or end after it, and one reservation checks every scope in its chain at once, so a child can never spend past its parent. The ledger is its own private file on this computer and is not yet connected to player turns (that is the next change).
 
 - `spar_get_run_result` and run status now return whole player replies up to 12,000 characters in one call and page longer replies in 12,000-character pages without truncating past 8,192 characters. Reading past offset 5,000 already worked in spar itself (the same checks pass on the previous version), so the Bad Gateway errors seen on 15 Dec most likely came from the connector transport, not from paging; that is tracked separately.
