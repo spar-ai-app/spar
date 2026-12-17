@@ -156,6 +156,7 @@ module.exports = function testRecallHardening({ run, ok, parseCall }) {
       const persona = args => args.map(arg => arg.replace(/^model_instructions_file='.*'$/, 'model_instructions_file=PERSONA'));
       assert.deepEqual(persona(codex), persona(codexOff), 'Codex is launched exactly as it is without recall');
       assert.ok(!/mcp_servers|spar_recall|mcp-config/.test(JSON.stringify(codex)));
+      assert.ok(codex.includes('--ignore-user-config'), 'Codex ignores your own config, MCP servers included');
       assert.deepEqual(fs.readdirSync(on.state).filter(name => name.startsWith('mcp-')), ['mcp-claude-1.json'], 'only Claude is given a server');
       assert.ok(on.prompt(2).includes('<recalled_context project="Garden">') && !on.prompt(2).includes('spar_recall'), 'Codex gets the brief and no search hint');
       assert.ok(on.prompt(1).includes('with the spar_recall tools'));
@@ -199,14 +200,21 @@ module.exports = function testRecallHardening({ run, ok, parseCall }) {
         fs.mkdtempSync = () => scratch;
         const launches = [];
         require('child_process').spawn = (command, args, options) => {
-          launches.push({ command, args, options });
-          lines.push([command, ...args].join(' '));
+          // Codex's help screen is read once before a chat turn. It is not one of the three launches.
+          const help = args.includes('--help');
+          if (!help) {
+            launches.push({ command, args, options });
+            lines.push([command, ...args].join(' '));
+          }
           const child = new EventEmitter();
           child.stdout = Object.assign(new EventEmitter(), { setEncoding() {} });
           child.stderr = Object.assign(new EventEmitter(), { setEncoding() {} });
           child.stdin = { on() {}, end() {} };
           child.pid = 1; child.exitCode = 0;
-          setImmediate(() => child.emit('close', 0));
+          setImmediate(() => {
+            if (help) child.stdout.emit('data', '--ignore-rules --ignore-user-config');
+            child.emit('close', 0);
+          });
           return child;
         };
         require('./lib/players').privateWindowsAcl = file => checkedAcls.push(file);
@@ -221,6 +229,7 @@ module.exports = function testRecallHardening({ run, ok, parseCall }) {
           for (const line of lines) {
             for (const value of ['%PATH%', '%USERNAME%', 'left.jsonl', '--recall=', '--hub=', '--redact-file=', 'mcp_servers']) assert.ok(!line.includes(value), value + ' in ' + line);
           }
+          assert.ok(lines[1].includes(' exec --json --skip-git-repo-check --ignore-user-config '), 'Codex ignores your own config, MCP servers included: ' + lines[1]);
           for (const launch of launches) assert.strictEqual(launch.options.shell, false);
           const after = (args, flag) => args.slice(args.indexOf(flag), args.indexOf(flag) + 3);
           assert.deepStrictEqual(after(launches[0].args, '--setting-sources'), ['--setting-sources', '', '--mcp-config'], lines[0]);

@@ -183,7 +183,10 @@ function claudeCodeArgs(root, resume, web, model) {
     '--disallowedTools', 'WebFetch,mcp__*', '--settings', settings, '--allowedTools', ['Read', 'Glob', 'Grep', 'Edit', 'Write', ...CODE_TESTS, ...(web ? ['WebSearch'] : [])].join(',')];
 }
 function codexCodeArgs(resume, web, named, model) {
-  const pre = ['codex', ...(named ? ['-c', 'cli_auth_credentials_store=keyring'] : []), '-c', 'approval_policy=never', '-c', `web_search="${web ? 'live' : 'disabled'}"`];
+  // Without features.apps=false, Codex reaches the ChatGPT connected apps even with --ignore-user-config.
+  const off = ['apps', 'plugins', 'remote_plugin', 'in_app_browser', 'computer_use', 'browser_use', 'browser_use_external', 'browser_use_full_cdp_access']
+    .flatMap(feature => ['-c', `features.${feature}=false`]);
+  const pre = ['codex', ...(named ? ['-c', 'cli_auth_credentials_store=keyring'] : []), '-c', 'approval_policy=never', '-c', `web_search="${web ? 'live' : 'disabled'}"`, ...off];
   const tail = ['-c', 'sandbox_workspace_write.network_access=false', '-c', 'sandbox_workspace_write.writable_roots=[]', ...(model ? ['-m', model] : [])];
   return resume
     ? [...pre, 'exec', 'resume', '--json', '--skip-git-repo-check', '--ignore-user-config', '-o', 'OUT', '-c', 'sandbox_mode=workspace-write', ...tail, resume, '-']
@@ -732,6 +735,330 @@ for (const [env, reason] of [[{ FAKE_CODEX_NO_SEARCH: '1' }, /Codex reported no 
   }
 }
 ok('Web-on chat keeps the web-search instruction and Codex keeps unrelated tools off');
+
+{
+  // Terminal Codex chat turns ignore the user's config.toml (so none of their MCP servers load) and keep
+  // the feature switches that turn off the ChatGPT account's connected apps. Real Codex 0.174 merges
+  // -c mcp_servers={} into the user's config, so that override is not used.
+  const features = ['apps', 'plugins', 'remote_plugin', 'in_app_browser', 'computer_use', 'browser_use', 'browser_use_external', 'browser_use_full_cdp_access']
+    .flatMap(f => ['-c', `features.${f}=false`]);
+  const codexChatArgs = (web, resume) => ['codex',
+    ...(web ? ['--search'] : ['-c', 'web_search=disabled', '-c', 'features.code_mode_host=false']), ...features,
+    'exec', ...(resume ? ['resume'] : []), '--json', '--skip-git-repo-check', '--ignore-user-config', '-o', 'OUT',
+    ...(resume ? ['-c', 'sandbox_mode=read-only'] : ['--sandbox', 'read-only']), '-c', 'model_instructions_file=PERSONA',
+    ...(resume ? [resume] : []), '-'];
+  const codexCalls = result => result.log.trim().split('\n').filter(line => line.startsWith('codex')).map(parseCall)
+    .map(args => args.map(arg => arg.replace(/^model_instructions_file='.*'$/, 'model_instructions_file=PERSONA')));
+  for (const web of [false, true]) {
+    r = run(['--auto', '--swap', '--turns', '3', web ? '--web' : '--no-web', 'x']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepStrictEqual(codexCalls(r), [codexChatArgs(web), codexChatArgs(web, 'thread-codex-1')]);
+  }
+  ok('terminal Codex chat launches pass exec --ignore-user-config and no mcp_servers override, web on or off, fresh and resumed');
+
+  {
+    // The stand-in behaves like real Codex: a configured user server is called unless the launch carries
+    // --ignore-user-config, and an empty -c mcp_servers={} does not stop it.
+    const mcpEvents = launchArgs => {
+      const state = fs.mkdtempSync(path.join(TEST_TEMP, 'fake-codex-'));
+      const call = spawnSync(process.execPath, [path.join(__dirname, 'fakes', 'fake.js'), 'codex', ...launchArgs], {
+        input: 'x', encoding: 'utf8', env: { ...process.env, FAKE_STATE: state, CODEX_HOME: path.join(state, 'home'),
+          FAKE_CODEX_USER_MCP: JSON.stringify({ server: 'spar', tool: 'spar_save_conversation' }) } });
+      return call.stdout.trim().split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(e => e.item?.type === 'mcp_tool_call');
+    };
+    const exec = ['exec', '--json', '--skip-git-repo-check', '-o', path.join(TEST_TEMP, 'fake-out.txt'), '--sandbox', 'read-only', '-'];
+    assert.equal(mcpEvents(exec).length, 1, 'the user server loads from the user config');
+    assert.equal(mcpEvents(['-c', 'mcp_servers={}', ...exec]).length, 1, 'an empty -c mcp_servers={} does not stop it');
+    const ignoring = [...exec.slice(0, 3), '--ignore-user-config', ...exec.slice(3)];
+    assert.equal(mcpEvents(ignoring).length, 0, '--ignore-user-config does');
+  }
+
+  // Stream A with the user's own spar server configured: the turn passes only because of the flag.
+  r = run(['--auto', '--swap', '--web', 'x'], { pass: 2, env: { FAKE_CODEX_USER_MCP: JSON.stringify({ server: 'spar', tool: 'spar_save_conversation' }) } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /unlisted/);
+  assert.ok(codexCalls(r)[0].includes('--ignore-user-config') && !codexCalls(r)[0].some(arg => /^mcp_servers/.test(arg)));
+  ok('terminal Codex chat with a configured spar MCP server passes because of --ignore-user-config');
+
+  // A Codex without the flag is refused with a plain message before any turn starts.
+  for (const web of ['--web', '--no-web']) {
+    r = run(['--auto', '--swap', web, 'x'], { pass: 2, env: { FAKE_CODEX_NO_IGNORE_FLAG: '1' } });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /ChatGPT \(Codex\) is too old to start a chat turn without your own MCP servers \(its exec has no --ignore-user-config\)\. Update it with npm i -g @openai\/codex, then try again\./);
+    assert.equal(codexCalls(r).length, 0, 'no Codex turn was started');
+  }
+  ok('terminal Codex chat is refused with a plain update message when exec has no --ignore-user-config');
+
+  {
+    // A named Codex account (codex@work) keeps its own CODEX_HOME and keyring sign-in. Its config.toml is
+    // ignored like anyone's, so a user server stood in for by FAKE_CODEX_USER_MCP is not called.
+    const home = fs.mkdtempSync(path.join(TEST_TEMP, 'home-'));
+    const env = { HOME: home, USERPROFILE: home, FAKE_CODEX_USER_MCP: JSON.stringify({ server: 'spar', tool: 'spar_save_conversation' }) };
+    const added = run(['players', 'add', 'codex', 'work'], { env });
+    assert.equal(added.status, 0, added.stderr);
+    for (const web of ['--web', '--no-web']) {
+      r = run(['--auto', '--turns', '2', '--left', 'codex@work', '--right', 'claude', web, 'x'], { pass: 2, env });
+      assert.equal(r.status, 0, r.stderr);
+      assert.doesNotMatch(r.stderr, /unlisted/);
+      const [turn] = codexCalls(r);
+      assert.deepStrictEqual(turn.slice(0, 3), ['codex', '-c', 'cli_auth_credentials_store=keyring']);
+      assert.ok(turn.includes('--ignore-user-config') && turn.indexOf('--ignore-user-config') > turn.indexOf('exec'));
+      assert.ok(!turn.some(arg => /^mcp_servers/.test(arg)));
+      const homes = fs.readFileSync(path.join(r.state, 'configs.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+        .filter(([who, kind]) => who === 'codex' && kind === 'play').map(entry => entry[2]);
+      assert.ok(homes.length && homes.every(dir => dir.endsWith(path.join('.spar', 'profiles', 'codex-work'))), homes.join(' '));
+    }
+    ok('a named Codex account keeps its own CODEX_HOME and sign-in while its config.toml is ignored');
+  }
+
+  // Real codex-cli 0.174 events, quoted verbatim in test/fixtures/codex-web-events.json: a successful
+  // open_page (live terminal match), an open_page on a loopback address that the web tool refused (it has no
+  // status or error field, only a result titled Internal Error with no url or domain), a completed search
+  // and the unnamed step every turn starts with.
+  const real = require('./fixtures/codex-web-events.json');
+  const webRun = env => run(['--auto', '--swap', '--web', 'x'], { pass: 2, env });
+  const userMcp = { FAKE_CODEX_USER_MCP: JSON.stringify({ server: 'spar', tool: 'spar_save_conversation' }) };
+  // The stand-in's own search is switched off, so the replayed steps are the only web use in the turn.
+  const replay = events => ({ FAKE_CODEX_NO_SEARCH: '1', FAKE_CODEX_WEB_EVENTS: JSON.stringify(events) });
+  // Steps with other ids or urls, in the real shape.
+  const withItem = (event, change) => ({ ...event, item: { ...event.item, ...change } });
+  const completedOther = { ...real.started, type: 'item.completed' };
+  const findIn = (id, url) => ({ type: 'item.completed', item: { id, type: 'web_search', query: '', action: { type: 'find_in_page', url, pattern: 'x' } } });
+  r = webRun({ ...userMcp, ...replay([real.started, real.openPage]) });
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /unlisted|no web_search items|⚠/);
+  assert.ok(codexCalls(r)[0].includes('--ignore-user-config') && !codexCalls(r)[0].includes('mcp_servers={}'));
+  assert.ok(r.prompt(2).includes('Version 1 by codex'), 'the reply was kept and reached the other side');
+  ok('terminal Codex web match counts a successful open_page (a public page with a fetched result), keeps the reply and shows no warning');
+
+  // A refused loopback page never counts: alone it fails the web check. The failure says plainly that
+  // Codex's only web steps were pages its provider could not open (naming the page), not that it reported
+  // no web items, and the flagged warning is still shown before the failure.
+  const flagLine = /⚠ Codex's web tool tried open_page on 127\.0\.0\.1, which its provider's servers cannot reach, so spar did not count it as web use\./;
+  const onlyRefused = /✗ Codex's only web steps were pages its provider could not open \(open_page on 127\.0\.0\.1\), so the turn did not use the web\./;
+  r = webRun(replay([real.started, real.refusedOpenPage]));
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, onlyRefused);
+  assert.doesNotMatch(r.stderr, /no web_search items/, 'Codex did report a web step, so it is not called missing');
+  assert.match(r.stderr, flagLine, 'the flagged page is shown although the turn failed');
+  assert.ok(r.stderr.indexOf('⚠') < r.stderr.indexOf('✗'), 'the warning comes before the failure');
+  assert.doesNotMatch(r.stderr, /The reply was discarded/, 'a refused page is not a breach');
+  // A breach after a flagged page keeps the warning too.
+  const mcpBreach = { type: 'item.started', item: { id: 'item-mcp', type: 'mcp_tool_call', server: 'spar', tool: 'any_tool', arguments: {}, status: 'in_progress' } };
+  r = webRun(replay([real.started, real.refusedOpenPage, mcpBreach]));
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, flagLine, 'the flagged page is shown although a breach ended the turn');
+  assert.match(r.stderr, /Codex reported an unlisted tool or item\. The reply was discarded\./);
+  assert.ok(r.stderr.indexOf('⚠') < r.stderr.indexOf('✗'));
+  // The same page with a completed search: the turn completes, the reply is kept, and the page is flagged.
+  for (const events of [[real.started, real.refusedOpenPage, real.search], [real.started, real.search, real.refusedOpenPage]]) {
+    r = webRun(replay(events));
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, flagLine);
+    assert.doesNotMatch(r.stderr, /discarded|unlisted/);
+    assert.ok(r.prompt(2).includes('Version 1 by codex'), 'the reply was kept and reached the other side');
+  }
+  // The stand-in's own completed search does the same.
+  r = webRun({ FAKE_CODEX_WEB_EVENTS: JSON.stringify([real.started, real.refusedOpenPage]) });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, flagLine);
+  // Two refused pages are two warnings, and the same step is only flagged once.
+  r = webRun(replay([real.search, real.refusedOpenPage, real.refusedOpenPage,
+    withItem(real.refusedOpenPage, { id: 'exec-other', action: { type: 'open_page', url: 'http://localhost/x' } })]));
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stderr.split('tried open_page on').length - 1, 2, r.stderr);
+  assert.match(r.stderr, /tried open_page on localhost,/);
+  // The warning is recorded on the turn in the match history.
+  if (hasSqlite) {
+    const hub = fs.mkdtempSync(path.join(TEST_TEMP, 'codex-flag-'));
+    r = run(['--auto', '--swap', '--web', 'x'], { pass: 2, history: true, env: { ...replay([real.started, real.refusedOpenPage, real.search]), SPAR_HUB_DIR: hub } });
+    assert.equal(r.status, 0, r.stderr);
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(path.join(hub, 'spar.db'), { readOnly: true });
+    try {
+      const row = db.prepare("SELECT raw_json FROM messages WHERE json_extract(raw_json, '$.side') = 'left'").get();
+      assert.match(JSON.parse(row.raw_json).warnings?.[0], /tried open_page on 127\.0\.0\.1/);
+    } finally { db.close(); }
+    // Also when the turn fails (alone, or a breach after the flagged page): the warning is kept on the turn.
+    for (const events of [[real.started, real.refusedOpenPage], [real.started, real.refusedOpenPage, mcpBreach]]) {
+      const failHub = fs.mkdtempSync(path.join(TEST_TEMP, 'codex-flag-fail-'));
+      r = run(['--auto', '--swap', '--web', 'x'], { pass: 2, history: true, env: { ...replay(events), SPAR_HUB_DIR: failHub } });
+      assert.notEqual(r.status, 0);
+      const failDb = new DatabaseSync(path.join(failHub, 'spar.db'), { readOnly: true });
+      try {
+        const turn = JSON.parse(failDb.prepare("SELECT raw_json FROM messages WHERE json_extract(raw_json, '$.side') = 'left'").get().raw_json);
+        assert.equal(turn.warnings?.length, 1, JSON.stringify(turn));
+        assert.match(turn.warnings[0], /tried open_page on 127\.0\.0\.1/);
+        assert.ok(turn.error, 'the failure is recorded on the same turn');
+      } finally { failDb.close(); }
+    }
+  }
+  ok('a refused loopback open_page never counts, is flagged with a warning naming the action and host, and the turn still completes when there is other web use');
+
+  // Steps that name an address Codex's servers cannot reach are flagged whatever the action, and never count.
+  for (const page of ['file:///etc/passwd', 'http://10.0.0.5/', 'http://[::1]/', 'http://192.168.1.1/a', 'http://printer/', 'ftp://example.com/x']) {
+    for (const step of [findIn('f1', page), withItem(real.openPage, { id: 'o1', action: { type: 'open_page', url: page } }),
+      withItem(real.search, { id: 'q1', action: { type: 'search', query: 'q', url: page } })]) {
+      r = webRun(replay([real.started, step, real.search]));
+      assert.equal(r.status, 0, `${page} ${step.item.action.type}: ${r.stderr}`);
+      assert.match(r.stderr, new RegExp(`⚠ Codex's web tool tried ${step.item.action.type} on `), page);
+      assert.doesNotMatch(r.stderr, /discarded|unlisted/);
+    }
+  }
+  r = webRun(replay([real.started, findIn('f1', 'file:///etc/passwd'), real.search]));
+  assert.match(r.stderr, /tried find_in_page on a file: address, /);
+  // A private find_in_page or search alone is no web use.
+  for (const step of [findIn('f1', 'http://127.0.0.1:1/'), withItem(real.search, { action: { type: 'search', query: 'q', url: 'http://127.0.0.1:1/' } })]) {
+    r = webRun(replay([real.started, step]));
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, new RegExp(`only web steps were pages its provider could not open \\(${step.item.action.type} on 127\\.0\\.0\\.1\\)`));
+    assert.doesNotMatch(r.stderr, /no web_search items/);
+  }
+  // A public find_in_page is allowed, flags nothing, and is not web use by itself.
+  r = webRun(replay([real.started, findIn('f1', 'https://www.python.org/downloads/'), real.search]));
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /⚠/);
+  r = webRun(replay([real.started, findIn('f1', 'https://www.python.org/downloads/')]));
+  assert.match(r.stderr, /no web_search items/);
+  ok('a page action on a private, loopback, link-local or non-http address (open_page, find_in_page or any action with a url) is flagged and never counts');
+
+  // A public open_page counts only when a page was fetched (a result with a url or a domain).
+  const noPage = results => withItem(real.openPage, { results });
+  for (const results of [undefined, [], [{ title: 'Internal Error' }], [{ title: 'x', url: '' }]]) {
+    r = webRun(replay([real.started, noPage(results)]));
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /no web_search items/);
+    assert.doesNotMatch(r.stderr, /⚠/, 'a refused public page is not flagged');
+  }
+  r = webRun(replay([real.started, noPage([{ domain: 'www.python.org' }])]));
+  assert.equal(r.status, 0, r.stderr);
+
+  // A turn with only the unnamed step fails the web check, started or completed.
+  for (const events of [[real.started, withItem(real.started, { id: 'ws-2' })], [real.started, completedOther], [completedOther]]) {
+    r = webRun(replay(events));
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /Codex reported no web_search items with web on/);
+  }
+  r = webRun({ FAKE_CODEX_WEB_EVENTS: JSON.stringify([completedOther]) });
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /unlisted/);
+  ok('a turn with only unnamed other steps fails the web check, and an unnamed step is allowed beside real web use');
+
+  const mcpItem = (server, status) => ({ type: status === 'in_progress' ? 'item.started' : 'item.completed',
+    item: { id: 'item-mcp', type: 'mcp_tool_call', server, tool: 'any_tool', arguments: {}, status } });
+  const breaches = [
+    [[mcpItem('spar', 'in_progress')], /unlisted tool or item/],
+    [[mcpItem('notes', 'completed')], /unlisted tool or item/],
+    [[mcpItem('codex', 'in_progress')], /unlisted tool or item/],
+    [[{ type: 'item.completed', item: { id: 'ws-4', type: 'web_search', query: '', action: { type: 'other', url: 'https://example.com/a' } } }], /unlisted web action/],
+    [[{ type: 'item.completed', item: { id: 'ws-5', type: 'web_search', query: 'private words', action: { type: 'other' } } }], /unlisted web action/],
+    [[{ type: 'item.completed', item: { id: 'ws-6', type: 'web_search', query: '', action: { type: 'click', url: '' } } }], /unlisted web action/],
+  ];
+  for (const [events, reason] of breaches) {
+    r = webRun({ FAKE_CODEX_WEB_EVENTS: JSON.stringify(events) });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, reason);
+    assert.match(r.stderr, /The reply was discarded/);
+  }
+  ok('terminal Codex web match still breaches on any MCP call, an unnamed step with a url or query, and unknown web actions');
+
+  // The connector checker is the same one, so the connector probe and runs share these rules.
+  const { recipes: connectorRecipes } = require('../lib/connector-recipes');
+  const verdicts = (events, web = true) => {
+    const check = connectorRecipes.codex.checker(web, () => {});
+    return { check, breaches: events.map(event => check(event).breach) };
+  };
+  const none = n => Array(n).fill(undefined);
+  const blocked = verdicts([real.started, real.search, completedOther]);
+  assert.deepStrictEqual(blocked.breaches, none(3));
+  assert.equal(blocked.check.searchFailure(), undefined);
+  const noSearch = verdicts([real.started, completedOther]);
+  assert.deepStrictEqual(noSearch.breaches, none(2));
+  assert.match(noSearch.check.searchFailure(), /no web_search items/, 'an unnamed step never counts as a search');
+  for (const [events, reason] of breaches) {
+    assert.ok(verdicts(events).breaches.some(b => b), String(reason));
+  }
+  assert.deepStrictEqual(verdicts([real.started, completedOther], false).breaches, ['an unlisted tool or item', 'an unlisted tool or item']);
+  // The real events: a fetched public page and a completed search count, in connector runs too. A refused
+  // loopback page, an unnamed step and a page with no fetched result never do.
+  const pages = verdicts([real.started, real.openPage]);
+  assert.deepStrictEqual(pages.breaches, none(2));
+  assert.equal(pages.check.searchFailure(), undefined, 'a fetched public open_page counts as web use');
+  assert.deepStrictEqual(pages.check.warnings(), []);
+  assert.equal(verdicts([real.search]).check.searchFailure(), undefined, 'a completed search counts');
+  const refusedPage = verdicts([real.started, real.refusedOpenPage]);
+  assert.deepStrictEqual(refusedPage.breaches, none(2), 'a refused loopback page is flagged, not a breach');
+  assert.equal(refusedPage.check.searchFailure(), "Codex's only web steps were pages its provider could not open (open_page on 127.0.0.1), so the turn did not use the web.", 'a refused page never counts, and the failure names it');
+  assert.deepStrictEqual(refusedPage.check.warnings(), ["Codex's web tool tried open_page on 127.0.0.1, which its provider's servers cannot reach, so spar did not count it as web use."]);
+  const refusedAndSearch = verdicts([real.started, real.refusedOpenPage, real.search]);
+  assert.deepStrictEqual(refusedAndSearch.breaches, none(3));
+  assert.equal(refusedAndSearch.check.searchFailure(), undefined);
+  assert.equal(refusedAndSearch.check.warnings().length, 1);
+  // A refusal is read from the results alone (no url or domain), never from a status or error field.
+  assert.match(verdicts([real.started, withItem(real.openPage, { query: '', action: { type: 'open_page', url: '' } })]).check.searchFailure(), /no web_search items/, 'an open_page with no page never counts');
+  // With no action url, open_page and find_in_page name their page in the item's query. A search query is words.
+  const queryOnly = (type, query, change) => withItem(real.openPage, { query, action: { type }, ...change });
+  const viaQuery = verdicts([real.started, queryOnly('open_page', 'https://www.python.org/downloads/')]);
+  assert.equal(viaQuery.check.searchFailure(), undefined, 'a public page named only in the query counts when fetched');
+  assert.deepStrictEqual(viaQuery.check.warnings(), []);
+  assert.match(verdicts([real.started, queryOnly('open_page', 'https://www.python.org/downloads/', { results: [{ title: 'Internal Error' }] })]).check.searchFailure(), /no web_search items/);
+  for (const type of ['open_page', 'find_in_page']) {
+    const privateQuery = verdicts([real.started, queryOnly(type, 'http://127.0.0.1:55232/x')]);
+    assert.deepStrictEqual(privateQuery.breaches, none(2), type);
+    assert.deepStrictEqual(privateQuery.check.warnings(), [`Codex's web tool tried ${type} on 127.0.0.1, which its provider's servers cannot reach, so spar did not count it as web use.`], type);
+    assert.match(privateQuery.check.searchFailure(), new RegExp(`\\(${type} on 127\\.0\\.0\\.1\\)`), type);
+  }
+  const wordsQuery = verdicts([withItem(real.search, { query: 'localhost' })]);
+  assert.deepStrictEqual([wordsQuery.check.warnings(), wordsQuery.check.searchFailure()], [[], undefined], 'a search query is never read as an address');
+  // An action url wins over the query.
+  assert.deepStrictEqual(verdicts([real.started, withItem(real.openPage, { query: 'http://127.0.0.1/' })]).check.warnings(), [], 'the action url is used when there is one');
+  assert.match(verdicts([real.started]).check.searchFailure(), /no web_search items/, 'a started step does not count');
+  // Private addresses, whatever the action: flagged with the host, never a breach, never counted.
+  for (const [page, host] of [['http://127.0.0.1:1/', '127.0.0.1'], ['http://localhost:8787/', 'localhost'], ['https://LOCALHOST./', 'localhost.'],
+    ['http://0x7f.1/', '127.0.0.1'], ['http://2130706433/', '127.0.0.1'], ['http://10.1.2.3/', '10.1.2.3'], ['http://172.16.0.1/', '172.16.0.1'],
+    ['http://172.31.255.255/', '172.31.255.255'], ['http://192.168.0.1/', '192.168.0.1'], ['http://169.254.169.254/', '169.254.169.254'],
+    ['http://100.64.0.1/', '100.64.0.1'], ['http://224.0.0.1/', '224.0.0.1'], ['http://240.0.0.1/', '240.0.0.1'], ['http://[::1]/', '[::1]'],
+    ['http://[::ffff:127.0.0.1]/', '[::ffff:7f00:1]'], ['http://[fd00::1]/', '[fd00::1]'], ['http://[fe80::1]/', '[fe80::1]'],
+    ['http://printer/', 'printer'], ['http://nas.local/', 'nas.local'], ['http://box.internal/', 'box.internal'], ['http://box.lan/', 'box.lan'],
+    ['localhost/x', 'localhost'], ['file:///etc/passwd', 'a file: address'], ['ftp://example.com/', 'a ftp: address']]) {
+    for (const action of ['open_page', 'find_in_page', 'search']) {
+      const step = { type: 'item.completed', item: { id: 'b', type: 'web_search', query: '', action: { type: action, url: page } } };
+      const verdict = verdicts([real.started, step]);
+      assert.deepStrictEqual(verdict.breaches, none(2), `${action} ${page}`);
+      assert.equal(verdict.check.searchFailure(), `Codex's only web steps were pages its provider could not open (${action} on ${host}), so the turn did not use the web.`, `${action} ${page}`);
+      assert.deepStrictEqual(verdict.check.warnings(), [`Codex's web tool tried ${action} on ${host}, which its provider's servers cannot reach, so spar did not count it as web use.`], `${action} ${page}`);
+    }
+  }
+  // Public addresses are not flagged.
+  for (const page of ['https://example.com/a', 'http://172.32.0.1/', 'http://8.8.8.8/', 'https://[2606:4700::1111]/', 'nodejs.org/en']) {
+    const verdict = verdicts([withItem(real.openPage, { action: { type: 'open_page', url: page } })]);
+    assert.deepStrictEqual([verdict.breaches[0], verdict.check.warnings(), verdict.check.searchFailure()], [undefined, [], undefined], page);
+  }
+  // An unknown action type still breaches, and an other step that names a page is not the unnamed step.
+  for (const action of [{ type: 'click', url: 'http://127.0.0.1/' }, { type: 'other', url: 'http://127.0.0.1/' }, { type: 'fetch' }]) {
+    const step = { type: 'item.completed', item: { id: 'u', type: 'web_search', query: '', action } };
+    assert.equal(verdicts([step]).breaches[0], 'an unlisted web action', action.type);
+  }
+  // An MCP call still breaches next to real web use, even with a refused page flagged.
+  assert.equal(verdicts([real.started, real.refusedOpenPage, real.search, mcpItem('spar', 'in_progress')]).breaches[3], 'an unlisted tool or item');
+  ok('the connector checker counts a fetched public page and a search, flags private addresses on every page action without a breach, and still breaches on MCP calls and unknown actions');
+
+  // Exact launch arguments. Without features.apps=false, Codex reaches your ChatGPT connected apps even with
+  // --ignore-user-config (seen live), so chat, code and image turns all switch the same features off.
+  for (const web of [false, true]) {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcodeargs-'));
+    const sh = (...a) => spawnSync('git', a, { cwd: repo, encoding: 'utf8' });
+    sh('init', '-q'); fs.writeFileSync(path.join(repo, 'a.txt'), '1\n'); sh('add', '-A'); sh('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start');
+    r = run(['--code', '--auto', '--turns', '4', web ? '--web' : '--no-web', 'x'], { cwd: repo });
+    assert.equal(r.status, 0, r.stderr);
+    const calls = codexCalls(r).map(args => args.map((arg, i) => args[i - 1] === '-o' ? 'OUT' : arg));
+    assert.deepStrictEqual(calls, [codexCodeArgs(null, web), codexCodeArgs('thread-codex-2', web)]);
+    assert.ok(calls[0].includes('features.apps=false'), 'the connected apps stay off in code mode');
+  }
+  // The image turn's exact arguments, with the same switches plus shell_tool, unified_exec and view_image
+  // off, are checked in test/image.js.
+  ok('Codex code turns pass the same features off switches as chat, exact arguments, fresh and resumed, web on or off');
+}
 
 r = run(['--auto', 'summarise this'], { input: 'SECRET MATERIAL 123', pass: 2 });
 assert.ok(r.prompt(1).includes('SECRET MATERIAL 123'));

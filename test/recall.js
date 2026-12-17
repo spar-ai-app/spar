@@ -230,7 +230,9 @@ module.exports = function testRecall({ run, ok, parseCall, claudeCodeArgs, codex
     }
     assert.ok(launches[2].includes('--resume'), 'search stays available on a resumed turn');
     assert.ok(!/mcp_servers|spar_recall|mcp-config/.test(JSON.stringify(launches[1])), 'Codex is given no server');
-    assert.ok(launches[1].includes('read-only') && !launches[1].includes('--ignore-user-config'));
+    assert.ok(launches[1].includes('read-only'));
+    assert.equal(launches[1].indexOf('--ignore-user-config') > launches[1].indexOf('exec'), true, 'Codex ignores your own config, MCP servers included, after exec');
+    assert.equal(launches[1].filter(arg => arg === '--ignore-user-config').length, 1);
     assert.match(r.stderr, /searching the project archive for orchard/);
     ok('Claude gets --mcp-config with --strict-mcp-config, no settings sources, no file or shell tools and only the read tools allowed; Codex gets no server');
 
