@@ -751,6 +751,7 @@ module.exports = async function testRunEngine(ok) {
       const reset = Math.floor(Date.now() / 1000) + 3600;
       const allowed = used => ({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', resetsAt: reset,
         unifiedWindows: { five_hour: { utilization: used, resetsAt: reset } } } });
+      require('../lib/usage').claudeAccount('claude@second', require('./fixtures/player-usage.json').signIn);
       const paid = structuredClone(require('./fixtures/player-usage.json').claude);
       paid.rate_limit_info.resetsAt = paid.rate_limit_info.unifiedWindows.seven_day.resetsAt = reset;
       const ctx = context([async ({ signal, usage: shared }) => {

@@ -176,6 +176,8 @@ and warns on stderr. Only an injected test key reader can use a test endpoint.
 
 ## Player usage and paid overage (Maintainer)
 
+16 Dec 2026, maintainer request M5. Show the provider plan and age of each reading. Match Claude sign-ins by plan and a hash of the organization ID. For Gemini, use the plan and a hash of the account ID when both are reported. A profile name alone cannot verify an account. Use only readings up to two hours old for the same account when ranking players or applying cached limits. Keep each Claude window's own reading time.
+
 Store observations per subscription player ID in private local JSON. A no-history match can use saved settings and limits, and its new observations stay in memory. Claude paid overage stops further play unless the owner enabled it for that player. An elapsed provider reset clears the block. Codex utilization informs notices and ranking. API billing retains its own controls.
 
 42. **Gemini code mode on macOS (Maintainer, 4 Dec 2026; revised 6 Dec 2026).** Lifts the blanket code-mode refusal in decision 22 on macOS only, behind a fail-closed `/usr/bin/sandbox-exec` profile, a pinned `agy` settings allowlist, and an exact-version local release probe (`spar runs probe gemini-code`; the recipe id is `gemini-code-` plus a hash of the profile template, settings, launch arguments, probe revision and Darwin major version). Windows and Linux stay refused.

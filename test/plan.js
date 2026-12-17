@@ -103,9 +103,15 @@ module.exports = function checkPlan(ok, run) {
   const now = 1_800_000_000_000, future = now / 1000 + 3600, past = now / 1000 - 3600;
   const storeOf = (latest, refusal) => ({ entry: () => (latest ? { latest } : {}), refusal: () => refusal });
   const windows = [{ name: 'five_hour', used: 90, reset: past }, { name: 'seven_day', used: 30, reset: future }, { name: 'primary', used: 10, reset: null }];
-  assert.deepEqual(plan.usageFor(storeOf({ observedAt: 5, windows }), 'claude', undefined, now), { used: 30, window: 'seven_day', blocked: undefined },
+  const meters = require('../lib/usage');
+  meters.claudeAccount('claude', require('./fixtures/player-usage.json').signIn);
+  const meter = meters.createUsage({ memoryOnly: true, now: () => now });
+  meter.observe('claude', { type: 'rate_limit_event', rate_limit_info: { status: 'allowed' } });
+  const fresh = meter.entry('claude').latest;
+  const details = { account: 'Max', age_minutes: 0, read_at: new Date(now).toISOString(), stale: false };
+  assert.deepEqual(plan.usageFor(storeOf({ ...fresh, windows }), 'claude', undefined, now), { ...details, used: 30, window: 'seven_day', blocked: undefined },
     'an expired window is ignored; the most used active window counts');
-  assert.deepEqual(plan.usageFor(storeOf({ observedAt: 5, windows: windows.slice(0, 1) }), 'claude', undefined, now), { used: null, window: null, blocked: undefined });
+  assert.deepEqual(plan.usageFor(storeOf({ ...fresh, windows: windows.slice(0, 1) }), 'claude', undefined, now), { ...details, used: null, window: null, blocked: undefined });
   assert.equal(plan.usageFor(storeOf(null, 'limit used up'), 'claude', undefined, now).blocked, 'limit used up');
   const stored = { observedAt: 10, windows: [{ name: 'stored', used: 20, reset: null }] };
   const newer = { observedAt: 20, windows: [{ name: 'fallback', used: 40, reset: null }] };
@@ -512,9 +518,11 @@ module.exports = function checkPlan(ok, run) {
   // End to end with the stand-in CLIs: the planner is one ordinary chat turn on the least used player.
   const reply = '<answer>' + JSON.stringify([piece('Write the parser', 'code'), piece('Make an icon', 'image', 'small'),
     piece('Find prior art', 'research', 'small'), piece('Review the parser', 'review', 'small', [0])]) + '</answer>';
-  // The default candidates include gemini, whose stand-in reports known low usage, so it plans.
+  // A low Gemini reading with no verified account cannot outrank the first candidate.
+  const automatic = run(['plan', 'build a parser with an icon'], { history: true, env: { FAKE_REPLY: reply } });
+  assert.match(automatic.stderr, /Asking claude to split the task/);
   // The Gemini stand-in always answers "Gemini answer", so its plan falls back to one piece: exit 3.
-  let r = run(['plan', 'build a parser with an icon'], { history: true, env: { FAKE_REPLY: reply } });
+  let r = run(['plan', '--players', 'gemini,claude,codex', 'build a parser with an icon'], { history: true, env: { FAKE_REPLY: reply } });
   assert.equal(r.status, 3, r.stderr);
   assert.match(r.stderr, /Asking gemini to split the task/);
   assert.ok(!/^(claude|codex) /m.test(r.log), 'only the planner ran');
@@ -579,6 +587,8 @@ module.exports = function checkPlan(ok, run) {
   assert.equal(r.status, 3, r.stderr);
   const fellBack = JSON.parse(r.stdout);
   assert.equal(fellBack.ok, false);
+  assert.equal(fellBack.usage.gemini.account, 'account unknown');
+  assert.equal(fellBack.usage.gemini.stale, false);
   assert.match(fellBack.fallback, /JSON array/);
   assert.match(r.stderr, /Skipping openrouter:a\/b: no OpenRouter key\./);
   assert.match(r.stderr, /Using one piece for the whole task/);

@@ -1,4 +1,5 @@
 {
+  "signIn": {"loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "max", "orgId": "blue-lake"},
   "claude": {
     "type": "rate_limit_event",
     "rate_limit_info": {

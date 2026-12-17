@@ -724,9 +724,15 @@ module.exports = async function testRuns(ok) {
     const usageEvent = structuredClone(require('./fixtures/player-usage.json').claude);
     const reset = Math.floor(Date.now() / 1000) + 3600;
     usageEvent.rate_limit_info.resetsAt = usageEvent.rate_limit_info.unifiedWindows.seven_day.resetsAt = reset;
+    require('../lib/usage').claudeAccount('claude', require('./fixtures/player-usage.json').signIn);
     usage.observe('claude', usageEvent);
     const paid = (await tool('list_players', { project })).items.find(item => item.id === 'claude');
-    assert.equal(paid.available, false);
+    assert.equal(paid.available, canRunClaude, 'a paused listing cannot verify a cached account');
+    assert.equal(paid.account, 'Max');
+    assert.equal(paid.age_minutes, 0);
+    assert.equal(paid.stale, false);
+    assert.ok(Date.parse(paid.read_at));
+    assert.match(paid.usage, /read 0 min ago, Max/);
     assert.match(paid.usage, /seven_day 100% used, resets .+, on paid overage/);
     fs.unlinkSync(path.join(root, '.spar', 'usage.json'));
     ok('hub player discovery reports usage for unavailable players and unknown when no usage was observed');

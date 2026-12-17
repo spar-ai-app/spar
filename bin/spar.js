@@ -40,6 +40,7 @@ const HELP = `
     spar keys remove <provider> <alias>
     spar keys budget <provider>[@alias] [--amount <usd> --expires <date>]
     spar players overage <claude player> on|off   control paid extra usage
+    spar usage                             show player usage and reading ages
     spar players list                       show player IDs, sign-in status and usage
     spar players add <claude|codex> <profile>   set up a separate sign-in
     spar remote setup [--tailscale] [--all-projects]
@@ -466,7 +467,7 @@ async function runPlan(args) {
   if (o.json) {
     process.stdout.write(JSON.stringify({ version: plan.VERSION, ok, task, planner, fallback: problem, plan_only: true,
       ...(locals.length && { local_only: localOnly, disclosures: locals }),
-      players: available.map(p => p.id), directives, ...(notices.length && { notices }),
+      players: available.map(p => p.id), directives, usage, ...(notices.length && { notices }),
       pieces: planned.map(p => ({ id: p.id, title: p.title, type: p.type, size: p.size, brief: p.brief, depends: p.depends,
         player: p.player, source: p.source, billing: p.billing, mode: p.mode, cost_estimate: p.cost_estimate,
         score: p.score, score_breakdown: p.score_breakdown, runners_up: p.runners_up, proposed: p.proposed,
@@ -636,6 +637,7 @@ async function main() {
     try { return await require('../lib/ledger-cli').runBudget(argv.slice(1), line => console.log(line)); }
     catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
   }
+  if (argv.length === 1 && argv[0] === 'usage') argv.splice(0, 1, 'players', 'list');
   if (argv[0] === 'players' || argv[0] === 'keys') {
     try { return await runPlayers(argv[0] === 'keys' && argv[1] !== 'budget' ? argv : argv.slice(1), ui.say); }
     catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
