@@ -814,6 +814,418 @@ pause rules:
   version or restoring the pre-upgrade backup recovers cleanly (note that
   previously published Dropbox journal files remain encrypted until
   `spar hub sync rotate`).
+## 2026-12-16: Scripted live proof for every app pair (SI-6)
+
+**Goal:** Prove with one command and test-only data that a phrase written in any
+supported chat app account lands in the hub, is searchable and resumable through
+the real local and remote connectors on Mac and PC, and logs a clean result
+table that `STATE.md` can quote, while keeping the founder's manual phone check
+to one short checklist.
+
+**Not doing:** No headless browser automation of claude.ai, ChatGPT or Gemini,
+no cookie scraping, no phone UI driving, no CAPTCHA or login bypass, no OAuth
+approval bypass, no runtime dependencies, no hub SQLite schema migration, and no
+reading, quoting or logging of real user history. Connector runs (`spar runs`)
+stay opt-in and are not launched in the default proof run.
+
+**Approach**
+
+- Add a read-and-verify runner behind one command, `spar hub live-check`, in
+  `lib/hub/live-check.js` (with `lib/hub/live-check-mcp.js`,
+  `lib/hub/live-check-remote.js` and `lib/hub/live-check-log.js`), wired into
+  `lib/hub/cli.js`.
+- Run two modes through the same command: a default seeded mode (zero taps,
+  tests every automatable direction end to end using a dedicated `Live Check`
+  project) and a live-capture mode (`--run <run-id>`, verifies real chats typed
+  in claude.ai, ChatGPT and Gemini after background capture imports them).
+- Reuse `lib/hub/search.js` (`searchMessages`), `lib/hub/continuity.js`
+  (`resumeContext`), `lib/hub/owner.js` (`deleteConversation`),
+  `lib/hub/redact.js` (`redactor`), `lib/hub/mcp.js` (`spar mcp`),
+  `lib/remote/state.js` and `lib/remote/cli.js` (real OAuth and private bridge).
+- Write every run to a private append-only JSONL ledger and a ready-to-quote
+  Markdown table under `~/.spar/live-checks/`, never auto-editing tracked repo
+  files.
+
+### Test-data rule and cleanup
+
+- **Made-up phrases only, marked test.** Every run generates a unique `<run-id>`
+  and one canary per source account per surface. The marker is one made-up
+  token with no word breaks, `sparlivetest<run-id>` (for example,
+  `sparlivetest20261216a1b2`). A canary is `<marker> <source-key>
+  <made-up-phrase>` (for example, `sparlivetest20261216a1b2 claude-south-web
+  amber kettle north pier`). Seeded chats use `<marker> <source-key>` as the
+  title. Phrases come from a fixed list of ordinary fictional words (such as
+  "amber kettle", "north pier", "cedar harbor"), never real names, real chats
+  or credentials. The phrase is the payload to quote back, never a search term.
+- **Strict test-only guard and FTS5 safety.** In `lib/hub/search.js`, an
+  unquoted query with fewer than `limit` hits triggers `OR` and fuzzy expansion
+  across individual words, which could pull real history. Two rules close
+  that gap. First, the marker is a single token so that word expansion cannot
+  match real history. This is what protects the founder step 4 prompt, where
+  the real app writes its own query and the scripted quoting below does not
+  apply. Second, every query the scripted client sends uses explicit FTS5
+  quotes around the full marker (`"<marker> <source-key>"` and the full quoted
+  canary phrase), which sets `explicit = true` and disables `OR` expansion. As
+  a further guard, the runner ignores any returned row whose content lacks the
+  exact `<marker>` token and never prints, caches or logs non-test rows.
+- **Dedicated project vs unfiled capture.**
+  - Seeded checks and `spar_save_conversation` checks write only into one
+    dedicated `Live Check` project, leaving real projects untouched.
+  - Real web and phone chats imported by background capture
+    (`importInboxCanonical` in `lib/hub/import.js`) land unfiled
+    (`project_id IS NULL`), which needs the read-only `global` grant (and
+    `--all-projects` on the private remote bridge). The quoted-query rule and
+    marker guard keep real unfiled history out of all output and logs.
+- **Cleanup and tombstones.** Cleanup (automatic after default seeded runs, or
+  via `spar hub live-check cleanup <run-id>`) deletes only hub conversations
+  where every user-role message contains `sparlivetest<run-id>`; assistant
+  replies in those conversations are allowed. This covers both source chats and
+  the receiving chats from checklist step 4. It uses `deleteConversation`
+  (`lib/hub/owner.js`). Any conversation with a user message lacking the
+  marker is refused and left untouched. Auto-cleanup is skipped while a
+  sync-out run is open (see Cross-machine sync). Hub deletion creates sync
+  tombstones (`lib/hub/sync-data.js`) that propagate to the paired machine and
+  prevent capture from re-importing that native conversation ID
+  (`lib/hub/import.js`, `lib/hub/capture.js`). Because deleted native IDs stay
+  tombstoned, every live check uses a fresh chat and a fresh `<run-id>`. Pass
+  `--keep` to inspect a failure before cleaning up. Deleting the test chat
+  inside the provider web or phone UI is optional and left to the founder.
+
+### Automatable checks vs founder tap checklist
+
+**What is automated safely (zero manual clicks after one-time setup):**
+
+1. **Hub arrival and import timestamps.** Check SQLite for each expected source
+   account's canary message (`messages`, `conversation_segments`,
+   `conversations`). Record `messages.created_at` (provider message time or
+   import fallback), `conversations.updated_at`,
+   `latest_conversation_updated_at` from the `spar account list` query
+   (`lib/hub/cli.js`), and on the capturing host the latest matching local
+   `import_runs` row (`format` such as `export:<accountId>`, `claude-code`,
+   `codex`, `gemini` or `canonical`, plus `status`, `finished_at`, `counts` and
+   `problems`). On a paired host, also check `spar hub sync status` peer
+   cursors and pending counts (`import_runs` is local metadata and does not
+   sync). `--wait <sec>` polls until expected canaries land or timeout expires.
+2. **Hub search and resume logic.** Verify `searchMessages` (`lib/hub/search.js`)
+   returns the exact canary phrase with provenance matching the source account
+   (`provider`, `account_label`, `native_conversation_id`, `message_timestamp`,
+   distinguishing `Claude North` from `Claude South`), and `resumeContext`
+   (`lib/hub/continuity.js`) returns the phrase in `reference_material.messages`.
+   For seeded or marker-titled chats, verify both `chat` title and `conversation`
+   ID lookup. For app-captured chats whose auto-generated title omits
+   `sparlivetest<run-id>`, call `resumeContext` by `conversation` ID only so
+   a generic app title (such as "New Chat") can never match real chats in a tie
+   choice, and note `title_auto_generated` in the check details.
+3. **Local stdio connectors (`spar mcp`).** Spawn real `spar mcp --as <label>`
+   (and `--machine <name>` when configured, matching Claude Desktop, Claude Code
+   and Codex local connectors), run JSON-RPC `initialize`, `tools/list`,
+   `spar_search_history` and `spar_resume_context` (with machine prefix when
+   set), and verify the exact phrase and source provenance come back. Confirm
+   local cross-account resume honors `spar history cross-account-resume <label>
+   on` (`lib/hub/continuity.js`). When the account has a write grant on
+   `Live Check`, also verify `spar_save_conversation` round-trip.
+4. **Real remote HTTP connector (`spar remote start --private`).** Run a
+   scripted MCP client against the live private bridge over loopback
+   (`http://127.0.0.1:<port>/mcp`). The default run uses loopback only; the
+   public HTTPS leg (Cloudflare Tunnel or Tailscale Funnel, honoring `Origin`
+   and `Host` checks in `lib/remote/bridge.js`) runs only with `--public`.
+   - **Reusable OAuth test client.** Because `private-clients.json` caps total
+     clients at 100 and `spar remote revoke` retains revoked entries
+     (`lib/remote/oauth.js`, `lib/remote/cli.js`), `spar hub live-check` never
+     registers per run. One-time setup (`spar hub live-check init-client [--auth
+     none|client_secret_post]`) runs real `/register`, PKCE S256
+     `GET /authorize`, prints the exact `spar remote approve <request-id>`
+     command for the owner to approve (never bypassing Decision 14 approval),
+     submits `POST /authorize`, reads the authorization code from the HTML
+     meta-refresh URL (`lib/remote/oauth.js`), and exchanges it at `/token`.
+     Two reusable clients (`spar-live-check-public` with `none`, matching Claude
+     and ChatGPT, and optional `spar-live-check-secret` with
+     `client_secret_post`, matching Gemini) store their refresh tokens privately
+     in `~/.spar/live-checks/client-auth.json` (`0600` / Windows private DACL)
+     and exercise silent refresh on every run.
+   - **Tool and boundary checks.** Call `initialize`, `tools/list`,
+     `spar_search_history` and `spar_resume_context` (honoring the remote
+     16,000-character resume cap and 40,000-byte response cap). Run negative
+     checks confirming test rows in `Chats` (`spar-chats`) or marked
+     `local_only_messages` stay hidden from the remote test client.
+5. **Cross-machine sync (Mac <-> PC).** On paired hubs, verify test phrases
+   landed on Mac arrive on PC (and PC -> Mac) after `spar hub sync now` or
+   background sync, and pass local stdio and remote MCP checks on the receiving
+   host. Sync proof is a two-step run. Host A runs `spar hub live-check
+   --sync-out`, which seeds, keeps the rows and prints the `<run-id>`. Host B
+   runs `spar hub live-check --run <run-id> --wait 120`, then cleans up. Repeat
+   in the other direction. Auto-cleanup is skipped while a sync-out run is
+   open. Host B's cleanup tombstone syncs back and closes the run on Host A. An
+   abandoned sync-out run is removed with `spar hub live-check cleanup
+   <run-id>`.
+6. **Optional connector recall (`spar runs`).** Off by default so the proof
+   spends zero usage and runs identically on Mac and PC. Opt-in
+   `--with-plan-recall` calls `spar_plan_run` on `Live Check` to verify recall
+   scope disclosure with zero model spend. `--with-run` requires `--budget
+   <amount>` and refuses to start without it; one turn, test project only,
+   where existing `spar runs probe` passes and platform rules permit (honoring
+   Decision 26 and 38 limits, such as macOS-only Gemini).
+
+**What needs the founder's tap on web and phone (stated plainly):**
+
+A scripted MCP client proves spar's capture, hub, sync, tunnel, OAuth, grants,
+search and resume work end to end. It cannot prove that Anthropic, OpenAI or
+Google's own web and phone apps still send messages that background capture
+parses, or still call spar's MCP tools and quote the reply back without breaking
+on an app update. Those two points need the founder's tap, kept to one short
+checklist printed by `spar hub live-check checklist`:
+
+1. Run `spar hub live-check checklist` to get one `<run-id>` and eight
+   copy-paste lines, one per account per surface, with source keys like
+   `claude-south-web` and `claude-south-phone` (accounts `Claude North`,
+   `Claude South`, `ChatGPT Main` and `Gemini Main`, each on web and phone).
+2. In each of the eight source surfaces, start a fresh chat and paste its
+   one-line canary phrase.
+3. Wait for background capture (or trigger a sync cycle), then run
+   `spar hub live-check --run <run-id> --wait 120` to verify every automatable
+   direction and print `PASS` or `FAIL` per pair.
+4. In each of the eight receiving surfaces (four accounts, web and phone), ask
+   once and confirm it quotes the phrases from the other accounts. The prompt
+   (the checklist prints the current run's marker) is: `Search my spar history
+   for sparlivetest20261216a1b2 only, and quote the matching lines.` The marker
+   is the only search term; the fictional phrases are the payload to quote.
+5. Record the tap outcomes into the same run log with
+   `spar hub live-check record <run-id> --pass <pair> --fail <pair>` and clean
+   up with `spar hub live-check cleanup <run-id>`.
+
+### Single command and terminal output
+
+- **Command:** `spar hub live-check [--run <run-id>] [--wait <sec>] [--config <file>] [--machine <name>] [--keep] [--json] [--out <md-file>] [--public] [--sync-out] [--with-plan-recall] [--with-run --budget <amount>]`
+  - `--public` adds the public HTTPS leg; without it the run stays on
+    loopback. `--budget <amount>` is required with `--with-run`.
+  - Subcommands: `init-client`, `checklist`, `record`, `cleanup`.
+- **Matrix config:** Optional private file `~/.spar/live-check.json` (mode
+  `0600` / Windows private DACL) listing participating accounts (for example
+  `Claude North`, `Claude South`, `ChatGPT Main`, `Gemini Main`), local stdio
+  connector labels (and optional `--machine` tags), and remote test-client IDs.
+  When absent, the command discovers local accounts from `spar account list` and
+  active remote details from `~/.spar/remote/state.json`.
+- **Directed pair matrix:** Runs all 12 cross-account directions across the 4
+  chat app accounts (`Claude North`, `Claude South`, `ChatGPT Main`,
+  `Gemini Main`), including both directions between the two Claude accounts
+  (`Claude North -> Claude South` and `Claude South -> Claude North`), plus
+  same-account cross-surface checks (web/phone -> terminal/connector).
+- **Calm output:** One line per directed pair (plain ASCII, color only for
+  `PASS` / `FAIL` / `MANUAL`), followed by one summary line and the saved
+  results path:
+  ```
+  PASS   claude-north -> remote-loopback (search 41ms, resume 36ms, lag 14s)
+  PASS   claude-south -> remote-loopback (search 38ms, resume 34ms, lag 18s)
+  FAIL   gemini-main  -> remote-loopback (missing in hub after 120s; last import finished 2026-12-16T18:40:00Z)
+  MANUAL claude-north -> chatgpt-phone (record with: spar hub live-check record <run-id>)
+  Summary: 10 PASS, 1 FAIL, 4 MANUAL, 0 SKIP | log: ~/.spar/live-checks/latest.md
+  ```
+- **Exit codes:** `0` if every automatable pair passed, `1` if any automatable
+  pair failed or timed out, `2` for invalid flags (including `--with-run`
+  without `--budget`), missing setup or unsafe file permissions. With
+  `--public`, the same lines use `remote-https` for the public leg.
+
+### Data and results logging for `STATE.md`
+
+- **No hub schema change.** Uses existing hub tables (`provider_accounts`,
+  `projects`, `conversations`, `conversation_segments`, `messages`,
+  `access_grants`, `import_runs`, `connector_run_settings`) and existing remote
+  storage (`~/.spar/remote/`).
+- **Private local files under `~/.spar/live-checks/`** (folder `0700`, files
+  `0600` on macOS; `privateWindowsStorage` and `privateWindowsAcl` on Windows):
+  - `client-auth.json`: reusable test client's OAuth client ID, auth method,
+    issuer, and current refresh token (optional client secret when confidential).
+    Never copied into logs or repo files.
+  - `results.jsonl`: append-only JSONL ledger, one record per run or manual
+    record update. Fields: `schema_version` (`1`), `run_id`, `started_at`,
+    `finished_at`, `host_os` (`darwin` or `win32`), `machine`, `node_version`,
+    `spar_version`, `git_sha`, `mode` (`seeded`, `live-capture` or
+    `manual-record`), `transport` (`local-stdio`, `remote-cloudflare`,
+    `remote-tailscale`, `hub-sync`), `pairs` (array of `source`,
+    `source_surface`, `target`, `target_surface`, `status`, `checks`:
+    `hub_landed`, `message_created_at`, `import_finished_at`, `capture_lag_s`,
+    `search_ok`, `search_ms`, `resume_by_title_ok`, `resume_by_id_ok`,
+    `resume_ms`, `sync_ok`, plus `error_code` and redacted one-line `detail`),
+    and `summary` (`pass`, `fail`, `manual`, `skip`).
+  - `latest.md` (or `--out <path>`): compact Markdown table for the latest run
+    with run ID, UTC timestamp, host, git SHA, per-pair `PASS`/`FAIL`/`MANUAL`
+    status, capture lag, and latency, ready to paste verbatim into `STATE.md`.
+- **Redaction:** Every string written to `results.jsonl` or `latest.md` passes
+  through `lib/hub/redact.js` (`redactor()`). Tokens, secrets, local absolute
+  paths outside `~/.spar` and non-test history never enter any log.
+
+### Running on Mac and PC
+
+- **Shared Node implementation:** Node built-ins only (`node:fs`, `node:path`,
+  `node:crypto`, `node:child_process`, `node:http`, global `fetch`, lazy
+  `node:sqlite` on Node 22.13+).
+- **Windows process spawning:** Local stdio connector checks spawn
+  `process.execPath` directly with `shell: false` and `windowsHide: true`
+  (Decision 37, never `cmd.exe`), adding `--experimental-sqlite` when needed via
+  the existing `windowsSqliteFlag` rule (`lib/hub/autocapture.js`).
+- **Windows private storage:** Reuse `privateWindowsStorage` and
+  `privateWindowsAcl` (`lib/players.js`, Decisions 18 and 21) for
+  `~/.spar/live-checks/` and `~/.spar/live-check.json`, refusing unverified
+  ACLs before reading or writing tokens or logs.
+- **Both hosts, both sync directions:** The same `spar hub live-check` command
+  runs on macOS and native Windows (not WSL2). On a paired Mac and PC setup,
+  running on Mac (`--machine Mac`) and on PC (`--machine PC`) verifies both
+  hosts' local stdio connectors, both hosts' private remote bridges when active,
+  and both Dropbox sync directions (`Mac -> PC` and `PC -> Mac`).
+
+### States, edge cases and failure modes
+
+- **Remote bridge stopped or tunnel down:** Local hub and stdio pairs still run
+  and report `PASS`/`FAIL`; remote pairs report `FAIL` with `remote_stopped` or
+  `tunnel_unreachable` (the latter only with `--public`) and suggest `spar remote start --private` or
+  `spar remote doctor`.
+- **Revoked or expired test client:** Refresh returns `invalid_grant` or
+  `invalid_client`; runner reports `FAIL` (`client_reauth_needed`), clears the
+  stale token file, and prints `spar hub live-check init-client` without
+  silently re-registering.
+- **Clock skew on `--since`:** Provider exports or phone clocks can sit a few
+  minutes behind or ahead of the host clock, and `searchMessages` filters
+  `--since` on `m.created_at`. The runner queries by exact canary token first
+  (without a tight `--since` cutoff), then checks timestamp freshness with a
+  five-minute skew tolerance and reports clock skew separately if observed.
+- **Busy hub (`SQLITE_BUSY`):** Capture, sync and connectors share the hub. Hub
+  reads use read-only opens with retry; stdio and remote checks rely on the
+  existing busy retries (`lib/hub/mcp.js`, `lib/remote/bridge.js`).
+- **Double run or interrupted run:** Re-running with the same `--run <run-id>`
+  is idempotent (appends a new timestamped ledger line without duplicating test
+  rows). An interrupted seeded run leaves `sparlivetest<run-id>` rows that
+  `spar hub live-check cleanup <run-id>` removes cleanly.
+- **Single-project private bridge scope:** A private bridge set up without
+  `--all-projects` can serve only its one selected project and cannot grant
+  `global` or a separate `Live Check` project (`lib/remote/cli.js`). If the
+  bridge's setup excludes `Live Check` (seeded mode) or `global` (live-capture
+  mode), remote pairs report `FAIL` (`remote_scope_restricted`) explaining that
+  `spar remote setup --all-projects` is required, rather than writing test data
+  into a real project.
+- **Title collisions and auto-generated titles in `spar_resume_context`:**
+  Seeded titles include `<run-id>` and `<source-key>`, so `chat` title lookup
+  is unambiguous. Captured web/phone chats whose title lacks
+  `sparlivetest<run-id>` skip `chat` lookup and resume by `conversation` ID
+  only, so a generic app title never pulls real chat titles into a tie choice.
+- **Cross-account resume switch off:** Local stdio `spar_resume_context` fails
+  on another account's chat until `spar history cross-account-resume <label> on`
+  is set. The runner surfaces that exact command in the `FAIL` detail.
+- **Online-only Dropbox sync files:** If `spar hub sync status` reports
+  online-only placeholders blocking catch-up, report `FAIL` (`sync_online_only`)
+  with the existing offline-folder advice.
+
+### Acceptance criteria and surfaces
+
+Every surface, account and provider must be covered before SI-6 is marked done:
+
+- **Source accounts (all 4, web and phone):**
+  - `claude.ai` Account A (`Claude North`), web and phone
+  - `claude.ai` Account B (`Claude South`), web and phone
+  - `ChatGPT` (`ChatGPT Main`), web and phone
+  - `Gemini` (`Gemini Main`), web and phone
+- **Directed pair coverage:** All 12 cross-account directions across the 4
+  accounts (including `Claude North -> Claude South` and
+  `Claude South -> Claude North`), plus same-account cross-surface checks.
+- **Receiving surfaces (all applicable):**
+  - **Terminal (Mac and PC):** `spar hub live-check`, `spar history search`,
+    `spar history resume`, `spar account list`, `spar hub sync status`.
+  - **Local stdio connectors (Mac and PC):** `spar mcp --as <label>` (default
+    and `--machine <name>`) matching Claude Desktop, Claude Code and Codex.
+  - **Remote HTTP connector (Mac and PC, Cloudflare Tunnel and Tailscale
+    Funnel):** scripted MCP client over loopback and public HTTPS covering both
+    public (`none`, Claude/ChatGPT) and confidential (`client_secret_post`,
+    Gemini) OAuth clients, plus negative checks for `Chats` and `local_only`.
+    The public HTTPS leg is required for SI-6 done and is run with the
+    `--public` flag; the default run is loopback only.
+  - **Web chat apps:** `claude.ai` Account A web, `claude.ai` Account B web,
+    `ChatGPT` web, `Gemini` web (source side verified by the live-capture run;
+    receiving side verified by the founder tap checklist and recorded in the
+    ledger).
+  - **Phone chat apps:** `claude.ai` Account A phone, `claude.ai` Account B
+    phone, `ChatGPT` phone, `Gemini` phone (verified via the founder tap
+    checklist and recorded into the same results ledger).
+  - **Cross-machine sync:** Mac -> PC and PC -> Mac verified on paired hubs
+    with the two-step `--sync-out` run in each direction.
+- **Ledger proof:** Both Mac and PC runs write valid `results.jsonl` and
+  `latest.md` tables that `STATE.md` quotes verbatim, with zero real history
+  and zero credentials in any output or file.
+
+### Ordered PRs and tests
+
+All new tests use disposable hubs, fake transports and made-up names, and are
+registered in `test/test.js`. Run `npm test` and `node scripts/lint.js` on each
+PR.
+
+1. **PR 1: Canary format, hub arrival/timestamp verifier, safe cleanup and
+   results ledger** (`lib/hub/live-check.js`, `lib/hub/live-check-log.js`,
+   `lib/hub/cli.js`, `test/live-check.js`).
+   - Implement canary generation, strict test-only guard, seeded `Live Check`
+     rows, SQLite arrival and `import_runs` / `latest_conversation_updated_at`
+     / sync-cursor checks, direct `searchMessages` and `resumeContext`
+     verification, the `cleanup` subcommand, `--wait` polling, and the
+     redacted `~/.spar/live-checks/results.jsonl` and `latest.md` (STATE.md
+     table) writer.
+   - Tests: `canary format and non-test guard`, `hub arrival and import
+     timestamps`, `clock skew tolerance on capture timestamps`, `cleanup removes
+     only test conversations and respects tombstones`, `cleanup removes
+     captured chat with assistant reply`, `results log schema, redaction and
+     private permissions`.
+   - Live check: seeded run on Mac and PC, hub checks PASS, table quoted in
+     `STATE.md`.
+2. **PR 2: Local stdio MCP client and 12-pair matrix runner**
+   (`lib/hub/live-check-mcp.js`, `lib/hub/live-check.js`, `test/live-check.js`).
+   - Implement zero-dependency stdio JSON-RPC client spawning real `spar mcp`
+     with `--machine` support and Windows shell-free launch, seeded `Live Check`
+     runner, and calm per-pair `PASS`/`FAIL` reporting across all 12 directed
+     pairs.
+   - Tests: `stdio connector 12 pairs across four accounts`, `machine-prefixed
+     stdio tools`, `cross-account resume refusal and opt-in`, `windows shell-free
+     spawn contract`.
+   - Live check: stdio 12 pairs PASS on Mac and PC.
+3. **PR 3: Reusable remote OAuth client and live HTTP MCP verifier**
+   (`lib/hub/live-check-remote.js`, `lib/hub/live-check.js`,
+   `test/live-check-remote.js`).
+   - Implement `init-client` (real `/register`, PKCE S256 `/authorize`, owner
+     `spar remote approve`, private token file with `0600` / Windows DACL),
+     silent refresh rotation for both public (`none`) and confidential
+     (`client_secret_post`) auth, loopback MCP calls, public HTTPS MCP calls
+     only with `--public`, and negative `Chats` / `local_only` checks.
+   - Tests: `reusable test client oauth and refresh rotation`, `remote 12 pairs
+     and privacy boundaries`, `stopped bridge, revoked client and missing global
+     grant failures`, `default run stays on loopback and public leg needs
+     --public`.
+   - Live check: `init-client`, then loopback and `--public` PASS on both
+     tunnels, both auth types.
+4. **PR 4: Founder checklist, manual tap recording, sync check and docs**
+   (`lib/hub/live-check.js`, `lib/hub/live-check-log.js`, `docs/HUB.md`,
+   `test/live-check.js`).
+   - Implement the `checklist` subcommand (eight source lines and the step 4
+     prompt), the `record` subcommand for founder phone/web tap outcomes, the
+     two-step `--sync-out` run with `--run <run-id> --wait 120` on the paired
+     host, the optional `--with-plan-recall` and `--with-run --budget` flags,
+     and `docs/HUB.md` instructions.
+   - Tests: `manual phone tap recording merges into run summary`, `two-hub sync
+     both directions`, `sync-out keeps rows and skips auto-cleanup`,
+     `with-run refuses without budget`.
+   - Live check: full eight-surface founder checklist and both sync
+     directions, recorded.
+
+### Risks and rollback
+
+- **Risk: real unfiled history touched by `global` grant.** Mitigated by
+  querying only the exact single-token `sparlivetest<run-id>` marker (also in
+  the founder step 4 prompt), rejecting any result without the marker, passing
+  all output through `lib/hub/redact.js`, and keeping seeded checks inside the
+  isolated `Live Check` project.
+- **Risk: tombstones blocking repeated tests.** Mitigated by generating a fresh
+  `<run-id>` and fresh chat per run so hub deletion never blocks future runs.
+- **Risk: exhausting the 100-client remote cap.** Mitigated by reusing one
+  `spar-live-check` OAuth client across runs instead of registering per run.
+- **Rollback:** No hub schema or remote file format changes are introduced.
+  Reverting the PRs removes `spar hub live-check`. Revoke the reusable test
+  client with `spar remote revoke <client-id>`, delete `~/.spar/live-checks/`,
+  and remove any remaining test chats with `spar history delete --conversation
+  <id>`.
 
 ## 2026-12-16: Hub sync carries attachment files
 
