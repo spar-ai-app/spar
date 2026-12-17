@@ -1226,6 +1226,24 @@ PR.
   client with `spar remote revoke <client-id>`, delete `~/.spar/live-checks/`,
   and remove any remaining test chats with `spar history delete --conversation
   <id>`.
+## 2026-12-16: Unit ledger and budget scopes (core)
+
+**Goal:** An orchestrator that runs many agents for one owner can give each agent a budget that it cannot pass, in any unit a model call uses (tokens, seconds, frames, requests, usd), with child budgets that can never spend past their parent. This change is the ledger itself; connecting it to every player turn, and who may name a scope, come next.
+
+**Chosen method:** SQLite through `node:sqlite` (already used by the hub), one `BEGIN IMMEDIATE` transaction per reservation. No new dependency.
+
+- **Where:** `~/.spar/ledger/ledger.db` (`SPAR_LEDGER_DIR` overrides), a private folder (0700, or a private ACL on Windows). It is a separate file from the hub so that hub sync never carries it and a long hub write (history capture, backups) never blocks a budget check. Scopes are local to one computer.
+- **Scopes:** opaque IDs (1 to 128 of `A-Za-z0-9._:/@-`), each with an optional parent, caps per unit and an end time (UTC epoch ms). Adding or editing a scope checks, in the same transaction: the parent exists; a child cap is never above the parent cap for that unit; a parent cap is never set below a child cap (lower the child first); a child never ends after its parent. Lowering a cap below what is already spent is allowed and blocks new holds. Holds made before the change may still settle: they were within the cap when made. A removed scope's ID is retired, because its entries stay and a new scope must not inherit them. IDs starting with `run:` are reserved for spar.
+- **Units:** tokens, frames and requests as counts, seconds as milliseconds, usd as nanodollars (the scale of the API key budgets). Every amount is a non-negative safe integer; a total outside the safe range refuses.
+- **Reserve:** the caller names a chain, root first. The chain must be the exact path from a root to its leaf, every scope known, none frozen or ended, and none ending before the hold expires. For every scope and every unit it caps, spent plus held plus the new amount must stay within the cap. On success one row is written per scope and unit, so a parent's totals include its children without double counting. On refusal nothing is written and the error names the scope and unit.
+- **Settle and release:** settle turns a hold into the real amount; a unit missing from the actual amounts counts as the full hold. Settling twice returns the first result. Release (the call never went out) spends nothing. Every finished row has its hold cleared, so finished rows never count twice.
+- **Expiry:** a hold past its expiry (dispatch deadline + 30 s teardown grace + 60 s) counts as spent in full, because a crashed call may have spent it. A late settle then adds only the amount above what expiry recorded, once, and never refunds.
+- **Overrun:** when a settled amount is above its hold for any unit, every scope in the chain is frozen, whether or not that unit is capped: an overrun means a call's bound failed, and the freeze is the tripwire. Descendants are blocked because every reservation checks its whole chain. Only the owner unfreezes (`spar budget scope unfreeze`). An unscoped run's implicit `run:` scope records the overrun and is never frozen. Usage reported for a released reservation is refused (`reservation_released`), so spend is never lost silently. Settle always records what the provider really used, even past a cap: the ledger must stay true. What keeps a call inside its hold is the dispatch bound (the provider is told the maximum it may use, and calls are cut at their deadline), which is the next change; an overrun therefore means a bound failed, and freezing stops every further hold in the chain.
+- **Unscoped runs** record against an implicit `run:<id>` scope with no caps, so every call can be metered.
+- **Busy:** a reservation waits at most 5 s for the write lock, then refuses with `ledger_busy`; it never runs unmetered.
+- **Owner only:** `spar budget` is the only way to change scopes, and it refuses whenever `SPAR_RUN_MARKER` is set (a player started by a run). There is no chat connector tool that changes scopes. A grants table (which connection may name which scope) is created now so the next change needs no second migration.
+
+**Tests:** `test/ledger.js`: hierarchy rules in both edit orders, sibling totals against the parent, chain validation, idempotent settle and release, overrun freeze and unfreeze, expiry and late settle in both directions, removal rules, four OS processes racing on each of the five units against one cap (exact totals), `ledger_busy` within the wait, CLI parsing, and the real `spar budget` command refusing inside a run.
 
 ## 2026-12-16: Hub sync carries attachment files
 
