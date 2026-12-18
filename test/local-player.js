@@ -571,6 +571,9 @@ module.exports = async function localTests(ok, sqlite) {
   const original = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
   try {
     process.env.HOME = process.env.USERPROFILE = home;
+    // Windows CI has no usable DPAPI, so every in-process key read must go through the same fake the
+    // subprocesses load (local-cli). Install it before the first in-process play() reads a key.
+    require('./fakes/windows-dpapi');
     await policy(ok);
     const old = { url: 'http://127.0.0.1', model: 'pond', name: 'Pond' };
     assert.equal((await local.settings('pond', old, secret)).maxMinutes, 15);
@@ -693,7 +696,6 @@ module.exports = async function localTests(ok, sqlite) {
     assert.equal(state.requests, requests);
     assert(!fs.existsSync(path.join(home, 'cloud-call')));
     ok('local key commands, model discovery, V1 plan, zero budget and edited registry refusal');
-    require('./fakes/windows-dpapi');
     assert.deepEqual(runs.redactKeyInput([secret]), ['[redacted]']);
     const agent = local.makePlayer('qwen');
     assert.deepEqual(agent.inputs, { text: true, images: false });
