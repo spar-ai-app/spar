@@ -25,7 +25,7 @@ function fixture(t) {
   return { root, main, a, b, common: path.join(main, '.git'), admin: git(a, 'rev-parse', '--absolute-git-dir') };
 }
 function match(cwd, writeScope, ...turns) {
-  const agent = id => ({ id, name: id, bin: 'claude', play: async options => {
+  const agent = id => ({ id, name: (id === 'blue' && turns[0].playerName) || id, bin: 'claude', play: async options => {
     const reply = turns.shift()(options);
     return { text: typeof reply === 'string' ? reply : 'Updated files' };
   } });
@@ -38,6 +38,125 @@ function match(cwd, writeScope, ...turns) {
     return result;
   });
 }
+
+test('code commits keep local paths private in linked worktrees', async t => {
+  const { a, root } = fixture(t);
+  const alias = path.join(root, 'alias folder');
+  fs.symlinkSync(a, alias, 'dir');
+  const web = '[docs](https://example.org/home/help%20me) http://example.org/Users/demo';
+  const draft = () => fs.writeFileSync(path.join(a, 'edit'), 'changed');
+  draft.playerName = 'Blue /home/demo/private';
+  const result = await match(a, undefined, draft, () => [
+    `LATER: See [source](file://${encodeURI(alias)}/lib/my%20file.js#L10) | ${a}/edit:9 | ${web}`,
+    `LATER: ${a.replace(/^\/private\/var\//, '/var/')}/old#L2 | ${encodeURI(alias)}/new | check`,
+    `LATER: ${a}/edit,/Users/demo/private;file:///home/demo/x | ${a}/old,https://example.org/help | check`,
+    'LATER: [local](lib/x.js#L9) | [outside](../notes.txt) | check',
+    'LATER: C%3A%5CUsers%5Cdemo%5Cx %2Fhome%2Fdemo%2Fx | /Users/Blue Lake/secret | check',
+    'LATER: /Users/demo/a%20b /home/demo/x C:\\Users\\demo\\x C:/Users/demo/x file:///Users/demo/private | [note](/home/demo/x) | check',
+  ].join('\n'));
+  assert.equal(result.bugListError, '');
+  const saved = git(a, 'show', 'HEAD:BUGS.md');
+  assert.doesNotMatch(saved.replace(web, ''), /\/Users\/|\/home\/|C:\\Users|file:\/\//i);
+  assert.ok(!saved.includes(root));
+  assert.ok(saved.includes('edit,<path outside repo>;<path outside repo> | old,https://example.org/help | check'), saved);
+  assert.ok(saved.includes('local (lib/x.js:9) | outside (<path outside repo>) | check'), saved);
+  assert.ok(saved.includes('<path outside repo> <path outside repo> | <path outside repo> | check'), saved);
+  assert.ok(saved.includes(`See source (lib/my file.js:10) | edit:9 | ${web}`), saved);
+  assert.ok(saved.includes('old:2 | new | check'), saved);
+  assert.ok(saved.includes('<path outside repo> '.repeat(5) + '| note (<path outside repo>) | check'), saved);
+  assert.equal(git(a, 'log', '-1', '--format=%s', 'HEAD^'), 'spar: turn 1 (Blue <path outside repo>)');
+});
+
+test('saved findings separate web links, encoded targets and adjacent local paths', async t => {
+  const { a } = fixture(t);
+  const docs = "https://example.org/O'Brien?q=file:///home/demo [docs](https://example.org/home/a(b)?p=/Users/demo)";
+  const result = await match(a, undefined, () => 'Ready', () => [
+    'LATER: https://example.org/home/a,[src](file:///home/demo/private) | web | check',
+    `LATER: ${docs},[src](file:///home/demo/private) | /tmp/a:/Users/demo/private | check`,
+    `LATER: src:${a}/old#L8 | [edit](${encodeURIComponent('file://' + a + '/edit#L3')}) | check`,
+    "LATER: /Users/Blue Lake Team/private/x | /home/O'Brien/private/x | check",
+    `LATER: [docs]( https://example.org/home/demo ) | [src](file://${a}/lib/fn(2).js#L7) | check`,
+    'LATER: [win](C%3A%5CUsers%5Cdemo%5Cx) | [local](README) | check',
+  ].join('\n'));
+  assert.equal(result.bugListError, '');
+  const saved = git(a, 'show', 'HEAD:BUGS.md');
+  assert.ok(saved.includes('https://example.org/home/a,src (<path outside repo>) | web | check'), saved);
+  assert.ok(saved.includes(`${docs},src (<path outside repo>) | /tmp/a:<path outside repo> | check`), saved);
+  assert.ok(saved.includes('src:old:8 | edit (edit:3) | check'), saved);
+  assert.ok(saved.includes('<path outside repo> | <path outside repo> | check'), saved);
+  assert.ok(saved.includes('[docs]( https://example.org/home/demo ) | src (lib/fn(2).js:7) | check'), saved);
+  assert.ok(saved.includes('win (<path outside repo>) | local (README) | check'), saved);
+});
+
+test('glued home paths stay private in commits and deduplicated findings', async t => {
+  const { a } = fixture(t);
+  const draft = () => fs.writeFileSync(path.join(a, 'edit'), 'changed');
+  draft.playerName = 'Blue -I/Users/demo/include';
+  const result = await match(a, undefined, draft, () => [
+    'LATER: -I/Users/demo/include -L/home/demo/lib -IC:\\Users\\demo\\x .../Users/demo/x | flag/root/x | check',
+    'LATER: -I/home/demo/include -L/home/demo/lib -IC:\\Users\\demo\\x .../Users/demo/x | flag/root/x | check',
+  ].join('\n'));
+  assert.equal(result.bugListError, '');
+  const saved = git(a, 'show', 'HEAD:BUGS.md');
+  assert.ok(saved.includes('-I<path outside repo> -L<path outside repo> -I<path outside repo> ...<path outside repo> | flag/root/x'), saved);
+  assert.equal(saved.split('\n').length, 1);
+  assert.equal(result.later.size, 1);
+  assert.equal(git(a, 'log', '-1', '--format=%s', 'HEAD^'), 'spar: turn 1 (Blue -I<path outside repo>)');
+});
+
+test('repo paths through users, home or root folders stay readable', () => {
+  const clean = require('../lib/finding-paths');
+  for (const text of ['app/controllers/users/index.rb', 'src/home/page.tsx:12', 'my-app/root/x', 'lib\\users\\x.js'])
+    assert.equal(clean('/repo', text), text);
+});
+
+test('relative home segments survive beside each other and inside repo paths', () => {
+  const clean = require('../lib/finding-paths');
+  const paths = './users/a.js ../home/b.md src/users/c.js docs/root/d.md';
+  assert.equal(clean('/repo', paths), paths);
+  assert.equal(clean('/repo', 'src%2Fusers%2Fc.js'), 'src%2Fusers%2Fc.js');
+  assert.equal(clean('/repo', '/repo/docs/root/d.md'), 'docs/root/d.md');
+});
+
+test('flags and ellipses still introduce absolute home paths', () => {
+  const clean = require('../lib/finding-paths');
+  for (const [prefix, file] of [
+    ['-I', '/Users/x'], ['-L', '/home/x'], ['-I', 'C:\\Users\\x'], ['...', '/Users/x'],
+    ['-I', '/root'], ['...', '/root'], ['-I', 'C:/Users/x'], ['-I', 'C%3A%5CUsers%5Cx'],
+    ['...', '%2FUsers%2Fx'], ['-L', 'file:///home/x'], ['=', 'file%3A%2F%2F%2FUsers%2Fx'],
+  ]) assert.equal(clean('/repo', prefix + file), prefix + '<path outside repo>', prefix + file);
+});
+
+test('home paths end before adjacent relative paths and glued roots', () => {
+  const clean = require('../lib/finding-paths');
+  const paths = './users/a.js ../home/b.md src/users/c.js docs/root/d.md';
+  assert.equal(clean('/repo', '/Users/x/private ' + paths), '<path outside repo> ' + paths);
+  assert.equal(clean('/repo', '/Users/Blue Lake/home/private'), '<path outside repo>');
+  assert.equal(clean('/repo', '/root -I/root .../root'), '<path outside repo> -I<path outside repo> ...<path outside repo>');
+});
+
+test('web links end before adjacent local paths', () => {
+  const clean = require('../lib/finding-paths');
+  const url = 'https://example.org/a';
+  for (const [separator, file] of [[',', '/Users/demo/private'], [';', 'file:///home/demo/x'], [')', '/Users/demo/x'], [':', 'C:\\Users\\demo\\x']]) {
+    const prefix = (separator === ')' ? '(' : '') + url + separator;
+    assert.equal(clean('/repo', prefix + file), prefix + '<path outside repo>');
+  }
+});
+
+test('missing checkout root still redacts private paths', () => {
+  const clean = require('../lib/finding-paths');
+  assert.equal(clean(undefined, '/home/demo/x file:///tmp/x'), '<path outside repo> <path outside repo>');
+});
+
+test('Windows checkout paths use forward slashes and respect directory boundaries', () => {
+  const clean = require('../lib/finding-paths');
+  const top = 'C:\\Users\\Demo\\Project';
+  assert.equal(clean(top, 'c:/users/demo/project/lib/x.js#L4'), 'lib/x.js:4');
+  assert.equal(clean(top, 'C:\\Users\\Demo\\Project\\lib\\x.js:4'), 'lib/x.js:4');
+  assert.equal(clean(top, 'file:///C:/Users/Demo/Project%20copy/x'), '<path outside repo>');
+  assert.equal(clean(top, 'C:/Users/Demo/Project/../private/x'), '<path outside repo>');
+});
 
 test('parallel worktrees start at their own HEAD and undo independently', async t => {
   const { main, a, b } = fixture(t);

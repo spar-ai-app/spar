@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Code matches keep relative paths such as `./users/a.js` and `../home/b.md` readable while hiding absolute home paths after flags and ellipses.
+
+- Code matches now save repo-relative file references in BUGS.md and turn commits and hide outside home paths and file links.
+
 Local players draft; they never review.
 
 ### Added

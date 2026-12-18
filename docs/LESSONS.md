@@ -335,3 +335,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Keep planner and match fixtures in a separate hub when later replay checks depend on an exact account and match count.
 - Check cloud calls on refusal paths and before roster selection. Even a list of alternatives can start a CLI probe. Redact recalled credentials before saving the prompt as well as before sending it.
 - Check who actually replied in a multi-turn fixture. A requested turn limit can hide a match that stopped after the first draft.
+
+- Test path redaction with the same folder after `./`, `../`, a directory, a flag and `...`. Only the last two can introduce glued absolute paths.
