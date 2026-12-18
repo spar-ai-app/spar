@@ -1,3 +1,11 @@
+## 2026-12-18 Linked code matches and write scope
+
+- Accept normal and reciprocal linked checkouts in lib/run.js. Audit both config sources before discovery, pin the result and reject changed metadata before recording edits.
+- In lib/match.js reserve unique branches across worktrees, preserve history and keep checkout before deletion in undo. Reject out-of-scope paths before staging and before committing. Restore only this turn.
+- Deny writes to linked Git storage natively in each backend (Claude permissions.deny and sandbox.filesystem.denyWrite, Codex exclude_slash_tmp and exclude_tmpdir_env_var with shared-dir-outside-worktree check, Gemini Seatbelt deny rules) without nesting sandbox-exec.
+- Terminal and shared code runner take a comma-separated scope. Chat connectors including phone, remote and PC have no code launch route. Do not grant chat tools new filesystem access.
+- Test real parallel worktrees, hostile metadata, per-player writes and staged, renamed, deleted and new paths. No schema change. Remove the flag to return to unrestricted edits.
+
 ## 2026-12-18: Local players draft only
 
 The terminal, spar plan, stdio MCP and remote PRIVATE and RUNS share review eligibility through lib/roster.js. Fast openings stay independent when everyone is local. Relays keep roster indices for model, web and key bindings and schedule the first local player once. Older relay plans that would send reviews to local players need a new preview.

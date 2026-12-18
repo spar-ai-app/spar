@@ -73,6 +73,7 @@ const HELP = `
         --key <provider>=<alias>  choose a key for unqualified managed API players
         --swap                 ChatGPT serves, Claude returns
         --code                 code match in the current git repo
+        --write-scope <globs>  limit edits to repo paths, e.g. "src/**,*.md"
     -a, --auto                 no pauses: play until someone concedes
     -t, --turns <n>            stop after n turns (default with --auto: 6)
         --no-web               no web search except Gemini, which may still search
@@ -127,6 +128,7 @@ function parseArgs(argv) {
       case '--wait-for-busy': o.waitForBusy = true; break;
       case '--no-wait-for-busy': o.waitForBusy = false; break;
       case '--code': o.code = true; break;
+      case '--write-scope': o.writeScope = val(); break;
       case '-a': case '--auto': o.auto = true; break;
       case '-t': case '--turns': { const v = val(); o.turns = parseInt(v, 10); if (!(o.turns >= 1) || String(o.turns) !== v.trim()) throw new Error(`--turns needs a whole number of 1 or more, not "${v}"`); break; }
       case '--no-web': o.web = false; break;
@@ -159,6 +161,10 @@ function parseArgs(argv) {
         if (a.startsWith('-') && a.length > 1) throw new Error(`Unknown option ${a}. See ${SPAR} --help`);
         o.rest.push(a);
     }
+  }
+  if (o.writeScope !== undefined) {
+    if (!o.code) throw new Error('--write-scope requires --code.');
+    require('../lib/write-scope').writeScope(o.writeScope);
   }
   if (o.web === null) o.web = !o.code;   // web is off by default in code matches
   for (const side of ['left', 'right']) {
@@ -1228,7 +1234,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   const opts = {
     task, materials, left: o.left, right: o.right, leftAgent: L, rightAgent: R, code: o.code, web: o.web, webExplicit: o.webExplicit, turns: o.turns,
     interactive: !o.auto && !piped && ui.TTY && !!process.stdin.isTTY,
-    models: o.models, efforts: o.efforts, keepKeys: o.keepKeys, allowDirty: o.allowDirty, allowManagedClaude: o.allowManagedClaude,
+    models: o.models, efforts: o.efforts, keepKeys: o.keepKeys, allowDirty: o.allowDirty, writeScope: o.writeScope, allowManagedClaude: o.allowManagedClaude,
     user: USER, cwd: process.cwd(), spar: SPAR, history, persistHistory, noHistory: o.noHistory,
     solo: o.solo, clean: o.clean, recall: live, quiet: Boolean(o.quiet), noAnim: Boolean(o.noAnim),
     onStep: o.onStep, onText: o.onText, onTurnStart: o.onTurnStart, onTurnEnd: o.onTurnEnd,
