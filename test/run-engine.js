@@ -349,13 +349,14 @@ module.exports = async function testRunEngine(ok) {
       long.record.turns[1].turn = long.record.turns[0].turn;
       const longResult = result(long, { ended_reason: 'limit', completed_turns: 3 });
       assert.deepEqual(longResult.player_replies.map(({ player, turn, next_offset }) => [player, turn, next_offset]),
-        [['claude', 3, 11_999], ['claude@second', 1, null]]);
+        [['claude', 3, 12_000], ['claude@second', 1, null]]);
       const events = args => tools.get('spar_get_run_events').run({ run_id: long.record.id, ...args });
       const firstEvent = events({ limit: 1 }).items[0];
       assert.equal(firstEvent.sequence, 1);
-      assert.equal(firstEvent.next_offset, 11_999);
+      assert.equal(firstEvent.next_offset, 12_000);
+      assert.equal(firstEvent.reply, 'A'.repeat(11_999) + '🐦');
       assert.deepEqual(events({ sequence: firstEvent.sequence, text_offset: firstEvent.next_offset }).items.map(item => item.reply),
-        ['🐦 done']);
+        [' done']);
       assert.deepEqual(events({ sequence: 2 }).items.map(item => item.reply), ['Peer reply']);
       assert.throws(() => events({ sequence: 6 }), /No such turn/);
       assert.throws(() => events({ sequence: 1, text_offset: 19_999 }), /No such turn/);

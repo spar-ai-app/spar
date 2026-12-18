@@ -37,11 +37,15 @@ function bridge(options = {}) {
   const server = new EventEmitter();
   attachBridge(server, { activation, db: options.db, identity: null, store, issuer: 'https://bridge.test', local: 'http://127.0.0.1:1',
     print() {}, checkRuns() {}, stops: new Set(), ...options });
-  return body => new Promise(resolve => {
+  return (body, onFrame) => new Promise(resolve => {
     const req = Readable.from([Buffer.from(JSON.stringify(body))]);
     Object.assign(req, { url: '/mcp', method: 'POST', complete: true,
       headers: { host: 'bridge.test', 'content-type': 'application/json', authorization: 'Bearer test' } });
     const res = new EventEmitter();
+    if (onFrame) {
+      req.headers.accept = 'text/event-stream';
+      res.write = onFrame;
+    }
     let status;
     res.writeHead = code => { status = code; };
     res.end = text => {
@@ -119,6 +123,31 @@ const within = (promise, ms, what) => Promise.race([promise, delay(ms).then(() =
       assert.equal(result.elapsed_s, (Date.parse(searching.ended_at) - Date.parse(searching.started_at)) / 1000);
       console.log('remote project listing, search progress and elapsed time use the current hub records');
     }
+
+    // Large escaped progress tokens and the last RPC event share one HTTP body.
+    const stream = running();
+    const token = '\u0001'.repeat(128);
+    const frames = [];
+    const streamed = await call({ jsonrpc: '2.0', id: token, method: 'tools/call', params: {
+      name: 'spar_get_run', _meta: { progressToken: token },
+      arguments: { run_id: stream.id, wait_seconds: 5, progress: false }
+    } }, frame => {
+      frames.push(frame);
+      if (frames.length !== 1) return;
+      const stamp = new Date().toISOString();
+      stream.turns = stream.players.map(({ side }, index) => ({
+        turn: index + 1, sequence: index + 1, side,
+        attempts: [{ prompt: 'Stream', started_at: stamp, ended_at: stamp, reply: '界'.repeat(20_000) }]
+      }));
+      stream.result = { sequence: 1 };
+      finish(stream, { ended_reason: 'limit', completed_turns: 2 });
+    });
+    assert.ok(frames.length);
+    const wireBytes = Buffer.byteLength(frames.join('') + streamed.body);
+    assert.ok(wireBytes <= 40_000, `SSE response used ${wireBytes} bytes`);
+    const final = text({ status: streamed.status, body: JSON.parse(streamed.body.split('data: ')[1]) });
+    assert.ok(final.result.reply.length > 0);
+    assert.equal(final.result.next_offset, final.result.reply.length);
 
     // A get_run wait does not hold the operation lock, so a cancel is answered while it waits.
     const first = running();
@@ -241,8 +270,9 @@ const within = (promise, ms, what) => Promise.race([promise, delay(ms).then(() =
       return relay.id;
     };
     const sample = text(await rpc(call, 'get_run_events', { run_id: saveRelay() }));
-    assert.ok(sample.items[0].next_offset > 2 && sample.items[0].next_offset < 750, 'the page leaves room for the envelope');
-    // Put a surrogate pair across the budget boundary while keeping the metadata the same.
+    const bytes = Buffer.byteLength(JSON.stringify(JSON.stringify(sample)));
+    assert.ok(bytes <= 38_000 && bytes > 38_000 - 6 * 7, 'the page leaves room for the envelope');
+    // Put an emoji at the last character of the page. It costs fewer bytes than the escaped control.
     boundary = sample.items[0].next_offset - 2;
     const run_id = saveRelay();
     const events = text(await rpc(call, 'get_run_events', { run_id }));
@@ -250,8 +280,9 @@ const within = (promise, ms, what) => Promise.race([promise, delay(ms).then(() =
     assert.equal(events.items.length, 6);
     for (const item of events.items) {
       const { sequence, reply_chars } = item;
-      assert.equal(reply_chars, original(sequence - 1).length);
-      assert.equal(item.next_offset, boundary + 1, 'the first page stops before the surrogate pair');
+      assert.equal(reply_chars, Array.from(original(sequence - 1)).length);
+      assert.equal(item.next_offset, Array.from(item.reply).length);
+      assert.equal(Array.from(item.reply)[boundary + 1], '😀');
       let { reply, next_offset } = item;
       while (next_offset !== null) {
         const page = text(await rpc(call, 'get_run_events', { run_id, sequence, text_offset: next_offset }));
