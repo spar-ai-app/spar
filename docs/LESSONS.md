@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Check reply cursors in Unicode code points and bridge budgets in escaped UTF-8 bytes. JavaScript string length measures neither.
 - Install the Windows DPAPI fake in the test process before its first in-process key read. Subprocesses load it with local-cli, but in-process calls hit real PowerShell, which hangs on hosted runners.
 - Scope rollback must leave pre-existing empty folders alone. Clean only the reported untracked paths and skip restore when there are no tracked edits.
 - Run printed undo commands from a sibling worktree in tests. A checkout without an explicit directory switches whichever worktree runs the command.

@@ -57,6 +57,19 @@ module.exports = async function testOneCall(ok) {
     // With no wait slot free the call answers at once. A slot taken is given back once.
     const slotsBusy = await waitForRun(details, { wait_seconds: 50 }, new Set(), () => true, undefined, { reserve: () => null });
     assert.match(slotsBusy.next, /Wait slots are busy/);
+    const crowded = await waitForRun(() => ({ ...details(), record: { ...runningRecord(), warnings: ['界'.repeat(15_000)] } }),
+      { wait_seconds: 50 }, new Set(), () => true, undefined, { remote: true, reserve: () => null });
+    assert.ok(Buffer.byteLength(JSON.stringify(crowded)) < 40_000);
+    assert.match(crowded.next, /Wait slots are busy.*since/);
+    const inventory = { key_inventory: { openai: Array.from({ length: 50 }, (_, i) => ({ alias: 'sample-' + i })) } };
+    const done = { ...runningRecord(), turns: [{ side: 'left', turn: 1, attempts: [
+      { reply: '界'.repeat(20_000), started_at: time(-500), ended_at: time(0) }
+    ] }] };
+    const response = await waitForRun(() => ({ status: 'completed', record: done }), {}, new Set(), () => true,
+      undefined, { remote: true, inventory });
+    assert.deepEqual(response.key_inventory, inventory.key_inventory);
+    assert.ok(Buffer.byteLength(JSON.stringify(JSON.stringify(response))) <= 36_500);
+    assert.equal(response.result.next_offset, response.result.reply.length);
     let released = 0;
     await waitForRun(details, { wait_seconds: 0.2 }, new Set(), () => true, undefined, { reserve: () => () => released++ });
     assert.equal(released, 1);

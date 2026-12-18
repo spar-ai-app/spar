@@ -1,3 +1,10 @@
+## 2026-12-18 Long connector replies
+
+- Pass when local stdio on PC and remote PRIVATE and RUNS chats on desktop or phone reconstruct every result, player, turn and event across providers and accounts.
+- In run-status.js count Unicode code points for text offsets. Fit escaped JSON in bytes in runs.js before the bridge adds its envelope. Preserve separate streams, access checks and end offsets.
+- Test run-result-paging with 4,999, 5,000, 5,001, 12,000 and 60,000 characters, including emoji and dense multibyte pages. Check progress, exact tails and complete remote frames.
+- No storage change. Restart paging at zero across upgrades for replies containing supplementary characters. Roll back by reverting the code.
+
 ## 2026-12-18 Linked code matches and write scope
 
 - Accept normal and reciprocal linked checkouts in lib/run.js. Audit both config sources before discovery, pin the result and reject changed metadata before recording edits.

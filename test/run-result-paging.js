@@ -76,8 +76,9 @@ module.exports = async function testRunResultPaging(ok = () => {}) {
       checkSynthetic: () => {}
     };
     db.exec('CREATE TABLE IF NOT EXISTS remote_checkpoint_grants (account_id TEXT, project_id TEXT, PRIMARY KEY (account_id, project_id))');
-    const handler = createMcpHandler({
-      activation, db, identity: null, store, checkPrivate: () => {}, stops: new Set()
+    const handlerFor = mode => createMcpHandler({
+      activation: { ...activation, mode }, db, identity: null, store: { ...store, state: () => ({ ...activation, mode }) },
+      checkRuns: () => {}, checkPrivate: () => {}, stops: new Set()
     });
     const localTools = createTools(db, { id: account, provider: 'remote' }, {
       local: true, connector: { authorize: () => true }, runAccess: 'local'
@@ -90,7 +91,7 @@ module.exports = async function testRunResultPaging(ok = () => {}) {
     };
 
     let rpcId = 0;
-    const callRemote = async (name, args) => {
+    const remote = handler => async (name, args) => {
       const raw = JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method: 'tools/call', params: { name: 'spar_' + name, arguments: args } });
       let reply;
       const send = (status, body, headers = {}) => { reply = { status, body, headers }; };
@@ -99,12 +100,98 @@ module.exports = async function testRunResultPaging(ok = () => {}) {
       const outcome = handler.handle(client, raw, store.config(), send, json, new AbortController().signal, 0, undefined, transportAudit);
       if (typeof outcome?.afterLock === 'function') await outcome.afterLock();
       assert.equal(reply.status, 200, `remote ${name} returned HTTP ${reply.status}: ${reply.body}`);
-      assert.ok(reply.body.length <= 40_000, `remote ${name} body exceeded 40,000 (${reply.body.length})`);
+      assert.ok(Buffer.byteLength(reply.body) <= 40_000, `remote ${name} body exceeded 40,000 (${Buffer.byteLength(reply.body)})`);
+      if (name === 'get_run') assert.ok(Buffer.byteLength(reply.body) < 38_000, `remote ${name} needs framing headroom, got ${Buffer.byteLength(reply.body)} bytes`);
       const parsed = JSON.parse(reply.body);
       assert.equal(parsed.error, undefined, `remote ${name} RPC error: ${JSON.stringify(parsed.error)}`);
       assert.notEqual(parsed.result.isError, true, `remote ${name} tool error: ${parsed.result.content?.[0]?.text}`);
       return JSON.parse(parsed.result.content[0].text);
     };
+
+    const callRemote = remote(handlerFor('PRIVATE'));
+    const callRuns = remote(handlerFor('RUNS'));
+
+    // b241c77c, 16 Dec: one Codex relay turn, 6,792 characters. Before #74
+    // selecting a player suppressed the result and solo runs omitted player_replies.
+    const codexReply = 'a'.repeat(5000) + 'b'.repeat(1792);
+    const solo = saveFinishedRun(db, account, project, { players: ['codex'], replies: [codexReply], mode: 'relay' });
+    for (const call of [callLocal, callRemote, callRuns]) {
+      const tail = await call('get_run_result', { run_id: solo.id, player: 'codex', offset: 5000 });
+      assert.equal(tail.player_replies?.[0]?.reply, codexReply.slice(5000));
+      assert.equal(tail.player_replies[0].next_offset, null);
+      assert.equal(tail.player_replies[0].turn, 1);
+    }
+
+    // Count the complete wire envelope even for an immediate wait and a follow.
+    const dense = saveFinishedRun(db, account, project, { players: ['codex'], replies: ['界'.repeat(30_000)], mode: 'relay' });
+    for (const call of [callRemote, callRuns]) {
+      for (const args of [{ progress: false, wait_seconds: 1 }, { progress: true, wait_seconds: 0 }]) {
+        const page = await call('get_run', { run_id: dense.id, ...args });
+        assert.equal(page.result.next_offset, page.result.reply.length);
+      }
+    }
+
+    // Exercise the actual line protocol, including the stdio worker's serialization.
+    const child = require('node:child_process').spawn(process.execPath, [
+      ...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
+      path.join(__dirname, '../bin/spar.js'), 'mcp', '--as', 'Claude'
+    ], { env: { ...process.env, HOME: root, USERPROFILE: root, SPAR_HUB_DIR: dir }, stdio: ['pipe', 'pipe', 'inherit'] });
+    const closed = new Promise(resolve => child.once('close', resolve));
+    const lines = require('node:readline').createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    const request = async (method, params) => {
+      const id = ++rpcId;
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+      const response = JSON.parse((await lines.next()).value);
+      assert.equal(response.id, id);
+      assert.equal(response.error, undefined);
+      return response.result;
+    };
+    const stdio = async (name, args) => {
+      const result = await request('tools/call', { name: 'spar_' + name, arguments: args });
+      assert.notEqual(result.isError, true, result.content[0].text);
+      return JSON.parse(result.content[0].text);
+    };
+    try {
+      await request('initialize', { protocolVersion: '2025-11-25' });
+      for (const length of [4999, 5000, 5001, 12_000, 60_000]) {
+        const original = length === 60_000
+          ? Array.from({ length: 100 }, (_, i) => String(i).padStart(2, '0') + '😀界'.repeat(299)).join('')
+          : 'é😀' + '界'.repeat(length - 3) + '尾';
+        const { id: run_id } = saveFinishedRun(db, account, project, { players: ['claude'], replies: [original], mode: 'relay' });
+        for (const call of [stdio, callRemote, callRuns]) {
+          if (length === 5001) {
+            const tail = await call('get_run_result', { run_id, player: 'claude', offset: 5000 });
+            assert.equal(tail.player_replies[0].reply, '尾');
+            assert.equal(tail.player_replies[0].next_offset, null);
+          }
+          for (const selector of [{}, { player: 'claude' }, { turn: 1 }, { sequence: 1 }]) {
+            let full = '';
+            let offset = 0;
+            do {
+              const data = selector.sequence
+                ? await call('get_run_events', { run_id, ...selector, text_offset: offset })
+                : await call('get_run_result', { run_id, ...selector, offset });
+              const page = selector.sequence ? data.items[0] : selector.turn ? data.turns[0] :
+                selector.player ? data.player_replies[0] : data;
+              assert.doesNotMatch(page.reply, /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/);
+              const count = Array.from(page.reply).length;
+              assert.ok(count > 0 && count <= 12_000);
+              if (length <= 12_000 || call === stdio) assert.equal(count, Math.min(length - offset, 12_000));
+              if (selector.sequence) assert.equal(page.reply_chars, length);
+              full += page.reply;
+              assert.equal(page.next_offset, offset + count === length ? null : offset + count);
+              offset = page.next_offset;
+            } while (offset !== null);
+            assert.equal(full, original);
+          }
+        }
+      }
+    } finally {
+      child.stdin.end();
+      await closed;
+    }
+
+    ok('stdio, PRIVATE and RUNS reconstruct result, player, turn and event pages through 60,000 Unicode characters');
 
     // 1. Whole reply up to 12,000 characters returned in one call (both local and remote, no 8,192 truncation).
     const reply12k = makeNumberedReply(12_000);
@@ -146,7 +233,7 @@ module.exports = async function testRunResultPaging(ok = () => {}) {
         calls++;
         assert.ok(page.reply.length > 0, `${surface} top-level page ${calls} must be non-empty`);
         if (page.next_offset !== null) {
-          assert.equal(page.next_offset, offset + page.reply.length, `${surface} top-level next_offset must advance by exact reply length`);
+          assert.equal(page.next_offset, offset + Array.from(page.reply).length, `${surface} top-level next_offset must advance by exact reply length`);
         }
         assembled += page.reply;
         offset = page.next_offset;
@@ -164,7 +251,7 @@ module.exports = async function testRunResultPaging(ok = () => {}) {
         assert.equal(page.player_replies.length, 1);
         const entry = page.player_replies[0];
         if (entry.next_offset !== null) {
-          assert.equal(entry.next_offset, offset + entry.reply.length, `${surface} player next_offset must advance by exact reply length`);
+          assert.equal(entry.next_offset, offset + Array.from(entry.reply).length, `${surface} player next_offset must advance by exact reply length`);
         }
         assembled += entry.reply;
         offset = entry.next_offset;
@@ -182,7 +269,7 @@ module.exports = async function testRunResultPaging(ok = () => {}) {
         assert.equal(page.turns.length, 1);
         const entry = page.turns[0];
         if (entry.next_offset !== null) {
-          assert.equal(entry.next_offset, offset + entry.reply.length, `${surface} turn next_offset must advance by exact reply length`);
+          assert.equal(entry.next_offset, offset + Array.from(entry.reply).length, `${surface} turn next_offset must advance by exact reply length`);
         }
         assembled += entry.reply;
         offset = entry.next_offset;

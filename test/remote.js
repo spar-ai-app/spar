@@ -940,6 +940,11 @@ function testStaleToolList(parentHome, flags, ok) {
     const smallAfterSkip = rpc(nearCapClient, 'tools/call', { name: 'spar_list_projects', arguments: {} });
     assert.equal(smallAfterSkip.parsed.result.content.length, 2, 'skipped note must not burn cooldown');
     assert.deepEqual(smallAfterSkip.parsed.result.content[1], { type: 'text', text: expectedNote });
+    // Same JS length as nearCap, but the encoded response now exceeds the bridge limit.
+    db.prepare('UPDATE conversation_segments SET native_title = ? WHERE id = ?').run('界'.repeat(pad), 'cap-seg-5');
+    const wide = rpc(measureClient, 'tools/call', { name: 'spar_get_conversation', arguments: { conversation: 'fake-orchard-chat' } });
+    assert.ok(Buffer.byteLength(wide.raw) <= 40_000);
+    assert.match(wide.parsed.result.content[0].text, /Response too large/);
     // Response-size-cap error never gets the note.
     db.prepare('UPDATE conversation_segments SET native_title = ? WHERE id = ?').run('b'.repeat(pad + 500), 'cap-seg-5');
     const overCapClient = { id: cidE, name: 'Over Cap', last_used: new Date(nowMs).toISOString() };

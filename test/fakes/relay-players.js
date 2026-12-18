@@ -425,10 +425,13 @@ const fable = 'anthropic:claude-fable-5-2';
         const first = await call('get_run_events', { run_id }, transport);
         assert.equal(first.items.length, 4);
         assert.match(first.next, /text_offset.*next_offset/);
-        assert.ok(first.items[0].reply.length <= (transport === remote ? 1125 : 12_000));
+        if (transport === remote) {
+          const bytes = Buffer.byteLength(JSON.stringify(JSON.stringify(first)));
+          assert.ok(bytes <= 38_000 && bytes > 37_980);
+        } else assert.equal(Array.from(first.items[0].reply).length, 12_000);
         for (const item of first.items) {
           let { sequence, reply, next_offset } = item;
-          assert.equal(item.reply_chars, output(item.player).length);
+          assert.equal(item.reply_chars, Array.from(output(item.player)).length);
           while (next_offset !== null) {
             const page = await call('get_run_events', { run_id, sequence, text_offset: next_offset }, transport);
             assert.equal(page.items.length, 1);
