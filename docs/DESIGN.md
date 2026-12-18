@@ -5,6 +5,13 @@
 - Deny writes to linked Git storage natively in each backend (Claude permissions.deny and sandbox.filesystem.denyWrite, Codex exclude_slash_tmp and exclude_tmpdir_env_var with shared-dir-outside-worktree check, Gemini Seatbelt deny rules) without nesting sandbox-exec.
 - Terminal and shared code runner take a comma-separated scope. Chat connectors including phone, remote and PC have no code launch route. Do not grant chat tools new filesystem access.
 - Test real parallel worktrees, hostile metadata, per-player writes and staged, renamed, deleted and new paths. No schema change. Remove the flag to return to unrestricted edits.
+## 2026-12-18: Bound local thinking
+
+Goal is visible, bounded reasoning before the first answer on PC terminal, stdio and remote connectors (desktop and phone, all local keys and accounts).
+- Validate optional maxThinkMinutes in api-keys and expose the effective default in both listings. No migration.
+- Count only bytes of reasoning in local-player, start a separate timer and forward throttled counts to the spinner and fast and relay run progress. Clear on answer or exit.
+- Use per-endpoint smoothed rates for forecasting and output caps. Ignore short prompt samples. Keep queue time separate.
+- Test local-player and local-connector with fake reasoning, delayed answers, cancellation, private progress, limits and timing samples. Revert code to roll back, leaving disposable rates and optional settings.
 
 ## 2026-12-18: Local players draft only
 

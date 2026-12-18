@@ -457,6 +457,10 @@ module.exports = async function testPongAnim(ok) {
       assert.ok(!out.includes('\x1b[31m'), 'Embedded ANSI stripped from step text');
     }
   }
+  const progress = 'Qwen is thinking (about 22045 tokens, 360 s)';
+  const localLine = frame({ name: 'Qwen', step: progress, fullStep: true }, 360000, { columns: 80 });
+  assert.ok(localLine.endsWith(progress), localLine);
+  assert.equal(localLine.match(/Qwen/g).length, 1);
   ok('pong-anim: width tiers (80/60/40/20/10), exhaustive 10..200 columns, CJK/emoji/control sanitization');
 
   // 6. Reduced motion, non-TTY, resize mid-animation, say() interleave, mode switching, no-write when unchanged

@@ -571,6 +571,9 @@ module.exports = async function localTests(ok, sqlite) {
   const original = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
   try {
     process.env.HOME = process.env.USERPROFILE = home;
+    // Windows CI has no usable DPAPI, so every in-process key read must go through the same fake the
+    // subprocesses load (local-cli). Install it before the first in-process play() reads a key.
+    require('./fakes/windows-dpapi');
     await policy(ok);
     const old = { url: 'http://127.0.0.1', model: 'pond', name: 'Pond' };
     assert.equal((await local.settings('pond', old, secret)).maxMinutes, 15);
@@ -588,9 +591,39 @@ module.exports = async function localTests(ok, sqlite) {
     await run([...add, url, '--api-key', 'forbidden'], '', false);
     await run([...add, url, '--context', '0', '--stdin'], secret, false);
     await run([...add, url, '--max-minutes', '121', '--stdin'], secret, false);
+    assert.match((await run([...add, url, '--max-think-minutes', '16', '--stdin'], secret, false)).err, /1 to 15 for --max-think-minutes/);
     await run([...add, url + '/v1', '--stdin'], secret);
     assert.equal(local.makePlayer('qwen').max_minutes, 15);
+    const thinking = local.makePlayer('qwen');
+    const progress = [], output = [], provenance = {};
+    options.reasoning = ['private thought', 'hidden'];
+    options.thinkDelay = 80;
+    await assert.rejects(thinking.play({ prompt: 'Think', localLimits: { think: 35 }, provenance,
+      onOutput: message => { if (message) progress.push(message); }, onText: text => output.push(text) }),
+    { code: 'local_think_timeout', message: /Qwen thought for .*about 5 tokens.*without starting its answer.*spar keys set local@qwen --max-think-minutes 12/ });
+    assert.deepEqual(progress, ['Qwen is thinking (about 5 tokens, 0 s)']);
+    assert.deepEqual(output, []);
+    assert(!JSON.stringify(provenance).includes('private thought'));
+    assert(!('max_tokens' in state.chats.at(-1)));
+    for (let i = 0; i < 100 && state.inFlight; i++) await require('node:timers/promises').setTimeout(10);
+    assert.equal(state.inFlight, 0);
+    options.thinkDelay = 1;
+    options.delay = 40;
+    const answer = await thinking.play({ prompt: 'Answer', localLimits: { think: 60 },
+      onOutput: message => { if (message) progress.push(message); } });
+    assert.equal(answer.text, 'Blue Lake Supply');
+    assert.equal(progress.length, 2);
+    const visible = await run(['--left', id, '--turns', '1', 'Answer directly'], '', true, { SPAR_HUB_DIR: path.join(home, 'thinking-hub') });
+    assert.equal(visible.err.match(/Qwen is thinking \(about 5 tokens, 0 s\)/g)?.length, 1);
+    assert.doesNotMatch(visible.out + visible.err, /private thought|hidden/);
+    delete options.reasoning;
+    delete options.thinkDelay;
+    options.delay = 5;
+    assert.equal(thinking.max_think_minutes, 6);
+    assert.equal(keys.thinkMinutes({ maxMinutes: 3 }), 2);
+    assert.equal(require('../lib/local-slot').speed(url)?.prompt, undefined);
     for (const invalid of ['0', '121', '1.5', '1e1']) {
+      assert.match((await run(['keys', 'set', 'local@qwen', '--max-think-minutes', invalid], '', false)).err, /max-think-minutes/);
       assert.match((await run(['keys', 'set', 'local@qwen', '--max-minutes', invalid], '', false)).err, /1 to 120/);
     }
     await run(['keys', 'set', 'local@qwen', '--max-minutes', '120']);
@@ -600,11 +633,16 @@ module.exports = async function localTests(ok, sqlite) {
     const file = path.join(home, 'fixture.key');
     fs.writeFileSync(file, secret);
     await run(['players', 'add', 'local', 'lake', '--url', url, '--model', 'pond', '--name', 'Pond',
-      '--context', '8192', '--max-minutes', '1', '--auto', 'off', '--from-file', file]);
+      '--context', '8192', '--max-minutes', '1', '--max-think-minutes', '1', '--auto', 'off', '--from-file', file]);
     await run(['keys', 'rename', 'local', 'lake', 'pond']);
     assert.equal(keys.resolve('local', 'pond').auto, false);
     assert.equal(local.makePlayer('pond').max_minutes, 1);
     await run(['keys', 'set', 'local@pond', '--max-minutes', '15']);
+    assert.equal(local.makePlayer('pond').max_think_minutes, 1);
+    await run(['keys', 'set', 'local@pond', '--max-think-minutes', '7']);
+    assert.match((await run(['keys', 'list', 'local'])).err, /local@pond .*7 min thinking/);
+    await run(['keys', 'set', 'local@pond', '--max-minutes', '6'], '', false);
+    await run(['keys', 'set', 'local@pond', '--max-think-minutes', '16'], '', false);
     assert.equal(local.makePlayer('pond').context_tokens, 8192);
     await run(['keys', 'auto', 'local@pond', 'on']);
     await run(['keys', 'set-url', 'local@pond', '--url', url]);
@@ -658,7 +696,6 @@ module.exports = async function localTests(ok, sqlite) {
     assert.equal(state.requests, requests);
     assert(!fs.existsSync(path.join(home, 'cloud-call')));
     ok('local key commands, model discovery, V1 plan, zero budget and edited registry refusal');
-    require('./fakes/windows-dpapi');
     assert.deepEqual(runs.redactKeyInput([secret]), ['[redacted]']);
     const agent = local.makePlayer('qwen');
     assert.deepEqual(agent.inputs, { text: true, images: false });
@@ -677,6 +714,12 @@ module.exports = async function localTests(ok, sqlite) {
       assert.equal(record.local_only, false);
       assert(!('billing' in record) && !('cost_usd' in record));
     }
+    const sample = path.join(root, 'local-slots', require('node:crypto').createHash('sha256').update(url).digest('hex'), 'speed');
+    fs.rmSync(sample, { force: true });
+    options.timings = { prompt_n: 256, prompt_per_second: 0.1, predicted_per_second: 9000 };
+    await agent.play({ prompt: 'Clamp' });
+    assert.deepEqual(JSON.parse(fs.readFileSync(sample)), { prompt: 0.5, output: 5000 });
+    fs.rmSync(sample);
     const long = '湖'.repeat(21000);
     const slow = agent.estimate(Buffer.byteLength(long));
     assert.match(slow.warning, /about 21k tokens; Qwen may need about 19 min \(estimated\)/);
@@ -684,7 +727,7 @@ module.exports = async function localTests(ok, sqlite) {
     const posts = state.posts;
     await assert.rejects(agent.play({ prompt: long, autoPicked: true }), { code: 'local_slow' });
     assert.equal(state.posts, posts);
-    options.timings = { prompt_per_second: 1, predicted_per_second: 8 };
+    options.timings = { prompt_n: 300, prompt_per_second: 1, predicted_per_second: 8 };
     const warnings = [];
     await agent.play({ prompt: long, onWarning: warning => {
       assert.equal(state.posts, posts);
@@ -693,8 +736,6 @@ module.exports = async function localTests(ok, sqlite) {
     assert.equal(warnings.length, 1);
     assert.equal(state.posts, posts + 1);
     delete options.timings;
-    const dir = path.join(root, 'local-slots', require('node:crypto').createHash('sha256').update(url).digest('hex'));
-    const sample = path.join(dir, 'speed');
     assert.deepEqual(JSON.parse(fs.readFileSync(sample)), { prompt: 1, output: 8 });
     if (process.platform !== 'win32') assert.equal(fs.statSync(sample).mode & 0o777, 0o600);
     assert.equal(local.makePlayer('pond').estimate(3000).reason, 'prompt likely too slow (about 18 min)');
@@ -705,13 +746,50 @@ module.exports = async function localTests(ok, sqlite) {
     });
     assert.match(skipped.out, /skipped: Pond, prompt likely too slow/);
     assert.equal(state.posts, posts + 1);
+    options.timings = { prompt_n: 255, prompt_per_second: 100, predicted_per_second: 18 };
+    await agent.play({ prompt: 'Tiny', localLimits: { total: 2000 } });
+    assert.equal(state.chats.at(-1).max_tokens, 512);
+    assert.deepEqual(JSON.parse(fs.readFileSync(sample)), { prompt: 1, output: 11 });
+    options.timings = { prompt_n: 256, prompt_ms: 12800, predicted_per_second: 21 };
     const named = await run(['--left', id, '--turns', '1', large], '', true, { SPAR_HUB_DIR: path.join(home, 'warning-hub') });
     assert.match(named.err, /Qwen may need about .*longer than its 15 min limit/);
-    assert.equal(state.posts, posts + 2);
+    delete options.timings;
+    assert.equal(state.posts, posts + 3);
+    assert.equal(state.chats.at(-1).max_tokens, 12375);
     const rates = JSON.parse(fs.readFileSync(sample));
-    assert(rates.prompt > 1 && rates.output > 0);
+    assert.deepEqual(rates, { prompt: 6.7, output: 14 });
     assert.equal(agent.estimate(3000), null);
     ok('local speed from timings and usage, private shared estimates, named warning and automatic skip');
+    // An old or damaged speed file is cleaned on read: bad rates are unknown, odd ones are clamped.
+    const good = fs.readFileSync(sample, 'utf8');
+    const ceiling = 15 * 60 * 5000 * 1.25;
+    for (const text of ['{"output":1e300}', '{"output":1e999}', '{"output":-1}', '{"prompt":"x"}', '{"prompt":"x","output":"y"}',
+      '{"prompt":-5}', '[1,2]', 'null', 'not json {']) {
+      fs.writeFileSync(sample, text);
+      const rates = require('../lib/local-slot').speed(url);
+      for (const field of ['prompt', 'output']) assert(rates?.[field] === undefined || rates[field] >= 0.5 && rates[field] <= 5000, text);
+      assert.equal(agent.estimate(3000), null, text);
+      await agent.play({ prompt: 'Bad speed', autoPicked: true });
+      const cap = state.chats.at(-1).max_tokens;
+      assert(cap === undefined || Number.isInteger(cap) && cap >= 512 && cap <= ceiling, text + ' gave ' + cap);
+    }
+    fs.writeFileSync(sample, '{"output":1e300}');
+    await agent.play({ prompt: 'Huge rate' });
+    assert.equal(state.chats.at(-1).max_tokens, ceiling);
+    // A rate below the floor is raised to it, so its forecast matches the floor's.
+    fs.writeFileSync(sample, '{"prompt":0.0001}');
+    const floored = agent.estimate(3000);
+    fs.writeFileSync(sample, '{"prompt":0.5}');
+    assert.deepEqual(floored, agent.estimate(3000));
+    assert.match(floored.reason, /about \d{1,3} min/);
+    // A new sample is clamped before it is averaged into the old rate.
+    fs.writeFileSync(sample, '{"output":1}');
+    options.timings = { predicted_per_second: 9000 };
+    await agent.play({ prompt: 'Fast sample' });
+    delete options.timings;
+    assert(Math.abs(JSON.parse(fs.readFileSync(sample)).output - (1 + 0.3 * (5000 - 1))) < 1e-6);
+    fs.writeFileSync(sample, good);
+    ok('a damaged or extreme local speed file never sets max_tokens or a forecast, and samples are clamped first');
     const chunks = [];
     options.parts = ['Blue ', secret.slice(0, 9), secret.slice(9), ' Lake'];
     const first = await agent.play({ prompt: 'Note ' + secret, onText: text => chunks.push(text) });
@@ -729,7 +807,7 @@ module.exports = async function localTests(ok, sqlite) {
     await assert.rejects(agent.play({ prompt: 'Do not send' }), /changed/);
     fs.writeFileSync(registry, saved);
     for (const [name, value, pattern] of [['redirect', url + '/health', /redirect/], ['secret', 'different', /rejected/],
-      ['error', true, /incomplete/], ['truncated', true, /incomplete/], ['length', true, /model limit/], ['drop', true, /unreachable/]]) {
+      ['error', true, /incomplete/], ['truncated', true, /incomplete/], ['length', true, /model limit.*tokens.*--max-minutes/], ['drop', true, /unreachable/]]) {
       const count = state.requests;
       options[name] = value;
       await assert.rejects(agent.play({ prompt: 'Test' }), pattern);

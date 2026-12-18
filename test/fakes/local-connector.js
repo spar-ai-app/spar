@@ -192,13 +192,14 @@ async function main() {
     options.hang = true;
     const seen = qwen.state.chats.length;
     const held = assert.rejects(local.makePlayer('qwen').play({ prompt: 'Hold', signal: blocker.signal }), { name: 'AbortError' });
-    let runId;
+    let runId, marker;
     try {
       // A new chat, not an earlier "Hold" that is still the last one on the server.
       await until(() => qwen.state.chats.length > seen && qwen.state.chats.at(-1).messages.at(-1).content === 'Hold');
       delete options.hang;
       const started = await call('run', { task: 'Queued note', players: ['qwen'], recall: false });
       runId = started.run_id;
+      marker = started.since;
       assert.equal(started.status, 'running', JSON.stringify(started));
       assert.equal(started.show_now, 'Waiting for Qwen (another turn is using the local model).');
       assert.equal((await call('get_run', { run_id: runId })).turns[0].waiting_for, 'Qwen');
@@ -213,9 +214,17 @@ async function main() {
       assert.equal(paused.show_now, 'Still running. Say check to continue.');
     } finally {
       delete options.hang;
+      options.reasoning = ['private thought'];
+      options.thinkDelay = 1200;
       blocker.abort();
     }
     await held;
+    let live = await call('get_run', { run_id: runId, since: marker });
+    if (live.status === 'running' && !live.show_now?.includes('tokens')) live = await call('get_run', { run_id: runId, since: live.since });
+    assert.match(live.show_now, /Qwen is thinking .*about 5 tokens/);
+    assert(!JSON.stringify([live, row(runId)]).includes('private thought'));
+    delete options.reasoning;
+    delete options.thinkDelay;
     const finished = await call('get_run', { run_id: runId, wait_seconds: 40, progress: false });
     assert.equal(finished.status, 'completed', JSON.stringify(finished));
     assert.equal(finished.result.reply, 'Blue Lake Supply');
@@ -254,7 +263,7 @@ async function main() {
       const disabled = await plan({ task: task + ' privately' });
       assert.ok(disabled.notices.includes(notQwen('auto-pick is off')), JSON.stringify(disabled.notices));
       only('qwen');
-      options.timings = { prompt_per_second: 1, predicted_per_second: 8 };
+      options.timings = { prompt_n: 300, prompt_per_second: 1, predicted_per_second: 8 };
       try { await local.makePlayer('qwen').play({ prompt: 'Measure speed' }); }
       finally { delete options.timings; }
       const review = 'Review privately. ' + 'blue lake '.repeat(500);
@@ -283,6 +292,28 @@ async function main() {
         }
       } finally { delete options.hang; }
       note('fast and relay use the local key deadline and show timeout sizes', surface);
+      options.reasoning = ['private thought'];
+      options.thinkDelay = 200;
+      try {
+        for (const mode of ['fast', 'relay']) {
+          const timed = await finish({ task: 'Time the thinking', players: ['qwen', cloud], mode,
+            ...(mode === 'relay' && { turns: 2 }) });
+          const saved = row(timed.run_id);
+          assert.equal(saved.turns[0].attempts[0].error_code, 'local_think_timeout');
+          assert.ok(timed.warnings.some(line => line.includes('Qwen thought for 9 min (about 5 tokens)')));
+          assert(!JSON.stringify([saved, timed]).includes('private thought'));
+          await until(() => !qwen.state.inFlight);
+        }
+      } finally {
+        delete options.reasoning;
+        delete options.thinkDelay;
+      }
+      note('fast and relay stop thinking without saving reasoning', surface);
+      options.length = true;
+      try {
+        const limited = await finish({ task: 'Limit the answer', players: ['qwen'] });
+        assert.ok(limited.warnings.some(line => /model limit.*tokens.*--max-minutes/.test(line)), JSON.stringify(limited));
+      } finally { delete options.length; }
       const ordinary = await plan({ task });
       assert.deepEqual(team(ordinary), ['claude', 'codex'], surface.name + JSON.stringify(ordinary.notices));
       assert.ok(ordinary.notices.includes('skipped: Qwen, subscription players are available'), JSON.stringify(ordinary.notices));
@@ -533,10 +564,10 @@ async function main() {
     const listed = await call('list_players', { limit: 100 });
     const item = id => listed.items.find(entry => entry.id === id);
     // The V1 descriptor: what a local chat model takes, how it is served, and how much it can read.
-    const shown = { kind: 'local', max_minutes: 15, billing: 'local', cost_usd: 0, provider: 'local', busy: false, signed_in: null,
+    const shown = { kind: 'local', max_minutes: 15, max_think_minutes: 6, billing: 'local', cost_usd: 0, provider: 'local', busy: false, signed_in: null,
       signed_in_note: 'A local player needs no sign-in.', model_class: 'local_chat', inputs: { text: true, images: false },
       session: { kind: 'stateless_http', max_slots: 1 }, auto_pick: false };
-    assert.deepEqual(item('local:qwen'), { id: 'local:qwen', name: 'Qwen', ...shown, max_minutes: 22, context_tokens: 262144, runs_on: 'this machine (local)',
+    assert.deepEqual(item('local:qwen'), { id: 'local:qwen', name: 'Qwen', ...shown, max_minutes: 22, max_think_minutes: 9, context_tokens: 262144, runs_on: 'this machine (local)',
       available: true, reachable: true, aliases: ['qwen'] });
     assert.deepEqual(item('local:pond'), { id: 'local:pond', name: 'Pond', ...shown, context_tokens: 8192, runs_on: 'this machine (local)',
       available: false, reachable: false, reason: 'PC is off, asleep, or Pond is not reachable right now.', aliases: ['pond'] });
