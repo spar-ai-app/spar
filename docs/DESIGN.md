@@ -1,3 +1,10 @@
+## 2026-12-18 Automatic roster notices
+
+- Check terminal auto matches and plans (including JSON), local stdio and remote bridge plans, runs and consults on PC and phone. Every omitted subscription profile gets one reason.
+- Use the final seats in bin/spar.js and lib/hub/runs.js. Report the existing Fable reservation instead of adding it. Keep named and owner choices, including saved plans.
+- Use Gemini's existing per-player search setting and warning in plans and first replies. Keep all other players offline when requested.
+- Test signed-out and capped profiles, insufficient seats, paid review tasks and web-off starts in plan and connector fixtures. No storage changes. Revert the patch to roll back.
+
 ## 2026-12-18 Long connector replies
 
 - Pass when local stdio on PC and remote PRIVATE and RUNS chats on desktop or phone reconstruct every result, player, turn and event across providers and accounts.

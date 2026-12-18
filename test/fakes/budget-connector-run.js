@@ -204,13 +204,16 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     const always = await callAsync('plan_run', { project, task: 'Compare the answers', players: ['codex', 'claude'] });
     assert.equal(stored(always.plan_id).auto_player, fable);
     db.prepare('DELETE FROM connector_run_settings WHERE key = ?').run(alwaysSetting);
+    // F3: a review-shaped task no longer auto-seats paid Fable; it is offered with its price instead.
     const picked = await callAsync('run', { project, task: 'Review this patch', wait_seconds: 0 });
-    assert.equal(stored(picked.plan_id).auto_player, fable);
+    assert.notEqual(stored(picked.plan_id).auto_player, fable);
+    assert.ok(!stored(picked.plan_id).players.includes(fable), JSON.stringify(stored(picked.plan_id).players));
     db.exec("DELETE FROM connector_run_settings WHERE key = 'approval'");
     const renamed = await preview(fable + '@cedar');
     keys.edit('rename', provider, 'cedar', 'maple');
     assert.match((await start(renamed)).error, /new plan/i);
-    for (const plan of [always, picked]) {
+    // Only plans that bound the API key are stopped by a key rename; the auto-picked plan has no Fable seat (F3).
+    for (const plan of [always]) {
       assert.match((await start(plan)).error, /planned API key changed.*new plan/i);
       assert.equal(db.prepare('SELECT started FROM connector_runs WHERE id = ?').get(plan.plan_id).started, null);
     }

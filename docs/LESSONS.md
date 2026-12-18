@@ -2,6 +2,9 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Check both stderr and JSON for automatic plan skips. Recording a JSON notice must still let the terminal warning print.
+- Collect roster notices during selection and print them at match start, after usage and Git checks can no longer refuse the match.
+- Check the first connector reply even when a run finishes during the first wait. Its display instructions must still include roster notices.
 - Check reply cursors in Unicode code points and bridge budgets in escaped UTF-8 bytes. JavaScript string length measures neither.
 - Check the fallback roster and piece assignments even when `spar plan` exits with `ok: false`. A failed plan can still suggest a local player.
 - Count connector fixture starts across all four clients. Date completed test runs outside the daily window when expanding the matrix.

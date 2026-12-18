@@ -215,6 +215,8 @@ Store observations per subscription player ID in private local JSON. A no-histor
 
 43. **Connector debate rosters (Maintainer).** A debate can have up to four distinct players. Each player receives its own approved search setting, so capped API players can play offline alongside players with search.
 
+**Automatic rosters (Maintainer, 18 Dec 2026).** This supersedes automatic Fable selection below. Paid API players require a named choice or an owner always-player setting. Explain skipped subscriptions and quote the turn estimate for a paid suggestion. When web is off, disclose Gemini search in the plan and first reply and allow Gemini to play.
+
 **Connector picks (Maintainer, 7 Dec 2026).** The always-player is off unless configured. Task-only runs use Fable for review and reasoning tasks when the Claude API budget covers the run. CLI players are ranked by usage and automatic rosters use distinct providers. A named Claude API budget player whose budget or key is unavailable requires the calling chat to ask the user what to do.
 
 

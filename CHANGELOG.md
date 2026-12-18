@@ -5,6 +5,9 @@
 - Code matches keep relative paths such as `./users/a.js` and `../home/b.md` readable while hiding absolute home paths after flags and ellipses.
 
 - Code matches now save repo-relative file references in BUGS.md and turn commits and hide outside home paths and file links.
+- Automatic plans and runs explain why each subscription player was skipped, including named profiles. `spar plan --json` also reports unavailable players on stderr. Refused matches omit roster notices.
+- Paid API players need an explicit choice or an owner always-player setting. When Fable would have been picked, spar shows its estimated cost per turn.
+- Gemini may still search the web even when web is off. Plans and run headers now warn you when Gemini plays.
 
 Local players draft; they never review.
 

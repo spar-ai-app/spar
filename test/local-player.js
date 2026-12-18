@@ -124,6 +124,7 @@ async function terminalRoster(run, ok, home, sqlite) {
     for (const task of ['Write a note', 'Write a note offline', 'Write a note privately', 'Write a note without paying']) {
       const refused = await run(['--auto', '--turns', '2', task], '', false, empty);
       assert.match(refused.err, /no other player is available/);
+      assert.doesNotMatch(refused.err, /skipped:/);
       assert.doesNotMatch(refused.err, /Local-only run| · turn 1/);
       const fallback = JSON.parse((await run(['plan', '--json', task], '', false, empty)).out);
       assert.equal(fallback.ok, false);
