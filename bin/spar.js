@@ -26,7 +26,7 @@ const HELP = `
     spar --right openrouter:google/gemini-2.5-pro "..."   any model, your OpenRouter key
     spar image "<prompt>" [--out <file>] [--player codex] [--force]
     spar doctor                             check which players are ready
-    spar plan "<task>" [--code] [--planner <player>] [--players a,b,c]
+    spar plan "<task>" [--code] [--no-web] [--planner <player>] [--players a,b,c]
               [--prefer type=player] [--use-api-keys] [--json]
                                             split a task into pieces and pick a player
                                             for each (plan only, nothing is run)
@@ -36,7 +36,7 @@ const HELP = `
     spar keys add <provider> <alias> [--from-file PATH | --stdin]
     spar keys rename <provider> <alias> <new-alias>
     spar keys default <provider> <alias>
-    spar keys auto <provider>@<alias> on|off
+    spar keys auto <provider>@<alias> on|off   (local: let spar pick it, e.g. spar keys auto local@qwen on)
     spar keys remove <provider> <alias>
     spar keys budget <provider>[@alias] [--amount <usd> --expires <date>]
     spar players overage <claude player> on|off   control paid extra usage
@@ -279,15 +279,17 @@ async function doctor() {
 // Everything but the plan goes to stderr, so with --json stdout is only the JSON.
 // Exit codes: 0 a full plan; 3 a plan with an unassigned piece or a one-piece fallback (JSON ok: false);
 // 2 bad arguments; 1 the planner couldn't run; 128+ stopped by a signal.
-const PLAN_USAGE = `${SPAR} plan "<task>" [--code] [--planner <player>] [--players a,b,c] [--prefer type=player] [--use-api-keys] [--no-anim] [--json]`;
+const PLAN_USAGE = `${SPAR} plan "<task>" [--code] [--no-web] [--planner <player>] [--players a,b,c] [--prefer type=player] [--use-api-keys] [--no-anim] [--json]`;
 async function runPlan(args) {
   const plan = require('../lib/plan');
-  const o = { json: false, code: false, planner: null, players: null, prefer: [], keepKeys: false, noAnim: false, rest: [] };
+  const rules = require('../lib/roster');
+  const o = { json: false, code: false, noWeb: false, planner: null, players: null, prefer: [], keepKeys: false, noAnim: false, rest: [] };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     const val = () => { const v = args[++i]; if (v === undefined) throw new Error(`${a} needs a value`); return v; };
     if (a === '--json') o.json = true;
     else if (a === '--code') o.code = true;
+    else if (a === '--no-web') o.noWeb = true;
     else if (a === '--use-api-keys') o.keepKeys = true;
     else if (a === '--no-anim') o.noAnim = true;
     else if (a === '--planner') o.planner = val();
@@ -379,8 +381,39 @@ async function runPlan(args) {
     if (problem) { ui.say(c.dim(`  Skipping ${id}: ${problem}.`)); continue; }
     available.push(descriptor);
   }
+  // Local players spar may pick on its own (roster rules, lib/roster.js): only when no players were named.
+  // A subscription player that is capped, unavailable or signed out lets a local player stand in, and a
+  // private, local or offline request puts local players first.
+  const cloud = () => available.filter(p => p.kind !== 'local');
+  // A gap is fewer healthy subscription players than a run needs. A provider that is not set up or signed
+  // in is no gap while two others are healthy.
+  const shortfall = rules.hasGap(cloud().filter(p => !usage[p.id]?.blocked).length);
+  const free = rules.freeRequest(task);
+  const policy = { prefer: rules.privateRequest(task) || (!free && o.noWeb && shortfall), fill: shortfall || free };
+  let skipped;
+  const considered = [];
+  if (!o.players) {
+    const bytes = rules.promptBytes(task);
+    const idle = cloud().filter(p => !usage[p.id]?.blocked).length >= 2;
+    let inventory = [];
+    try { inventory = apiKeys.inventory('local'); } catch { /* no local keys readable: nothing to consider */ }
+    const verdicts = await Promise.all(inventory.map(async ({ alias, default: primary }) => {
+      let agent;
+      try { agent = player('local:' + alias); } catch { return null; }
+      let reason = await rules.verdict(agent, { code: o.code, images: rules.wantsImage(task), bytes });
+      if (!reason && idle && agent.busy()) reason = rules.reasons.busy;
+      return { agent, alias, name: agent.name, default: primary, reason };
+    }));
+    skipped = rules.leftOut(verdicts.filter(Boolean));
+    for (const { agent, reason } of verdicts.filter(Boolean)) {
+      const needed = policy.prefer || policy.fill;
+      if (reason || !needed) { considered.push(rules.skipNotice(agent.id, reason ?? rules.reasons.available, agent.name)); continue; }
+      usage[agent.id] = {};
+      available.push({ ...agent.descriptor, name: agent.name, optIn: false, auto: true });
+    }
+  }
 
-  const locals = available.filter(p => p.kind === 'local');
+  const locals = available.filter(p => p.kind === 'local' && p.optIn);
   const localOnly = Boolean(o.players?.length && o.players.every(id => id.startsWith('local:')));
   if (localOnly && o.planner) throw new Error('A local-only plan cannot use a cloud planner.');
   if (localOnly && !locals.length) return 1;
@@ -406,6 +439,12 @@ async function runPlan(args) {
     if (rule && !named.length) ui.say(c.dim(`  ${rule.from} asked for ${rule.player} to plan, not available.`));
     planner = (named.length ? named : able).sort((a, b) => a.used - b.used || a.i - b.i)[0]?.id ?? null;
   }
+  // Only the planner receives the task now. Piece assignments are proposals.
+  const candidate = available.find(p => p.kind === 'local');
+  const privacy = rules.privacyNotice(task, planner ? [planner] : [], {
+    seated: candidate && { alias: candidate.id.slice('local:'.length) }, skipped,
+  });
+  if (privacy) ui.say('  ' + privacy);
   for (const [id, model] of choices) {
     if (id !== planner && !available.some(p => p.id === id)) continue;
     ui.say(c.dim(`  ${id} model ${model}. The model check uses your plan and may cost more.`));
@@ -475,28 +514,38 @@ async function runPlan(args) {
     ui.say(c.yellow(`  Couldn't use a planned split (${problem}). Using one piece for the whole task.`));
     pieces = plan.fallbackPieces(task, o.code);
   }
-  const planned = plan.assign(pieces, available, usage, { directives, code: o.code });
+  const web = !o.noWeb;
+  const planned = plan.assign(pieces, available, usage, { directives, code: o.code, web, local: policy });
   for (const p of planned) {
     for (const r of p.refused) ui.say(c.yellow(`  Piece ${p.id}: ${r.from} asked for ${r.player}, refused: ${r.reason}.`));
   }
   const assigned = new Set(planned.map(piece => piece.player));
   const code = o.code || planned.some(piece => piece.type === 'code');
+  // A local player spar picked on its own is disclosed like a named one: where it runs, cost and what it takes.
+  const picked = available.filter(p => p.kind === 'local' && !p.optIn && assigned.has(p.id));
+  const disclosed = [...locals, ...picked];
+  for (const p of picked) ui.say('  ' + p.id + ' via local_openai | local | $0 | ' + p.runs_on);
   const notices = available.filter(p => !assigned.has(p.id)).map(p => {
     const avoided = directives.some(d => d.type === 'avoid' && plan.matchesPattern(d.player, p.id));
-    const skip = reason => skippedPlayer(p.id, reason);
+    const skip = reason => skippedPlayer(p.id, reason, p.kind === 'local' ? p.name : undefined);
     if (avoided) return skip('avoided by a directive');
     if (usage[p.id].blocked) return skip('usage limit reached');
-    const matching = planned.filter(piece => plan.eligible(p, piece.type, { code }));
+    const matching = planned.filter(piece => plan.eligible(p, piece.type, { code, web }));
+    if (!matching.length && p.kind === 'local' && web && planned.some(piece => piece.type === 'research')) return skip(rules.reasons.web);
+    if (!matching.length && p.kind === 'local' && planned.some(piece => piece.type === 'image')) return skip(rules.reasons.images);
     if (!matching.length) return skip('no matching capability');
     if (p.billing === 'paid' && !p.optIn) return skip('paid player, not opted in');
     if (matching.some(piece => piece.source === 'directive')) return skip('a directive chose another player');
     if (matching.some(piece => piece.source === 'players')) return skip('the planner proposed another player');
     return skip('another player ranked higher');
   });
+  notices.push(...considered);
+  if (free && !policy.prefer) for (const p of picked) notices.push(rules.pickNotice(p.name, 'free'));
+  if (privacy && o.json) notices.push(privacy);
   const ok = !problem && planned.every(p => p.player);
   if (o.json) {
     process.stdout.write(JSON.stringify({ version: plan.VERSION, ok, task, planner, fallback: problem, plan_only: true,
-      ...(locals.length && { local_only: localOnly, disclosures: locals }),
+      ...(disclosed.length && { local_only: localOnly, disclosures: disclosed }),
       players: available.map(p => p.id), ...(choices.size && { models: Object.fromEntries(choices) }), directives, usage, ...(notices.length && { notices }),
       pieces: planned.map(p => ({ id: p.id, title: p.title, type: p.type, size: p.size, brief: p.brief, depends: p.depends,
         player: p.player, source: p.source, billing: p.billing, mode: p.mode, cost_estimate: p.cost_estimate,
@@ -729,6 +778,8 @@ async function main() {
   let task = o.rest.join(' ').trim();
   if (!task && !piped && ui.TTY) task = ((await ui.ask(`  ${c.bold('What should they spar about?')} › `)) || '').trim();
   if (!task) { if (piped) await readStdin(); ui.say(HELP); return 2; }
+  // With no player named, spar --auto may seat a local player under the roster rules.
+  const skipped = o.auto && !o.code && !named.left && !named.right ? await autoSeats(o, task, piped) : undefined;
   // Every seated player counts, so one cloud player anywhere keeps the match from being local-only.
   const seated = (o.players ?? ['left', 'right', 'p3', 'p4'].map(side => o[side])).filter(id => typeof id === 'string');
   if (seated.some(id => id.startsWith('local:'))) {
@@ -750,7 +801,66 @@ async function main() {
       }
     } catch (error) { ui.say(error.message); return 1; }
   }
+  const local = seated.find(id => id.startsWith('local:'));
+  const privacy = require('../lib/roster').privacyNotice(task, seated.filter(id => !id.startsWith('local:')),
+    { seated: local && { alias: local.slice('local:'.length) }, skipped });
+  if (privacy) ui.say('  ' + privacy);
   return matchWithHistory(o, task, piped);
+}
+
+// Roster rules for a terminal match with no player named (lib/roster.js). The default pair is Claude and
+// Codex. A local player whose key has auto-pick on takes a seat only for a private, local or offline
+// request, when one of the two is capped, unavailable or signed out, or when the request asks for a free
+// player. It never replaces both healthy players. Every local player that was considered and not seated gets
+// a plain "skipped:" line, and a private request that goes to cloud players says so.
+async function autoSeats(o, task, piped) {
+  const rules = require('../lib/roster');
+  let inventory = [];
+  try { inventory = apiKeys.inventory('local'); } catch { return; }
+  if (!inventory.length) return;
+  // The prompt as it will be sent: the task, attached files and piped input.
+  const texts = [task];
+  for (const file of o.files) {
+    try { texts.push(fs.readFileSync(file, 'utf8')); } catch { /* reported when the match starts */ }
+  }
+  if (piped) texts.push(o.stdinText = await readStdin());
+  const bytes = rules.promptBytes(...texts);
+  const entries = (await Promise.all(inventory.map(async ({ alias, default: primary }) => {
+    let agent;
+    try { agent = player('local:' + alias); } catch { return null; }
+    return { agent, alias, name: agent.name, default: primary, reason: await rules.verdict(agent, { code: false, images: rules.wantsImage(task, o.files), bytes }) };
+  }))).filter(Boolean);
+  const [open, ...rest] = entries.filter(entry => !entry.reason);
+  const say = ({ agent }, reason) => ui.say('  ' + rules.skipNotice(agent.id, reason, agent.name));
+  for (const entry of entries.filter(entry => entry.reason)) say(entry, entry.reason);
+  for (const entry of rest) say(entry, 'provider already represented');
+  if (!open) return rules.leftOut(entries);
+  const usage = require('../lib/usage').createUsage();
+  const down = async id => {
+    if (usage.refusal(id)) return true;
+    try {
+      const cloud = player(id);
+      if (!pinCli(cloud.bin)) return true;
+      return await cloud.signedIn(false, os.homedir()) === false;
+    } catch { return true; }
+  };
+  const pair = [o.left, o.right];
+  const outs = await Promise.all(pair.map(down));
+  const healthy = pair.filter((_, index) => !outs[index]);
+  const shortfall = healthy.length < 2;
+  // A free request seats the local player beside the first healthy player, as a gap does. A match has two seats.
+  const free = rules.freeRequest(task);
+  const prefer = rules.privateRequest(task) || (!free && o.web === false && shortfall);
+  const reason = !prefer && !shortfall && !free ? rules.reasons.available
+    : !healthy.length ? 'no other player is available'
+      : healthy.length > 1 && open.agent.busy() ? rules.reasons.busy : null;
+  if (reason) {
+    say(open, reason);
+    return { ...open, reason };
+  }
+  o.autoLocal = open.agent.id;
+  [o.left, o.right] = prefer ? [open.agent.id, healthy[0]] : [healthy[0], open.agent.id];
+  ui.say('  ' + rules.pickNotice(open.agent.name, rules.pickKind({ prefer, free })));
 }
 
 function localNotice() {
@@ -953,7 +1063,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   }
   let L, R;
   try {
-    const agent = id => o.localAgents?.[id] ? { ...o.localAgents[id] } : player(id);
+    const agent = id => o.localAgents?.[id] ? { ...o.localAgents[id], autoPicked: id === o.autoLocal } : player(id);
     L = agent(o.left);
     R = agent(o.right);
   }
@@ -972,7 +1082,17 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     }
     catch { ui.say(c.red(`  Can't read ${f}`)); return refuse(`Can't read attachment ${path.basename(f)}`, 2); }
   }
-  if (piped) { const s = await readStdin(); if (s.trim()) materials.push({ name: 'piped input', text: s }); }
+  if (piped) { const s = o.stdinText ?? await readStdin(); if (s.trim()) materials.push({ name: 'piped input', text: s }); }
+  // A local player is never sent a prompt past its context window: refused here, with the reason, before
+  // anything starts. (A player spar picked on its own was already checked with the same estimate.)
+  {
+    const rules = require('../lib/roster');
+    const bytes = rules.promptBytes(task, ...materials.map(material => material.text), recall?.body);
+    for (const a of [L, R].filter(seat => seat.kind === 'local')) {
+      const over = rules.overContext(a, bytes);
+      if (over) { ui.say(c.red('  ' + rules.oversized(a, over))); return refuse('context_too_large'); }
+    }
+  }
 
   const installed = new Map();
   for (const a of [L, R]) {

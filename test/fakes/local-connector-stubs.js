@@ -30,6 +30,28 @@ agents.AGENTS.claude.signedIn = signedIn;
 agents.AGENTS.codex.signedIn = signedIn;
 agents.AGENTS.gemini.signedIn = async () => false;
 
+// A subscription player answers with fixed text, so a roster that picks one can run. A closing turn of a
+// fast run (its prompt carries the openings as "answers") answers differently, so it is not a repeat.
+for (const name of ['claude', 'codex']) {
+  agents.AGENTS[name].play = async ({ prompt } = {}) => ({ text: /"answers":/.test(String(prompt)) ? `${name} final answer` : `${name} answer`, cost: 0 });
+}
+
+// A file named claude-capped in the home folder makes Claude look out of usage, in this process and in
+// the spar mcp children alike, so the roster tests can switch it on and off between calls.
+const fs = require('node:fs');
+const path = require('node:path');
+const usage = require('../../lib/usage');
+const createUsage = usage.createUsage;
+usage.createUsage = (...args) => {
+  const store = createUsage(...args);
+  if (!fs.existsSync(path.join(process.env.HOME, 'claude-capped'))) return store;
+  const capped = id => id.split('@')[0] === 'claude';
+  return Object.assign(Object.create(store), {
+    rank: ids => store.rank(ids.filter(id => !capped(id))),
+    refusal: id => capped(id) ? 'Claude is out of usage.' : store.refusal(id),
+  });
+};
+
 const router = require('../../lib/openrouter');
 router.checkConnectorKey = async () => true;
 const makePlayer = router.makePlayer;
