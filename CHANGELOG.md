@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Set 1 to 120 minutes per local turn with `spar keys set local@qwen --max-minutes 30` or choose the limit when adding a key. The default is 15 minutes. Terminal and chat runs warn before slow prompts, skip slow automatic picks and explain timeouts with prompt and reply sizes.
+
 ### Fixed
 
 - A Claude API call that costs more than its reservation no longer loses the overrun when the budget cannot be updated at that moment (lock wait over 5 seconds, budget file missing or unwritable). Settling is retried a few times, then the overrun is saved next to the budget file (or, if that fails too, kept in memory), and the spend log records the real cost and the reservation with `settle_failed`. The next call on that key, in this or another spar process, applies the overrun once, switches the budget off and is refused, and setting the budget again applies it too. An overrun that did settle is never applied a second time, even if releasing the lock failed afterwards. "The budget is now off" is printed only when it was written. If the spend log cannot be written either, the warning says the overrun is kept only in that process's memory and no longer claims a log record. Logged overruns carry the key's ID and are applied only to that key.

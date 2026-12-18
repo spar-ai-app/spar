@@ -149,7 +149,7 @@ const until = async (ready, message = 'timed out') => {
 async function main() {
   const qwen = fixture(options);
   const url = await listen(qwen);
-  keys.add('local', 'qwen', secret, await local.settings('qwen', { url, name: 'Qwen' }, secret));
+  keys.add('local', 'qwen', secret, await local.settings('qwen', { url, name: 'Qwen', maxMinutes: 22 }, secret));
   // The same server under a second alias, for a run that names two local players.
   keys.add('local', 'reef', secret, { url, model: 'reef-model', displayName: 'Reef', contextTokens: 8192, auto: false });
   // A server that is off: its port is closed.
@@ -207,6 +207,10 @@ async function main() {
       const followed = await call('get_run', { run_id: runId, since });
       assert.doesNotMatch(followed.show_now ?? '', /Still running/);
       assert.match(followed.show_now, /Waiting for Qwen/);
+      const expired = Buffer.from(JSON.stringify([runId, 'x', [], 11, Date.now() - 361_000])).toString('base64url');
+      const paused = await call('get_run', { run_id: runId, since: expired });
+      assert.equal(paused.status, 'running');
+      assert.equal(paused.show_now, 'Still running. Say check to continue.');
     } finally {
       delete options.hang;
       blocker.abort();
@@ -250,6 +254,35 @@ async function main() {
       const disabled = await plan({ task: task + ' privately' });
       assert.ok(disabled.notices.includes(notQwen('auto-pick is off')), JSON.stringify(disabled.notices));
       only('qwen');
+      options.timings = { prompt_per_second: 1, predicted_per_second: 8 };
+      try { await local.makePlayer('qwen').play({ prompt: 'Measure speed' }); }
+      finally { delete options.timings; }
+      const review = 'Review privately. ' + 'blue lake '.repeat(500);
+      const before = qwen.state.posts;
+      const slow = await plan({ task: review });
+      assert.ok(!team(slow).includes('local:qwen'));
+      assert.ok(slow.notices.some(line => /^skipped: Qwen, prompt likely too slow \(about \d+ min\)$/.test(line)));
+      assert.equal(qwen.state.posts, before);
+      const namedSlow = await plan({ task: review, players: ['qwen'] });
+      assert.ok(namedSlow.notices.some(line => line.includes('longer than its 22 min limit')));
+      clean();
+      const slowRun = await finish({ task: review, players: ['qwen'] });
+      assert.equal(slowRun.status, 'completed', JSON.stringify(slowRun));
+      assert.ok(slowRun.warnings.some(line => line.includes('spar keys set local@qwen --max-minutes')));
+      assert.equal(qwen.state.posts, before + 1);
+      note('a slow prompt warns a named player before sending and skips an automatic pick', surface);
+      options.hang = true;
+      try {
+        for (const mode of ['fast', 'relay']) {
+          const timed = await finish({ task: 'Time the lake review', players: ['qwen', cloud], mode,
+            ...(mode === 'relay' && { turns: 2 }) });
+          assert.ok(timed.warnings.some(line => /Qwen took too long to reply .*total limit reached; prompt about .* tokens written/.test(line)),
+            JSON.stringify(timed));
+          assert.equal(row(timed.run_id).turns[0].attempts[0].error_code, 'deadline');
+          await until(() => !qwen.state.inFlight);
+        }
+      } finally { delete options.hang; }
+      note('fast and relay use the local key deadline and show timeout sizes', surface);
       const ordinary = await plan({ task });
       assert.deepEqual(team(ordinary), ['claude', 'codex'], surface.name + JSON.stringify(ordinary.notices));
       assert.ok(ordinary.notices.includes('skipped: Qwen, subscription players are available'), JSON.stringify(ordinary.notices));
@@ -475,7 +508,7 @@ async function main() {
     }
   }
 
-  async function suite(surface, queued) {
+  async function suite(surface) {
     const call = async (tool, args) => {
       const result = await surface.call(tool, args);
       transcript.push(JSON.stringify(result));
@@ -495,10 +528,10 @@ async function main() {
     const listed = await call('list_players', { limit: 100 });
     const item = id => listed.items.find(entry => entry.id === id);
     // The V1 descriptor: what a local chat model takes, how it is served, and how much it can read.
-    const shown = { kind: 'local', billing: 'local', cost_usd: 0, provider: 'local', busy: false, signed_in: null,
+    const shown = { kind: 'local', max_minutes: 15, billing: 'local', cost_usd: 0, provider: 'local', busy: false, signed_in: null,
       signed_in_note: 'A local player needs no sign-in.', model_class: 'local_chat', inputs: { text: true, images: false },
       session: { kind: 'stateless_http', max_slots: 1 }, auto_pick: false };
-    assert.deepEqual(item('local:qwen'), { id: 'local:qwen', name: 'Qwen', ...shown, context_tokens: 262144, runs_on: 'this machine (local)',
+    assert.deepEqual(item('local:qwen'), { id: 'local:qwen', name: 'Qwen', ...shown, max_minutes: 22, context_tokens: 262144, runs_on: 'this machine (local)',
       available: true, reachable: true, aliases: ['qwen'] });
     assert.deepEqual(item('local:pond'), { id: 'local:pond', name: 'Pond', ...shown, context_tokens: 8192, runs_on: 'this machine (local)',
       available: false, reachable: false, reason: 'PC is off, asleep, or Pond is not reachable right now.', aliases: ['pond'] });
@@ -529,13 +562,15 @@ async function main() {
     const fastPlan = await call('plan_run', { task: 'Compare two plans', players: ['qwen', cloud], recall: false, web: true });
     assert.equal(fastPlan.error, undefined, JSON.stringify(fastPlan));
     assert.equal(fastPlan.mode, 'fast');
-    assert.equal(fastPlan.rounds[0].deadlines_by_player['local:qwen'], 300);
+    assert.equal(fastPlan.rounds[0].deadlines_by_player['local:qwen'], 1320);
+    assert.equal(fastPlan.rounds[1].deadline_seconds, 1320);
     const [fastDisclosure] = fastPlan.disclosures;
     assert.deepEqual([fastDisclosure.via, fastDisclosure.billing, fastDisclosure.cost_usd, fastDisclosure.runs_on],
       ['local_openai', 'local', 0, 'this machine (local)']);
     assert.ok(fastPlan.notices.includes('Qwen has no web search; it answered without the web.'), JSON.stringify(fastPlan.notices));
     assert.deepEqual(stored(fastPlan.plan_id).player_web, [false, false]);
     const relayPlan = await call('plan_run', { task: 'Compare two plans', players: [cloud, 'local:qwen'], mode: 'relay', turns: 2, recall: false });
+    assert.equal(relayPlan.deadlines_by_player['local:qwen'], 1320);
     assert.equal(relayPlan.error, undefined, JSON.stringify(relayPlan));
     assert.equal(relayPlan.disclosures[1].billing, 'local');
     assert.deepEqual(relayPlan.web_access.map(entry => entry.web), ['none', 'none']);
@@ -634,13 +669,13 @@ async function main() {
     note('with auto-pick off a local player is never in an automatic roster, a recommendation or the always-player, and the plan says so', surface);
 
     await roster(surface, call);
-    if (queued) await queue(surface, call);
+    await queue(surface, call);
     db.prepare('DELETE FROM connector_runs WHERE started IS NULL AND account_id = ?').run(surface.account);
   }
 
   const surfaces = [remote(db, 'RUNS', phone), remote(db, 'PRIVATE', tablet), await stdio(undefined, desktop), await stdio('Office PC', desktop)];
   try {
-    for (const [index, surface] of surfaces.entries()) await suite(surface, index === 1);
+    for (const surface of surfaces) await suite(surface);
   } finally {
     for (const surface of surfaces) await surface.close();
   }

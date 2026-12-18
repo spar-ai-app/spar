@@ -1,3 +1,12 @@
+## 2026-12-17: Local turn time budgets
+
+Goal: explain slow local reviews and let the owner set 1 to 120 minutes per key. Keep queue and chat follow limits separate.
+
+- Store optional maxMinutes in the registry, default 15. Show it in keys list and connector listings. No migration.
+- Use the same total in terminal chat, stdio MCP and remote PRIVATE and RUNS on desktop, web and phone across accounts. Cap prefill at five minutes or the total, whichever is less.
+- Save only rates in private per-endpoint slot storage after success. Missing or damaged data uses marked estimates. Check roster fit and the final message history. Warn named players and skip automatic picks.
+- Test keys, streaming, private storage, timeout details, roster decisions and fast and relay deadlines with local-player and local-connector fixtures. Reverting leaves optional settings and disposable speed files.
+
 ## 2026-12-17: Qwen PR 3b roster checks
 
 The terminal, spar plan, stdio MCP with and without a machine name, and remote RUNS and PRIVATE on web and phone share the roster rules for all accounts. Private requests disclose cloud recipients by display name, including named rosters and the reason a local player was filtered out. Free requests admit an eligible local player without putting it first. Keep existing health, capacity, web, busy and auto checks. No storage or service changes.

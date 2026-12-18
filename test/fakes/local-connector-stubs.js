@@ -56,3 +56,20 @@ const router = require('../../lib/openrouter');
 router.checkConnectorKey = async () => true;
 const makePlayer = router.makePlayer;
 router.makePlayer = model => ({ ...makePlayer(model), play: async () => ({ text: 'Cloud answer', cost: 0.001 }) });
+
+// Compress the real adapter timer on the timeout fixture only. Keep the connector's chosen
+// deadline observable so a short fixed stage limit cannot pass as the key's configured limit.
+const local = require('../../lib/local-player');
+const makeLocal = local.makePlayer;
+local.makePlayer = alias => {
+  const agent = makeLocal(alias);
+  const play = agent.play;
+  agent.play = options => {
+    if (options.prompt.includes('Time the lake review')) {
+      require('node:assert/strict').equal(options.localLimits.total, agent.max_minutes * 60_000);
+      options.localLimits.total = 50;
+    }
+    return play(options);
+  };
+  return agent;
+};
