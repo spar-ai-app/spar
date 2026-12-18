@@ -36,7 +36,7 @@ const keys = require('../../lib/api-keys');
 const local = require('../../lib/local-player');
 const fixture = require('./local-openai-server');
 
-const secrets = ['fixture-blue-lake-only', 'fixture-pond-secret-key', 'fixture-lake-secret-key'];
+const secrets = ['fixture-blue-lake-only', 'fixture-pond-secret-key', 'fixture-lake-secret-key', 'fixture-gate-wrong-key'];
 const [secret] = secrets;
 const options = { secret, prefill: 20, delay: 5 };
 const servers = [];
@@ -58,9 +58,12 @@ function bridge(db, mode) {
   const active = { mode, run: 'test-run', pid: process.pid, dir: root, port: 1 };
   const store = { state: () => ({ ...active }), lock: work => work(), config: () => ({ clients: [client] }),
     saveConfig() {}, audit: entry => audit.push(entry), checkSynthetic() {} };
-  attachBridge(server, { activation: active, db, identity: null, store, issuer: 'https://bridge.test', local: 'http://127.0.0.1:1',
+  // Space calls on the bridge clock to respect the 60 requests per minute limit.
+  let now = Date.now();
+  attachBridge(server, { clock: () => now, activation: active, db, identity: null, store, issuer: 'https://bridge.test', local: 'http://127.0.0.1:1',
     print() {}, checkRuns() {}, checkPrivate() {}, stops: new Set() });
   return body => new Promise(resolve => {
+    now += 2_000;
     const req = Readable.from([Buffer.from(JSON.stringify(body))]);
     Object.assign(req, { url: '/mcp', method: 'POST', complete: true, headers: { host: 'bridge.test',
       'content-type': 'application/json', authorization: 'Bearer test' } });
@@ -70,7 +73,7 @@ function bridge(db, mode) {
     res.write = () => true;
     res.end = (text = '') => {
       res.writableEnded = true;
-      resolve({ status, body: JSON.parse(text) });
+      resolve({ status, body: text });
       res.emit('finish');
     };
     res.destroy = () => { res.destroyed = true; resolve({ status: 'destroyed' }); };
@@ -86,7 +89,7 @@ function remote(db, mode, account) {
     client = mine;
     const reply = await call({ jsonrpc: '2.0', id: ++next, method, params });
     assert.equal(reply.status, 200, JSON.stringify(reply));
-    return reply.body.result;
+    return JSON.parse(reply.body).result;
   };
   return {
     name: 'remote ' + mode, remote: true, account,
@@ -156,8 +159,12 @@ async function main() {
   keys.add('local', 'pond', secrets[1], { url: offUrl, model: 'pond', displayName: 'Pond', contextTokens: 8192, auto: false });
   // A tailnet name that cannot be reached.
   keys.add('local', 'lake', secrets[2], { url: 'https://pc.lake.ts.net:8443', model: 'lake', displayName: 'Lake', contextTokens: 8192, auto: false });
+  // A server that refuses this key (it wants a different one). The check is shared per server, so it has its own.
+  const gated = fixture({ secret: 'fixture-gate-server-key' });
+  const gateUrl = await listen(gated);
+  keys.add('local', 'gate', secrets[3], { url: gateUrl, model: 'gate', displayName: 'Gate', contextTokens: 8192, auto: false });
   // Nothing a remote caller sees may show where a local player runs.
-  const hostBits = ['127.0.0.1', ':' + new URL(url).port, ':' + new URL(offUrl).port, 'pc.lake.ts.net', 'ts.net', ':8443'];
+  const hostBits = ['127.0.0.1', ':' + new URL(url).port, ':' + new URL(offUrl).port, ':' + new URL(gateUrl).port, 'pc.lake.ts.net', 'ts.net', ':8443'];
 
   const db = openHub(hubDir);
   initialize(db);
@@ -183,10 +190,12 @@ async function main() {
   async function queue(surface, call) {
     const blocker = new AbortController();
     options.hang = true;
+    const seen = qwen.state.chats.length;
     const held = assert.rejects(local.makePlayer('qwen').play({ prompt: 'Hold', signal: blocker.signal }), { name: 'AbortError' });
     let runId;
     try {
-      await until(() => qwen.state.chats.at(-1)?.messages.at(-1).content === 'Hold');
+      // A new chat, not an earlier "Hold" that is still the last one on the server.
+      await until(() => qwen.state.chats.length > seen && qwen.state.chats.at(-1).messages.at(-1).content === 'Hold');
       delete options.hang;
       const started = await call('run', { task: 'Queued note', players: ['qwen'], recall: false });
       runId = started.run_id;
@@ -210,6 +219,262 @@ async function main() {
     note('a queued local turn shows Waiting for Qwen, keeps the local follow budget and runs when the slot opens', surface);
   }
 
+  // Roster rules: spar picks a local player on its own only when its key has auto-pick on and every hard
+  // filter passes, and says why in a plain "skipped:" notice when it does not. The same cases run on every
+  // surface. A file named claude-capped in the home folder makes Claude look out of usage.
+  async function roster(surface, call) {
+    const wait = { progress: false, wait_seconds: 40 };
+    const cap = path.join(root, 'claude-capped');
+    const aliases = ['qwen', 'reef', 'pond', 'lake', 'gate'];
+    const only = alias => { for (const name of aliases) keys.edit('auto', 'local', name, name === alias ? 'on' : 'off'); };
+    const clean = () => db.prepare('DELETE FROM connector_runs WHERE started IS NULL AND account_id = ?').run(surface.account);
+    const plan = async args => {
+      clean();
+      const reply = await call('plan_run', { recall: false, ...args });
+      assert.equal(reply.error, undefined, JSON.stringify(reply));
+      return reply;
+    };
+    const team = reply => stored(reply.plan_id).players;
+    const finish = args => call('run', { recall: false, ...wait, ...args });
+    const away = 'Picked player local:qwen was skipped because your PC is off or asleep (unreachable). Continuing with the other players.';
+    const plain = 'Qwen is unreachable (your PC may be off, asleep, or llama-server is not running). Start it on your PC or pick another player.';
+    const pick = 'Picked Qwen (local, $0): a subscription player is capped, unavailable or signed out.';
+    const task = 'Compare two designs';
+    const alsoSent = 'This private request will also be sent to Claude (cloud). Name only qwen to keep it on your PC.';
+    // A private request that Qwen could not take goes to the cloud players only, and the notice says why.
+    const notQwen = reason => `Qwen is not available (${reason}), so this private request will be sent to Claude and Codex (cloud). ` +
+      'Name only qwen to keep it on your PC.';
+    try {
+      // A healthy subscription pair is never replaced, and Qwen is not added to it.
+      only(null);
+      const disabled = await plan({ task: task + ' privately' });
+      assert.ok(disabled.notices.includes(notQwen('auto-pick is off')), JSON.stringify(disabled.notices));
+      only('qwen');
+      const ordinary = await plan({ task });
+      assert.deepEqual(team(ordinary), ['claude', 'codex'], surface.name + JSON.stringify(ordinary.notices));
+      assert.ok(ordinary.notices.includes('skipped: Qwen, subscription players are available'), JSON.stringify(ordinary.notices));
+      for (const label of ['Reef', 'Pond', 'Lake', 'Gate']) assert.ok(ordinary.notices.includes(`skipped: ${label}, auto-pick is off`));
+      // A private request puts Qwen first, with one cloud player so two providers play.
+      const priv = await plan({ task: task + ' privately' });
+      assert.deepEqual(team(priv), ['local:qwen', 'claude']);
+      assert.deepEqual(stored(priv.plan_id).auto_locals, ['local:qwen']);
+      assert.equal(stored(priv.plan_id).auto_player, undefined);
+      const [first] = priv.disclosures;
+      assert.deepEqual([first.player, first.provider, first.via, first.billing, first.cost_usd, first.runs_on, first.web, first.model_class, first.context_tokens],
+        ['local:qwen', 'local', 'local_openai', 'local', 0, 'this machine (local)', false, 'local_chat', 262144]);
+      assert.deepEqual([first.inputs, first.session], [{ text: true, images: false }, { kind: 'stateless_http', max_slots: 1 }]);
+      assert.deepEqual(priv.web_access[0], { player: 'local:qwen', web: 'none' });
+      // The plan and the run both say the cloud player will also see the private request, by display name.
+      assert.ok(priv.notices.includes(alsoSent), JSON.stringify(priv.notices));
+      assert.ok(!hostBits.some(bit => JSON.stringify(priv.notices).includes(bit)), JSON.stringify(priv.notices));
+      const privRun = await call('start_run', { plan_id: priv.plan_id, ...wait });
+      assert.equal(privRun.status, 'completed', JSON.stringify(privRun));
+      assert.ok(row(privRun.run_id).notices.includes(alsoSent), JSON.stringify(row(privRun.run_id).notices));
+      // Local or private reasoning is a private request too.
+      for (const phrase of ['with local reasoning', 'with private reasoning']) {
+        const reasoned = await plan({ task: `${task} ${phrase}` });
+        assert.deepEqual(team(reasoned), ['local:qwen', 'claude'], phrase);
+        assert.ok(reasoned.notices.includes(alsoSent), JSON.stringify(reasoned.notices));
+      }
+      const mixed = await plan({ task: task + ' privately', players: ['qwen', 'claude'] });
+      assert.ok(mixed.notices.includes(alsoSent), JSON.stringify(mixed.notices));
+      const namedCloud = await plan({ task: task + ' offline', players: ['codex'] });
+      assert.ok(namedCloud.notices.some(line => line.includes('sent to Codex (cloud)')), JSON.stringify(namedCloud.notices));
+      // An ordinary task that is not private says nothing of the kind.
+      assert.ok(!ordinary.notices.some(text => /private request/.test(text)), JSON.stringify(ordinary.notices));
+      // An offline request while a subscription player is capped does the same.
+      fs.writeFileSync(cap, '');
+      assert.deepEqual(team(await plan({ task, web: false })), ['local:qwen', 'codex']);
+      const freeGap = await plan({ task: task + ' without paying', web: false });
+      assert.deepEqual(team(freeGap), ['codex', 'local:qwen']);
+      assert.ok(freeGap.notices.includes('Picked Qwen (local, $0): the request asks for a free player.'));
+      // On an ordinary online task, a capped subscription player lets Qwen stand in beside the other one.
+      const capped = await plan({ task });
+      assert.deepEqual(team(capped), ['codex', 'local:qwen']);
+      assert.ok(capped.notices.includes(pick), JSON.stringify(capped.notices));
+      const ran = await call('start_run', { plan_id: capped.plan_id, ...wait });
+      assert.equal(ran.status, 'completed', JSON.stringify(ran));
+      assert.equal(ran.result.player, 'codex');
+      const record = row(ran.run_id);
+      assert.deepEqual(speakers(record), ['codex', 'local:qwen', 'codex']);
+      assert.equal(record.local_only, false);
+      const searched = await plan({ task, web: true });
+      assert.deepEqual(team(searched), ['codex', 'local:qwen']);
+      assert.deepEqual(searched.web_access, [{ player: 'codex', web: 'search only, no URL fetching' }, { player: 'local:qwen', web: 'none' }]);
+      assert.deepEqual(team(await plan({ task, mode: 'relay', turns: 2 })), ['codex', 'local:qwen']);
+      note('spar picks a local player when auto-pick is on: private requests first, a capped provider filled in, never two healthy ones replaced', surface);
+
+      // The PC goes away after the plan. An auto-picked Qwen is skipped and the other player finishes.
+      const lost = await plan({ task });
+      options.drop = true;
+      let dropped;
+      try { dropped = await call('start_run', { plan_id: lost.plan_id, ...wait }); } finally { delete options.drop; }
+      assert.equal(dropped.status, 'completed', JSON.stringify(dropped));
+      assert.equal(dropped.result.player, 'codex');
+      const droppedRecord = row(dropped.run_id);
+      assert.ok(droppedRecord.notices.includes(away), JSON.stringify(droppedRecord.notices));
+      assert.equal(droppedRecord.turns[1].attempts[0].error_code, 'local_unreachable');
+      // The same in a relay: its failed turn stays in the record with its error code, it never answered,
+      // and the run ends well.
+      const relayLost = await plan({ task, mode: 'relay', turns: 2 });
+      options.drop = true;
+      let relayed;
+      try { relayed = await call('start_run', { plan_id: relayLost.plan_id, ...wait }); } finally { delete options.drop; }
+      assert.equal(relayed.status, 'completed', JSON.stringify(relayed));
+      const relayedRecord = row(relayed.run_id);
+      assert.ok(relayedRecord.notices.includes(away), JSON.stringify(relayedRecord.notices));
+      assert.deepEqual(speakers(relayedRecord), ['codex', 'local:qwen']);
+      assert.equal(relayedRecord.turns[1].attempts.at(-1).error_code, 'local_unreachable');
+      assert.equal(relayedRecord.turns[1].attempts.at(-1).reply, undefined);
+      assert.deepEqual(relayedRecord.outcome.completed_turns, 1);
+
+      // A named Qwen that drops mid-turn is never skipped quietly.
+      options.drop = true;
+      try {
+        const debate = await finish({ task, players: ['qwen', cloud] });
+        assert.equal(debate.status, 'completed', JSON.stringify(debate));
+        const debated = row(debate.run_id);
+        assert.equal(debated.turns[0].attempts[0].error_code, 'local_unreachable');
+        assert.ok(debated.warnings.includes('Qwen became unreachable (your PC may be off or asleep).'), JSON.stringify(debated.warnings));
+        assert.ok(!debated.notices?.some(text => text.startsWith('Picked player')));
+        const none = row((await finish({ task, players: ['qwen', 'reef'] })).run_id);
+        assert.deepEqual([none.outcome.ended_reason, none.outcome.error_code], ['error', 'no_answers']);
+        const relay = row((await finish({ task, players: [cloud, 'qwen'], mode: 'relay', turns: 2 })).run_id);
+        assert.deepEqual([relay.outcome.ended_reason, relay.outcome.error_code, relay.outcome.completed_turns], ['error', 'local_unreachable', 1]);
+        assert.ok(relay.warnings.includes(plain), JSON.stringify(relay.warnings));
+        const alone = row((await call('consult', { player: 'qwen', question: 'A quick question', recall: false, ...wait })).run_id);
+        assert.deepEqual([alone.outcome.ended_reason, alone.outcome.error_code], ['error', 'local_unreachable']);
+        assert.ok(alone.warnings.includes(plain), JSON.stringify(alone.warnings));
+      } finally { delete options.drop; }
+      note('an auto-picked local player that drops mid-run is skipped and the others finish, a named one records local_unreachable', surface);
+
+      // Hard filters, one local player at a time, with healthy subscription players.
+      fs.rmSync(cap);
+      for (const [alias, label, reason] of [['pond', 'Pond', 'PC is off or asleep (unreachable)'],
+        ['lake', 'Lake', 'PC is off or asleep (unreachable)'], ['gate', 'Gate', 'API key rejected']]) {
+        only(alias);
+        const reply = await plan({ task });
+        assert.deepEqual(team(reply), ['claude', 'codex']);
+        assert.ok(reply.notices.includes(`skipped: ${label}, ${reason}`), JSON.stringify(reply.notices));
+      }
+      only('pond');
+      const offline = await plan({ task: task + ' with private reasoning' });
+      assert.ok(offline.notices.includes('Pond is not available (PC is off or asleep (unreachable)), so this private request ' +
+        'will be sent to Claude and Codex (cloud). Name only pond to keep it on your PC.'), JSON.stringify(offline.notices));
+      only('qwen');
+      const image = await plan({ task: 'Generate an image of a blue lake privately' });
+      assert.deepEqual(team(image), ['claude', 'codex']);
+      assert.ok(image.notices.includes('skipped: Qwen, does not accept image input'), JSON.stringify(image.notices));
+      assert.ok(image.notices.includes(notQwen('does not accept image input')), JSON.stringify(image.notices));
+      assert.ok(!image.notices.some(text => /^This private request/.test(text)), JSON.stringify(image.notices));
+      // Reef has an 8192 token window: a small task fits, a long one is skipped, and a named long one is refused.
+      only('reef');
+      assert.deepEqual(team(await plan({ task: task + ' privately' })), ['local:reef', 'claude']);
+      const big = 'Compare these designs. ' + 'blue lake supply '.repeat(800);
+      const long = await plan({ task: big });
+      assert.deepEqual(team(long), ['claude', 'codex']);
+      assert.ok(long.notices.includes('skipped: Reef, prompt exceeds 8k context window'), JSON.stringify(long.notices));
+      assert.ok(!long.notices.some(text => /private request/.test(text)), JSON.stringify(long.notices));
+      const longPrivate = await plan({ task: big + 'privately' });
+      assert.deepEqual(team(longPrivate), ['claude', 'codex']);
+      assert.ok(longPrivate.notices.includes('Reef is not available (prompt exceeds 8k context window), so this private request ' +
+        'will be sent to Claude and Codex (cloud). Name only reef to keep it on your PC.'), JSON.stringify(longPrivate.notices));
+      clean();
+      const posts = qwen.state.posts;
+      const plans = count('connector_runs');
+      const refused = await call('plan_run', { task: big, players: ['reef', cloud], recall: false });
+      assert.match(refused.error, /^Reef: prompt exceeds 8k context window\. Shorten the task or pick another player\./);
+      assert.deepEqual([count('connector_runs'), qwen.state.posts], [plans, posts]);
+      assert.equal((await call('plan_run', { task: big, players: ['qwen', cloud], recall: false })).error, undefined);
+      // A busy slot with two idle subscription players is skipped. With one, Qwen still goes and queues.
+      only('qwen');
+      const blocker = new AbortController();
+      options.hang = true;
+      const seen = qwen.state.chats.length;
+      const held = assert.rejects(local.makePlayer('qwen').play({ prompt: 'Hold', signal: blocker.signal }), { name: 'AbortError' });
+      try {
+        // A new chat, not an earlier "Hold" that is still the last one on the server.
+        await until(() => qwen.state.chats.length > seen && qwen.state.chats.at(-1).messages.at(-1).content === 'Hold');
+        delete options.hang;
+        const busy = await plan({ task: task + ' privately' });
+        assert.deepEqual(team(busy), ['claude', 'codex']);
+        assert.ok(busy.notices.includes('skipped: Qwen, busy'), JSON.stringify(busy.notices));
+        assert.ok(busy.notices.includes(notQwen('busy')), JSON.stringify(busy.notices));
+        fs.writeFileSync(cap, '');
+        assert.deepEqual(team(await plan({ task })), ['codex', 'local:qwen']);
+        fs.rmSync(cap);
+      } finally {
+        delete options.hang;
+        blocker.abort();
+        await held;
+      }
+      note('hard filters skip a local player with a plain notice: image, context, unreachable, key rejected and busy', surface);
+      note('a private request names the cloud players that will also see it, or says plainly why Qwen was left out', surface);
+
+      // A request for a free player lets Qwen join beside a healthy pair, last, never first. It is not a
+      // private request, so there is no privacy notice, and every hard filter still applies.
+      only('qwen');
+      const freePick = 'Picked Qwen (local, $0): the request asks for a free player.';
+      for (const phrase of ['with a free model', 'with a free player', 'at no cost', 'at no cost to me', 'without paying', 'use qwen for free']) {
+        const joined = await plan({ task: `${task} ${phrase}` });
+        assert.deepEqual(team(joined), ['claude', 'codex', 'local:qwen'], phrase + JSON.stringify(joined.notices));
+        assert.ok(joined.notices.includes(freePick), JSON.stringify(joined.notices));
+        assert.ok(!joined.notices.some(text => /private request/.test(text)), JSON.stringify(joined.notices));
+        assert.deepEqual(stored(joined.plan_id).auto_locals, ['local:qwen']);
+      }
+      const freeAsk = await plan({ task: task + ' with a free model' });
+      const freeRun = await call('start_run', { plan_id: freeAsk.plan_id, ...wait });
+      assert.equal(freeRun.status, 'completed', JSON.stringify(freeRun));
+      const freeRecord = row(freeRun.run_id);
+      assert.ok(freeRecord.notices.includes(freePick), JSON.stringify(freeRecord.notices));
+      assert.ok(speakers(freeRecord).includes('local:qwen'), JSON.stringify(speakers(freeRecord)));
+      assert.equal(freeRecord.local_only, false);
+      // A word like "free" alone asks for nothing, so the healthy pair stays as it is.
+      const plainFree = await plan({ task: task + ' for a free speech blog' });
+      assert.deepEqual(team(plainFree), ['claude', 'codex']);
+      assert.ok(plainFree.notices.includes('skipped: Qwen, subscription players are available'), JSON.stringify(plainFree.notices));
+      // The auto flag, the roster limit and the other hard filters still decide.
+      const relayFree = await plan({ task: task + ' with a free model', mode: 'relay', turns: 2 });
+      assert.deepEqual(team(relayFree), ['claude', 'codex']);
+      assert.ok(relayFree.notices.includes('skipped: Qwen, roster limit 2'), JSON.stringify(relayFree.notices));
+      const freeImage = await plan({ task: 'Generate an image of a blue lake with a free model' });
+      assert.deepEqual(team(freeImage), ['claude', 'codex']);
+      assert.ok(freeImage.notices.includes('skipped: Qwen, does not accept image input'), JSON.stringify(freeImage.notices));
+      only('pond');
+      const freeOff = await plan({ task: task + ' with a free model' });
+      assert.deepEqual(team(freeOff), ['claude', 'codex']);
+      assert.ok(freeOff.notices.includes('skipped: Qwen, auto-pick is off'), JSON.stringify(freeOff.notices));
+      note('a request for a free player lets Qwen join beside a healthy pair, under every hard filter', surface);
+      only('qwen');
+
+      // The always-player may be a local player. It joins under the same filters.
+      setting('always-player:local:qwen', true);
+      const always = await plan({ task });
+      assert.deepEqual(team(always), ['local:qwen', 'claude', 'codex']);
+      assert.ok(always.notices.includes('Added always-player local:qwen.'), JSON.stringify(always.notices));
+      assert.deepEqual(stored(always.plan_id).auto_locals, ['local:qwen']);
+      const beside = await plan({ task, players: [cloud, 'reef'] });
+      assert.deepEqual(team(beside), [cloud, 'local:reef', 'local:qwen']);
+      assert.deepEqual(stored(beside.plan_id).auto_locals, ['local:qwen']);
+      // Web search needs a player that can search beside it, and none here can.
+      const webless = await plan({ task, players: [cloud, 'reef'], web: true });
+      assert.deepEqual(team(webless), [cloud, 'local:reef']);
+      assert.ok(webless.notices.includes('skipped: Qwen, no web search'), JSON.stringify(webless.notices));
+      only('pond');
+      const off = await plan({ task });
+      assert.deepEqual(team(off), ['claude', 'codex']);
+      assert.ok(off.notices.includes('skipped: Qwen, auto-pick is off'), JSON.stringify(off.notices));
+      note('a local always-player joins runs, except when a filter refuses it with its notice', surface);
+    } finally {
+      setting('always-player:local:qwen', false);
+      fs.rmSync(cap, { force: true });
+      delete options.drop;
+      delete options.hang;
+      only(undefined);
+      clean();
+    }
+  }
+
   async function suite(surface, queued) {
     const call = async (tool, args) => {
       const result = await surface.call(tool, args);
@@ -229,13 +494,15 @@ async function main() {
     const before = qwen.state.requests;
     const listed = await call('list_players', { limit: 100 });
     const item = id => listed.items.find(entry => entry.id === id);
+    // The V1 descriptor: what a local chat model takes, how it is served, and how much it can read.
     const shown = { kind: 'local', billing: 'local', cost_usd: 0, provider: 'local', busy: false, signed_in: null,
-      signed_in_note: 'A local player needs no sign-in.' };
-    assert.deepEqual(item('local:qwen'), { id: 'local:qwen', name: 'Qwen', ...shown, runs_on: 'this machine (local)',
+      signed_in_note: 'A local player needs no sign-in.', model_class: 'local_chat', inputs: { text: true, images: false },
+      session: { kind: 'stateless_http', max_slots: 1 }, auto_pick: false };
+    assert.deepEqual(item('local:qwen'), { id: 'local:qwen', name: 'Qwen', ...shown, context_tokens: 262144, runs_on: 'this machine (local)',
       available: true, reachable: true, aliases: ['qwen'] });
-    assert.deepEqual(item('local:pond'), { id: 'local:pond', name: 'Pond', ...shown, runs_on: 'this machine (local)',
+    assert.deepEqual(item('local:pond'), { id: 'local:pond', name: 'Pond', ...shown, context_tokens: 8192, runs_on: 'this machine (local)',
       available: false, reachable: false, reason: 'PC is off, asleep, or Pond is not reachable right now.', aliases: ['pond'] });
-    assert.deepEqual(item('local:lake'), { id: 'local:lake', name: 'Lake', ...shown, runs_on: 'your PC (tailnet-only)',
+    assert.deepEqual(item('local:lake'), { id: 'local:lake', name: 'Lake', ...shown, context_tokens: 8192, runs_on: 'your PC (tailnet-only)',
       available: false, reachable: false, reason: 'PC is off, asleep, or Lake is not reachable right now.', aliases: ['lake'] });
     assert.equal(item('local:reef').available, true);
     // The health check is shared for 30 seconds, so a second listing asks the server nothing new.
@@ -340,11 +607,14 @@ async function main() {
     assert.equal(db.prepare('SELECT started FROM connector_runs WHERE id = ?').get(plan.plan_id).started, null);
     note('an unreachable named local player is refused before anything starts and is never swapped', surface);
 
-    // 5. Never in automatic rosters, recommendations or the always-player.
+    // 5. With auto-pick off (the default), never in automatic rosters, recommendations or the always-player.
+    // A plan that considered a local player says so plainly.
     const automatic = await call('plan_run', { task: 'Compare two designs', recall: false });
     assert.equal(automatic.error, undefined, JSON.stringify(automatic));
     assert.ok(!stored(automatic.plan_id).players.some(id => id.startsWith('local:')));
-    assert.doesNotMatch(JSON.stringify(automatic), /qwen|reef|pond|lake/i);
+    for (const label of ['Qwen', 'Reef', 'Pond', 'Lake']) {
+      assert.ok(automatic.notices.includes(`skipped: ${label}, auto-pick is off`), JSON.stringify(automatic.notices));
+    }
     setting('always-player:local:qwen', true);
     const picked = await call('plan_run', { task: 'Compare two designs', recall: false });
     const named = await call('plan_run', { task: 'Compare two designs', players: ['claude', 'codex'], recall: false });
@@ -353,7 +623,7 @@ async function main() {
     assert.ok(!stored(picked.plan_id).players.some(id => id.startsWith('local:')));
     assert.deepEqual(stored(named.plan_id).players, ['claude', 'codex']);
     for (const planned of [picked, named]) {
-      assert.ok(planned.notices.includes('Always-player local:qwen is unavailable. Continuing without it.'), JSON.stringify(planned.notices));
+      assert.ok(planned.notices.includes('skipped: Qwen, auto-pick is off'), JSON.stringify(planned.notices));
     }
     // A run of only local players never adds a cloud always-player, so the task stays on this machine.
     setting('always-player:claude', true);
@@ -361,8 +631,9 @@ async function main() {
     setting('always-player:claude', false);
     assert.deepEqual(stored(home.plan_id).players, ['local:qwen', 'local:reef']);
     assert.ok(home.notices.some(text => /^Always-player claude was skipped: this run uses only local players/.test(text)), JSON.stringify(home.notices));
-    note('a local player is never in an automatic roster, a recommendation or the always-player', surface);
+    note('with auto-pick off a local player is never in an automatic roster, a recommendation or the always-player, and the plan says so', surface);
 
+    await roster(surface, call);
     if (queued) await queue(surface, call);
     db.prepare('DELETE FROM connector_runs WHERE started IS NULL AND account_id = ?').run(surface.account);
   }

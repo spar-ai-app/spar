@@ -60,12 +60,107 @@ async function policy(ok) {
     assert.equal((await local.address('https://localhost')).zone, 'loopback');
   } finally { dns.lookup = lookup; }
   ok('local address ranges, DNS pinning, connector and automatic selection refusals');
+  // A local player fills a gap only: fewer than two healthy subscription players. A provider that was
+  // never signed in is not a gap while two others are healthy, because only healthy players are counted.
+  const rules = require('../lib/roster');
+  assert.deepEqual([0, 1, 2, 3].map(rules.hasGap), [true, true, false, false]);
+  ok('a local player fills a gap of fewer than two healthy subscription players');
+  // A private request is local or private reasoning too. A free request is a separate trigger: it is not private.
+  for (const text of ['Think it over with local reasoning', 'Use private reasoning for this', 'Answer privately']) {
+    assert(rules.privateRequest(text) && !rules.freeRequest(text), text);
+  }
+  for (const text of ['Use a free model for this', 'Pick a free player', 'Do it at no cost', 'Do it with no cost',
+    'Answer without paying', 'Use Qwen for free', 'Use the local model for free']) {
+    assert(rules.freeRequest(text), text);
+  }
+  for (const text of ['A free speech essay', 'Sugar-free recipes', 'Free of charge shipping policy', 'The no costs clause', 'Pay for it']) {
+    assert(!rules.freeRequest(text) && !rules.privateRequest(text), text);
+  }
+  assert(!rules.privateRequest('Use a free model for this'));
+  // The privacy notice names cloud players by display name, never an address, and says plainly when the
+  // local player was left out.
+  const seated = { seated: { alias: 'qwen', name: 'Qwen' } };
+  assert.equal(rules.privacyNotice('Write it privately', ['claude'], seated),
+    'This private request will also be sent to Claude (cloud). Name only qwen to keep it on your PC.');
+  assert.equal(rules.privacyNotice('Write it privately', ['claude@work', 'codex', 'claude'], seated),
+    'This private request will also be sent to Claude and Codex (cloud). Name only qwen to keep it on your PC.');
+  assert.equal(rules.privacyNotice('Write it privately', ['claude', 'codex', 'gemini'], seated),
+    'This private request will also be sent to Claude, Codex and Gemini (cloud). Name only qwen to keep it on your PC.');
+  const skipped = { skipped: { alias: 'qwen', name: 'Qwen', reason: 'PC is off or asleep (unreachable)' } };
+  assert.equal(rules.privacyNotice('Write it offline', ['claude', 'codex'], skipped),
+    'Qwen is not available (PC is off or asleep (unreachable)), so this private request will be sent to Claude and Codex (cloud). ' +
+    'Name only qwen to keep it on your PC.');
+  assert.equal(rules.privacyNotice('Write a note', ['claude'], seated), null);
+  assert.equal(rules.privacyNotice('Write it privately', [], seated), null);
+  assert.equal(rules.privacyNotice('Write it privately', ['claude']), null);
+  // Of the local players left out, one with auto-pick on is named before one with it off.
+  const items = [{ id: 'a', reason: rules.reasons.off }, { id: 'b', reason: rules.reasons.busy }, { id: 'c', reason: null }];
+  assert.equal(rules.leftOut(items).id, 'b');
+  assert.equal(rules.leftOut(items.slice(0, 1)).id, 'a');
+  assert.equal(rules.leftOut(items.slice(2)), undefined);
+  ok('private requests name the cloud players that see them, and a free request is its own trigger');
 }
 
-function cli(home, args, input = '', success = true) {
+// The terminal roster, through spar plan: a local player with auto-pick on is picked on its own only for
+// a private request or to fill a gap, and the plan says plainly why it was left out.
+async function terminalRoster(run, ok) {
+  const reply = '<answer>' + JSON.stringify([{ title: 'Write a note', type: 'writing', size: 'small' }]) + '</answer>';
+  const plan = async (task, env) => {
+    const result = await run(['plan', '--json', task], '', true, { FAKE_REPLY: reply, FAKE_PASS_AT: '99', FAKE_FAIL: '',
+      SPAR_MANAGED_PATHS: '', ...env });
+    return { ...result, json: JSON.parse(result.out) };
+  };
+  const never = 'skipped: Pond, subscription players are available';
+  const healthy = await plan('Write a note');
+  assert(healthy.json.notices.includes(never), JSON.stringify(healthy.json.notices));
+  assert(healthy.json.notices.some(line => /^skipped: .+, auto-pick is off$/.test(line)), JSON.stringify(healthy.json.notices));
+  assert(!healthy.json.players.some(player => player.startsWith('local:')));
+  // Gemini is not signed in, but Claude and Codex are healthy, so there is no gap and no local player.
+  const unsigned = await plan('Write a note', { FAKE_SIGNED_OUT: 'agy' });
+  assert.match(unsigned.err, /Skipping gemini: not signed in/);
+  assert(unsigned.json.notices.includes(never), JSON.stringify(unsigned.json.notices));
+  assert(!unsigned.json.players.some(player => player.startsWith('local:')));
+  assert(unsigned.json.pieces.every(piece => !piece.player.startsWith('local:')));
+  // A private request puts the local player first.
+  const priv = await plan('Write a note privately');
+  assert.equal(priv.json.pieces[0].player, 'local:pond');
+  assert.match(priv.err, /local:pond via local_openai \| local \| \$0/);
+  assert(priv.json.notices.includes('This private request will also be sent to Claude (cloud). Name only pond to keep it on your PC.'), priv.err);
+  const noCost = await plan('Write a note without paying');
+  assert(noCost.json.players.includes('local:pond'));
+  assert(!noCost.json.notices.some(line => line.includes('private request')));
+  ok('spar plan considers a local player for privacy, free requests and gaps and discloses the cloud planner');
+
+  // A terminal match with no player named: the header lines say who will see a private request, and a
+  // free request seats the local player. Qwen has auto-pick off here and Pond has it on.
+  const match = (task, env) => run(['--auto', '--turns', '1', '--no-history', task], '', true,
+    { FAKE_FAIL: '', FAKE_SIGNED_OUT: '', SPAR_MANAGED_PATHS: '', ...env });
+  const seated = await match('Write a note privately');
+  assert(seated.err.includes('Picked Pond (local, $0): a private, local or offline request.'), seated.err);
+  assert(seated.err.includes('This private request will also be sent to Claude (cloud). Name only pond to keep it on your PC.'), seated.err);
+  const named = await run(['--auto', '--left', 'claude', '--right', 'local:pond', '--turns', '1', 'Use private reasoning']);
+  assert(named.err.includes('This private request will also be sent to Claude (cloud). Name only pond to keep it on your PC.'), named.err);
+  // Pond cannot take an image, so the private request goes to the cloud players only, and says so.
+  const left = await match('Generate an image of a blue lake privately');
+  assert(left.err.includes('skipped: Pond, does not accept image input'), left.err);
+  assert(left.err.includes('Pond is not available (does not accept image input), so this private request will be sent to ' +
+    'Claude and Codex (cloud). Name only pond to keep it on your PC.'), left.err);
+  assert(!left.err.includes('Picked Pond'), left.err);
+  // A request for a free player seats Pond beside the first healthy player. It is not a private request.
+  const free = await match('Write a note with a free model');
+  assert(free.err.includes('Picked Pond (local, $0): the request asks for a free player.'), free.err);
+  assert(!/private request/.test(free.err), free.err);
+  // A word like "free" alone asks for nothing.
+  const plain = await match('Write a note for a free speech blog');
+  assert(plain.err.includes('skipped: Pond, subscription players are available'), plain.err);
+  assert(!plain.err.includes('Picked Pond') && !/private request/.test(plain.err), plain.err);
+  ok('a terminal match says who will see a private request, and a free request seats the local player');
+}
+
+function cli(home, args, input = '', success = true, extra = {}) {
   const env = { ...process.env, HOME: home, USERPROFILE: home, SPAR_HUB_DIR: path.join(home, 'hub'),
     FAKE_STATE: home, NO_COLOR: '1', SPAR_TEST_DISABLE_API_KEYCHAIN: '1',
-    PATH: path.resolve(__dirname, 'fakes/bin') + path.delimiter + process.env.PATH };
+    PATH: path.resolve(__dirname, 'fakes/bin') + path.delimiter + process.env.PATH, ...extra };
   const argv = ['-r', require.resolve('./fakes/local-cli'), require.resolve('../bin/spar'), ...args];
   assert(!JSON.stringify(argv).includes(secret));
   return new Promise((resolve, reject) => {
@@ -544,6 +639,7 @@ module.exports = async function localTests(ok, sqlite) {
       const pending = path.join(home, '.spar/history-pending');
       assert(fs.readdirSync(pending).some(name => fs.readFileSync(path.join(pending, name), 'utf8').includes('"local_only":true')));
     }
+    await terminalRoster((args, input, success, env) => cli(home, args, input, success, env), ok);
     assert.match((await run(['players', 'list'])).err, /local:qwen .*ready/);
     assert.match((await run(['doctor'])).err, /local:qwen .*ready/);
     await run(['keys', 'remove', 'local', 'pond'], '', false);
