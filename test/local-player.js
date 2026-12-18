@@ -116,12 +116,33 @@ async function policy(ok) {
 
 // The terminal roster, through spar plan: a local player with auto-pick on is picked on its own only for
 // a private request or to fill a gap, and the plan says plainly why it was left out.
-async function terminalRoster(run, ok) {
+async function terminalRoster(run, ok, home, sqlite) {
+  // Both local keys are eligible, but no cloud CLI is installed.
+  keys.edit('auto', 'local', 'qwen', 'on');
+  try {
+    const empty = { PATH: home, SPAR_MANAGED_PATHS: '' };
+    for (const task of ['Write a note', 'Write a note offline', 'Write a note privately', 'Write a note without paying']) {
+      const refused = await run(['--auto', '--turns', '2', task], '', false, empty);
+      assert.match(refused.err, /no other player is available/);
+      assert.doesNotMatch(refused.err, /Local-only run| · turn 1/);
+      const fallback = JSON.parse((await run(['plan', '--json', task], '', false, empty)).out);
+      assert.equal(fallback.ok, false);
+      assert.match(fallback.fallback, /no signed-in chat player/);
+      assert(!fallback.local_only);
+      assert(!fallback.players.some(name => name.startsWith('local:')), JSON.stringify(fallback));
+      assert(fallback.pieces.every(piece => !piece.player));
+    }
+  } finally {
+    keys.edit('auto', 'local', 'qwen', 'off');
+  }
   const reply = '<answer>' + JSON.stringify([{ title: 'Write a note', type: 'writing', size: 'small' }]) + '</answer>';
   const plan = async (task, env) => {
     const result = await run(['plan', '--json', task], '', true, { FAKE_REPLY: reply, FAKE_PASS_AT: '99', FAKE_FAIL: '',
       SPAR_MANAGED_PATHS: '', ...env });
-    return { ...result, json: JSON.parse(result.out) };
+    const json = JSON.parse(result.out);
+    assert(json.players.includes(json.planner) && !json.planner.startsWith('local:'), result.out);
+    assert(!json.local_only && !json.disclosures?.some(item => item.local_only), result.out);
+    return { ...result, json };
   };
   const draft = await run(['plan', '--json', '--players', 'local:qwen,claude', 'Draft and check a note'], '', true, {
     FAKE_REPLY: '<answer>' + JSON.stringify([
@@ -147,6 +168,8 @@ async function terminalRoster(run, ok) {
   assert.equal(priv.json.pieces[0].player, 'local:pond');
   assert.match(priv.err, /local:pond via local_openai \| local \| \$0/);
   assert(priv.json.notices.includes('This private request will also be sent to Claude (cloud). Name only pond to keep it on your PC.'), priv.err);
+  assert((await plan('Write a note offline')).json.players.includes('local:pond'));
+  await plan('Write a note privately', { FAKE_SIGNED_OUT: 'codex' });
   const noCost = await plan('Write a note without paying');
   assert(noCost.json.players.includes('local:pond'));
   assert(!noCost.json.notices.some(line => line.includes('private request')));
@@ -154,8 +177,27 @@ async function terminalRoster(run, ok) {
 
   // A terminal match with no player named: the header lines say who will see a private request, and a
   // free request seats the local player. Qwen has auto-pick off here and Pond has it on.
-  const match = (task, env) => run(['--auto', '--turns', '1', '--no-history', task], '', true,
-    { FAKE_FAIL: '', FAKE_SIGNED_OUT: '', SPAR_MANAGED_PATHS: '', ...env });
+  const match = async (task, env) => {
+    const result = await run(['--auto', '--turns', '1', task], '', true,
+      { FAKE_FAIL: '', FAKE_SIGNED_OUT: '', SPAR_MANAGED_PATHS: '', ...env });
+    let record;
+    if (sqlite) {
+      const db = require('../lib/hub/store').openHub(path.join(home, 'hub'));
+      try { record = JSON.parse(db.prepare('SELECT raw_json FROM matches ORDER BY rowid DESC LIMIT 1').get().raw_json); }
+      finally { db.close(); }
+    } else {
+      const pending = path.join(home, '.spar/history-pending');
+      record = fs.readdirSync(pending).filter(name => name.endsWith('.jsonl'))
+        .map(name => JSON.parse(fs.readFileSync(path.join(pending, name), 'utf8')))
+        .find(entry => entry.task === task && entry.kind !== 'plan' && entry.turns.length);
+    }
+    assert.equal(record.task, task);
+    assert(record.players.some(player => ['claude', 'codex'].includes(player.id)));
+    assert(!record.local_only);
+    if (result.err.includes('Picked Pond')) assert(record.players.some(player => player.id === 'local:pond'));
+    return result;
+  };
+  assert.match((await match('Write a note offline', { FAKE_SIGNED_OUT: 'codex' })).err, /Picked Pond/);
   const seated = await match('Write a note privately');
   assert(seated.err.includes('Picked Pond (local, $0): a private, local or offline request.'), seated.err);
   assert(seated.err.includes('This private request will also be sent to Claude (cloud). Name only pond to keep it on your PC.'), seated.err);
@@ -269,8 +311,11 @@ async function replay(home, run, ok) {
       CREATE TRIGGER sync_matches_UPDATE AFTER UPDATE ON matches BEGIN SELECT 1; END;`);
   } finally { db.close(); }
   const args = ['--auto', '--web', '--left', id, '--recall-project', 'Lake'];
+  const preview = JSON.parse((await run(['plan', '--json', '--players', id, 'Private note'])).out);
+  assert(preview.local_only && preview.disclosures[0].local_only && preview.web === false);
+  assert(preview.notices.includes('Cloud always-player claude was skipped to keep this run local-only.'));
   const consult = await run([...args, '--turns', '1', 'Private note'], secret);
-  assert.match(consult.err, /Local-only run: Qwen runs on/);
+  assert(consult.err.includes('Local-only run: Qwen runs on your PC ($0). Spar makes zero cloud model calls; outputs are recorded locally for replay and kept out of cloud sync.'));
   assert.match(consult.err, /Cloud always-player claude was skipped/);
   assert.match(consult.out, /Blue Lake Supply/);
   const debate = await run([...args, '--right', 'local:pond', '--turns', '3', 'Private debate']);
@@ -287,7 +332,8 @@ async function replay(home, run, ok) {
       assert.equal(sync.outgoing(db, { entity: 'matches', id: row.id }, 'fixture'), null);
     }
     const messages = db.prepare('SELECT * FROM messages').all();
-    assert.equal(messages.length, 4);
+    assert.equal(messages.length, 6);
+    assert.equal(messages.filter(message => message.content.includes('Choose a blue boat')).length, 3);
     assert(!JSON.stringify(messages).includes(secret));
     assert.equal(db.prepare('SELECT count(*) n FROM local_only_messages').get().n, messages.length);
     assert.match(messages[0].content, /Choose a blue boat/);
@@ -575,6 +621,19 @@ module.exports = async function localTests(ok, sqlite) {
     // subprocesses load (local-cli). Install it before the first in-process play() reads a key.
     require('./fakes/windows-dpapi');
     await policy(ok);
+    const drafts = [];
+    const drafter = name => ({ name, runs_on: 'this machine', id: 'local:' + name.toLowerCase(), api: true, kind: 'local',
+      play: async ({ prompt }) => {
+        drafts.push({ name, prompt });
+        return { text: name + ' draft' };
+      } });
+    const result = await require('../lib/match').play({ leftAgent: drafter('Qwen'), rightAgent: drafter('Pond'),
+      turns: 3, task: 'Private note', models: {}, efforts: {}, quiet: true, noHistory: true,
+      recall: { line: 'Local recall', text: { left: 'Lake fact', right: 'Lake fact' }, search: {} } });
+    assert.deepEqual(drafts.map(draft => draft.name), ['Qwen', 'Pond']);
+    assert(drafts.every(draft => draft.prompt.includes('Lake fact') && !draft.prompt.includes('<peer_output')));
+    assert.match(result.answer, /Qwen draft[\s\S]*Pond draft/);
+    ok('two local terminal players draft independently with recall and no review');
     const old = { url: 'http://127.0.0.1', model: 'pond', name: 'Pond' };
     assert.equal((await local.settings('pond', old, secret)).maxMinutes, 15);
     await assert.rejects(local.settings('pond', { ...old, maxMinutes: 121 }, secret), /1 to 120/);
@@ -662,6 +721,8 @@ module.exports = async function localTests(ok, sqlite) {
     assert.match((await run(['--code', '--left', id, 'Change it'], '', false)).err, /only play chat/);
     const plan = JSON.parse((await run(['plan', '--players', id, '--json', 'Write a note'])).out);
     assert(plan.local_only && !plan.planner);
+    assert.equal(plan.disclosures[0].local_only, true);
+    assert(plan.notices.includes('Local-only run: Qwen runs on your PC ($0). Spar makes zero cloud model calls; outputs are recorded locally for replay and kept out of cloud sync.'));
     assert.equal(plan.disclosures[0].context_tokens, 262144);
     assert.equal(plan.disclosures[0].model_class, 'local_chat');
     assert.equal(plan.disclosures[0].session.max_slots, 1);
@@ -705,6 +766,8 @@ module.exports = async function localTests(ok, sqlite) {
     // A match is local-only only when every seated player is local, whatever the caller says.
     const seat = extra => require('../lib/hub/matches').startMatch({ files: [], models: {}, efforts: {}, left: id, right: 'local:pond',
       localAgents: { [id]: agent, 'local:pond': local.makePlayer('pond') }, localOnly: true, ...extra }, 'Task', false);
+    assert.equal(seat({ localOnly: false, web: true }).local_only, true);
+    assert.equal(seat({ web: true }).web, false);
     for (const extra of [{}, { p3: id }, { p3: id, p4: 'local:pond' }]) {
       assert.equal(seat(extra).local_only, true);
       assert.equal(seat(extra).billing, 'local');
@@ -839,7 +902,7 @@ module.exports = async function localTests(ok, sqlite) {
       const pending = path.join(home, '.spar/history-pending');
       assert(fs.readdirSync(pending).some(name => fs.readFileSync(path.join(pending, name), 'utf8').includes('"local_only":true')));
     }
-    await terminalRoster((args, input, success, env) => cli(home, args, input, success, env), ok);
+    await terminalRoster(run, ok, home, sqlite);
     assert.match((await run(['players', 'list'])).err, /local:qwen .*ready/);
     assert.match((await run(['doctor'])).err, /local:qwen .*ready/);
     await run(['keys', 'remove', 'local', 'pond'], '', false);

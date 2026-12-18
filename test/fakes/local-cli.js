@@ -18,10 +18,13 @@ net.Socket.prototype.connect = function (...args) {
   if (options?.host !== '127.0.0.1') deny();
   return connect.apply(this, args);
 };
+const named = process.argv.indexOf('--players');
+const localPlan = named >= 0 && process.argv[named + 1]?.split(',').every(id => id.startsWith('local:'));
+const localMatch = process.argv.includes('--left') && !process.argv.includes('claude');
 for (const method of ['spawn', 'spawnSync', 'execFile', 'execFileSync']) {
   const launch = child[method];
   child[method] = (file, ...args) => {
-    if (process.argv.includes('--left') && !process.argv.includes('claude') &&
+    if ((localMatch || localPlan || fs.existsSync(path.join(process.env.HOME, 'local-only'))) &&
         /^(claude|codex|agy)(\.exe|\.cmd)?$/i.test(path.basename(file))) deny();
     return launch(file, ...args);
   };

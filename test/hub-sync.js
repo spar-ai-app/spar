@@ -55,6 +55,21 @@ module.exports = function testSync(ok) {
   }
 
   try {
+    // A partial trigger upgrade must also repair deletion capture without rebuilding it on every open.
+    const dir = path.join(temp, 'local-only');
+    const old = openHub(dir);
+    old.exec('DROP TRIGGER sync_matches_DELETE; CREATE TRIGGER sync_matches_DELETE BEFORE DELETE ON matches BEGIN SELECT 1; END');
+    old.close();
+    let schema;
+    for (let i = 0; i < 2; i++) {
+      const reopened = openHub(dir);
+      try {
+        assert.match(reopened.prepare("SELECT sql FROM sqlite_schema WHERE name = 'sync_matches_DELETE'").get().sql, /local_only/);
+        const version = reopened.prepare('PRAGMA schema_version').get().schema_version;
+        if (i) assert.equal(version, schema);
+        schema = version;
+      } finally { reopened.close(); }
+    }
     const source = seed(a);
     const localMessage = randomUUID();
     transaction(a, () => {

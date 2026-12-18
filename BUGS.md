@@ -181,3 +181,5 @@ Live Claude Code and Codex linked-worktree smoke test needed outside any sandbox
 CHANGELOG "Other changes" says solo-player selection after offset 5,000 is new, but #74 shipped it | CHANGELOG.md:38 | it misleads readers about which release fixed it. | spar/20261218-195847
 the solo regression test passes on the branch base, so it guards against regression but does not fail first on this branch | test/run-result-paging.js:114 | it only fails on c14d168, which no test checks. | spar/20261218-195847
 the 502 cause is still unproven until the probe is run live | lib/remote/bridge.js:58 | a Funnel body limit under 40 KB would still cut pages. | spar/20261218-195847
+terminal `--auto` and `plan` with a capped (usage-blocked) cloud player | `test/local-player.js` terminalRoster | the brief asks for capped players on every path, but the terminal only tests signed-out and missing players; the capped case uses a different code path (`usage[id].blocked`) | review
+blank line after the new CHANGELOG bullet | `CHANGELOG.md:19` | it splits the Fixed list into a loose list; cosmetic only | review

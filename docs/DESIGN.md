@@ -4,6 +4,19 @@
 - In run-status.js count Unicode code points for text offsets. Fit escaped JSON in bytes in runs.js before the bridge adds its envelope. Preserve separate streams, access checks and end offsets.
 - Test run-result-paging with 4,999, 5,000, 5,001, 12,000 and 60,000 characters, including emoji and dense multibyte pages. Check progress, exact tails and complete remote frames.
 - No storage change. Restart paging at zero across upgrades for replies containing supplementary characters. Roll back by reverting the code.
+## 2026-12-18 Automatic rosters
+
+- Terminal acceptance covers unnamed `--auto` and `plan`. Add automatic locals to a plan only with a cloud planner. Preserve named plans and account checks.
+- Connector acceptance covers unnamed plan_run, run and consult on desktop stdio with and without machine routing, and remote phone and PC clients in RUNS and PRIVATE. Consult requires a name.
+- Exercise private, offline, free and ordinary requests with auto enabled, signed-out and capped players, and no available cloud. Check rosters and locality flags, including refused fallbacks. No storage or service changes.
+
+## 2026-12-18 Local-only runs
+
+Keep every all-local roster on the owner's PC across terminal match and plan, stdio MCP and remote PRIVATE and RUNS on phone or desktop.
+- Filter the cloud always-player before account checks in runs.js. Force web off, disclose the roster and remote reply path, and carry the flag through plan, run, start, consult, status, result and events.
+- Share notices with bin/spar.js and match.js. Keep local failures local and mixed rosters shareable.
+- Reuse match replay, transactional message marks and hub sync filters. No schema migration or new service. Preserve existing privacy flags on rollback.
+- Test guarded calls, recall, replay, outbox and snapshots in local-player, local-connector and hub-sync, including a mixed Codex control.
 
 ## 2026-12-18 Linked code matches and write scope
 

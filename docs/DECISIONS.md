@@ -494,3 +494,7 @@ The rules below were set from real codex-cli 0.174 events, quoted verbatim as fi
 ## Local players draft only (owner, 18 Dec 2026)
 
 Local players may answer independently or open a relay. Only non-local players can review, close or substitute for a reviewer. The shared rule lives in `lib/roster.js`.
+
+## Local-only replay (owner, 18 Dec 2026)
+
+An all-local roster decides privacy, even if a caller requests web search or configures a cloud always-player. Keep the redacted prompt and reply in the local hub, including the evidence sent in a local-only prompt. Exclude the entire run from sync. A remote app receives the reply and must be told so. Mixed rosters keep normal sync.

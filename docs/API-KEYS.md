@@ -54,6 +54,8 @@ does not register it again.
 
 Local players draft; they never review.
 
+For a local-only plan, try `spar plan --players local:qwen --json "Draft a note"`. For one answer, use `spar --left local:qwen --turns 1 "Draft a note"`. With only local players, Spar skips cloud always-players and web search, makes no cloud model calls and sends any recall brief only to the local model. The local hub keeps the prompts and replies after credential redaction, model names, completion IDs, token counts and timing for `spar history`. These runs stay out of cloud sync. Add a cloud player and the usual sync rules apply.
+
 A local player such as Qwen (`spar keys add local qwen --url ...`) costs `$0` and needs no spending budget. Chat apps can pick it by name: ask for "Qwen" and the app passes `qwen` or `local:qwen`. It is listed with the other players. Name it to use it. With `spar keys auto local@qwen on` (off by default) spar may also pick it for a private, local or offline request, to join as a free player, or to stand in when a subscription player is capped, unavailable or signed out. It never replaces two healthy subscription players, and a plan names each local player it left out and why (for example `skipped: Qwen, auto-pick is off`). Its address and key stay on your computer and are never shown to a chat app. If the PC is off or asleep, the app is told to start it or pick another player. See [Ask a local player from a chat app](REMOTE.md#ask-a-local-player-from-a-chat-app).
 
 ### Time per local turn

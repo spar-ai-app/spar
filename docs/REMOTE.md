@@ -21,6 +21,10 @@ Cloudflare carries the app's requests to your machine. OAuth approval establishe
 
 ## Ask a local player from a chat app
 
+Name only local players to keep a run local-only. This works in desktop stdio and both remote modes (PRIVATE and RUNS), including on a phone. Look for `local_only: true` in the plan and its disclosures. Spar skips any cloud always-player, turns off web search and makes no cloud model calls. Recall reads the local hub within the app's grants. Only the local players receive the brief.
+
+The reply goes back to the chat app that asked, so its own history rules still apply. Spar keeps the run, prompts and replies out of cloud sync. Use `spar runs audit <run-id>`, `spar_get_run_result` or `spar_get_run_events` to read the replay. Adding a cloud player such as Codex makes the run mixed (`local_only: false`) and normal sync rules apply.
+
 Local players draft; they never review.
 
 A local player you set up with `spar keys add local <alias>` can be asked by name from any chat app that runs players: Claude Desktop (with or without `--machine`), claude.ai, ChatGPT and Gemini on web and phone, and the Claude Desktop custom connector. Say "ask Qwen" and the app passes `qwen` (or `local:qwen`) to `spar_run`, `spar_plan_run`, `spar_start_run` or `spar_consult`, alone or with cloud players. Ask the app to list players to see each local one with its cost (`$0`), where it runs ("your PC (tailnet-only)" or "this machine (local)") and whether it answered a health check just now.
