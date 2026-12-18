@@ -6,6 +6,8 @@ Local players draft; they never review.
 
 ### Added
 
+- Local-only plans and runs skip cloud always-players and web search. Two local terminal players each draft once when the turn limit allows. Terminal and chat apps show where replies go. Local replay includes model and token details and stays out of cloud sync.
+
 - Run code matches in linked Git worktrees. Use `--write-scope 'src/**,test/*.js'` to stop and roll back a turn that edits other paths. Earlier commits stay on the match branch. Scope checks and rollback run without Git filters. The report still warns about earlier changes to `.gitattributes` after a scope violation. Chat connectors cannot start code matches. See [Code matches](docs/CODE.md).
 - Local players show thinking time and estimated tokens without revealing reasoning. Set `--max-think-minutes` on a local key to change the cutoff. Measured speeds help cap generation and estimate wait times.
 
@@ -14,6 +16,8 @@ Local players draft; they never review.
 ### Fixed
 
 - Connector reply offsets now count Unicode characters, including each emoji code point once. Remote run pages reserve space for progress and count the full response in UTF-8 bytes.
+- When no cloud planner is available, `spar plan` leaves the fallback task unassigned instead of automatically choosing a local player. To plan locally, name the player with `--players local:qwen`.
+
 - A Claude API call that costs more than its reservation no longer loses the overrun when the budget cannot be updated at that moment (lock wait over 5 seconds, budget file missing or unwritable). Settling is retried a few times, then the overrun is saved next to the budget file (or, if that fails too, kept in memory), and the spend log records the real cost and the reservation with `settle_failed`. The next call on that key, in this or another spar process, applies the overrun once, switches the budget off and is refused, and setting the budget again applies it too. An overrun that did settle is never applied a second time, even if releasing the lock failed afterwards. "The budget is now off" is printed only when it was written. If the spend log cannot be written either, the warning says the overrun is kept only in that process's memory and no longer claims a log record. Logged overruns carry the key's ID and are applied only to that key.
 - Terminal Codex chat turns now start with `exec --ignore-user-config`, so none of your own Codex MCP servers (spar's connector included) load and a web match no longer fails with "an unlisted tool or item". Codex's connected ChatGPT apps stay off. Your sign-in is kept, but your `config.toml` is no longer read in a match, so a default model or effort set there no longer applies unless you choose it in spar (`--left-model`, `--left-effort` and the like). A Codex too old to have the flag is refused with an update message.
 - Codex's unnamed web step (a finished web search with action "other") is now allowed in web-on runs when it names no page and no query, so web runs no longer fail at random; any page, query or other unknown web action is still refused, and it never counts as a search.

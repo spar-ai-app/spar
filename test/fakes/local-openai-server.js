@@ -38,7 +38,7 @@ function fixture(options = {}) {
     await delay(options.prefill || 0);
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const send = event => res.write('data: ' + JSON.stringify(event) + '\r\n\r\n');
-    const token = (content, finish_reason = null) => send({ model: chat.model, id: 'fixture-completion',
+    const token = (content, finish_reason = null) => send({ model: options.reportedModel ?? chat.model, id: 'fixture-completion',
       choices: [{ delta: { content }, finish_reason }] });
     for (const reasoning_content of options.reasoning || []) {
       if (res.destroyed) return;

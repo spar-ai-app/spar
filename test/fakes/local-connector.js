@@ -10,7 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter, once } = require('node:events');
 const { Readable } = require('node:stream');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const { createInterface } = require('node:readline');
 const { setTimeout: delay } = require('node:timers/promises');
 
@@ -24,6 +24,7 @@ const keyStore = require('../../lib/api-key-store');
 if (process.platform !== 'win32') keyStore.newRef = () => 'file';
 require('./windows-dpapi');
 const stubs = require.resolve('./local-connector-stubs');
+require('./local-cli');
 require('./local-connector-stubs');
 
 let client;
@@ -168,6 +169,7 @@ async function main() {
 
   const db = openHub(hubDir);
   initialize(db);
+  db.exec("INSERT INTO sync_config(singleton,enabled,device,folder,group_id) VALUES(1,1,'device','folder','group1')");
   // A private bridge reads this table on every request.
   db.exec(`CREATE TABLE IF NOT EXISTS remote_checkpoint_grants (
     account_id TEXT NOT NULL, project_id TEXT NOT NULL, PRIMARY KEY(account_id, project_id))`);
@@ -175,6 +177,8 @@ async function main() {
   const phone = addAccount(db, 'remote', 'Phone');
   const tablet = addAccount(db, 'remote', 'Tablet');
   const chats = chatsProject(db);
+  db.prepare(`INSERT INTO memory_entries(id,scope,project_id,kind,status,content,created_at,updated_at)
+    VALUES('lake','project',?,'fact','verified',?,'2026','2026')`).run(chats, 'Choose a blue boat ' + secret);
   for (const account of [phone, tablet]) db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, chats, runScope);
   db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run('openrouter:test/model', 'test-provider', 2);
   const count = table => db.prepare(`SELECT count(*) n FROM ${table}`).get().n;
@@ -184,6 +188,7 @@ async function main() {
     : db.prepare('DELETE FROM connector_run_settings WHERE key = ?').run(key);
   const speakers = record => record.turns.map(turn => record.players.find(entry => entry.side === turn.side).id);
   const cloud = 'openrouter:test/model';
+  const sync = require('../../lib/hub/sync-data');
 
   // A turn queued behind another on the same server shows "Waiting for Qwen" in status and progress, and
   // the local follow budget applies to it.
@@ -364,6 +369,43 @@ async function main() {
       const record = row(ran.run_id);
       assert.deepEqual(speakers(record), ['codex', 'local:qwen', 'codex']);
       assert.equal(record.local_only, false);
+      assert.equal(ran.local_only, false);
+      assert.equal(capped.local_only, false);
+      assert(db.prepare("SELECT 1 FROM sync_outbox WHERE entity = 'matches' AND id = ?").get(ran.run_id));
+      assert(sync.snapshotPage(db, { phase: 0 }, 100000).entries.some(item => item.entity === 'matches' && item.id === ran.run_id));
+      // Claude is capped and Gemini signed out. Even with two eligible local keys, Codex must play.
+      keys.edit('auto', 'local', 'reef', 'on');
+      const requests = [task, task + ' privately', task + ' offline', task + ' without paying'];
+      for (const request of requests) {
+        const preview = await plan({ task: request });
+        const run = await finish({ task: request });
+        assert.equal(run.status, 'completed', JSON.stringify(run));
+        const match = row(run.run_id);
+        for (const result of [preview, run, stored(preview.plan_id), stored(run.run_id), match]) {
+          assert.equal(result.local_only, false, surface.name + ' ' + request);
+        }
+        for (const ids of [team(preview), stored(run.run_id).players, match.players.map(player => player.id)]) {
+          assert.deepEqual([...ids].sort(), ['codex', 'local:qwen']);
+        }
+        // Keep this matrix outside the daily 100-run count shared by the four fixture clients.
+        db.prepare("UPDATE connector_runs SET started = '2000-01-01' WHERE id = ?").run(run.run_id);
+        const unnamed = await call('consult', { question: request });
+        assert.match(unnamed.error, /Missing required argument "player"/);
+      }
+      clean();
+      fs.writeFileSync(cap, 'all');
+      const beforeRefusal = [count('connector_runs'), count('matches'), qwen.state.posts];
+      for (const request of requests) {
+        for (const tool of ['plan_run', 'run']) {
+          const refused = await call(tool, { task: request, recall: false });
+          assert.match(refused.error, /Two available players from different providers are required/, JSON.stringify(refused));
+        }
+        assert.match((await call('consult', { question: request })).error, /Missing required argument "player"/);
+      }
+      assert.deepEqual([count('connector_runs'), count('matches'), qwen.state.posts], beforeRefusal);
+      only('qwen');
+      fs.writeFileSync(cap, '');
+      note('unnamed plans and runs require a cloud peer, and consult requires a name', surface);
       const searched = await plan({ task, web: true });
       assert.deepEqual(team(searched), ['codex', 'local:qwen']);
       assert.deepEqual(searched.web_access, [{ player: 'codex', web: 'search only, no URL fetching' }, { player: 'local:qwen', web: 'none' }]);
@@ -554,6 +596,70 @@ async function main() {
     const wait = { progress: false, wait_seconds: 40 };
     const finish = { ...wait, recall: false };
 
+    // Guard before list_players can warm a cloud sign-in cache.
+    const guarded = path.join(root, 'local-only');
+    fs.writeFileSync(guarded, '');
+    setting('always-player:claude', true);
+    options.reportedModel = 'fixture-reported';
+    const home = await call('plan_run', { task: 'Keep it home', players: ['qwen', 'reef'], recall: true, web: true });
+    assert.equal(home.error, undefined, surface.name + ' ' + JSON.stringify(home));
+    assert.deepEqual(stored(home.plan_id).players, ['local:qwen', 'local:reef']);
+    assert.equal(home.local_only, true);
+    assert(home.disclosures.every(item => item.local_only && !item.web));
+    assert.equal(stored(home.plan_id).web, false);
+    const started = await call('start_run', { plan_id: home.plan_id, ...wait });
+    const consulted = await call('consult', { player: 'local:qwen', question: 'A quick question', web: true, recall: true, ...wait });
+    assert(consulted.notices.includes('Local-only run: Qwen runs on your PC ($0). Spar makes zero cloud model calls; outputs are recorded locally for replay and kept out of cloud sync.'));
+    const twins = await call('run', { task: 'Two views', players: ['qwen', 'reef'], recall: true, ...wait });
+    for (const reply of [home, started, consulted, twins]) {
+      assert.equal(reply.local_only, true);
+      assert(reply.notices.includes('Cloud always-player claude was skipped to keep this run local-only.'));
+      assert.equal(reply.notices.includes('The reply is returned to this chat app so you can read it.'), surface.remote);
+    }
+    for (const { run_id, status } of [started, consulted, twins]) {
+      assert.equal(status, 'completed');
+      assert(stored(run_id).local_only && stored(run_id).recall);
+      const saved = row(run_id);
+      assert(saved.local_only && !saved.web);
+      const turns = run_id === consulted.run_id ? 1 : 2;
+      assert.equal(saved.turns.length, turns);
+      for (const { attempts: [attempt] } of saved.turns) {
+        assert(attempt.prompt.includes('Choose a blue boat [redacted]'), 'replay must store the redacted recall brief');
+        assert(attempt.reply === 'Blue Lake Supply' && attempt.started_at && attempt.ended_at);
+        assert.equal(attempt.provider.completion_id, 'fixture-completion');
+        assert.equal(attempt.provider.usage.total_tokens, 15);
+        assert(['fixture-qwen', 'reef-model'].includes(attempt.provider.requested_model));
+        assert.equal(attempt.provider.reported_model, 'fixture-reported');
+      }
+      const events = await call('get_run_events', { run_id });
+      assert.equal(events.items.length, turns);
+      assert(events.items.every(item => item.reply === 'Blue Lake Supply'));
+      for (const result of [events, await call('get_run', { run_id }), await call('get_run_result', { run_id })]) {
+        assert.equal(result.local_only, true);
+      }
+      const messages = db.prepare(`SELECT m.id, l.message_id FROM messages m JOIN conversation_segments s ON s.id = m.segment_id
+        LEFT JOIN local_only_messages l ON l.message_id = m.id WHERE s.conversation_id = ?`).all(run_id);
+      assert.equal(messages.length, 2 * turns);
+      assert(messages.every(m => m.message_id === m.id));
+      const ids = new Set([run_id, ...messages.map(m => m.id),
+        ...db.prepare('SELECT id FROM conversation_segments WHERE conversation_id = ?').all(run_id).map(s => s.id)]);
+      assert(!db.prepare('SELECT id FROM sync_outbox').all().some(item => ids.has(item.id)));
+      assert(!sync.snapshotPage(db, { phase: 0 }, 100000).entries.some(item => ids.has(item.id)));
+      assert.equal(sync.outgoing(db, { entity: 'matches', id: run_id }, 'fixture'), null);
+    }
+    const auditRun = JSON.parse(execFileSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
+      '-r', require.resolve('./local-cli'), require.resolve('../../bin/spar'), 'runs', 'audit', consulted.run_id], { encoding: 'utf8' }));
+    assert(auditRun.plan.local_only && auditRun.match.local_only);
+    assert.equal(auditRun.match.turns[0].attempts[0].provider.completion_id, 'fixture-completion');
+    assert(!JSON.stringify(auditRun).includes(secret));
+    const offline = await call('consult', { player: 'pond', question: 'Stay local', recall: true, ...wait });
+    assert.match(offline.error, /Pond is unreachable.*local:qwen/);
+    delete options.reportedModel;
+    setting('always-player:claude', false);
+    fs.unlinkSync(guarded);
+    assert(!fs.existsSync(path.join(root, 'cloud-call')));
+    note('local-only plans, recall, replay and sync exclude cloud calls and cloud always-players', surface);
+
     // The tool descriptions tell the chat app a named local player is allowed.
     const tools = await surface.tools();
     const description = tools.find(tool => tool.name.endsWith('spar_run')).inputSchema.properties.players.description;
@@ -629,7 +735,6 @@ async function main() {
     for (const { id } of messages) assert.ok(db.prepare('SELECT 1 FROM local_only_messages WHERE message_id = ?').get(id));
     const result = await call('get_run_result', { run_id: first.run_id });
     assert.deepEqual([result.reply, result.billing], ['Blue Lake Supply', ['local']]);
-    const consulted = await call('consult', { player: 'local:qwen', question: 'A quick question', web: true, ...finish });
     assert.equal(consulted.status, 'completed', JSON.stringify(consulted));
     assert.ok(consulted.notices.includes('Qwen has no web search; it answered without the web.'), JSON.stringify(consulted.notices));
     assert.equal(row(consulted.run_id).turns[0].attempts[0].web, false);
@@ -657,7 +762,6 @@ async function main() {
     const stale = await call('start_run', { plan_id: rotation.plan_id, ...wait });
     assert.match(stale.error, /Local players only draft/);
     // Two local players on one server take turns on its single slot.
-    const twins = await call('run', { task: 'Two views', players: ['qwen', 'reef'], ...finish });
     assert.equal(twins.status, 'completed', JSON.stringify(twins));
     assert.equal(row(twins.run_id).local_only, true);
     assert.deepEqual(speakers(row(twins.run_id)), ['local:qwen', 'local:reef']);
@@ -713,12 +817,6 @@ async function main() {
     for (const planned of [picked, named]) {
       assert.ok(planned.notices.includes('skipped: Qwen, auto-pick is off'), JSON.stringify(planned.notices));
     }
-    // A run of only local players never adds a cloud always-player, so the task stays on this machine.
-    setting('always-player:claude', true);
-    const home = await call('plan_run', { task: 'Keep it home', players: ['qwen', 'reef'], recall: false });
-    setting('always-player:claude', false);
-    assert.deepEqual(stored(home.plan_id).players, ['local:qwen', 'local:reef']);
-    assert.ok(home.notices.some(text => /^Always-player claude was skipped: this run uses only local players/.test(text)), JSON.stringify(home.notices));
     note('with auto-pick off a local player is never in an automatic roster, a recommendation or the always-player, and the plan says so', surface);
 
     await roster(surface, call);

@@ -353,7 +353,7 @@ async function runPlan(args) {
       usage[id] = {};
       const forecast = a.estimate(rules.promptBytes(task));
       if (forecast) localWarnings.push(forecast.warning);
-      return { descriptor: { ...a.descriptor, optIn: true } };
+      return { descriptor: { ...a.descriptor, name: a.name, optIn: true } };
     }
     if (a.api) {
       if (a.id === 'openrouter' && !process.env.OPENROUTER_API_KEY?.trim()) return { problem: 'no OpenRouter key' };
@@ -403,7 +403,7 @@ async function runPlan(args) {
   const policy = { prefer: rules.privateRequest(task) || (!free && o.noWeb && shortfall), fill: shortfall || free };
   let skipped;
   const considered = [];
-  if (!o.players) {
+  async function addAutomaticLocals() {
     const bytes = rules.promptBytes(task);
     const idle = cloud().filter(p => !usage[p.id]?.blocked).length >= 2;
     let inventory = [];
@@ -430,7 +430,6 @@ async function runPlan(args) {
   if (localOnly && !locals.length) return 1;
   if (locals.length) {
     for (const p of locals) ui.say('  ' + p.id + ' via local_openai | local | $0 | ' + p.runs_on);
-    if (localOnly) ui.say('  Local-only plan. No cloud model calls.');
   }
   // Planner: --planner (checked like any candidate), else the least used signed-in subscription player that can plan.
   let planner = o.planner;
@@ -450,6 +449,8 @@ async function runPlan(args) {
     if (rule && !named.length) ui.say(c.dim(`  ${rule.from} asked for ${rule.player} to plan, not available.`));
     planner = (named.length ? named : able).sort((a, b) => a.used - b.used || a.i - b.i)[0]?.id ?? null;
   }
+  // A fallback without a cloud planner must not assign the task to local players alone.
+  if (!o.players && planner) await addAutomaticLocals();
   // Only the planner receives the task now. Piece assignments are proposals.
   const candidate = available.find(p => p.kind === 'local');
   const privacy = rules.privacyNotice(task, planner ? [planner] : [], {
@@ -525,7 +526,7 @@ async function runPlan(args) {
     ui.say(c.yellow(`  Couldn't use a planned split (${problem}). Using one piece for the whole task.`));
     pieces = plan.fallbackPieces(task, o.code);
   }
-  const web = !o.noWeb;
+  const web = !localOnly && !o.noWeb;
   const planned = plan.assign(pieces, available, usage, { directives, code: o.code, web, local: policy });
   for (const p of planned) {
     for (const r of p.refused) ui.say(c.yellow(`  Piece ${p.id}: ${r.from} asked for ${r.player}, refused: ${r.reason}.`));
@@ -550,13 +551,18 @@ async function runPlan(args) {
     if (matching.some(piece => piece.source === 'players')) return skip('the planner proposed another player');
     return skip('another player ranked higher');
   });
+  if (localOnly) {
+    notices.push(rules.localOnlyNotice(locals));
+    const skipped = skippedAlwaysPlayer();
+    if (skipped) notices.push(skipped);
+  }
   notices.push(...considered, ...localWarnings);
   if (free && !policy.prefer) for (const p of picked) notices.push(rules.pickNotice(p.name, 'free'));
   if (privacy && o.json) notices.push(privacy);
   const ok = !problem && planned.every(p => p.player);
   if (o.json) {
     process.stdout.write(JSON.stringify({ version: plan.VERSION, ok, task, planner, fallback: problem, plan_only: true,
-      ...(disclosed.length && { local_only: localOnly, disclosures: disclosed }),
+      ...(disclosed.length && { local_only: localOnly, web, disclosures: disclosed.map(item => ({ ...item, local_only: localOnly, web: false })) }),
       players: available.map(p => p.id), ...(choices.size && { models: Object.fromEntries(choices) }), directives, usage, ...(notices.length && { notices }),
       pieces: planned.map(p => ({ id: p.id, title: p.title, type: p.type, size: p.size, brief: p.brief, depends: p.depends,
         player: p.player, source: p.source, billing: p.billing, mode: p.mode, cost_estimate: p.cost_estimate,
@@ -805,10 +811,10 @@ async function main() {
         await agent.probe();
         o.localAgents[id] = agent;
       }
-      o.localOnly = seated.every(id => id.startsWith('local:'));
-      if (o.localOnly) {
+      if (seated.every(id => o.localAgents[id]?.kind === 'local')) {
         o.web = o.webExplicit = false;
-        localNotice();
+        const skipped = skippedAlwaysPlayer();
+        if (skipped) ui.say('  ' + skipped);
       }
     } catch (error) { ui.say(error.message); return 1; }
   }
@@ -874,14 +880,14 @@ async function autoSeats(o, task, piped) {
   ui.say('  ' + rules.pickNotice(open.agent.name, rules.pickKind({ prefer, free })));
 }
 
-function localNotice() {
+function skippedAlwaysPlayer() {
   let db;
   try {
     db = require('../lib/hub/store').openHubReadOnly();
     if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'connector_run_settings'").get()) return;
     const always = require('../lib/hub/run-players').alwaysPlayer(db);
     if (always !== 'off' && !always.startsWith('local:')) {
-      ui.say('  Cloud always-player ' + always + ' was skipped to keep this run local-only.');
+      return require('../lib/roster').skippedCloud(always);
     }
   } catch { /* A terminal match needs no connector setup or SQLite. */ }
   finally { db?.close(); }
