@@ -174,20 +174,37 @@ const CODEX_PROFILE_VARS = [
 const CODE_TESTS = ['Bash(npm test:*)', 'Bash(pnpm test:*)', 'Bash(yarn test:*)', 'Bash(pytest:*)', 'Bash(python -m pytest:*)', 'Bash(cargo test:*)', 'Bash(go test:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)'];
 const CLAUDE_CREDENTIAL_DENIES = ['Read', 'Glob', 'Grep', 'Write', 'Edit'].flatMap(tool =>
   ['~/.spar/profiles', '~/.spar/profiles/**', '~/.claude/.credentials.json', '~/.codex/auth.json'].map(file => `${tool}(${file})`));
-function claudeCodeArgs(root, resume, web, model) {
+function claudeCodeArgs(root, resume, web, model, gitDeny = []) {
   const r = root.replace(/^\/+/, '');
-  const settings = JSON.stringify({ permissions: { deny: [`Edit(//${r}/.git)`, `Edit(//${r}/.git/**)`, ...CLAUDE_CREDENTIAL_DENIES] },
-    sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [], network: { allowedDomains: [] } } });
+  const deny = [`Edit(//${r}/.git)`, `Edit(//${r}/.git/**)`, ...CLAUDE_CREDENTIAL_DENIES];
+  const sandbox = { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [], network: { allowedDomains: [] } };
+  if (gitDeny.length) {
+    const denyWrite = [];
+    for (const dir of gitDeny) {
+      const variants = [dir];
+      if (process.platform === 'darwin' && /^\/private\/(?:tmp|var)(?:\/|$)/.test(dir)) variants.push(dir.slice('/private'.length));
+      for (const v of variants) {
+        const d = v.replace(/^\/+/, '');
+        for (const rule of [`Edit(//${d})`, `Edit(//${d}/**)`, `Write(//${d})`, `Write(//${d}/**)`]) {
+          if (!deny.includes(rule)) deny.push(rule);
+        }
+        for (const p of [`//${d}`, `//${d}/**`]) if (!denyWrite.includes(p)) denyWrite.push(p);
+      }
+    }
+    sandbox.filesystem = { denyWrite };
+  }
+  const settings = JSON.stringify({ permissions: { deny }, sandbox });
   return ['claude', '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-prompts', 'none', ...(resume ? ['--resume', resume] : []),
     ...(model ? ['--model', model] : []), '--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'acceptEdits', '--tools', 'Read,Glob,Grep,Edit,Write,Bash' + (web ? ',WebSearch' : ''),
     '--disallowedTools', 'WebFetch,mcp__*', '--settings', settings, '--allowedTools', ['Read', 'Glob', 'Grep', 'Edit', 'Write', ...CODE_TESTS, ...(web ? ['WebSearch'] : [])].join(',')];
 }
-function codexCodeArgs(resume, web, named, model) {
+function codexCodeArgs(resume, web, named, model, linked = false) {
   // Without features.apps=false, Codex reaches the ChatGPT connected apps even with --ignore-user-config.
   const off = ['apps', 'plugins', 'remote_plugin', 'in_app_browser', 'computer_use', 'browser_use', 'browser_use_external', 'browser_use_full_cdp_access']
     .flatMap(feature => ['-c', `features.${feature}=false`]);
   const pre = ['codex', ...(named ? ['-c', 'cli_auth_credentials_store=keyring'] : []), '-c', 'approval_policy=never', '-c', `web_search="${web ? 'live' : 'disabled'}"`, ...off];
-  const tail = ['-c', 'sandbox_workspace_write.network_access=false', '-c', 'sandbox_workspace_write.writable_roots=[]', ...(model ? ['-m', model] : [])];
+  const linkedFlags = linked ? ['-c', 'sandbox_workspace_write.exclude_slash_tmp=true', '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true'] : [];
+  const tail = ['-c', 'sandbox_workspace_write.network_access=false', '-c', 'sandbox_workspace_write.writable_roots=[]', ...linkedFlags, ...(model ? ['-m', model] : [])];
   return resume
     ? [...pre, 'exec', 'resume', '--json', '--skip-git-repo-check', '--ignore-user-config', '-o', 'OUT', '-c', 'sandbox_mode=workspace-write', ...tail, resume, '-']
     : [...pre, 'exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '-o', 'OUT', '--sandbox', 'workspace-write', ...tail, '-'];
@@ -1136,6 +1153,25 @@ const { CODE_PLATFORMS, configKeyAllowed } = require('../lib/run');
 require('./windows-launch')({ ok, run });
 const { TEST_COMMANDS, claudeCodeSettings } = require('../lib/agents');
 const CODE_OK = CODE_PLATFORMS.includes(process.platform);
+if (CODE_OK) {
+  const main = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'spar-linked-args-')));
+  const linked = main + '-linked';
+  const git = (...args) => require('child_process').execFileSync('git', args, { cwd: main, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('-c', 'user.name=t', '-c', 'user.email=t@example.org', 'commit', '-qm', 'start', '--allow-empty');
+  git('worktree', 'add', '-q', '-b', 'linked', linked);
+  const deny = [path.join(linked, '.git'), git('-C', linked, 'rev-parse', '--absolute-git-dir'), path.join(main, '.git')];
+  const result = run(['--code', '--auto', '--turns', '4', 'edit'], { cwd: linked });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepStrictEqual(result.log.trim().split('\n').map(parseCall), [
+    claudeCodeArgs(linked, null, false, null, deny), codexCodeArgs(null, false, false, null, true),
+    claudeCodeArgs(linked, 'sess-claude-1', false, null, deny), codexCodeArgs('thread-codex-2', false, false, null, true),
+  ]);
+  ok('linked worktrees keep exact sandbox arguments on fresh and resumed turns');
+  const trees = spawnSync(process.execPath, [path.join(__dirname, 'code-worktrees.js')], { encoding: 'utf8', timeout: 120000 });
+  assert.equal(trees.status, 0, trees.stdout + trees.stderr);
+  ok('linked worktrees, sandbox boundaries and write scope');
+}
 if (hasSqlite) require('./recall')({ run, ok, parseCall, claudeCodeArgs, codexCodeArgs, CODE_OK });
 if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
 {
