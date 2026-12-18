@@ -31,7 +31,8 @@ const HELP = `
                                             split a task into pieces and pick a player
                                             for each (plan only, nothing is run)
     API key providers: ${apiKeys.providerIds.join(', ')}
-    spar keys add local <alias> --url <base-url> [--model <id>] [--from-file PATH | --stdin]
+    spar keys add local <alias> --url <base-url> [--model <id>] [--max-minutes N] [--from-file PATH | --stdin]
+    spar keys set local@<alias> --max-minutes N   (1 to 120, default 15)
     spar keys list [<provider>]      show aliases and budgets
     spar keys add <provider> <alias> [--from-file PATH | --stdin]
     spar keys rename <provider> <alias> <new-alias>
@@ -336,12 +337,15 @@ async function runPlan(args) {
   // players), or with their key set (API players), and usage known or unknown, blocked or not.
   const store = require('../lib/usage').createUsage();
   const usage = {};
+  const localWarnings = [];
   const check = async id => {
     let a;
     try { a = player(id); } catch (e) { return { problem: e.message }; }
     if (a.kind === 'local') {
       try { await a.probe(); } catch (error) { return { problem: error.message }; }
       usage[id] = {};
+      const forecast = a.estimate(rules.promptBytes(task));
+      if (forecast) localWarnings.push(forecast.warning);
       return { descriptor: { ...a.descriptor, optIn: true } };
     }
     if (a.api) {
@@ -539,7 +543,7 @@ async function runPlan(args) {
     if (matching.some(piece => piece.source === 'players')) return skip('the planner proposed another player');
     return skip('another player ranked higher');
   });
-  notices.push(...considered);
+  notices.push(...considered, ...localWarnings);
   if (free && !policy.prefer) for (const p of picked) notices.push(rules.pickNotice(p.name, 'free'));
   if (privacy && o.json) notices.push(privacy);
   const ok = !problem && planned.every(p => p.player);

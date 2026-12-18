@@ -48,7 +48,7 @@ function fixture(options = {}) {
       if (options.error) { send({ error: { message: 'fixture error' } }); return res.end(); }
     }
     token('', options.length ? 'length' : 'stop');
-    send({ choices: [], usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 } });
+    send({ choices: [], timings: options.timings, usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 } });
     res.end(options.truncated ? 'data: [DO' : 'data: [DONE]\n\n');
   });
   return { server, state };

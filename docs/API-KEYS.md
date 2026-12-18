@@ -52,4 +52,19 @@ does not register it again.
 
 ## Local players in chat apps
 
-A local player such as Qwen (`spar keys add local qwen --url ...`) costs `$0` and has no budget. Chat apps can pick it by name: ask for "Qwen" and the app passes `qwen` or `local:qwen`. It is listed with the other players. Name it to use it. With `spar keys auto local@qwen on` (off by default) spar may also pick it for a private, local or offline request, to join as a free player, or to stand in when a subscription player is capped, unavailable or signed out. It never replaces two healthy subscription players, and a plan names each local player it left out and why (for example `skipped: Qwen, auto-pick is off`). Its address and key stay on your computer and are never shown to a chat app. If the PC is off or asleep, the app is told to start it or pick another player. See [Ask a local player from a chat app](REMOTE.md#ask-a-local-player-from-a-chat-app).
+A local player such as Qwen (`spar keys add local qwen --url ...`) costs `$0` and needs no spending budget. Chat apps can pick it by name: ask for "Qwen" and the app passes `qwen` or `local:qwen`. It is listed with the other players. Name it to use it. With `spar keys auto local@qwen on` (off by default) spar may also pick it for a private, local or offline request, to join as a free player, or to stand in when a subscription player is capped, unavailable or signed out. It never replaces two healthy subscription players, and a plan names each local player it left out and why (for example `skipped: Qwen, auto-pick is off`). Its address and key stay on your computer and are never shown to a chat app. If the PC is off or asleep, the app is told to start it or pick another player. See [Ask a local player from a chat app](REMOTE.md#ask-a-local-player-from-a-chat-app).
+
+### Time per local turn
+
+Choose a whole number from 1 to 120 minutes. New and existing keys default to 15 minutes. Use `spar keys list local` to see each limit.
+
+```
+spar keys add local qwen --url http://127.0.0.1:8080 --max-minutes 30
+spar keys set local@qwen --max-minutes 45
+```
+
+The timer starts after the local slot opens. Waiting for the slot or a busy server has a separate 10 minute limit. The first response bytes must arrive within five minutes or the total limit, whichever is shorter. After that, a gap of two minutes stops the reply. A timeout names the limit and estimates the prompt and reply sizes.
+
+Before sending, spar divides the UTF-8 bytes of the messages by three and rounds up to estimate tokens. It adds time for a 256 token reply. Successful turns save prompt and output rates from server timings or token usage in a private file per endpoint under `~/.spar/api-keys/local-slots`. Until measured, spar assumes 20 prompt tokens and 8 output tokens per second and labels the time “estimated”.
+
+If the prompt looks too slow, spar warns you and still runs a player you named. For example, a 21k token prompt may take about 19 minutes on the initial estimate. Raise the limit or pick another player. When spar chooses the players, it skips a slow one and tells you why.
