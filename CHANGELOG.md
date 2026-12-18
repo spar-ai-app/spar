@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Local players draft; they never review.
+
 ### Added
 
 - Set 1 to 120 minutes per local turn with `spar keys set local@qwen --max-minutes 30` or choose the limit when adding a key. The default is 15 minutes. Terminal and chat runs warn before slow prompts, skip slow automatic picks and explain timeouts with prompt and reply sizes.

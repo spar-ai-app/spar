@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- When a relay can repeat a reviewer, pass along its latest revision and label it with the actual author. The opposite seat may have spoken only once.
 - Check HTTP status before parsing a bridge fixture response. A plain text 429 can leave the caller waiting if JSON parsing throws inside the response callback.
 - Keep local model history per session. Test two overlapping conversations on the same player and refuse a saved endpoint change before reusing its key.
 - Match tasks also appear in conversation and segment titles. Check both in snapshot and outbox privacy tests.

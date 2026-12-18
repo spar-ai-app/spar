@@ -290,6 +290,7 @@ async function main() {
       // A private request puts Qwen first, with one cloud player so two providers play.
       const priv = await plan({ task: task + ' privately' });
       assert.deepEqual(team(priv), ['local:qwen', 'claude']);
+      assert.equal(priv.rounds[1].closer, 'claude');
       assert.deepEqual(stored(priv.plan_id).auto_locals, ['local:qwen']);
       assert.equal(stored(priv.plan_id).auto_player, undefined);
       const [first] = priv.disclosures;
@@ -302,6 +303,7 @@ async function main() {
       assert.ok(!hostBits.some(bit => JSON.stringify(priv.notices).includes(bit)), JSON.stringify(priv.notices));
       const privRun = await call('start_run', { plan_id: priv.plan_id, ...wait });
       assert.equal(privRun.status, 'completed', JSON.stringify(privRun));
+      assert.deepEqual(speakers(row(privRun.run_id)), ['local:qwen', 'claude', 'claude']);
       assert.ok(row(privRun.run_id).notices.includes(alsoSent), JSON.stringify(row(privRun.run_id).notices));
       // Local or private reasoning is a private request too.
       for (const phrase of ['with local reasoning', 'with private reasoning']) {
@@ -334,7 +336,10 @@ async function main() {
       const searched = await plan({ task, web: true });
       assert.deepEqual(team(searched), ['codex', 'local:qwen']);
       assert.deepEqual(searched.web_access, [{ player: 'codex', web: 'search only, no URL fetching' }, { player: 'local:qwen', web: 'none' }]);
-      assert.deepEqual(team(await plan({ task, mode: 'relay', turns: 2 })), ['codex', 'local:qwen']);
+      const gapRelay = await plan({ task, mode: 'relay', turns: 2 });
+      assert.deepEqual(team(gapRelay), ['codex', 'local:qwen']);
+      assert.deepEqual(gapRelay.turn_order, ['local:qwen', 'codex']);
+      assert.ok(gapRelay.notices.includes('Qwen only drafts; review turns go to ChatGPT.'), JSON.stringify(gapRelay.notices));
       note('spar picks a local player when auto-pick is on: private requests first, a capped provider filled in, never two healthy ones replaced', surface);
 
       // The PC goes away after the plan. An auto-picked Qwen is skipped and the other player finishes.
@@ -356,9 +361,9 @@ async function main() {
       assert.equal(relayed.status, 'completed', JSON.stringify(relayed));
       const relayedRecord = row(relayed.run_id);
       assert.ok(relayedRecord.notices.includes(away), JSON.stringify(relayedRecord.notices));
-      assert.deepEqual(speakers(relayedRecord), ['codex', 'local:qwen']);
-      assert.equal(relayedRecord.turns[1].attempts.at(-1).error_code, 'local_unreachable');
-      assert.equal(relayedRecord.turns[1].attempts.at(-1).reply, undefined);
+      assert.deepEqual(speakers(relayedRecord), ['local:qwen', 'codex']);
+      assert.equal(relayedRecord.turns[0].attempts.at(-1).error_code, 'local_unreachable');
+      assert.equal(relayedRecord.turns[0].attempts.at(-1).reply, undefined);
       assert.deepEqual(relayedRecord.outcome.completed_turns, 1);
 
       // A named Qwen that drops mid-turn is never skipped quietly.
@@ -373,7 +378,7 @@ async function main() {
         const none = row((await finish({ task, players: ['qwen', 'reef'] })).run_id);
         assert.deepEqual([none.outcome.ended_reason, none.outcome.error_code], ['error', 'no_answers']);
         const relay = row((await finish({ task, players: [cloud, 'qwen'], mode: 'relay', turns: 2 })).run_id);
-        assert.deepEqual([relay.outcome.ended_reason, relay.outcome.error_code, relay.outcome.completed_turns], ['error', 'local_unreachable', 1]);
+        assert.deepEqual([relay.outcome.ended_reason, relay.outcome.error_code, relay.outcome.completed_turns], ['error', 'local_unreachable', 0]);
         assert.ok(relay.warnings.includes(plain), JSON.stringify(relay.warnings));
         const alone = row((await call('consult', { player: 'qwen', question: 'A quick question', recall: false, ...wait })).run_id);
         assert.deepEqual([alone.outcome.ended_reason, alone.outcome.error_code], ['error', 'local_unreachable']);
@@ -563,7 +568,8 @@ async function main() {
     assert.equal(fastPlan.error, undefined, JSON.stringify(fastPlan));
     assert.equal(fastPlan.mode, 'fast');
     assert.equal(fastPlan.rounds[0].deadlines_by_player['local:qwen'], 1320);
-    assert.equal(fastPlan.rounds[1].deadline_seconds, 1320);
+    assert.equal(fastPlan.rounds[1].closer, cloud);
+    assert.equal(fastPlan.rounds[1].deadline_seconds, 120);
     const [fastDisclosure] = fastPlan.disclosures;
     assert.deepEqual([fastDisclosure.via, fastDisclosure.billing, fastDisclosure.cost_usd, fastDisclosure.runs_on],
       ['local_openai', 'local', 0, 'this machine (local)']);
@@ -572,6 +578,7 @@ async function main() {
     const relayPlan = await call('plan_run', { task: 'Compare two plans', players: [cloud, 'local:qwen'], mode: 'relay', turns: 2, recall: false });
     assert.equal(relayPlan.deadlines_by_player['local:qwen'], 1320);
     assert.equal(relayPlan.error, undefined, JSON.stringify(relayPlan));
+    assert.deepEqual(relayPlan.turn_order, ['local:qwen', cloud]);
     assert.equal(relayPlan.disclosures[1].billing, 'local');
     assert.deepEqual(relayPlan.web_access.map(entry => entry.web), ['none', 'none']);
     note('plans disclose local_openai, billing local, cost 0 and where it runs, alone and with a cloud player', surface);
@@ -599,15 +606,30 @@ async function main() {
     const mixed = await call('start_run', { plan_id: fastPlan.plan_id, ...wait });
     assert.equal(mixed.status, 'completed', JSON.stringify(mixed));
     assert.equal(row(mixed.run_id).local_only, false);
-    assert.deepEqual(speakers(row(mixed.run_id)), ['local:qwen', cloud, 'local:qwen']);
+    assert.deepEqual(speakers(row(mixed.run_id)), ['local:qwen', cloud, cloud]);
     const relayed = await call('start_run', { plan_id: relayPlan.plan_id, ...wait });
     assert.equal(relayed.status, 'completed', JSON.stringify(relayed));
-    assert.deepEqual(speakers(row(relayed.run_id)), [cloud, 'local:qwen']);
-    assert.equal(relayed.result.player, 'local:qwen');
+    assert.deepEqual(speakers(row(relayed.run_id)), ['local:qwen', cloud]);
+    assert.equal(relayed.result.player, cloud);
+    const long = await call('run', { task: 'Write and check', players: [cloud, 'qwen', 'reef'],
+      mode: 'relay', closer: 'qwen', turns: 4, ...finish });
+    assert.deepEqual(speakers(row(long.run_id)), ['local:qwen', cloud, cloud, cloud]);
+    assert.match(row(long.run_id).turns[2].attempts[0].prompt, /Cloud answer/);
+    assert.ok(long.notices.some(line => line.startsWith('Reef only drafts; review turns go to ')));
+    const localRelay = await call('run', { task: 'One draft', players: ['qwen', 'reef'], mode: 'relay', turns: 4, ...finish });
+    assert.deepEqual(speakers(row(localRelay.run_id)), ['local:qwen']);
+    const rotation = await call('plan_run', { task: 'Rotate reviewers', players: ['claude', 'qwen', 'codex'],
+      mode: 'relay', turns: 5, closer: 'codex', recall: false });
+    assert.deepEqual(rotation.turn_order, ['local:qwen', 'claude', 'codex', 'claude', 'codex']);
+    const oldPlan = { ...stored(rotation.plan_id), order: [0, 1, 2, 0, 1] };
+    db.prepare('UPDATE connector_runs SET plan = ? WHERE id = ?').run(JSON.stringify(oldPlan), rotation.plan_id);
+    const stale = await call('start_run', { plan_id: rotation.plan_id, ...wait });
+    assert.match(stale.error, /Local players only draft/);
     // Two local players on one server take turns on its single slot.
     const twins = await call('run', { task: 'Two views', players: ['qwen', 'reef'], ...finish });
     assert.equal(twins.status, 'completed', JSON.stringify(twins));
     assert.equal(row(twins.run_id).local_only, true);
+    assert.deepEqual(speakers(row(twins.run_id)), ['local:qwen', 'local:reef']);
     assert.equal(qwen.state.maxConcurrency, 1);
     note('named local players run alone and with a cloud player, fast and relay, and are recorded like any player', surface);
 
