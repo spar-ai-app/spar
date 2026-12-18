@@ -31,8 +31,9 @@ const HELP = `
                                             split a task into pieces and pick a player
                                             for each (plan only, nothing is run)
     API key providers: ${apiKeys.providerIds.join(', ')}
-    spar keys add local <alias> --url <base-url> [--model <id>] [--max-minutes N] [--from-file PATH | --stdin]
+    spar keys add local <alias> --url <base-url> [--model <id>] [--max-minutes N] [--max-think-minutes M] [--from-file PATH | --stdin]
     spar keys set local@<alias> --max-minutes N   (1 to 120, default 15)
+    spar keys set local@<alias> --max-think-minutes M   (1 to the turn limit)
     spar keys list [<provider>]      show aliases and budgets
     spar keys add <provider> <alias> [--from-file PATH | --stdin]
     spar keys rename <provider> <alias> <new-alias>

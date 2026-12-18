@@ -65,8 +65,10 @@ spar keys add local qwen --url http://127.0.0.1:8080 --max-minutes 30
 spar keys set local@qwen --max-minutes 45
 ```
 
+Before the answer starts, spar shows estimated thinking tokens and elapsed time. The thinking limit defaults to 40% of the turn, rounded up to at least two minutes. Use `--max-think-minutes` when adding a key or run `spar keys set local@qwen --max-think-minutes 8` (1 to the turn limit).
+
 The timer starts after the local slot opens. Waiting for the slot or a busy server has a separate 10 minute limit. The first response bytes must arrive within five minutes or the total limit, whichever is shorter. After that, a gap of two minutes stops the reply. A timeout names the limit and estimates the prompt and reply sizes.
 
-Before sending, spar divides the UTF-8 bytes of the messages by three and rounds up to estimate tokens. It adds time for a 256 token reply. Successful turns save prompt and output rates from server timings or token usage in a private file per endpoint under `~/.spar/api-keys/local-slots`. Until measured, spar assumes 20 prompt tokens and 8 output tokens per second and labels the time “estimated”.
+Before sending, spar divides the UTF-8 bytes of the messages by three and rounds up to estimate tokens. It adds time for a 256 token reply. Successful turns smooth output speeds and prompt speeds (server timings for at least 256 prompt tokens) in a private file per endpoint under `~/.spar/api-keys/local-slots`. Until measured, spar assumes 20 prompt tokens and 8 output tokens per second and labels the time “estimated”.
 
 If the prompt looks too slow, spar warns you and still runs a player you named. For example, a 21k token prompt may take about 19 minutes on the initial estimate. Raise the limit or pick another player. When spar chooses the players, it skips a slow one and tells you why.

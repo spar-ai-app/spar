@@ -4,6 +4,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 
 - Scope rollback must leave pre-existing empty folders alone. Clean only the reported untracked paths and skip restore when there are no tracked edits.
 - Run printed undo commands from a sibling worktree in tests. A checkout without an explicit directory switches whichever worktree runs the command.
+- The wait for answer text can include minutes of reasoning. Use server prefill timings for prompt speed and start a separate clock on the first reasoning delta.
 - When a relay can repeat a reviewer, pass along its latest revision and label it with the actual author. The opposite seat may have spoken only once.
 - Check HTTP status before parsing a bridge fixture response. A plain text 429 can leave the caller waiting if JSON parsing throws inside the response callback.
 - Keep local model history per session. Test two overlapping conversations on the same player and refuse a saved endpoint change before reusing its key.

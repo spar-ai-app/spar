@@ -40,6 +40,11 @@ function fixture(options = {}) {
     const send = event => res.write('data: ' + JSON.stringify(event) + '\r\n\r\n');
     const token = (content, finish_reason = null) => send({ model: chat.model, id: 'fixture-completion',
       choices: [{ delta: { content }, finish_reason }] });
+    for (const reasoning_content of options.reasoning || []) {
+      if (res.destroyed) return;
+      send({ choices: [{ delta: { reasoning_content, content: '' } }] });
+      await delay(options.thinkDelay || 0);
+    }
     for (const part of options.parts || ['Blue ', 'Lake ', 'Supply']) {
       if (res.destroyed) return;
       token(part);

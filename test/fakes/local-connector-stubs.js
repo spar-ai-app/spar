@@ -65,6 +65,7 @@ local.makePlayer = alias => {
   const agent = makeLocal(alias);
   const play = agent.play;
   agent.play = options => {
+    if (options.prompt.includes('Time the thinking')) options.localLimits.think = 50;
     if (options.prompt.includes('Time the lake review')) {
       require('node:assert/strict').equal(options.localLimits.total, agent.max_minutes * 60_000);
       options.localLimits.total = 50;

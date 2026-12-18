@@ -7,6 +7,7 @@ Local players draft; they never review.
 ### Added
 
 - Run code matches in linked Git worktrees. Use `--write-scope 'src/**,test/*.js'` to stop and roll back a turn that edits other paths. Earlier commits stay on the match branch. Scope checks and rollback run without Git filters. The report still warns about earlier changes to `.gitattributes` after a scope violation. Chat connectors cannot start code matches. See [Code matches](docs/CODE.md).
+- Local players show thinking time and estimated tokens without revealing reasoning. Set `--max-think-minutes` on a local key to change the cutoff. Measured speeds help cap generation and estimate wait times.
 
 - Set 1 to 120 minutes per local turn with `spar keys set local@qwen --max-minutes 30` or choose the limit when adding a key. The default is 15 minutes. Terminal and chat runs warn before slow prompts, skip slow automatic picks and explain timeouts with prompt and reply sizes.
 
