@@ -249,28 +249,36 @@ const fable = 'anthropic:claude-fable-5-2';
       db.exec("INSERT INTO connector_run_settings VALUES ('approval')");
       const args = { project, task: 'Review this patch', ...(turns !== undefined && { turns }) };
       const preview = await call('plan_run', args, remote);
-      const skip = state.rankReverse ? 'skipped: ChatGPT, roster limit 2' : 'skipped: Gemini, roster limit 2';
+      const skip = state.rankReverse ? 'skipped: ChatGPT, roster limit 2' : 'skipped: Claude, roster limit 2';
       assert.ok(preview.notices?.includes(skip), JSON.stringify(preview));
       db.prepare('DELETE FROM connector_runs WHERE id = ?').run(preview.plan_id);
       const picked = await call('run', { ...args, wait_seconds: 0 });
       assert.equal(picked.status, 'approval_required', JSON.stringify(picked));
       const partner = state.rankReverse ? 'gemini' : 'codex';
-      assert.deepEqual(storedPlan(picked.plan_id).players, [fable, partner]);
+      assert.deepEqual(storedPlan(picked.plan_id).players, state.rankReverse ? ['claude', 'gemini'] : ['codex', 'gemini']);
       assert.ok(picked.notices.includes(skip));
-      assert.ok(picked.notices.includes('skipped: Claude, provider already represented'));
+      assert.ok(picked.notices.includes('skipped: ChatGPT@two, ' + (state.rankReverse ? 'roster limit 2' : 'provider already represented')));
       assert.ok(picked.notices.includes('skipped: ChatGPT@four, usage limit reached'));
       state.rankReverse = false;
       state.limited = undefined;
       db.exec("DELETE FROM connector_run_settings WHERE key = 'approval'");
-      // Changing the setting after picking must not change how the saved roster is described.
+      const started = await call('start_run', { plan_id: picked.plan_id, wait_seconds: 0 }, remote);
+      assert.ok(started.show_now.split('\n').includes(skip));
+      assert.ok(started.show_now.includes('Gemini may still search the web even when web is off.'));
+      const finished = await call('get_run', { run_id: started.run_id, wait_seconds: 10, progress: false });
+      assert.equal(finished.status, 'completed');
+      const result = await call('get_run_result', { run_id: picked.plan_id }, remote);
+      assert.deepEqual(result.notices.filter(line => line.startsWith('skipped:')), preview.notices.filter(line => line.startsWith('skipped:')));
+      // Plans saved before automatic paid picks were removed keep their original skip label.
+      const legacy = await plan([fable, partner], turns);
+      const saved = { ...storedPlan(legacy.plan_id), auto_player: fable, auto_player_fit: true };
+      db.prepare('UPDATE connector_runs SET plan = ? WHERE id = ?').run(JSON.stringify(saved), legacy.plan_id);
       always(fable);
       state.spendAfterBudget = true;
-      const pickedStatus = await finish(picked.plan_id);
+      const pickedStatus = await finish(legacy.plan_id);
       assert.ok(pickedStatus.notices.includes(`Picked player ${fable} was skipped for the rest of this run. The Claude API budget is spent.`),
         JSON.stringify(pickedStatus.notices));
       assert.equal(pickedStatus.result.player, partner);
-      const result = await call('get_run_result', { run_id: picked.plan_id }, remote);
-      assert.deepEqual(result.notices.filter(line => line.startsWith('skipped:')), preview.notices.filter(line => line.startsWith('skipped:')));
       state.spendAfterBudget = false;
       state.budget = true;
     }

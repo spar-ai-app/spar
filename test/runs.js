@@ -456,7 +456,9 @@ module.exports = async function testRuns(ok) {
     // The chat's recall argument is the primary control, so every run entry point says when to pass it.
     const recallAsk = /Recall is on by default with approved memory from this project and, where this connection is allowed, matching past chats from this project and approved general memory\. If the user asks in any wording not to use their memory, history or past chats, pass recall: false\. If the user asks to dig into their memory or past chats across projects, pass recall: "deep"\. If the task wording only seems to opt out, pass recall: true to keep recall on\./;
     assert.match(greeting.instructions, recallAsk);
-    assert.match(greeting.instructions, /pass web: false and leave Gemini out/);
+    assert.match(greeting.instructions, /pass web: false/);
+    assert.doesNotMatch(greeting.instructions, /leave Gemini out/);
+    assert.match(greeting.instructions, /warn before asking Gemini/);
     for (const name of ['spar_run', 'spar_consult', 'spar_plan_run']) assert.match(descriptions.find(tool => tool.name === name).description, recallAsk);
     const credentialTask = 'Answer this ' + secret;
     // Keep the existing prompt snapshot while testing pasted credentials separately.
@@ -1049,8 +1051,9 @@ module.exports = async function testRuns(ok) {
       const notice = 'Gemini runs with web search on; agy cannot disable it. Search queries are written by the model and sent to Google, and may include text from your prompt. File, command, URL-fetch and MCP tools remain blocked.';
       const offlineNotice = 'Gemini may still search the web even when web is off.';
       const geminiArgs = { project, task: 'Review this', players: ['gemini'], turns: 1 };
-      const refused = await tool('plan_run', { ...geminiArgs, web: false });
-      refusedWith(refused.error, 'Gemini cannot turn web search off. Plan with web: true.');
+      const offlinePlan = await tool('plan_run', { ...geminiArgs, web: false });
+      assert.ok(offlinePlan.notices.includes(offlineNotice));
+      assert.equal(offlinePlan.disclosures[0].web, true);
       // Leaving web out turns it on for Gemini instead of refusing, with the same notice.
       const unset = await tool('plan_run', geminiArgs);
       assert.equal(unset.web, false, JSON.stringify(unset));
@@ -1073,8 +1076,9 @@ module.exports = async function testRuns(ok) {
       assert.deepEqual(mixedWeb.disclosures.map(item => item.web), [true, false]);
       db.prepare('DELETE FROM connector_runs WHERE id = ?').run(mixedWeb.plan_id);
       const consultArgs = { project, player: 'gemini', question: 'Review this' };
-      refusedWith((await tool('consult', { ...consultArgs, web: false })).error,
-        'Gemini cannot turn web search off. Plan with web: true.');
+      const offlineConsult = await tool('consult', { ...consultArgs, web: false, wait_seconds: 0 });
+      assert.ok(offlineConsult.show_now.includes(offlineNotice));
+      await until(tool, offlineConsult.run_id, 'completed');
       const refreshClient = startClient('Caller', { FAKE_AGY_REFRESH: '1', FAKE_CONNECTOR_TOOL_ERRORS: '1' });
       await refreshClient.request('initialize', init);
       const refreshTool = refreshClient.tool;
@@ -1094,6 +1098,7 @@ module.exports = async function testRuns(ok) {
       assert.deepEqual(fs.readFileSync(path.join(root, 'agy-models'), 'utf8').trim().split('\n'), ['Finch-X', 'Finch-X']);
       const longGemini = await refreshTool('run', { ...geminiArgs, task: '梟'.repeat(32_000), files: ['elm.txt'], wait_seconds: 0 });
       assert.ok(longGemini.run_id, JSON.stringify(longGemini));
+      assert.ok(longGemini.show_now.includes(offlineNotice));
       await until(refreshTool, longGemini.run_id, 'completed');
       const { matchDetails } = require('../lib/hub/matches');
       const offlineResult = await refreshTool('get_run_result', { run_id: longGemini.run_id });
@@ -1197,7 +1202,7 @@ module.exports = async function testRuns(ok) {
       db.prepare("UPDATE connector_runs SET started = '2000-01-01' WHERE id = ?").run(plan.plan_id);
       db.prepare("UPDATE connector_runs SET started = '2000-01-01' WHERE id = ?").run(consult.run_id);
       fs.writeFileSync(passesPath, prior);
-      ok('Gemini lists token status without creating directories, refuses web-off runs and discloses successful search in MCP responses');
+      ok('Gemini lists token status without creating directories, warns on web-off runs and discloses successful search in MCP responses');
     }
     const settle = async id => {
       const state = await waitForEnd(tool, id);

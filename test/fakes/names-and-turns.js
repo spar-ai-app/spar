@@ -157,11 +157,11 @@ const text = reply => {
     assert.equal(cold.status, 'error', JSON.stringify(cold));
     assert.ok(cold.notices.some(notice => /^gemini.*Subscription sign-in.*Players that work right now: claude, codex, openrouter:test\/model/.test(notice)), JSON.stringify(cold));
     assert.match(text(await rpc(call, 'plan_run', { task: 'Question', players: ['claude', 'codex'], closer: 'mystery', web: false })).error,
-      /^"mystery" is not a player name spar knows\. Players that work right now: claude, codex, openrouter:test\/model\./);
+      /^"mystery" is not a player name spar knows\. Players that work right now: claude, gemini, codex, openrouter:test\/model\./);
     assert.match(text(await rpc(call, 'plan_run', { task: 'Question', players: ['claude', 'codex'], closer: 'gemini' })).error,
       /closer from players/);
-    assert.match(text(await rpc(call, 'plan_run', { task: 'Question', mode: 'relay', players: ['claude', 'google'], web: false })).error,
-      /^Gemini cannot turn web search off\..*Players that work right now: claude, codex, openrouter:test\/model\.$/);
+    const offline = text(await rpc(call, 'plan_run', { task: 'Question', mode: 'relay', players: ['claude', 'google'], web: false }));
+    assert.ok(offline.notices.includes('Gemini may still search the web even when web is off.'));
     // Not signed in, from the last sign-in check: the listing checks Gemini, which says no.
     const listed = text(await rpc(call, 'list_players', {}));
     assert.deepEqual(listed.items.find(item => item.id === 'codex').aliases, ['chatgpt', 'gpt', 'openai']);

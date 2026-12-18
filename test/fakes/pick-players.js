@@ -16,7 +16,7 @@ const players = require('../../lib/players');
 players.playerIds = () => state.ids;
 players.validPlayer = () => true;
 players.player = name => ({
-  id: name, bin: name.split('@')[0] === 'gemini' ? 'agy' : name.split('@')[0],
+  id: name, ...(state.api === name && { billing: 'api' }), bin: name.split('@')[0] === 'gemini' ? 'agy' : name.split('@')[0],
   signedIn: async (_a, _b, _c, report) => {
     state.checked.push(name);
     report('subscription');
@@ -26,7 +26,7 @@ players.player = name => ({
 require('../../lib/agents').connectorRefusal = name => state.noPass.has(name) ? 'No lockdown pass.' : null;
 require('../../lib/run').pinCli = () => '/fake/cli';
 require('../../lib/usage').createUsage = () => ({
-  rank: list => [...list], refusal: () => undefined, describe: () => 'unknown', overage: id => state.paid.has(id)
+  rank: list => list.filter(id => !state.capped?.includes(id)), refusal: () => undefined, describe: () => 'unknown', overage: id => state.paid.has(id)
 });
 const runPlayers = require('../../lib/hub/run-players');
 runPlayers.budgetStatus = () => (state.budget ? { ok: true } : { ok: false, reason: 'No budget.' });
@@ -60,17 +60,30 @@ const { callTool } = require('../../lib/hub/mcp');
     const refusal = /^Two available players from different providers are required/;
 
     state.ids = ['claude', 'codex', 'gemini'];
+    const warning = 'Gemini may still search the web even when web is off.';
+    const namedOffline = await run({ players: ['gemini', 'codex'], turns: 2, web: false });
+    assert.ok(namedOffline.notices?.includes(warning), JSON.stringify(namedOffline));
     state.budget = true;
     const fable = 'anthropic:claude-fable-5-2';
     const task = 'Review this patch';
     const otherApis = runPlayers.budgetIds().filter(id => id !== fable).map(id => `skipped: ${id}, requires an explicit selection`);
     const gemini = 'skipped: Gemini, roster limit 2';
     const review = await run({ task });
-    assert.deepEqual(review.players, [fable, 'codex']);
-    assert.deepEqual(review.notices, ['skipped: Claude, provider already represented', gemini, ...otherApis,
-      'Picked Fable (Claude API budget): the task is a review.',
-      `This run is billed to API key anthropic@default on ${os.hostname()}.`]);
-    assert.ok(!state.checked.includes('claude'));
+    const paidSkip = `skipped: ${fable}, paid API player; name it to use it (about $5.12 per turn)`;
+    assert.deepEqual(review.players, ['claude', 'codex']);
+    assert.deepEqual(review.notices, [gemini, paidSkip, ...otherApis]);
+    assert.ok(state.checked.includes('claude'));
+    state.capped = [...state.ids];
+    const capped = await run({});
+    assert.match(capped.error, refusal);
+    assert.ok(capped.error.includes(paidSkip));
+    for (const name of ['Claude', 'ChatGPT', 'Gemini']) assert.ok(capped.error.includes(`skipped: ${name}, usage limit reached`));
+    state.capped = [];
+    state.api = 'claude';
+    const apiBilled = await run({});
+    assert.deepEqual(apiBilled.players, ['codex', 'gemini']);
+    assert.ok(apiBilled.notices.includes('skipped: Claude, paid API player; name it to use it'));
+    state.api = undefined;
     state.autoOff = true;
     assert.deepEqual((await run({ task })).players, ['claude', 'codex']);
     state.autoOff = false;
@@ -98,11 +111,12 @@ const { callTool } = require('../../lib/hub/mcp');
     } finally {
       keys.resolveConfigured = resolveConfigured;
     }
-    console.log('spar_run picks Fable first for a review with a Claude API budget and uses CLI players for plain tasks or unavailable budgets');
+    console.log('spar_run quotes Fable for a review without seating it and uses CLI players for plain tasks or unavailable budgets');
 
     state.budget = true;
     const alias = await run({ players: ['FaBlE', 'codex'] });
     assert.deepEqual(alias.players, [fable, 'codex']);
+    assert.ok(alias.notices.includes(`This run is billed to API key anthropic@default on ${os.hostname()}.`));
     assert.match((await run({ players: ['FABLE', fable] })).error, /distinct players/);
     db.prepare('INSERT INTO connector_run_settings VALUES (?)').run('always-player:' + fable);
     assert.deepEqual((await run({})).players, [fable, 'codex', 'gemini']);
@@ -136,10 +150,14 @@ const { callTool } = require('../../lib/hub/mcp');
     // No lockdown pass, signed out, or on paid overage: skipped, and the next provider is used.
     state.ids = ['claude@nopass', 'codex', 'gemini'];
     state.noPass.add('claude@nopass');
-    assert.deepEqual((await run({})).players, ['codex', 'gemini']);
+    const unavailable = await run({});
+    assert.deepEqual(unavailable.players, ['codex', 'gemini']);
+    assert.ok(unavailable.notices.includes('skipped: Claude@nopass, unavailable'));
     state.ids = ['claude@out', 'codex', 'gemini'];
     state.signedOut.add('claude@out');
-    assert.deepEqual((await run({})).players, ['codex', 'gemini']);
+    const signedOut = await run({});
+    assert.deepEqual(signedOut.players, ['codex', 'gemini']);
+    assert.ok(signedOut.notices.includes('skipped: Claude@out, not signed in'));
     assert.ok(state.checked.includes('claude@out'), 'The signed-out player had its sign-in checked.');
     assert.ok(!state.checked.includes('claude@nopass'), 'A player with no pass is not checked.');
     state.ids = ['claude@paid', 'codex', 'gemini'];
@@ -151,20 +169,20 @@ const { callTool } = require('../../lib/hub/mcp');
     state.ids = ['gemini', 'claude', 'codex'];
     for (const options of [{}, { turns: 2 }]) {
       const offline = await run({ ...options, web: false });
-      assert.deepEqual(offline.players, ['claude', 'codex']);
-      assert.match(offline.notices.join(' '), /Gemini.*cannot turn web search off/);
+      assert.deepEqual(offline.players, ['gemini', 'claude']);
+      assert.ok(offline.notices.includes(warning));
       assert.deepEqual((await run({ ...options, web: true })).players, ['gemini', 'claude']);
     }
     db.exec("INSERT INTO connector_run_settings VALUES ('always-player:gemini')");
     const offline = await run({ players: ['claude', 'codex'], web: false });
-    assert.deepEqual(offline.players, ['claude', 'codex']);
-    assert.match(offline.notices.join(' '), /Gemini.*cannot turn web search off/);
+    assert.deepEqual(offline.players, ['claude', 'codex', 'gemini']);
+    assert.ok(offline.notices.includes(warning));
     db.exec("DELETE FROM connector_run_settings WHERE key GLOB 'always-player:*'");
 
-    // Relay: Gemini is left out only for an explicit web: false.
+    // Relay: Gemini can still search with web off.
     state.ids = ['claude', 'gemini'];
-    assert.match((await run({ web: false })).error, /Gemini.*cannot turn web search off/);
-    assert.match((await run({ turns: 2, web: false })).error, refusal);
+    assert.ok((await run({ web: false })).notices.includes(warning));
+    assert.ok((await run({ turns: 2, web: false })).notices.includes(warning));
     assert.deepEqual((await run({ turns: 2 })).players, ['claude', 'gemini']);
     assert.equal((await run({ turns: 2 })).web, false);
     console.log('spar_run and plan agree on Gemini in a relay run with web left out');

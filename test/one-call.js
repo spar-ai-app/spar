@@ -187,6 +187,26 @@ module.exports = async function testOneCall(ok) {
     assert.deepEqual(completed.turns.map(turn => turn.reply), [closing.reply]);
     assert.equal(completed.result.reply, closing.reply);
     assert.deepEqual((await wait(completed.since)).turns, []);
+    record.notices = ['skipped: ChatGPT, roster limit 2'];
+    const quick = await wait(undefined);
+    assert.equal(quick.show_now, record.notices[0]);
+    assert.match(quick.next, /Show show_now/);
+    assert.equal((await wait(quick.since)).show_now, undefined);
+    record.notices = Array.from({ length: 1000 }, (_, n) => `skipped: ChatGPT@team${n}, usage limit reached`);
+    const warning = 'Gemini may still search the web even when web is off.';
+    record.notices.push(warning);
+    const bounded = await wait(undefined, { remote: true });
+    assert.ok(bounded.show_now.includes(warning));
+    assert.ok(require('../lib/hub/run-status').fitsRemote(bounded));
+    assert.equal(bounded.message_details_omitted, true);
+    record.notices = record.notices.slice(0, 500);
+    record.notices.push(warning);
+    const compact = await wait(undefined, { remote: true });
+    assert.equal(compact.notices.length, record.notices.length);
+    assert.ok(compact.show_now.includes(warning));
+    assert.match(compact.next, /skipped: lines/);
+    assert.ok(require('../lib/hub/run-status').fitsRemote(compact));
+    delete record.notices;
     ok('visible run waits report changes promptly, cap eight polls, and resume without repeating finished turns');
 
     status = 'running';

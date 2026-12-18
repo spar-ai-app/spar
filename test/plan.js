@@ -211,7 +211,9 @@ module.exports = function checkPlan(ok, run) {
       if (allowed) assert.ok(plan.strength(id, type) > 0);
       // assign agrees with the filter, alone and among others.
       const [alone] = plan.assign([piece('x', type)], [id]);
-      assert.equal(alone.player, allowed ? id : null, `${id} ${type} alone`);
+      assert.equal(alone.player, allowed && !plan.describe(id).api ? id : null, `${id} ${type} alone`);
+      const [named] = plan.assign([piece('x', type)], [{ id, optIn: true }]);
+      assert.equal(named.player, allowed ? id : null, `${id} ${type} named`);
       const [mixed] = plan.assign([piece('x', type)], [id, ...ids]);
       assert.ok(mixed.player === null || plan.eligible(mixed.player, type), `${type} went to ${mixed.player}`);
     }
@@ -250,7 +252,7 @@ module.exports = function checkPlan(ok, run) {
   assert.match(plan.formatPlan(nobody)[1], /^2\. Code it \(code, medium\) -> nobody {2}no available player can do code$/);
   ok('plan: a piece nobody qualifies for is unassigned with the reason');
 
-  // A. Paid API players do not win by default: used only when opted in or when no subscription player can.
+  // A. Paid API players do not win by default: used only when opted in.
   const or = 'openrouter:a/b', an = 'anthropic:m';
   const busy = { codex: { used: 60 }, gemini: { used: 70 } };
   const [review] = plan.assign([piece('Review the essay', 'review')], ['codex', 'gemini', or], busy);
@@ -263,8 +265,11 @@ module.exports = function checkPlan(ok, run) {
   assert.equal(optedIn.player, or, 'opted in, it competes on score');
   assert.equal(optedIn.billing, 'paid');
   const [onlyPaid] = plan.assign([piece('Research it', 'research')], [or]);
-  assert.equal(onlyPaid.player, or);
-  assert.match(onlyPaid.reason, /, paid: no subscription player can do this$/);
+  assert.equal(onlyPaid.player, null);
+  assert.match(onlyPaid.reason, /paid players not opted in: openrouter:a\/b$/);
+  const unapproved = plan.assign([{ ...piece('Research it', 'research'), proposed: or }], [or])[0];
+  assert.equal(unapproved.player, null);
+  assert.equal(unapproved.refused[0].reason, 'paid player, not opted in');
   // N6: a subscription player that is only out of usage does not open the paid fallback.
   const [outOfUsage] = plan.assign([piece('Research it', 'research')], ['claude', or], { claude: { blocked: 'limit used up' } });
   assert.equal(outOfUsage.player, null);
@@ -282,7 +287,7 @@ module.exports = function checkPlan(ok, run) {
       assert.deepEqual([opened.player, opened.billing], [or, 'paid'], `${from} ${type}, opted in`);
     }
   }
-  ok('plan: paid API players win only when opted in or when no subscription player can do the type at all');
+  ok('plan: paid API players win only when opted in, even without a subscription alternative');
 
   // B. A review that depends (transitively) on code never goes to an API player.
   const chain = [piece('Write it', 'code'), piece('Document it', 'writing', 'small', [0]), piece('Review the docs', 'review', 'small', [1])];
@@ -369,7 +374,10 @@ module.exports = function checkPlan(ok, run) {
   assert.equal(plan.eligible(keyed, 'writing'), true);
   const [keyedWriting] = plan.assign([piece('Write it', 'writing')], [keyed, 'gemini'], { claude: { used: 0 }, gemini: { used: 99 } });
   assert.equal(keyedWriting.player, 'gemini', 'the subscription player beats the paid one');
-  const [keyedAlone] = plan.assign([piece('Write it', 'writing')], [keyed]);
+  const [unpaid] = plan.assign([piece('Write it', 'writing')], [keyed]);
+  assert.equal(unpaid.player, null);
+  assert.match(unpaid.reason, /paid players not opted in: claude/);
+  const [keyedAlone] = plan.assign([piece('Write it', 'writing')], [{ ...keyed, optIn: true }]);
   assert.equal(keyedAlone.player, 'claude');
   assert.equal(keyedAlone.billing, 'paid');
   ok('plan: a player descriptor carries billing; a CLI on API keys is paid and follows the paid rule');
@@ -523,6 +531,32 @@ module.exports = function checkPlan(ok, run) {
   assert.equal(namedModel.status, 0, namedModel.stderr);
   assert.deepEqual(JSON.parse(namedModel.stdout).models, { codex: 'Finch.2' });
   assert.match(namedModel.log.trim().split('\n').at(-1), /"-m","Finch.2"/);
+  const autoMatch = run(['--auto', '--turns', '2', 'check'], { pass: 2 });
+  assert.match(autoMatch.stderr, /skipped: Gemini, roster limit 2/);
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-fable-'));
+  try {
+    const preload = path.join(fixture, 'budget.cjs');
+    fs.writeFileSync(preload, `require(${JSON.stringify(require.resolve('../lib/hub/run-players'))}).budgetStatus = () => ({ ok: true });`);
+    const env = { NODE_OPTIONS: '--require ' + JSON.stringify(preload), FAKE_REPLY: JSON.stringify([piece('Review', 'review')]) };
+    const line = 'skipped: anthropic:claude-fable-5-2, paid API player; name it to use it (about $5.12 per turn)';
+    const match = run(['--auto', '--no-web', '--turns', '2', 'Review this'], { pass: 2, env });
+    const preview = run(['plan', '--no-web', 'Review this'], { history: true, env });
+    const json = run(['plan', '--no-web', '--json', 'Review this'], { history: true, env });
+    for (const result of [match, preview, json]) assert.equal(result.status, 0, result.stderr);
+    const data = JSON.parse(json.stdout);
+    assert.deepEqual([match.stderr, preview.stdout, data.notices.join('\n')].map(text => text.split(line).length - 1), [1, 1, 1]);
+    assert.ok(!data.players.includes('anthropic:claude-fable-5-2'));
+  } finally { fs.rmSync(fixture, { recursive: true, force: true }); }
+  ok('automatic matches and plans quote a paid Fable turn without seating it');
+  const offlinePlan = run(['plan', '--json', '--no-web', '--prefer', 'writing=gemini', 'write'],
+    { history: true, env: { FAKE_REPLY: JSON.stringify([piece('Write', 'writing')]) } });
+  assert.ok(JSON.parse(offlinePlan.stdout).notices.includes('Gemini may still search the web even when web is off.'));
+  const signedOut = run(['plan', '--json', 'check'], { history: true, env: { FAKE_REPLY: reply, FAKE_SIGNED_OUT: 'agy' } });
+  assert.ok(JSON.parse(signedOut.stdout).notices.includes('skipped: Gemini, not signed in'));
+  assert.match(signedOut.stderr, /Skipping gemini: not signed in/);
+  const textPlan = run(['plan', 'check'], { history: true, env: { FAKE_REPLY: reply, FAKE_SIGNED_OUT: 'agy' } });
+  assert.match(textPlan.stdout, /skipped: Gemini, not signed in/);
+  assert.doesNotMatch(textPlan.stderr, /Skipping gemini: not signed in/);
   // A low Gemini reading with no verified account cannot outrank the first candidate.
   const automatic = run(['plan', 'build a parser with an icon'], { history: true, env: { FAKE_REPLY: reply } });
   assert.match(automatic.stderr, /Asking claude to split the task/);
@@ -739,6 +773,8 @@ module.exports = function checkPlan(ok, run) {
     assert.equal(billing({ SPAR_MANAGED_PATHS: policy }), 'paid', 'managed Claude counts as paid');
     assert.equal(run(['players', 'overage', 'claude', 'on'], { env: homeEnv }).status, 0);
     assert.equal(billing({}), 'paid', 'paid overage on counts as paid');
+    const auto = run(['plan', '--json', 'find prior art'], { history: true, env: { ...oneResearch, ...homeEnv, FAKE_SIGNED_OUT: 'agy' } });
+    assert.equal(JSON.parse(auto.stdout).planner, 'codex', 'paid extra usage cannot auto-plan');
     assert.equal(run(['players', 'overage', 'claude', 'off'], { env: homeEnv }).status, 0);
     assert.equal(billing({}), 'subscription');
     // An unreadable usage store fails closed: nothing is planned as a subscription piece (the billing

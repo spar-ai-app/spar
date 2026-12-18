@@ -283,6 +283,17 @@ async function doctor() {
   return ok ? 0 : 1;
 }
 
+// Fable is a suggestion only. Terminal playerIds() lists CLIs and their profiles.
+function suggestFable(notices, task, web, shortfall) {
+  const { fable, fableFit } = require('../lib/hub/player-fit');
+  if (!shortfall && !fableFit(task).score) return;
+  if (!require('../lib/hub/run-players').budgetStatus(fable, web).ok) return;
+  const { provider, model } = apiKeys.parseSelector(fable);
+  const cost = apiKeys.getProvider(provider).player.reservationFor(model, 0, web);
+  const dollars = (cost / anthropicBudget.scale).toFixed(2);
+  notices.push(skippedPlayer(fable, `paid API player; name it to use it (about $${dollars} per turn)`));
+}
+
 // spar plan: one cheap planner chat turn drafts the pieces, plain code picks a player for each. Nothing else runs.
 // Everything but the plan goes to stderr, so with --json stdout is only the JSON.
 // Exit codes: 0 a full plan; 3 a plan with an unassigned piece or a one-piece fallback (JSON ok: false);
@@ -384,12 +395,17 @@ async function runPlan(args) {
       try { managed = managedClaudeSources(a.configDir).length > 0; } catch { managed = true; }
     }
     const paid = Boolean(a.api) || (o.keepKeys && a.id !== 'gemini') || overage || managed;
-    return { descriptor: { id, kind: plan.kindOf(id), api: Boolean(a.api), billing: paid ? 'paid' : 'subscription', optIn: Boolean(o.players?.includes(id)) } };
+    return { descriptor: { id, kind: plan.kindOf(id), api: Boolean(a.api), paidPlanner: overage || managed, billing: paid ? 'paid' : 'subscription', optIn: Boolean(o.players?.includes(id)) } };
   };
   const available = [];
+  const considered = [];
   for (const id of [...new Set(o.players ?? playerIds())]) {
     const { descriptor, problem } = await check(id);
-    if (problem) { ui.say(c.dim(`  Skipping ${id}: ${problem}.`)); continue; }
+    if (problem) {
+      if (!o.players) considered.push(skippedPlayer(id, problem));
+      if (o.players || o.json) ui.say(c.dim(`  Skipping ${id}: ${problem}.`));
+      continue;
+    }
     available.push(descriptor);
   }
   // Local players spar may pick on its own (roster rules, lib/roster.js): only when no players were named.
@@ -402,7 +418,6 @@ async function runPlan(args) {
   const free = rules.freeRequest(task);
   const policy = { prefer: rules.privateRequest(task) || (!free && o.noWeb && shortfall), fill: shortfall || free };
   let skipped;
-  const considered = [];
   async function addAutomaticLocals() {
     const bytes = rules.promptBytes(task);
     const idle = cloud().filter(p => !usage[p.id]?.blocked).length >= 2;
@@ -438,12 +453,12 @@ async function runPlan(args) {
     const why = problem || (usage[planner]?.blocked && `out of usage (${usage[planner].blocked})`);
     if (why) { ui.say(c.red(`  ${planner} couldn't plan this task: ${why}.`)); return 1; }
   } else {
-    // The planner turn never passes --use-api-keys, so a CLI plans on its subscription even when its
-    // pieces would be paid: only API players are left out. avoid applies; a plan: directive narrows the choice.
+    // The planner drops API keys, but overage and managed policies can still charge for the turn.
     const avoided = id => directives.some(d => d.type === 'avoid' && plan.matchesPattern(d.player, id));
     const able = available
-      .map((p, i) => ({ id: p.id, i, used: usage[p.id].used ?? plan.USED_UNKNOWN }))
-      .filter(p => !available[p.i].api && plan.eligible({ ...available[p.i], billing: 'subscription' }, 'plan') && !usage[p.id].blocked && !avoided(p.id));
+      .filter(p => !p.api && (!p.paidPlanner || p.optIn) && !usage[p.id].blocked && !avoided(p.id))
+      .filter(p => plan.eligible({ ...p, billing: 'subscription' }, 'plan'))
+      .map((p, i) => ({ id: p.id, i, used: usage[p.id].used ?? plan.USED_UNKNOWN }));
     const rule = directives.filter(d => d.type === 'plan').at(-1);
     const named = rule ? able.filter(p => plan.matchesPattern(rule.player, p.id)) : [];
     if (rule && !named.length) ui.say(c.dim(`  ${rule.from} asked for ${rule.player} to plan, not available.`));
@@ -557,6 +572,10 @@ async function runPlan(args) {
     if (skipped) notices.push(skipped);
   }
   notices.push(...considered, ...localWarnings);
+  if (!o.players && !code) suggestFable(notices, task, web, shortfall);
+  if (!web && [planner, ...assigned].some(id => id?.split('@')[0] === 'gemini')) {
+    notices.push(require('../lib/connector-recipes').geminiWebWarning);
+  }
   if (free && !policy.prefer) for (const p of picked) notices.push(rules.pickNotice(p.name, 'free'));
   if (privacy && o.json) notices.push(privacy);
   const ok = !problem && planned.every(p => p.player);
@@ -796,9 +815,22 @@ async function main() {
   if (!task && !piped && ui.TTY) task = ((await ui.ask(`  ${c.bold('What should they spar about?')} › `)) || '').trim();
   if (!task) { if (piped) await readStdin(); ui.say(HELP); return 2; }
   // With no player named, spar --auto may seat a local player under the roster rules.
-  const skipped = o.auto && !o.code && !named.left && !named.right ? await autoSeats(o, task, piped) : undefined;
+  const automatic = o.auto && !named.left && !named.right;
+  o.rosterNotices = [];
+  const skipped = automatic && !o.code ? await autoSeats(o, task, piped) : undefined;
   // Every seated player counts, so one cloud player anywhere keeps the match from being local-only.
   const seated = (o.players ?? ['left', 'right', 'p3', 'p4'].map(side => o[side])).filter(id => typeof id === 'string');
+  if (automatic) {
+    const usage = require('../lib/usage').createUsage();
+    let ids;
+    try { ids = playerIds(); } catch { ids = Object.keys(AGENTS); }
+    for (const id of ids) {
+      if (seated.includes(id)) continue;
+      const reason = usage.refusal(id) ? 'usage limit reached' : o.omitted?.get(id) ?? `roster limit ${seated.length}`;
+      o.rosterNotices.push(skippedPlayer(id, reason));
+    }
+    if (!o.code) suggestFable(o.rosterNotices, task, Boolean(o.web && o.webExplicit), seated.length < 2);
+  }
   if (seated.some(id => id.startsWith('local:'))) {
     try {
       if (o.code) throw new Error(require('../lib/local-player').codeRefusal);
@@ -814,14 +846,14 @@ async function main() {
       if (seated.every(id => o.localAgents[id]?.kind === 'local')) {
         o.web = o.webExplicit = false;
         const skipped = skippedAlwaysPlayer();
-        if (skipped) ui.say('  ' + skipped);
+        if (skipped) o.rosterNotices.push(skipped);
       }
     } catch (error) { ui.say(error.message); return 1; }
   }
   const local = seated.find(id => id.startsWith('local:'));
   const privacy = require('../lib/roster').privacyNotice(task, seated.filter(id => !id.startsWith('local:')),
     { seated: local && { alias: local.slice('local:'.length) }, skipped });
-  if (privacy) ui.say('  ' + privacy);
+  if (privacy) o.rosterNotices.push(privacy);
   return matchWithHistory(o, task, piped);
 }
 
@@ -848,21 +880,22 @@ async function autoSeats(o, task, piped) {
     return { agent, alias, name: agent.name, default: primary, reason: await rules.verdict(agent, { code: false, images: rules.wantsImage(task, o.files), bytes }) };
   }))).filter(Boolean);
   const [open, ...rest] = entries.filter(entry => !entry.reason);
-  const say = ({ agent }, reason) => ui.say('  ' + rules.skipNotice(agent.id, reason, agent.name));
+  const say = ({ agent }, reason) => o.rosterNotices.push(rules.skipNotice(agent.id, reason, agent.name));
   for (const entry of entries.filter(entry => entry.reason)) say(entry, entry.reason);
   for (const entry of rest) say(entry, 'provider already represented');
   if (!open) return rules.leftOut(entries);
   const usage = require('../lib/usage').createUsage();
   const down = async id => {
-    if (usage.refusal(id)) return true;
+    if (usage.refusal(id)) return 'usage limit reached';
     try {
       const cloud = player(id);
-      if (!pinCli(cloud.bin)) return true;
-      return await cloud.signedIn(false, os.homedir()) === false;
-    } catch { return true; }
+      if (!pinCli(cloud.bin)) return 'not installed';
+      return await cloud.signedIn(false, os.homedir()) === false ? 'not signed in' : null;
+    } catch { return 'unavailable'; }
   };
   const pair = [o.left, o.right];
   const outs = await Promise.all(pair.map(down));
+  o.omitted = new Map(pair.map((id, index) => [id, outs[index]]));
   const healthy = pair.filter((_, index) => !outs[index]);
   const shortfall = healthy.length < 2;
   // A free request seats the local player beside the first healthy player, as a gap does. A match has two seats.
@@ -877,7 +910,7 @@ async function autoSeats(o, task, piped) {
   }
   o.autoLocal = open.agent.id;
   [o.left, o.right] = prefer ? [open.agent.id, healthy[0]] : [healthy[0], open.agent.id];
-  ui.say('  ' + rules.pickNotice(open.agent.name, rules.pickKind({ prefer, free })));
+  o.rosterNotices.push(rules.pickNotice(open.agent.name, rules.pickKind({ prefer, free })));
 }
 
 function skippedAlwaysPlayer() {
@@ -1045,6 +1078,9 @@ function recallForMatch(o, recall, sides, history) {
 
 async function runMatch(o, task, piped, history, persistHistory, recall) {
   const refuse = (reason, code = 1) => {
+    if (o.omitted && [...o.omitted.values()].every(Boolean) && /^(missing_cli|signed_out):/.test(reason)) {
+      ui.say('  Cannot start an automatic match because no other player is available.');
+    }
     if (history) history.outcome = { ended_reason: 'preflight_refusal', refusal_reason: reason };
     return code;
   };
@@ -1243,6 +1279,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     interactive: !o.auto && !piped && ui.TTY && !!process.stdin.isTTY,
     models: o.models, efforts: o.efforts, keepKeys: o.keepKeys, allowDirty: o.allowDirty, writeScope: o.writeScope, allowManagedClaude: o.allowManagedClaude,
     user: USER, cwd: process.cwd(), spar: SPAR, history, persistHistory, noHistory: o.noHistory,
+    rosterNotices: o.rosterNotices,
     solo: o.solo, clean: o.clean, recall: live, quiet: Boolean(o.quiet), noAnim: Boolean(o.noAnim),
     onStep: o.onStep, onText: o.onText, onTurnStart: o.onTurnStart, onTurnEnd: o.onTurnEnd,
   };
