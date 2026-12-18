@@ -1,3 +1,7 @@
+## 2026-12-18: Local players draft only
+
+The terminal, spar plan, stdio MCP and remote PRIVATE and RUNS share review eligibility through lib/roster.js. Fast openings stay independent when everyone is local. Relays keep roster indices for model, web and key bindings and schedule the first local player once. Older relay plans that would send reviews to local players need a new preview.
+
 ## 2026-12-17: Local turn time budgets
 
 Goal: explain slow local reviews and let the owner set 1 to 120 minutes per key. Keep queue and chat follow limits separate.

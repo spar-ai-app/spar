@@ -21,9 +21,11 @@ Cloudflare carries the app's requests to your machine. OAuth approval establishe
 
 ## Ask a local player from a chat app
 
+Local players draft; they never review.
+
 A local player you set up with `spar keys add local <alias>` can be asked by name from any chat app that runs players: Claude Desktop (with or without `--machine`), claude.ai, ChatGPT and Gemini on web and phone, and the Claude Desktop custom connector. Say "ask Qwen" and the app passes `qwen` (or `local:qwen`) to `spar_run`, `spar_plan_run`, `spar_start_run` or `spar_consult`, alone or with cloud players. Ask the app to list players to see each local one with its cost (`$0`), where it runs ("your PC (tailnet-only)" or "this machine (local)") and whether it answered a health check just now.
 
-The player list shows `max_minutes` per local turn, including fast openings and closings. Change it with `spar keys set local@qwen --max-minutes 30`. Slow prompts trigger a warning for named players and a skip for automatic picks. The chat still pauses after its usual follow limit while the run continues in the background. Say “check” to continue.
+The player list shows `max_minutes` per local turn, including fast openings. Change it with `spar keys set local@qwen --max-minutes 30`. Slow prompts trigger a warning for named players and a skip for automatic picks. The chat still pauses after its usual follow limit while the run continues in the background. Say “check” to continue.
 
 Turn on automatic selection with `spar keys auto local@qwen on`. It starts off. Qwen can then lead a private, local or offline request, fill a gap when a subscription player is capped, unavailable or signed out, or join as the always-player (`spar runs always-player local:qwen`). Asking for a free player or saying "without paying" lets Qwen join after the cloud players if there is room. A free request can still use cloud players.
 

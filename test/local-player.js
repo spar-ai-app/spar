@@ -22,7 +22,20 @@ async function policy(ok) {
   assert.equal(runs.realPlayer(' Local:QWEN '), id);
   assert(!require('../lib/players').playerIds().includes(id));
   const plan = require('../lib/plan');
+  const { fastPlan } = require('../lib/hub/run-engine');
+  const agents = [{ id, kind: 'local', max_minutes: 15 }, { id: 'claude', kind: 'claude' }];
+  const preview = fastPlan({ agents, names: agents.map(agent => agent.id), providerOf: name => name.split(':')[0],
+    systemPrompt: () => '', firstPrompt: (_, text) => text });
+  assert.equal(preview.rounds[1].closer, 'claude');
   assert(!plan.assign(plan.fallbackPieces('Write a note', false), [id])[0].player);
+  for (const type of ['review', 'image.review']) {
+    assert.equal(plan.strength(id, type), 0);
+    assert.equal(plan.whyNot(id, type), 'local players do not review');
+  }
+  const writers = [{ id, optIn: true }, 'claude'];
+  const pieces = [{ id: 'draft', type: 'writing', proposed: id }, { type: 'review', depends: ['draft'], proposed: id }];
+  assert.deepEqual(plan.assign(pieces, writers).map(piece => piece.player), [id, 'claude']);
+  assert(!plan.assign(pieces, writers, { claude: { blocked: true } })[1].player);
   assert(!plan.eligible(id, 'code') && !plan.eligible(id, 'image'));
   for (const host of ['localhost', '127.20.1.5', '[::1]', '[::ffff:127.0.0.1]']) {
     for (const scheme of ['http', 'https']) assert.equal(local.endpoint(scheme + '://' + host).zone, 'loopback');
@@ -110,6 +123,14 @@ async function terminalRoster(run, ok) {
       SPAR_MANAGED_PATHS: '', ...env });
     return { ...result, json: JSON.parse(result.out) };
   };
+  const draft = await run(['plan', '--json', '--players', 'local:qwen,claude', 'Draft and check a note'], '', true, {
+    FAKE_REPLY: '<answer>' + JSON.stringify([
+      { title: 'Draft', type: 'writing', size: 'small', player: id },
+      { title: 'Check', type: 'review', size: 'small', player: id, depends: [0] },
+    ]) + '</answer>', FAKE_PASS_AT: '99', FAKE_FAIL: '', SPAR_MANAGED_PATHS: '',
+  });
+  assert.deepEqual(JSON.parse(draft.out).pieces.map(piece => piece.player), [id, 'claude']);
+  assert.match(draft.err, /local players do not review/);
   const never = 'skipped: Pond, subscription players are available';
   const healthy = await plan('Write a note');
   assert(healthy.json.notices.includes(never), JSON.stringify(healthy.json.notices));
@@ -147,9 +168,18 @@ async function terminalRoster(run, ok) {
     'Claude and Codex (cloud). Name only pond to keep it on your PC.'), left.err);
   assert(!left.err.includes('Picked Pond'), left.err);
   // A request for a free player seats Pond beside the first healthy player. It is not a private request.
+  const gap = await run(['--auto', '--turns', '3', '--no-history', 'Write a note'], '', true,
+    { FAKE_FAIL: '', FAKE_SIGNED_OUT: 'codex', FAKE_PASS_AT: '99', SPAR_MANAGED_PATHS: '' });
+  assert.match(gap.err, /Pond only drafts; review turns go to Claude/);
+  assert.match(gap.err, /Pond · turn 1[\s\S]*Claude · turn 2[\s\S]*Claude · turn 3/);
   const free = await match('Write a note with a free model');
   assert(free.err.includes('Picked Pond (local, $0): the request asks for a free player.'), free.err);
   assert(!/private request/.test(free.err), free.err);
+  const failed = await run(['--auto', '--left', id, '--right', 'claude', '--turns', '4', '--no-history', 'Check a note'],
+    '', false, { FAKE_FAIL: 'claude', FAKE_SIGNED_OUT: '', SPAR_MANAGED_PATHS: '' });
+  assert.match(failed.err, /Qwen · turn 1/);
+  assert.match(failed.err, /usage limit/i);
+  assert.doesNotMatch(failed.err, /Qwen · turn [2-4]/);
   // A word like "free" alone asks for nothing.
   const plain = await match('Write a note for a free speech blog');
   assert(plain.err.includes('skipped: Pond, subscription players are available'), plain.err);
@@ -243,7 +273,8 @@ async function replay(home, run, ok) {
   assert.match(consult.err, /Local-only run: Qwen runs on/);
   assert.match(consult.err, /Cloud always-player claude was skipped/);
   assert.match(consult.out, /Blue Lake Supply/);
-  await run([...args, '--right', 'local:pond', '--turns', '3', 'Private debate']);
+  const debate = await run([...args, '--right', 'local:pond', '--turns', '3', 'Private debate']);
+  assert.match(debate.err, /Pond only drafts; no review turns/);
   assert(!fs.existsSync(path.join(home, 'cloud-call')));
   db = open();
   try {
@@ -256,7 +287,7 @@ async function replay(home, run, ok) {
       assert.equal(sync.outgoing(db, { entity: 'matches', id: row.id }, 'fixture'), null);
     }
     const messages = db.prepare('SELECT * FROM messages').all();
-    assert.equal(messages.length, 8);
+    assert.equal(messages.length, 4);
     assert(!JSON.stringify(messages).includes(secret));
     assert.equal(db.prepare('SELECT count(*) n FROM local_only_messages').get().n, messages.length);
     assert.match(messages[0].content, /Choose a blue boat/);
@@ -272,12 +303,17 @@ async function replay(home, run, ok) {
     const history = await run(['history', 'match', matches[0].id]);
     assert.match(history.out + history.err, /Blue Lake Supply/);
   } finally { db.close(); }
-  await run(['--auto', '--left', id, '--right', 'claude', '--turns', '2', 'Shared note']);
+  const mixed = await run(['--auto', '--left', 'claude', '--right', id, '--turns', '3', 'Shared note'], '', true,
+    { FAKE_PASS_AT: '99' });
+  assert.match(mixed.err, /Qwen only drafts; review turns go to Claude/);
   db = open();
   try {
-    assert.equal(JSON.parse(db.prepare('SELECT raw_json FROM matches ORDER BY rowid DESC LIMIT 1').get().raw_json).local_only, false);
+    const shared = require('../lib/hub/matches').matchDetails(db, db.prepare('SELECT raw_json FROM matches ORDER BY rowid DESC LIMIT 1').get());
+    assert.equal(shared.local_only, false);
+    assert.deepEqual(shared.turns.map(turn => turn.side), ['right', 'left', 'left']);
+    assert.match(shared.turns[2].attempts[0].prompt, /<peer_output from="Claude">/);
     assert.equal(db.prepare("SELECT count(*) n FROM sync_outbox WHERE entity = 'matches'").get().n, 1);
-    assert.equal(db.prepare("SELECT count(*) n FROM sync_outbox WHERE entity = 'messages'").get().n, 4);
+    assert.equal(db.prepare("SELECT count(*) n FROM sync_outbox WHERE entity = 'messages'").get().n, 6);
   } finally { db.close(); }
   await attachedFile(home, run);
   ok('local-only recall and replay stay private, mixed debates sync normally');
@@ -291,11 +327,15 @@ async function fastTests(agent, pond, state, ok) {
   const cloud = { id: 'claude', kind: 'claude' };
   const mixed = plan([agent, cloud]);
   assert.deepEqual(mixed.rounds[0].deadlines_by_player, { [id]: 900, claude: 100 });
-  assert.equal(mixed.rounds[1].deadline_seconds, 900);
+  assert.equal(mixed.rounds[1].closer, 'claude');
+  assert.equal(mixed.rounds[1].deadline_seconds, 70);
+  assert.deepEqual(mixed.disclosures.map(item => item.peer_output), [false, true]);
+  assert.deepEqual(mixed.output_flow[0].receives_output_of.map(item => item.player), [id]);
   assert.equal(plan([cloud, agent]).rounds[1].deadline_seconds, 70);
   const short = plan([{ ...pond, max_minutes: 1 }, agent]);
   assert.deepEqual(short.rounds[0].deadlines_by_player, { 'local:pond': 60, [id]: 900 });
-  assert.equal(short.rounds[1].deadline_seconds, 60);
+  assert.equal(short.rounds.length, 1);
+  assert.deepEqual(short.output_flow, []);
   const record = { players: agents.map(({ id }, side) => ({ id, side })), turns: [], task: 'Write a note' };
   const progress = [];
   const before = state.posts;
@@ -304,11 +344,23 @@ async function fastTests(agent, pond, state, ok) {
     web: () => false, prepare: async () => true, systemPrompt: () => '',
     promptFor: (_, text) => text, recordedPrompt: (_, text) => text, deadlines: { 2: 10 } });
   assert.deepEqual(progress, ['Pond', undefined]);
-  assert.equal(state.posts, before + 3);
-  assert.equal(record.turns[2].attempts[0].error_code, 'deadline');
-  assert.match(record.warnings.join(' '), /total limit reached; prompt about .* tokens written/);
+  assert.equal(state.posts, before + 2);
+  assert.deepEqual(record.turns.map(turn => turn.round), [1, 1]);
   assert.equal(record.result.sequence, 2);
-  ok('fast local openings queue, slow closer times out and cloud limits stay unchanged');
+  const failed = { api: true, id: 'openrouter:test/model', kind: 'openrouter', play: async ({ prompt }) => {
+    if (JSON.parse(prompt).answers) throw new Error('Closer failed');
+    return { text: 'Opening' };
+  } };
+  const pair = [agent, failed];
+  const fallback = { players: pair.map(({ id }, side) => ({ id, side })), turns: [], task: 'Check a draft' };
+  await runFast({ agents: pair, record: fallback, signal: new AbortController().signal, save: async () => {},
+    web: () => false, prepare: async () => true, systemPrompt: () => '',
+    promptFor: (_, text) => text, recordedPrompt: (_, text) => text });
+  assert.equal(state.posts, before + 3);
+  assert.deepEqual(fallback.turns.map(turn => turn.side), [0, 1, 1]);
+  assert.equal(fallback.turns[2].attempts[0].error_code, 'player_failed');
+  assert.equal(fallback.result.sequence, 2);
+  ok('fast local openings queue, no local closer runs and cloud limits stay unchanged');
 }
 
 async function queueTests({ agent, run, options, state, root, url, ok }) {
@@ -568,6 +620,7 @@ module.exports = async function localTests(ok, sqlite) {
     for (const name of ['local', 'local@qwen']) {
       assert.match((await run(['keys', 'budget', name], '', false)).err, /Local players cost \$0 and do not use a budget/);
     }
+    assert.match((await run(['--code', '--left', 'claude', '--right', id, 'Change it'], '', false)).err, /only play chat/);
     assert.match((await run(['--code', '--left', id, 'Change it'], '', false)).err, /only play chat/);
     const plan = JSON.parse((await run(['plan', '--players', id, '--json', 'Write a note'])).out);
     assert(plan.local_only && !plan.planner);
