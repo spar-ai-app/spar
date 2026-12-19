@@ -40,7 +40,7 @@ const HELP = `
     spar keys default <provider> <alias>
     spar keys auto <provider>@<alias> on|off   (local: let spar pick it, e.g. spar keys auto local@qwen on)
     spar keys remove <provider> <alias>
-    spar keys budget <provider>[@alias] [--amount <usd> --expires <date>]
+    spar keys budget <provider>[@alias] [--amount <usd>] [--expires <date>] [--source free|paid]
     spar players overage <claude player> on|off   control paid extra usage
     spar usage                             show player usage and reading ages
     spar players list                       show player IDs, sign-in status and usage
@@ -291,7 +291,8 @@ async function doctor() {
 function suggestFable(notices, task, web, shortfall) {
   const { fable, fableFit } = require('../lib/hub/player-fit');
   if (!shortfall && !fableFit(task).score) return;
-  if (!require('../lib/hub/run-players').budgetStatus(fable, web).ok) return;
+  const status = require('../lib/hub/run-players').budgetStatus(fable, web);
+  if (!status.ok || status.source === 'free') return;
   const { provider, model } = apiKeys.parseSelector(fable);
   const cost = apiKeys.getProvider(provider).player.reservationFor(model, 0, web);
   const dollars = (cost / anthropicBudget.scale).toFixed(2);
@@ -411,6 +412,11 @@ async function runPlan(args) {
       continue;
     }
     available.push(descriptor);
+  }
+  if (!o.players && !o.code) {
+    for (const { id } of require('../lib/hub/run-players').freePlayers(!o.noWeb, task, considered)) {
+      considered.push(skippedPlayer(id, 'free credit cannot be pinned in a plan'));
+    }
   }
   // Local players spar may pick on its own (roster rules, lib/roster.js): only when no players were named.
   // A subscription player that is capped, unavailable or signed out lets a local player stand in, and a
@@ -823,18 +829,26 @@ async function main() {
   if (!task && !piped && ui.TTY) task = ((await ui.ask(`  ${c.bold('What should they spar about?')} › `)) || '').trim();
   if (!task) { if (piped) await readStdin(); ui.say(HELP); return 2; }
   // With no player named, spar --auto may seat a local player under the roster rules.
-  const automatic = o.auto && !named.left && !named.right;
+  const automatic = o.auto && !o.solo && !named.left && !named.right;
   o.rosterNotices = [];
   const skipped = automatic && !o.code ? await autoSeats(o, task, piped) : undefined;
+  if (automatic && !o.code && !o.autoLocal && !o.players && !o.keepKeys) {
+    await fillFreeSeat(o, task);
+  }
+  const defaults = ['left', 'right'].filter(side => o.auto && !named[side] && !o.solo);
+  o.defaultSides = defaults;
+  const usage = defaults.length && require('../lib/usage').createUsage();
+  let ids;
+  if (defaults.length) {
+    try { ids = playerIds(); } catch { ids = Object.keys(AGENTS); }
+    if (!await replacePaidSeats(o, ids, usage, defaults)) return 1;
+  }
   // Every seated player counts, so one cloud player anywhere keeps the match from being local-only.
   const seated = (o.players ?? ['left', 'right', 'p3', 'p4'].map(side => o[side])).filter(id => typeof id === 'string');
   if (automatic) {
-    const usage = require('../lib/usage').createUsage();
-    let ids;
-    try { ids = playerIds(); } catch { ids = Object.keys(AGENTS); }
     for (const id of ids) {
       if (seated.includes(id)) continue;
-      const reason = usage.refusal(id) ? 'usage limit reached' : o.omitted?.get(id) ?? `roster limit ${seated.length}`;
+      const reason = o.omitted?.get(id) ?? (usage.refusal(id) ? 'usage limit reached' : `roster limit ${seated.length}`);
       o.rosterNotices.push(skippedPlayer(id, reason));
     }
     if (!o.code) suggestFable(o.rosterNotices, task, Boolean(o.web && o.webExplicit), seated.length < 2);
@@ -865,6 +879,95 @@ async function main() {
   return matchWithHistory(o, task, piped);
 }
 
+async function replacePaidSeats(o, ids, usage, defaults) {
+  const pair = defaults.map(side => o[side]);
+  let top;
+  if (o.code) {
+    // Leave ordinary preflight refusals to runMatch. Never probe an unsafe CLI for routing.
+    if (o.keepKeys || !CODE_PLATFORMS.includes(process.platform) || !pair.some(id => usage.entry(id).latest?.paid)) return true;
+    try { top = findRepoTop(process.cwd()); } catch { return true; }
+    if (!top) return true;
+    o.pinned = new Map();
+  }
+  const check = id => cliProblem(id, usage, top, o);
+  // A saved paid reading only applies after sign-in identifies the current account.
+  for (const id of pair) {
+    if (usage.entry(id).latest?.paid && !o.omitted?.has(id)) await check(id);
+  }
+  const paid = pair.filter(id => usage.overage(id));
+  if (!paid.length) return true;
+
+  o.omitted ??= new Map();
+  for (const id of paid) o.omitted.set(id, 'on paid extra usage');
+  const fixed = defaults.length === 1 ? o[defaults[0] === 'left' ? 'right' : 'left'] : null;
+  const vendor = id => {
+    const provider = apiKeys.parseSelector(id)?.provider ?? id.split('@')[0];
+    return ({ claude: 'anthropic', codex: 'openai', gemini: 'google' })[provider] ?? provider;
+  };
+  const vendors = new Set(fixed ? [vendor(fixed)] : []);
+  const picked = [];
+  for (const id of new Set([...pair, ...usage.rank(ids)])) {
+    if (paid.includes(id) || vendors.has(vendor(id))) continue;
+    const cli = Object.hasOwn(AGENTS, id) || isNamedPlayer(id);
+    if (!cli && (o.code || (id !== o.freePlayer?.id && id !== o.autoLocal))) continue;
+    const reason = cli && await check(id);
+    if (reason) { o.omitted.set(id, reason); continue; }
+    vendors.add(vendor(id));
+    picked.push(id);
+    if (picked.length === defaults.length) {
+      defaults.forEach((side, i) => { o[side] = picked[i]; });
+      if (fixed) o.rosterNotices.push(skippedPlayer(paid[0], o.omitted.get(paid[0])));
+      return true;
+    }
+  }
+  ui.say(c.red('  Cannot start an automatic match because no other player is available.'));
+  for (const [id, reason] of o.omitted) if (reason) ui.say(skippedPlayer(id, reason));
+  return false;
+}
+
+async function cliProblem(id, usage, top, o) {
+  try {
+    const agent = player(id);
+    if (top) {
+      if (id === 'gemini' && probeStatus('gemini-code', null) === 'no_pass') return 'code mode unverified';
+      if (!o.pinned.has(agent.bin)) o.pinned.set(agent.bin, pinCli(agent.bin));
+      if (!o.pinned.get(agent.bin)) return 'not installed';
+      if (codeProblem(top, [agent], o, () => {})) return 'unavailable for code matches';
+    } else if (!pinCli(agent.bin)) return 'not installed';
+    if (await agent.signedIn(false, top ? '/' : os.homedir(), top) === false) return 'not signed in';
+  } catch { return 'unavailable'; }
+  if (usage.overage(id)) return 'on paid extra usage';
+  return usage.refusal(id) ? 'usage limit reached' : null;
+}
+
+// Until Change 2, a managed free key can fill a gap in the default pair.
+// Keep a selected key pinned even if the default changes during the match.
+async function fillFreeSeat(o, task) {
+  const choices = require('../lib/hub/run-players').freePlayers(Boolean(o.web && o.webExplicit), task, o.rosterNotices);
+  if (!choices.length) return;
+  const usage = require('../lib/usage').createUsage();
+  o.omitted ??= new Map();
+  for (const side of ['left', 'right']) {
+    const id = o[side];
+    const peer = o[side === 'left' ? 'right' : 'left'];
+    const vendor = peer === 'codex' ? 'openai' : 'anthropic';
+    const why = o.omitted.get(id) || await cliProblem(id, usage);
+    if (!why) continue;
+    o.omitted.set(id, why);
+    const choice = choices.find(({ id, key }) => {
+      const { provider } = apiKeys.parseSelector(id);
+      return provider !== vendor && (!o.keyOverrides?.has(provider) || o.keyOverrides.get(provider) === key.alias);
+    });
+    if (!choice) continue;
+    const { provider, model, alias } = apiKeys.parseSelector(choice.id);
+    const config = apiKeys.getProvider(provider);
+    for (const name of Object.keys(process.env)) if (config.shellCredentials.test(name)) delete process.env[name];
+    o[side] = choice.id;
+    o.freePlayer = { id: choice.id, agent: config.player.makePlayer(model, { alias, key: choice.key }) };
+    break;
+  }
+}
+
 // Roster rules for a terminal match with no player named (lib/roster.js). The default pair is Claude and
 // Codex. A local player whose key has auto-pick on takes a seat only for a private, local or offline
 // request, when one of the two is capped, unavailable or signed out, or when the request asks for a free
@@ -893,16 +996,8 @@ async function autoSeats(o, task, piped) {
   for (const entry of rest) say(entry, 'provider already represented');
   if (!open) return rules.leftOut(entries);
   const usage = require('../lib/usage').createUsage();
-  const down = async id => {
-    if (usage.refusal(id)) return 'usage limit reached';
-    try {
-      const cloud = player(id);
-      if (!pinCli(cloud.bin)) return 'not installed';
-      return await cloud.signedIn(false, os.homedir()) === false ? 'not signed in' : null;
-    } catch { return 'unavailable'; }
-  };
   const pair = [o.left, o.right];
-  const outs = await Promise.all(pair.map(down));
+  const outs = await Promise.all(pair.map(id => cliProblem(id, usage)));
   o.omitted = new Map(pair.map((id, index) => [id, outs[index]]));
   const healthy = pair.filter((_, index) => !outs[index]);
   const shortfall = healthy.length < 2;
@@ -1084,6 +1179,53 @@ function recallForMatch(o, recall, sides, history) {
   };
 }
 
+function codeProblem(top, agents, o, say) {
+  // Every file a launch runs (the CLI and, for Node-script CLIs, node itself) must live where no
+  // turn can rewrite it: not in the repo, not in a temp folder.
+  for (const a of agents.filter(x => !x.api)) {
+    for (const f of pinnedFiles(a.bin)) {
+      if (inside(f, top)) { say(c.red(`  The ${a.bin} on your PATH (${f}) is inside this repository. spar won't run it.`)); return 'cli_in_writable_location'; }
+      if (inWritable(f, top)) { say(c.red(`  The ${a.bin} on your PATH (${f}) is in a temp folder the agents can write to. spar won't run it.`)); return 'cli_in_writable_location'; }
+    }
+  }
+  const badDirs = writableConfigDirs(top);
+  if (badDirs.length) { say(c.red(`  ${badDirs.join(', ')} points into this repo or a temp folder, where the agents could change your settings. Point it elsewhere for code matches.`)); return 'config_in_writable_location'; }
+  const usageDir = path.join(fs.realpathSync(os.homedir()), '.spar');
+  if (inWritable(path.join(usageDir, 'usage.json'), top)) {
+    say(c.red('  spar usage settings are in this repo or a temp folder. Move your home outside those folders for code matches.'));
+    return 'usage_in_writable_location';
+  }
+  for (const a of agents) {
+    if (!a.configDir) continue;
+    const real = fs.realpathSync(a.configDir);
+    if ([a.configDir, real].some(dir => inWritable(path.join(dir, 'x'), top))) {
+      say(c.red(`  ${a.id} config is in this repo or a temp folder. Move your home outside those folders for code matches.`));
+      return 'profile_in_writable_location';
+    }
+    a.configDir = real;
+  }
+  if (agents.some(a => a.id === 'gemini')) {
+    let agyVersion;
+    try { agyVersion = cliVersion('agy', { throwIfBusy: true }); }
+    catch (error) { say(c.red(`  ${error.message}`)); return 'agy_busy'; }
+    const refusal = geminiCodeRefusal(agyVersion);
+    if (refusal) {
+      say(c.red(`  ${refusal}`));
+      return agyVersion ? 'gemini_code_stale_probe' : 'gemini_code_unverified';
+    }
+    // A repo inside a folder the Gemini sandbox denies, or an agy inside a folder a turn can write.
+    const where = geminiCodePreflight(top, { extraDeny: geminiCodeExtraDeny(agents) });
+    if (where) { say(c.red(`  ${where}`)); return 'gemini_code_location'; }
+  }
+  const managed = [...new Set(agents.filter(a => a.bin === 'claude').flatMap(a => managedClaudeSources(a.configDir)))];
+  if (managed.length && !o.allowManagedClaude) {
+    say(c.red("  Your organisation manages Claude Code on this computer, so spar can't confirm Claude's sandbox settings will be in force."));
+    say(c.dim(`  Found: ${managed.join(', ')}
+  If you know the policy keeps the sandbox on with no network, pass --allow-managed-claude.`));
+    return 'managed_claude_policy';
+  }
+}
+
 async function runMatch(o, task, piped, history, persistHistory, recall) {
   const refuse = (reason, code = 1) => {
     if (o.omitted && [...o.omitted.values()].every(Boolean) && /^(missing_cli|signed_out):/.test(reason)) {
@@ -1124,7 +1266,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   }
   let L, R;
   try {
-    const agent = id => o.localAgents?.[id] ? { ...o.localAgents[id], autoPicked: id === o.autoLocal } : player(id);
+    const agent = id => o.freePlayer?.id === id ? o.freePlayer.agent : o.localAgents?.[id] ? { ...o.localAgents[id], autoPicked: id === o.autoLocal } : player(id);
     L = agent(o.left);
     R = agent(o.right);
   }
@@ -1155,7 +1297,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     }
   }
 
-  const installed = new Map();
+  const installed = o.pinned ?? new Map();
   for (const a of [L, R]) {
     if (a.kind === 'local' || (a.api && apiKeys.getProvider(a.id))) continue;
     if (a.api) {
@@ -1188,50 +1330,8 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     try { top = findRepoTop(process.cwd()); } catch { top = null; }
     if (history && top) history.git = { repo: top };
     if (!top) { ui.say(c.red('  Code matches need a git repository so every turn can be undone.\n  Run `git init && git add -A && git commit -m start` first.')); return refuse('missing_repo'); }
-    // Every file a launch runs (the CLI and, for Node-script CLIs, node itself) must live where no
-    // turn can rewrite it: not in the repo, not in a temp folder.
-    for (const a of [L, R].filter(x => !x.api)) {
-      for (const f of pinnedFiles(a.bin)) {
-        if (inside(f, top)) { ui.say(c.red(`  The ${a.bin} on your PATH (${f}) is inside this repository. spar won't run it.`)); return refuse('cli_in_writable_location'); }
-        if (inWritable(f, top)) { ui.say(c.red(`  The ${a.bin} on your PATH (${f}) is in a temp folder the agents can write to. spar won't run it.`)); return refuse('cli_in_writable_location'); }
-      }
-    }
-    const badDirs = writableConfigDirs(top);
-    if (badDirs.length) { ui.say(c.red(`  ${badDirs.join(', ')} points into this repo or a temp folder, where the agents could change your settings. Point it elsewhere for code matches.`)); return refuse('config_in_writable_location'); }
-    const usageDir = path.join(fs.realpathSync(os.homedir()), '.spar');
-    if (inWritable(path.join(usageDir, 'usage.json'), top)) {
-      ui.say(c.red('  spar usage settings are in this repo or a temp folder. Move your home outside those folders for code matches.'));
-      return refuse('usage_in_writable_location');
-    }
-    for (const a of [L, R]) {
-      if (!a.configDir) continue;
-      const real = fs.realpathSync(a.configDir);
-      if ([a.configDir, real].some(dir => inWritable(path.join(dir, 'x'), top))) {
-        ui.say(c.red(`  ${a.id} config is in this repo or a temp folder. Move your home outside those folders for code matches.`));
-        return refuse('profile_in_writable_location');
-      }
-      a.configDir = real;
-    }
-    if ([L, R].some(a => a.id === 'gemini')) {
-      let agyVersion;
-      try { agyVersion = cliVersion('agy', { throwIfBusy: true }); }
-      catch (error) { ui.say(c.red(`  ${error.message}`)); return refuse('agy_busy'); }
-      const refusal = geminiCodeRefusal(agyVersion);
-      if (refusal) {
-        ui.say(c.red(`  ${refusal}`));
-        return refuse(agyVersion ? 'gemini_code_stale_probe' : 'gemini_code_unverified');
-      }
-      // A repo inside a folder the Gemini sandbox denies, or an agy inside a folder a turn can write.
-      const where = geminiCodePreflight(top, { extraDeny: geminiCodeExtraDeny([L, R]) });
-      if (where) { ui.say(c.red(`  ${where}`)); return refuse('gemini_code_location'); }
-    }
-    const managed = [...new Set([L, R].filter(a => a.bin === 'claude').flatMap(a => managedClaudeSources(a.configDir)))];
-    if (managed.length && !o.allowManagedClaude) {
-      ui.say(c.red("  Your organisation manages Claude Code on this computer, so spar can't confirm Claude's sandbox settings will be in force."));
-      ui.say(c.dim(`  Found: ${managed.join(', ')}
-  If you know the policy keeps the sandbox on with no network, pass --allow-managed-claude.`));
-      return refuse('managed_claude_policy');
-    }
+    const problem = codeProblem(top, [L, R], o, ui.say);
+    if (problem) return refuse(problem);
   }
   if (history) {
     await Promise.all([L, R].map(async (agent, i) => {
@@ -1257,6 +1357,15 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     })));
     const out = cli.filter((a, i) => signed[i] === false);
     if (out.length) { for (const a of out) ui.say(c.red(`  ${a.name} isn't signed in.`) + c.dim(` Run: ${a.login}  (uses your ${a.bin === 'claude' ? 'Claude' : a.id === 'gemini' ? 'Google AI' : 'ChatGPT'} plan)`)); return refuse(`signed_out:${out.map(agent => agent.id).join(',')}`); }
+  }
+  // Recheck automatic seats in case the account changed during preflight.
+  if (o.defaultSides?.length) {
+    const usage = require('../lib/usage').createUsage();
+    const paid = o.defaultSides.map(side => o[side]).find(id => usage.overage(id));
+    if (paid) {
+      ui.say(skippedPlayer(paid, 'on paid extra usage'));
+      return refuse('paid_overage');
+    }
   }
   for (const [side, agent] of [['left', L], ['right', R]]) {
     const model = o.models[side];

@@ -1,3 +1,12 @@
+## 2026-12-18 U1 Change 1
+
+Let owners mark expiring credit while keeping unattended calls within one key's budget.
+- Add optional source, epoch expiry and period start to the existing private budget. Keep UTC dates, paid history and amount-only edits. New keys start unset.
+- Use the existing cross-process key mutex and durable ceiling debit. Track active calls separately for burn. Missing or invalid ledgers refuse calls. Keep the debit on unknown usage.
+- Narrow #105 for eligible managed keys in terminal auto, plan and shared MCP and remote phone/PC runs. Pin automatic use to free credit. Keep code exclusions.
+- Test boundaries, cached windows, burn, key lifecycle, concurrent ceilings, tiers, roles and paid exclusions on Mac and Windows fixtures. Leave ranking integration, displays, parity and live billing checks for Change 2.
+- Roll back automatic eligibility with --source paid. Purchased balance is invisible to spar.
+
 ## 2026-12-18 Paused sync notices
 
 - Show every affected account that fits on local stdio and the PRIVATE and RUNS bridges. Preserve existing notices and summarize overflow within transport limits (the bridge's byte-based wait limit). Keep full terminal notices for players, doctor and matches.

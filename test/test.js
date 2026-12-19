@@ -3361,6 +3361,7 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
     await require('./api-player')(ok);
     await require('./anthropic-reservation')(ok);
     await require('./anthropic')(ok);
+    await require('./u1')(ok);
     await require('./anthropic-budget')(ok);
     await require('./local-player')(ok, hasSqlite);
     await require('./api-keys')(ok);
