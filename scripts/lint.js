@@ -8,7 +8,7 @@
 //   node scripts/lint.js --root <dir> check another folder laid out the same way (used by the tests)
 //
 // Rules: syntax, imports, em-dash, marker, trailing-space, tab-indent, final-newline,
-// debugger, only, use-strict. See docs/CODING.md.
+// debugger, only, use-strict, audit-append. See docs/CODING.md.
 const fs = require('fs');
 const path = require('path');
 const { builtinModules } = require('module');
@@ -108,12 +108,40 @@ function checkCode(rel, text, add) {
       if (line.includes('.only(')) add(rel, at, 'only', 'a focused test (.only) would skip the rest of the suite');
     }
   });
+  if (shipped) checkAuditAppends(rel, lines, add);
   if (text.length > 0) {
     if (!text.endsWith('\n')) add(rel, lines.length, 'final-newline', 'file must end with a newline');
     else if (/\n\r?\n$/.test(text)) add(rel, lines.length - 1, 'final-newline', 'file must end with exactly one newline');
   }
   if (shipped && !rel.endsWith('.mjs') && !startsStrict(text)) {
     add(rel, 1, 'use-strict', "CommonJS files must start with 'use strict'");
+  }
+}
+
+// Chained audit logs are written only by lib/audit-chain.js. docs/DESIGN.md lists every log writer in lib.
+// Scan across line breaks, keeping the starting line of each write for diagnostics.
+const CHAINED = /audit\.jsonl|spend\.log|\bauditFile\b|\bpaths\.log\b/;
+const PATH_ALIAS = /\b(?:const|let|var)\s+([\w$]+)\s*=\s*((?:path\.(?:join|resolve)\(|['"`]|auditFile\b|paths\.log\b)[^;]*)/g;
+const WRITE_OPEN = /\b([\w$]+)\s*=\s*(?:await\s+)?(?:fs\.(?:promises\.)?)?(?:openSync|openPrivate|open)\s*\(([^;]+)/g;
+const WRITE_FLAGS = /O_APPEND|O_WRONLY|O_RDWR|['"][aw]x?\+?['"]/;
+const RAW_WRITE = /\b(?:appendFileSync|appendFile|createWriteStream|writeFileSync|writeFile|writeSync|writevSync|writev|write)\s*\(\s*(?=([^;]*))/g;
+
+function checkAuditAppends(rel, lines, add) {
+  if (rel === 'lib/audit-chain.js') return;
+  const code = lines.map(line => (/^\s*(?:\/\/|\*|\/\*)/.test(line) ? '' : line)).join('\n');
+  const targets = new Set();
+  for (const [, name, value] of code.matchAll(PATH_ALIAS)) {
+    if (CHAINED.test(value)) targets.add(name);
+  }
+  const chained = args => CHAINED.test(args) || targets.has(args.match(/^\s*([\w$]+)\s*[,)]/)?.[1]);
+  for (const [, name, args] of code.matchAll(WRITE_OPEN)) {
+    if (chained(args) && WRITE_FLAGS.test(args)) targets.add(name);
+  }
+  for (const match of code.matchAll(RAW_WRITE)) {
+    if (chained(match[1])) {
+      const line = code.slice(0, match.index).split('\n').length;
+      add(rel, line, 'audit-append', 'write chained audit logs only through append in lib/audit-chain.js');
+    }
   }
 }
 

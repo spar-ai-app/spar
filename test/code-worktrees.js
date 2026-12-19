@@ -528,10 +528,11 @@ test('each linked turn carries the canonical Git paths into its sandbox', async 
   assert.deepEqual(options.gitDeny, [path.join(a, '.git'), admin, common]);
   const settings = JSON.parse(claudeCodeSettings(a, options.gitDeny));
   const normal = JSON.parse(claudeCodeSettings(main));
-  // Without linked Git paths, only the stop switch folder and its files, by absolute path.
+  // Without linked Git paths: the stop switch folder and its files, then the audit heads folder, by absolute path.
   const stopDirs = [...new Set([path.join(os.homedir(), '.spar'), path.join(fs.realpathSync(os.homedir()), '.spar')])];
-  assert.deepEqual(normal.sandbox.filesystem, { denyWrite: stopDirs.flatMap(dir =>
-    [dir, ...['STOP', 'STOP.lock', 'stop-audit.jsonl'].map(name => path.join(dir, name))]).map(p => '//' + p.replace(/^\/+/, '')) });
+  const heads = '//' + path.join(os.homedir(), '.spar', 'audit-heads').replace(/^\/+/, '');
+  assert.deepEqual(normal.sandbox.filesystem, { denyWrite: [...stopDirs.flatMap(dir =>
+    [dir, ...['STOP', 'STOP.lock', 'stop-audit.jsonl'].map(name => path.join(dir, name))]).map(p => '//' + p.replace(/^\/+/, '')), heads, heads + '/**'] });
   const gemini = geminiCodeProfile(a, { home, gitDeny: options.gitDeny });
   for (const file of options.gitDeny) {
     const p = '//' + file.replace(/^\/+/, '');

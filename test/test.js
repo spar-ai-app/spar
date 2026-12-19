@@ -33,6 +33,9 @@ process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }))
   assert.equal(lint.status, 0, `lint problems (run node scripts/lint.js):\n${lint.stdout}${lint.stderr}`);
   ok('lint: code style rules');
   require('./lint')(ok);
+  const audit = spawnSync(process.execPath, [path.join(__dirname, 'audit-chain.js')], { encoding: 'utf8' });
+  assert.equal(audit.status, 0, audit.stdout + audit.stderr);
+  ok('audit chain integrity, migration and concurrent writers');
   const stop = spawnSync(process.execPath, [path.join(__dirname, 'stop.js')], { encoding: 'utf8', timeout: 60000 });
   assert.equal(stop.status, 0, stop.stdout + stop.stderr);
   ok('durable stop switch');
@@ -199,6 +202,8 @@ const CODEX_PROFILE_VARS = [
 const CODE_TESTS = ['Bash(npm test:*)', 'Bash(pnpm test:*)', 'Bash(yarn test:*)', 'Bash(pytest:*)', 'Bash(python -m pytest:*)', 'Bash(cargo test:*)', 'Bash(go test:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)'];
 const CLAUDE_CREDENTIAL_DENIES = ['Read', 'Glob', 'Grep', 'Write', 'Edit'].flatMap(tool =>
   ['~/.spar/profiles', '~/.spar/profiles/**', '~/.claude/.credentials.json', '~/.codex/auth.json'].map(file => `${tool}(${file})`));
+// The audit heads folder under the HOME spar ran with: the suite's own, unless a test gives spar another one.
+const auditHeadsIn = home => path.join(home, '.spar', 'audit-heads').split(path.sep).join('/').replace(/^([a-z]):/i, (_, d) => '/' + d.toLowerCase());
 // The stop switch folder and its files, by absolute path under the HOME the spar process saw, spelled and resolved.
 function stopRulePaths(home = os.homedir()) {
   const dirs = [...new Set([path.join(home, '.spar'), path.join(fs.realpathSync(home), '.spar')])];
@@ -212,6 +217,7 @@ function claudeCodeArgs(root, resume, web, model, gitDeny = [], home = os.homedi
   const stop = stopRulePaths(home);
   deny.push(...['Edit', 'Write'].flatMap(tool => stop.map(p => `${tool}(${p})`)));
   const denyWrite = [...stop];
+  gitDeny = [...gitDeny, auditHeadsIn(home)];
   if (gitDeny.length) {
     for (const dir of gitDeny) {
       const variants = [dir];
@@ -294,7 +300,7 @@ function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-'));
   const env = { ...process.env, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH, FAKE_STATE: state, FAKE_PASS_AT: String(pass), FAKE_FAIL: fail, NO_COLOR: '1', ANTHROPIC_API_KEY: 'sk-should-be-removed', SPAR_MANAGED_PATHS: '', CLAUDE_CONFIG_DIR: TEST_CLAUDE_CONFIG, ...extra };
   if (extra.FAKE_CHECK_ENV) require('./player-env').track(state);
-  const ownerCommand = ['image', 'doctor', 'players', 'remote', 'runs', 'mcp', 'hub', 'account', 'project', 'grant', 'history', 'memory', 'checkpoint', 'resume'].includes(args[0]);
+  const ownerCommand = ['image', 'audit', 'doctor', 'players', 'remote', 'runs', 'mcp', 'hub', 'account', 'project', 'grant', 'history', 'memory', 'checkpoint', 'resume'].includes(args[0]);
   const r = spawnSync('node', [BIN, ...(!history && !ownerCommand ? ['--no-history'] : []), ...args], { input, env, cwd: cwd || state, encoding: 'utf8' });
   if (extra.FAKE_CHECK_ENV) require('./player-env').verified(state);
   const log = fs.existsSync(path.join(state, 'args.log')) ? fs.readFileSync(path.join(state, 'args.log'), 'utf8') : '';
@@ -2059,6 +2065,12 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   // ...even when the folder doesn't exist yet (a turn could create it).
   r = run(['--code', '--auto', 'x'], { cwd: d, env: { CODEX_HOME: path.join(d, '.codex-home') } });
   assert.equal(r.status, 1); assert.match(r.stderr, /CODEX_HOME points into this repo/); assert.equal(r.log, '');
+  const auditRepo = path.join(TEST_HOME, '.spar', 'audit-heads');
+  fs.mkdirSync(auditRepo, { recursive: true });
+  assert.equal(spawnSync('git', ['init', '-q'], { cwd: auditRepo }).status, 0);
+  r = run(['--code', '--auto', 'x'], { cwd: auditRepo });
+  assert.equal(r.status, 1); assert.match(r.stderr, /Audit heads are in this repo/); assert.equal(r.log, '');
+  fs.rmSync(path.join(auditRepo, '.git'), { recursive: true });
   // A CLI that lives in a temp folder is refused: a turn could replace it.
   [d, gg] = mk('spartmpcli-');
   const tcli = fs.mkdtempSync(path.join(os.tmpdir(), 'spartmpcli-bin-'));
@@ -2392,9 +2404,14 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
 {
   const st = JSON.parse(claudeCodeSettings('/Users/me/my repo'));
   const stop = stopRulePaths();
+  const heads = auditHeadsIn(os.homedir());
+  const audit = [heads, heads + '/**'];
   assert.deepStrictEqual(st, { permissions: { deny: ['Edit(//Users/me/my repo/.git)', 'Edit(//Users/me/my repo/.git/**)', ...CLAUDE_CREDENTIAL_DENIES,
-    ...stop.map(p => `Edit(${p})`), ...stop.map(p => `Write(${p})`)] },
-    sandbox: { filesystem: { denyWrite: stop }, enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [], network: { allowedDomains: [] } } });
+    ...stop.map(p => `Edit(${p})`), ...stop.map(p => `Write(${p})`),
+    ...['Edit', 'Write'].flatMap(tool => audit.map(p => `${tool}(//${p.replace(/^\/+/, '')})`))] },
+    sandbox: { filesystem: { denyWrite: [...stop, ...audit.map(p => '//' + p.replace(/^\/+/, ''))] }, enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [], network: { allowedDomains: [] } } });
+  const expected = claudeCodeArgs('/Users/me/my repo');
+  assert.deepStrictEqual(st, JSON.parse(expected[expected.indexOf('--settings') + 1]));
   assert.ok(!TEST_COMMANDS.some(t => /npm run|pnpm run|\(ls|\(cat/.test(t)), 'no npm run, ls or cat in the allowlist');
   ok('code-mode sandbox settings are spelled exactly and the allowlist has no npm run, ls or cat');
 }

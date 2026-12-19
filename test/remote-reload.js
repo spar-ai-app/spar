@@ -590,7 +590,7 @@ async function runScenario() {
         assert.equal(entries.length, before + 1, flag);
         const entry = entries.at(-1);
         assert.deepEqual(Object.keys(entry), ['time', 'client_id', 'event', 'site', 'generation', 'switched_ms_ago', 'method',
-          ...(errorClass ? ['error_class'] : [])]);
+          ...(errorClass ? ['error_class'] : []), 'seq', 'prev', 'hash']);
         assert.deepEqual([entry.client_id, entry.site, entry.generation, entry.switched_ms_ago, entry.method, entry.error_class],
           [alpha.client_id, site, 1, null, 'tools/call', errorClass]);
       };

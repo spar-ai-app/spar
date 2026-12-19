@@ -8,6 +8,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Keep Git config paths and counted settings when resetting helpers. Drop parameters that Git applies after the reset.
 - Apply credential filtering at the final player launch. Profile setup alone misses custom environments and helpers that inherit the parent environment.
 - Exclude writer accounts before ranking reviewers. Check locks and directives through the same filter and recheck saved connector plans at launch.
+- A sealed legacy log with no new records must match its exact byte length. Allow a missing newline separator only with the first chained record.
 - Reserve space for notices before paging run replies and check escaped bytes as resume history grows. Test both with multibyte text.
 - Preserve notification history when a state read fails. Only a valid snapshot can show that a pause ended.
 - Include connector notices before filling a resume budget. Test the serialized reply with enough history to fill it.
