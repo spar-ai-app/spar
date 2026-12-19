@@ -55,6 +55,9 @@ const HELP = `
     spar hub sync leave [--yes]            remove this device and its keys
     spar hub sync restore <shared-folder>
     spar hub sync rotate <new-shared-folder> [--keep-old-key]
+    spar sync signin <provider> [<label>]   sign a paused spar-app chat sync in again
+    spar sync resume <label>                resume a paused spar-app chat sync
+    spar sync notify                        post a notification for a newly paused chat sync
     spar hub init                           create the local continuity store
     spar account attachments-missing <label> [--limit N] [--after ID] --json
     spar account remove <label>             remove an unused hub account
@@ -254,6 +257,7 @@ async function doctor() {
     try { require('../lib/api-key-cli').list(id, line => ui.say('  ' + line)); }
     catch (error) { ui.say('  ' + error.message); }
   }
+  for (const notice of require('../lib/websync-status').websyncNotices({ limit: Infinity })) ui.say(`  ${c.yellow('!')} ${notice}`);
   ui.say(process.env.OPENROUTER_API_KEY ? `  ${c.green('✓')} OpenRouter: key found ${c.dim('(use --right openrouter:<model>)')}` : `  ${c.dim('·')} OpenRouter: optional. ${c.dim('Set OPENROUTER_API_KEY to play any model: https://openrouter.ai/settings/keys')}`);
   {
     // Hub database errors that chat connections (spar mcp) hit in the past week.
@@ -760,6 +764,10 @@ async function main() {
   }
   if (argv[0] === 'remote') {
     try { return await require('../lib/remote/cli').runRemote(argv.slice(1)); }
+    catch (e) { console.error(e.message); return 2; }
+  }
+  if (argv[0] === 'sync') {
+    try { return require('../lib/websync-status').runSync(argv.slice(1)); }
     catch (e) { console.error(e.message); return 2; }
   }
   if (argv[0] === 'runs') {

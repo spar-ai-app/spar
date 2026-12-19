@@ -40,6 +40,13 @@ process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }))
   assert.equal(busy.status, 0, busy.stderr || String(busy.error));
   ok('Gemini launcher contention is busy, and named runs wait for release');
 }
+{
+  // SI-1b: paused chat sync notices on every surface, in their own process with a fake state file.
+  const sync = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
+    path.join(__dirname, 'websync-status.js')], { encoding: 'utf8', timeout: 180000 });
+  assert.equal(sync.status, 0, sync.stdout + sync.stderr + (sync.error ? String(sync.error) : ''));
+  ok('paused chat sync notices reach connector replies, the terminal and the desktop notifier');
+}
 require('./api-keys').keychainGuard();
 ok('API key fixtures never launch host Keychain commands');
 {

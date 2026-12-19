@@ -1,3 +1,10 @@
+## 2026-12-18 Paused sync notices
+
+- Show every affected account that fits on local stdio and the PRIVATE and RUNS bridges. Preserve existing notices and summarize overflow within transport limits (the bridge's byte-based wait limit). Keep full terminal notices for players, doctor and matches.
+- Check private state on Windows and POSIX. Serialize capture and manual notification with the existing file lock. Preserve pause hashes through unreadable state and replace them atomically.
+- Reserve notice space before paging remote run answers. Check long Unicode replies and their continuation offsets in PRIVATE and RUNS.
+- Verify six-account connector replies, terminal output, capture ticks, concurrent delivery, invalid state, Windows ACL refusal and both desktop adapters with private fixtures. No schema change.
+
 ## 2026-12-18 Automatic roster notices
 
 - Check terminal auto matches and plans (including JSON), local stdio and remote bridge plans, runs and consults on PC and phone. Every omitted subscription profile gets one reason.
