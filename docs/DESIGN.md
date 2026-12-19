@@ -32,6 +32,13 @@ Changes to the spec found while building, for review:
 - System Integrity Protection (SIP) must stay on. Only then can we rely on macOS stripping dyld variables for protected tools in `/bin` and `/usr/bin`.
 - Pinned Node can still load installed generic FFI addons under `/opt/homebrew` or `/usr/local`. A Bun-compiled pinned CLI can use Bun FFI without writing a file, including when any shell child runs `BUN_BE_BUN=1 <pinned>`. Neither needs a dropped file, so the full close is CT-6c, which runs players as a separate macOS user.
 
+## 2026-12-18 Player environment containment (SPAR-C01)
+
+- Pass when terminal debates, auto and code matches, chat connector runs and consults (PC and phone, local and remote), images, probes and Gemini capture all start players without inherited credentials or Git helpers.
+- Filter at spawnPlan in lib/run.js after profile and provider setup. Keep subscription homes and only the selected CLI's opted-in chat keys. Keep Git config paths and counted pairs, drop parameters and append an empty helper. Restart invalid counts at zero.
+- Exercise real Git in fake players, including the connector supervisor and capture helper. Classify process calls under bin and lib and verify player options. Check the direct Gemini probe and compare independent fake launch and success logs, including sign-in and version checks.
+- No storage changes. Reverting restores inherited credentials.
+
 ## 2026-12-18 Durable stop (S8)
 
 - Keep a private per-user STOP outside the hub. Refuse on unreadable state. Preserve the first record until a local TTY confirms resume and an audit entry is saved.
