@@ -22,7 +22,7 @@ function makeNumberedReply(targetChars, prefix = '') {
   return parts.join('').slice(0, targetChars);
 }
 
-function saveFinishedRun(db, account, project, { players, replies, mode = 'fast', closer = false, resultSequence, synced = false }) {
+function saveFinishedRun(db, account, project, { players, replies, mode = 'fast', closer = false, resultSequence, synced = false, keyAlias, notices }) {
   const stamp = new Date().toISOString();
   const match = startMatch({ players, files: [], models: {}, efforts: {} }, 'Long reply paging task', false);
   if (mode === 'fast') match.run_mode = 'fast';
@@ -35,9 +35,10 @@ function saveFinishedRun(db, account, project, { players, replies, mode = 'fast'
     sequence: index + 1,
     round: Math.floor(index / players.length) + 1,
     side: match.players[index % players.length].side,
-    attempts: [{ prompt: 'Long reply paging task', started_at: stamp, ended_at: stamp, reply }]
+    attempts: [{ prompt: 'Long reply paging task', started_at: stamp, ended_at: stamp, reply, key_alias: keyAlias }]
   }));
   Object.assign(match, {
+    ...(notices && { notices }),
     connector_project: project,
     connector_account: account,
     status: 'finished',
@@ -153,6 +154,59 @@ module.exports = async function testRunResultPaging(ok = () => {}) {
     };
     try {
       await request('initialize', { protocolVersion: '2025-11-25' });
+      const { tools } = await request('tools/list', {});
+      for (const [name, cursor] of [['spar_get_run_result', 'offset'], ['spar_get_run_events', 'text_offset']]) {
+        const description = tools.find(tool => tool.name === name).description;
+        assert.ok(description.includes(cursor + ' to') || description.includes(cursor + ' set to'));
+        assert.match(description, /next_offset until null/);
+      }
+      const players = ['claude', 'codex', 'gemini'];
+      const replies = ['界😀'.repeat(2000), 'a界😀'.repeat(4000), '界😀'.repeat(30_000)];
+      const mixed = saveFinishedRun(db, account, project, { players, replies });
+      for (const call of [stdio, callRemote, callRuns]) {
+        const tail = await call('get_run_result', { run_id: mixed.id, player: 'gemini', offset: 5000 });
+        assert.ok(tail.next_offset > 5000);
+        assert.equal(tail.next_offset, tail.player_replies[0].next_offset);
+        for (const [index, player] of players.entries()) {
+          for (const selector of [{ player }, { turn: index + 1 }, { sequence: index + 1 }]) {
+            let offset = 0;
+            let full = '';
+            do {
+              const run_id = mixed.id;
+              const data = selector.sequence
+                ? await call('get_run_events', { run_id, ...selector, text_offset: offset })
+                : await call('get_run_result', { run_id, ...selector, offset });
+              const page = (data.items ?? data.turns ?? data.player_replies)[0];
+              assert.ok(page.reply.length);
+              assert.equal(data.next_offset, page.next_offset);
+              full += page.reply;
+              if (index < 2) assert.equal(page.next_offset, null);
+              if (page.next_offset !== null) assert.ok(page.next_offset > offset);
+              offset = page.next_offset;
+            } while (offset !== null);
+            assert.equal(full, replies[index]);
+          }
+        }
+      }
+      const noisy = saveFinishedRun(db, account, project, { players, replies, notices: ['界'.repeat(14_000)] });
+      for (const call of [callRemote, callRuns]) {
+        const selected = await call('get_run_result', { run_id: noisy.id, player: 'codex' });
+        assert.equal(selected.message_details_omitted, true);
+        assert.equal(selected.next_offset, null);
+        assert.equal(selected.player_replies[0].reply, replies[1]);
+      }
+      const oversized = saveFinishedRun(db, account, project, { players, replies, keyAlias: '界'.repeat(8000) });
+      for (const call of [callRemote, callRuns]) {
+        for (const name of ['get_run_events', 'get_run_result']) {
+          const data = await call(name, { run_id: oversized.id });
+          assert.equal(data.message_details_omitted, true);
+          assert.equal((data.items ?? data.turns).length, 3);
+          const selected = await call(name, { run_id: oversized.id, turn: 2 });
+          const page = (selected.items ?? selected.turns)[0];
+          assert.equal(page.next_offset, null);
+          assert.equal(page.reply, replies[1]);
+        }
+      }
       for (const length of [4999, 5000, 5001, 12_000, 60_000]) {
         const original = length === 60_000
           ? Array.from({ length: 100 }, (_, i) => String(i).padStart(2, '0') + '😀界'.repeat(299)).join('')
