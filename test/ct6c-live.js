@@ -27,9 +27,15 @@ function player() {
   return { files: [file], digest };
 }
 
+// The fewest arguments the launcher accepts for each provider (see the grammar in lib/ct6c/launcher.c).
+const SETTINGS = JSON.stringify({ permissions: { deny: [] }, disableAllHooks: true, enabledPlugins: {} });
+const ARGS = {
+  claude: ['--tools', '', '--disallowedTools', 'Bash,Edit,Write,WebSearch,WebFetch', '--settings', SETTINGS],
+  codex: ['exec', '-'],
+};
+
 function once(provider, pin, prompt, options = {}) {
-  return owner.run({ provider, pin, port: 4242, web: false, input: prompt, launch: runCli, options,
-    stage: () => provider === 'codex' ? ['exec', '-'] : [] });
+  return owner.run({ provider, pin, port: 4242, web: false, input: prompt, launch: runCli, options, stage: () => ARGS[provider] });
 }
 
 function uidOf(user) { return Number(spawnSync('/usr/bin/id', ['-u', user], { encoding: 'utf8' }).stdout.trim()); }

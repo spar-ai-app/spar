@@ -381,7 +381,7 @@ async function lifeline(t) {
   assert(await waitFor(() => survivors(t).length === 0, 3000), 'selftest left processes');
 }
 
-function cleanAndSignin(t) {
+async function cleanAndSignin(t) {
   const clean = sync(t, 'claude', ['clean']);
   assert.equal(clean.status, 0, clean.stderr);
   assert.deepEqual(fs.readdirSync(path.join(t.lib, 'runs', users.claude, 'out')), []);
@@ -394,6 +394,30 @@ function cleanAndSignin(t) {
   const token = path.join(t.lib, 'creds', 'claude', 'token');
   assert.equal(fs.readFileSync(token, 'utf8'), TOKEN);
   assert.equal(fs.statSync(token).mode & 0o777, 0o640);
+  // A named account keeps its own sign-in, and a run for it uses that one, never the main one.
+  const WORK = 'sk-test-oat01-' + 'w'.repeat(40);
+  r = sync(t, 'keys', ['signin', 'claude', 'work'], { input: WORK });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /claude@work/);
+  assert.equal(fs.readFileSync(path.join(t.lib, 'creds', 'claude', 'token-work'), 'utf8'), WORK);
+  assert.equal(fs.readFileSync(token, 'utf8'), TOKEN, 'the main sign-in is untouched');
+  for (const bad of ['Work', '../x', '', 'a/b']) assert.equal(sync(t, 'keys', ['signin', 'claude', bad], { input: WORK }).status, 2, bad);
+  let res = await runOne(t, 'claude', newRun(t, 'claude', { args: minClaude, account: 'work' }, 'ECHO'));
+  assert.equal(res.code, 0, res.stderr);
+  assert.match(res.stdout, new RegExp('ENV CLAUDE_CODE_OAUTH_TOKEN=' + WORK + '\\n'));
+  res = await runOne(t, 'claude', newRun(t, 'claude', { args: minClaude }, 'ECHO'));
+  assert.match(res.stdout, new RegExp('ENV CLAUDE_CODE_OAUTH_TOKEN=' + TOKEN + '\\n'), 'no account means the main sign-in');
+  res = await runOne(t, 'claude', newRun(t, 'claude', { args: minClaude, account: 'home' }, 'ECHO'));
+  assert.equal(res.code, 7, 'an account with no sign-in is refused, never given the main one');
+  assert.match(res.stderr, /confine-signin claude@home/);
+  for (const bad of ['Home', '../x', 7]) {
+    res = await runOne(t, 'claude', newRun(t, 'claude', { args: minClaude, account: bad }, 'ECHO'));
+    assert.equal(res.code, 3, 'account ' + bad + ' is refused');
+  }
+  for (const id of fs.readdirSync(path.join(t.lib, 'runs', users.claude, 'in'))) {
+    fs.rmSync(path.join(t.lib, 'runs', users.claude, 'in', id), { recursive: true, force: true });
+  }
+  sync(t, 'claude', ['clean']);
   r = sync(t, 'keys', ['signin', 'codex'], { input: '{"no":"tokens"}' });
   assert.equal(r.status, 2, 'a Codex file without tokens is refused');
   r = sync(t, 'keys', ['signin', 'codex'], { input: '{"tokens":{"a":1},"tokens":{}}' });
@@ -414,6 +438,64 @@ function testSite(t, overrides = {}) {
       SPAR_TEST_GROUPS: user === '_sparkeys' ? '_sparkeys,_sparclaude,_sparcodex,everyone,localaccounts'
         : user + ',_spar' + (user.startsWith('_sparcodex') ? 'codex' : 'claude') + ',everyone,localaccounts' }),
     ...overrides };
+}
+
+function deadPid() {
+  const r = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+  return Number(r.stdout);
+}
+
+// Many spar processes find the same stale lock at once: each pool user still goes to one run at a time.
+async function lockRace(t, locks) {
+  const dead = deadPid();
+  for (const user of ['_sparclaude1', '_sparclaude2']) {
+    mkdir(path.join(locks, user + '.lock'), 0o700);
+    fs.writeFileSync(path.join(locks, user + '.lock', 'owner'), dead + ' stale');
+  }
+  const script = `
+    const owner = require(${JSON.stringify(path.join(repo, 'lib', 'ct6c', 'owner'))});
+    const fs = require('node:fs');
+    const site = { ...owner.SITE, locks: () => ${JSON.stringify(locks)} };
+    (async () => {
+      const { user, release } = await owner.acquire('claude', undefined, site);
+      fs.appendFileSync(${JSON.stringify(path.join(t.root, 'race.log'))}, 'start ' + user + ' ' + Date.now() + '\\n');
+      await new Promise(r => setTimeout(r, 300));
+      fs.appendFileSync(${JSON.stringify(path.join(t.root, 'race.log'))}, 'end ' + user + ' ' + Date.now() + '\\n');
+      release();
+    })();`;
+  const kids = Array.from({ length: 8 }, () => spawn(process.execPath, ['-e', script], { stdio: 'inherit' }));
+  await Promise.all(kids.map(k => new Promise(resolve => k.on('exit', code => { assert.equal(code, 0); resolve(); }))));
+  const log = fs.readFileSync(path.join(t.root, 'race.log'), 'utf8').trim().split('\n').map(l => l.split(' '));
+  const holding = new Set();
+  for (const [what, user] of log.sort((a, b) => a[2] - b[2] || (a[0] === 'end' ? -1 : 1))) {
+    if (what === 'start') { assert(!holding.has(user), user + ' was given to two runs at once'); holding.add(user); }
+    else holding.delete(user);
+  }
+  assert.equal(log.filter(l => l[0] === 'start').length, 8);
+  assert.deepEqual(fs.readdirSync(locks), [], 'every lock and takeover folder is gone');
+}
+
+function pins(t) {
+  const owner = require('../lib/ct6c/owner');
+  const site = testSite(t);
+  const base = path.join(t.lib, 'cli', 'codex');
+  const src = path.join(t.root, 'pin-src');
+  mkdir(src, 0o755);
+  write(path.join(src, 'codex'), 'x', 0o755);
+  const before = fs.readdirSync(base);
+  const old = Date.now() / 1000 - 2 * 24 * 3600;
+  const recent = Date.now() / 1000 - 60;
+  for (const [name, at] of [['c'.repeat(64), old], ['d'.repeat(64), recent], ['.new-abandoned', old], ['.new-copying', recent]]) {
+    mkdir(path.join(base, name), 0o755);
+    fs.utimesSync(path.join(base, name), at, at);
+  }
+  // Two spar processes put the same new pin in place: the second finds it there and does not fail.
+  const pin = { files: [path.join(src, 'codex')], digest: 'e'.repeat(64) };
+  assert.deepEqual(owner.pinToPool(site, 'codex', pin), { cli: 'e'.repeat(64) + '/codex' });
+  assert.deepEqual(owner.pinToPool(site, 'codex', pin), { cli: 'e'.repeat(64) + '/codex' });
+  assert.deepEqual(fs.readdirSync(base).sort(), [...before, '.new-copying', 'd'.repeat(64), 'e'.repeat(64)].sort(),
+    'pins used in the last day and copies in progress stay; old ones go');
+  for (const name of ['.new-copying', 'd'.repeat(64), 'e'.repeat(64)]) fs.rmSync(path.join(base, name), { recursive: true, force: true });
 }
 
 async function ownerSide(t) {
@@ -471,14 +553,21 @@ async function ownerSide(t) {
 
   // A stale lock from a dead spar is taken over; a held one is not.
   const locks = path.join(t.root, 'locks');
+  const dead = deadPid();
   mkdir(path.join(locks, '_sparclaude1.lock'), 0o700);
-  fs.writeFileSync(path.join(locks, '_sparclaude1.lock', 'pid'), '999999');
+  fs.writeFileSync(path.join(locks, '_sparclaude1.lock', 'owner'), dead + ' stale');
   const got = await owner.acquire('claude', undefined, site);
   assert.equal(got.user, '_sparclaude1');
   const second = await owner.acquire('claude', undefined, site);
   assert.equal(second.user, '_sparclaude2');
+  // Release removes only the holder's own lock: one replaced by another holder stays.
+  fs.writeFileSync(path.join(locks, '_sparclaude1.lock', 'owner'), process.pid + ' someone-else');
   got.release();
+  assert(fs.existsSync(path.join(locks, '_sparclaude1.lock')), 'release left another holder\'s lock alone');
+  fs.rmSync(path.join(locks, '_sparclaude1.lock'), { recursive: true });
   second.release();
+  assert.deepEqual(fs.readdirSync(locks), []);
+  await lockRace(t, locks);
 
   // A user whose stop fails is retired and never used again.
   const broken = testSite(t, { command: () => ({ command: '/usr/bin/false', prefix: [] }) });
@@ -501,6 +590,9 @@ async function ownerSide(t) {
 
   // Sign-in goes on stdin to the launcher as _sparkeys.
   assert.match(owner.signin('claude', TOKEN, site), /stored the claude sign-in/);
+  assert.match(owner.signin('claude', TOKEN, site, 'work'), /stored the claude@work sign-in/);
+  assert.throws(() => owner.signin('claude', TOKEN, site, 'Work'), /lowercase letters/);
+  assert.throws(() => owner.signin('claude', TOKEN, site, '../x'), /lowercase letters/);
   assert.throws(() => owner.signin('claude', 'short', site), /does not look like a Claude setup token/);
   assert.throws(() => owner.signin('gemini', TOKEN, site), /claude or codex/);
 
@@ -514,18 +606,24 @@ async function ownerSide(t) {
 function setupCommand() {
   const owner = require('../lib/ct6c/owner');
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ct6c-repo-'));
-  const git = args => sh('git', ['-C', repo, ...args], { env: { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' } });
+  // An empty config file, not the null device: Git for Windows cannot open \\.\nul as a config file.
+  const config = repo + '.gitconfig';
+  fs.writeFileSync(config, '');
+  const git = args => sh('git', ['-C', repo, ...args], { env: { ...process.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1' } });
   git(['init', '-q']);
   fs.writeFileSync(path.join(repo, 'f'), 'x');
   git(['add', 'f']);
   git(['-c', 'user.name=Blue Lake', '-c', 'user.email=blue@example.invalid', 'commit', '-qm', 'x']);
   const commit = git(['rev-parse', 'HEAD']).trim();
+  assert.throws(() => owner.setupCommand('blue-lake', repo), /commit on main/, 'a commit not on main is refused');
+  git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
   assert.equal(owner.setupCommand('blue-lake', repo), "sudo sh -c 'curl -fsSL https://raw.githubusercontent.com/spar-ai-app/spar/" +
     commit + "/scripts/ct6c-setup.sh -o /var/root/ct6c-setup.sh && sh /var/root/ct6c-setup.sh --owner blue-lake'");
   fs.writeFileSync(path.join(repo, 'f'), 'changed');
-  assert.throws(() => owner.setupCommand('blue-lake', repo), /not a clean checkout/);
+  assert.throws(() => owner.setupCommand('blue-lake', repo), /not a clean git checkout/);
   for (const name of ['root', '_sparkeys', "x'; rm -rf /", 'Bad']) assert.throws(() => owner.setupCommand(name, repo), /Unexpected user name/);
   fs.rmSync(repo, { recursive: true, force: true });
+  fs.rmSync(config, { force: true });
 }
 
 function embedded() {
@@ -564,7 +662,17 @@ function sudoers() {
   }
 }
 
+function secretInput() {
+  const { secretKeys } = require('../lib/players');
+  assert.deepEqual(secretKeys('abc\r', true), { part: 'abc', done: true });
+  assert.deepEqual(secretKeys('{\r  "tokens": {}\r}\r', false), { part: '{\n  "tokens": {}\n}\n', done: false },
+    'a pasted file keeps every line');
+  assert.deepEqual(secretKeys('more\u0004ignored', false), { part: 'more', done: true });
+  assert.throws(() => secretKeys('x\u0003', false), /Cancelled/);
+}
+
 async function main() {
+  secretInput();
   embedded();
   sudoers();
   setupCommand();
@@ -581,7 +689,8 @@ async function main() {
     await happy(t);
     await unsafe(t);
     await lifeline(t);
-    cleanAndSignin(t);
+    await cleanAndSignin(t);
+    pins(t);
     await ownerSide(t);
   } finally {
     sweepTestProcesses(t);

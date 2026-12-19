@@ -46,7 +46,7 @@ const HELP = `
     spar players list                       show player IDs, sign-in status and usage
     spar players add <claude|codex> <profile>   set up a separate sign-in
     spar players confine-setup              print the one admin command for confined player users (macOS)
-    spar players confine-signin <claude|codex>  store a separate sign-in for confined players
+    spar players confine-signin <claude|codex>[@account]  store a sign-in for confined players
     spar remote setup [--tailscale] [--all-projects]
                                             guide private remote connector setup
     spar remote watch                       watch remote connector activity

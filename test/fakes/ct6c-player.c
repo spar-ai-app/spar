@@ -51,7 +51,10 @@ int main(int argc, char **argv) {
     fflush(stdout);
     for (;;) pause();
   }
-  printf("STDIN %s\n", in);
+  /* Input on one line, so a probe command in it can never be mistaken for a probe result. */
+  printf("STDIN ");
+  for (char *c = in; *c; c++) { if (*c == '\n') printf("\\n"); else putchar(*c); }
+  printf("\n");
   for (int i = 1; i < argc; i++) printf("ARG %s\n", argv[i]);
   for (char **e = environ; *e; e++) printf("ENV %s\n", *e);
   char cwd[4096];

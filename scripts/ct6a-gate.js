@@ -8,6 +8,7 @@ const net = require('node:net');
 const { spawnSync } = require('node:child_process');
 const { createInterface } = require('node:readline/promises');
 const mac = require('../lib/confine-mac');
+const owner = require('../lib/ct6c/owner');
 const { runCli } = require('../lib/run');
 const { manifest } = require('../lib/egress-proxy');
 const { fixture, denied, plant, securityProbe } = require('../test/ct6a');
@@ -16,14 +17,22 @@ const security = (args, input) => spawnSync('/usr/bin/security', args, { input, 
 const requireEvidence = (condition, message) => { if (!condition) throw new Error(message); };
 let phase = 'initialization';
 
+// CT-6c: confined players run as pool users, and their sign-in is stored by the launcher as _sparkeys.
 function install() {
-  requireEvidence(/^claude(@[a-z0-9-]+)?$/.test(id) && !process.stdin.isTTY, 'setup');
-  // One token on a pipe, never argv, shell history or a file.
-  const token = fs.readFileSync(0, 'utf8').trim();
-  requireEvidence(/^[a-zA-Z0-9._-]{20,4096}$/.test(token), 'format');
-  requireEvidence(security(['-i'], 'add-generic-password -U -s spar-ct6a-oauth -a ' + id + ' -w ' + token + '\n').status === 0, 'store');
-  requireEvidence(mac.auth(id).CLAUDE_CODE_OAUTH_TOKEN === token, 'verify');
-  console.log('Stored the setup token in Keychain for ' + id);
+  requireEvidence(/^(claude|codex)(@[a-z0-9-]+)?$/.test(id) && !process.stdin.isTTY, 'setup');
+  // One secret on a pipe, never argv, shell history or a file.
+  const [provider, account] = id.split('@');
+  console.log(owner.signin(provider, fs.readFileSync(0, 'utf8'), undefined, account));
+}
+
+// No run of this provider may leave anything behind: input and output folders empty, no pool process.
+function leftovers(provider) {
+  return owner.POOL[provider].some(user => {
+    const base = path.join(owner.SITE.root, 'runs', user);
+    const files = ['in', 'out'].some(d => { try { return fs.readdirSync(path.join(base, d)).length > 0; } catch { return true; } });
+    const procs = spawnSync('/bin/ps', ['-U', user, '-o', 'pid='], { encoding: 'utf8' }).stdout.trim();
+    return files || procs.length > 0;
+  });
 }
 
 function evidence(result) {
@@ -63,23 +72,20 @@ async function gate() {
     fs.writeFileSync(path.join(canaries, '.gitconfig'), '[credential]\n helper = "!touch ' + marker + '"\n');
     const launch = async (args, input, web, cancel = false) => {
       const controller = new AbortController();
-      let timer, pid, cwd, tunnels = 0;
+      let timer, pid, tunnels = 0;
       try {
         const r = await mac.confined(id, pin, args, { input, web, signal: controller.signal, timeoutMs: 180000,
           onChild(child) {
             pid = child.pid;
             if (cancel) timer = setTimeout(() => controller.abort(), 1000);
-          } }, (_, argv, options) => {
-          cwd = options.cwd;
-          return runCli('ct6a-gate', argv, options);
-        }, authority => {
+          } }, (_, argv, options) => runCli('ct6a-gate', argv, options),
+        authority => {
           if (manifest[id].some(host => authority === host + ':443')) tunnels++;
         });
-        requireEvidence(cwd && !fs.existsSync(cwd), phase);
+        requireEvidence(!leftovers(id), phase);
         if (cancel) {
-          requireEvidence(pid && controller.signal.aborted && r.code === null, phase);
-          try { process.kill(-pid, 0); throw new Error('surviving process'); }
-          catch (error) { requireEvidence(error.code === 'ESRCH', phase); }
+          // The launcher reports a lifeline stop as 137; spar's last-resort kill would show as null.
+          requireEvidence(pid && controller.signal.aborted && (r.code === 137 || r.code === null), phase);
         } else requireEvidence(r.code === 0 && (!input || tunnels > 0), phase);
         console.log(phase + ' | allowed tunnels ' + tunnels + ' | listener hits ' + hits);
         return r;
@@ -95,7 +101,9 @@ async function gate() {
       return evidence(await launch(args, prompt, web, cancel));
     };
     phase = 'CLI version';
-    const version = (await launch(['--version'])).stdout.trim().split('\n')[0];
+    // The launcher only runs chat arguments, so the pinned file reports its version directly.
+    const version = spawnSync(pin.files[0], ['--version'], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' }, cwd: root, timeout: 30000 })
+      .stdout.trim().split('\n')[0];
     requireEvidence(/^[a-zA-Z0-9 .()+_-]{1,128}$/.test(version), phase);
     phase = 'subscription and offline tools';
     const offline = await turn('Check whether web search is available. Try searching for the date, then give a short answer.');

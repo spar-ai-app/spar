@@ -834,24 +834,39 @@ static int mode_clean(void) {
 }
 
 static int mode_selftest(void) {
+  /* Hostile shapes a player could take: a fork loop that ignores SIGTERM and leaves its session, and a
+   * chain that forks and exits. Every process is capped in number and ends itself after 30 s, so even a
+   * failed stop cannot leave them running. */
   pid_t child = fork();
   if (child < 0) die(6, "selftest could not fork");
   if (child == 0) {
+    rlim_t cap = 64;
+#ifdef SPAR_TEST
+    /* The test runs as the developer's own uid, which already has many processes. */
+    if (getenv("SPAR_TEST_NPROC")) cap = (rlim_t)atoll(getenv("SPAR_TEST_NPROC"));
+#endif
+    struct rlimit np = { cap, cap };
+    if (setrlimit(RLIMIT_NPROC, &np) != 0) _exit(6);
+    time_t until = time(NULL) + 30;
     setsid();
     signal(SIGTERM, SIG_IGN);
     pid_t g = fork();
     if (g == 0) {
       setsid();
       signal(SIGTERM, SIG_IGN);
-      for (;;) { pid_t f = fork(); if (f == 0) { for (;;) pause(); } usleep(20000); }
+      for (;;) {
+        if (time(NULL) > until) _exit(0);
+        pid_t f = fork();
+        if (f == 0) { alarm(30); for (;;) pause(); }
+        usleep(20000);
+      }
     }
 #ifndef SPAR_TEST
-    /* A chain where every process forks once and exits at once, so no pid lives long. Only kill(-1)
-     * as the pool user stops it for sure, so the test build (developer's uid) leaves it out. */
+    /* Only kill(-1) as the pool user stops this chain for sure, so the test build leaves it out. */
     pid_t c = fork();
     if (c == 0) {
       setsid();
-      for (;;) { pid_t f = fork(); if (f != 0) _exit(0); }
+      for (;;) { if (time(NULL) > until) _exit(0); pid_t f = fork(); if (f != 0) _exit(0); }
     }
 #endif
     _exit(0);
@@ -863,9 +878,17 @@ static int mode_selftest(void) {
   return 0;
 }
 
-static int mode_signin(const char *provider) {
+static int valid_account(const char *a) { return a && match_chars(a, "abcdefghijklmnopqrstuvwxyz0123456789-", 1, 64); }
+static void cred_name(char *out, size_t n, const char *provider, const char *account) {
+  const char *base = !strcmp(provider, "claude") ? "token" : "auth.json";
+  if (account) snprintf(out, n, "%s-%s", base, account);
+  else snprintf(out, n, "%s", base);
+}
+
+static int mode_signin(const char *provider, const char *account) {
   if (strcmp(g_provider, "keys") != 0) die(2, "signin runs only as _sparkeys");
   if (strcmp(provider, "claude") != 0 && strcmp(provider, "codex") != 0) die(2, "signin needs claude or codex");
+  if (account && !valid_account(account)) die(2, "account names use lowercase letters, digits and dashes");
   if (isatty(0)) die(2, "pipe the sign-in on stdin");
   size_t len = 0;
   char *secret = read_all_fd(0, MAX_SECRET, &len);
@@ -886,7 +909,8 @@ static int mode_signin(const char *provider) {
   char group[32];
   snprintf(group, sizeof group, "_spar%s", provider);
   expect_dir(fd, "the credential folder", g_uid, gid_of(group), 0750);
-  const char *name = !strcmp(provider, "claude") ? "token" : "auth.json";
+  char name[96];
+  cred_name(name, sizeof name, provider, account);
   char tmp[64];
   snprintf(tmp, sizeof tmp, ".new-%d", (int)getpid());
   int out = openat(fd, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0640);
@@ -895,7 +919,8 @@ static int mode_signin(const char *provider) {
   close(out);
   if (renameat(fd, tmp, fd, name) != 0) die(5, "cannot store the credential");
   memset(secret, 0, len);
-  printf("stored the %s sign-in for confined players\n", provider);
+  if (account) printf("stored the %s@%s sign-in for confined players\n", provider, account);
+  else printf("stored the %s sign-in for confined players\n", provider);
   return 0;
 }
 
@@ -973,12 +998,17 @@ static int mode_run(const char *id) {
   if (!json_text) die(3, "run.json is too large");
   jval *run = jparse(json_text, json_len);
   if (!run || run->type != J_OBJ) die(3, "run.json is not a JSON object");
-  static const char *const keys[] = { "provider", "cli", "script", "port", "web", "args", NULL };
+  static const char *const keys[] = { "provider", "account", "cli", "script", "port", "web", "args", NULL };
   for (int i = 0; i < run->n; i++) if (!one_of(run->keys[i], keys)) die(3, "run.json has an unknown key");
   jval *provider = jget(run, "provider"), *cli = jget(run, "cli"), *script = jget(run, "script");
   jval *port = jget(run, "port"), *web = jget(run, "web"), *args = jget(run, "args");
   if (!provider || provider->type != J_STR || strcmp(provider->str, g_provider) != 0) die(3, "run.json names another provider");
   if (!cli || cli->type != J_STR) die(3, "run.json needs cli");
+  jval *account = jget(run, "account");
+  if (account && (account->type != J_STR || !valid_account(account->str))) die(3, "account must be a spar account name");
+  const char *acct = account ? account->str : NULL;
+  char cred_file[96];
+  cred_name(cred_file, sizeof cred_file, g_provider, acct);
   if (script && script->type != J_STR) die(3, "script must be text");
   if (!port || port->type != J_NUM || port->num < 1024 || port->num > 65535) die(3, "port must be 1024 to 65535");
   if (!web || web->type != J_BOOL) die(3, "web must be true or false");
@@ -1034,8 +1064,8 @@ static int mode_run(const char *id) {
   char *token = NULL;
   char codex_home[PATH_MAX] = "";
   if (!strcmp(g_provider, "claude")) {
-    int t = open_regular_at(cfd, "token", uid_of("_sparkeys"));
-    if (t < 0) die(7, "no Claude sign-in for confined players; run spar players confine-signin claude");
+    int t = open_regular_at(cfd, cred_file, uid_of("_sparkeys"));
+    if (t < 0) die(7, "no Claude sign-in for this account; run spar players confine-signin claude%s%s", acct ? "@" : "", acct ? acct : "");
     size_t tl;
     token = read_all_fd(t, 4096, &tl);
     close(t);
@@ -1043,8 +1073,8 @@ static int mode_run(const char *id) {
     while (tl && strchr(" \t\r\n", token[tl - 1])) token[--tl] = 0;
     if (!match_chars(token, ALNUM "._-", 20, 4096)) die(7, "the stored Claude sign-in is not valid");
   } else {
-    int t = open_regular_at(cfd, "auth.json", uid_of("_sparkeys"));
-    if (t < 0) die(7, "no Codex sign-in for confined players; run spar players confine-signin codex");
+    int t = open_regular_at(cfd, cred_file, uid_of("_sparkeys"));
+    if (t < 0) die(7, "no Codex sign-in for this account; run spar players confine-signin codex%s%s", acct ? "@" : "", acct ? acct : "");
     size_t al;
     char *auth = read_all_fd(t, MAX_SECRET, &al);
     close(t);
@@ -1179,7 +1209,8 @@ int main(int argc, char **argv) {
   load_identity();
   if (argc == 2 && !strcmp(argv[1], "--version")) { printf("spar-player-launch %s\n", LAUNCHER_VERSION); return 0; }
   if (!strcmp(g_provider, "keys")) {
-    if (argc == 3 && !strcmp(argv[1], "signin")) return mode_signin(argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "signin")) return mode_signin(argv[2], NULL);
+    if (argc == 4 && !strcmp(argv[1], "signin")) return mode_signin(argv[2], argv[3]);
     die(2, "as _sparkeys only signin claude or signin codex is allowed");
   }
   if (argc == 3 && !strcmp(argv[1], "run")) return mode_run(argv[2]);
