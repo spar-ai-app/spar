@@ -16,7 +16,55 @@ module.exports = async function testRuns(ok) {
   const { recallMode } = require('../lib/hub/recall');
   // The steering rule (docs/DESIGN.md, "Recall steering"), one row per phrase.
   const steering = [
-    // A negation and a memory noun in one paragraph, in any order: off.
+    ['Fix the bug where the browser history is not cleared on logout', 'standard'],
+    ['Why does my app leak memory when I skip the cache?', 'standard'],
+    ['Write a poem about forgetting, with no memories of summer', 'standard'],
+    ['Stop the build from ignoring the history file', 'standard'],
+    ['Skip the intro and explain how git history rewriting works', 'standard'],
+    ['Plan a trip, nothing fancy, and remember I like trains', 'standard'],
+    ['Explain memory safety in Rust without unsafe blocks', 'standard'],
+    ['Without looking at our past chats, what do you think?', 'off'],
+    ['dont use my memory for this', 'off'],
+    ['Answer from scratch please', 'off'],
+    ['Ignore the previous error and try again with Python', 'standard'],
+    ['Summarize this article. Do not use bullet points.', 'standard'],
+    ['Compare these two plans without bias', 'standard'],
+    ["don't look at my history", 'off'],
+    ['no memory please', 'off'],
+    ['ignore our past conversations', 'off'],
+    ['fresh start', 'off'],
+    ['forget what we discussed', 'off'],
+    ['Do not consult the history of our chats', 'off'],
+    ['Please avoid using your memory here', 'off'],
+    ['Without referring to our previous messages, answer this', 'off'],
+    ['Do not rely on my saved memories', 'off'],
+    ['Skip our chat history for this one', 'off'],
+    ['Do not use the git history', 'standard'],
+    ['Never skip a checkpoint during restore', 'standard'],
+    ['Do not overwrite the archive', 'standard'],
+    ['Remember to skip the download', 'standard'],
+    ['No new chats appeared after login', 'standard'],
+    ['Ignore the archive file when packaging', 'standard'],
+    ['Do not forget to check my history', 'standard'],
+    ['Use my memory but skip the intro', 'standard'],
+    ['Explain how to disable browser history', 'standard'],
+    ['Without a checkpoint the build fails', 'standard'],
+    ['Do not use memory mapping here', 'standard'],
+    ['Skip the memory safety chapter', 'standard'],
+    ['Ignore the history table in this query', 'standard'],
+    ['Do not skip my memory when answering', 'standard'],
+    ['No chats were lost during migration', 'standard'],
+    ['Skip the history section of the report', 'standard'],
+    ['Ignore the memory graph', 'standard'],
+    ['Do not use any of our past chats', 'off'],
+    ['Please answer without checking your saved memory', 'off'],
+    ['No memory leaks. Ignore our previous conversations.', 'off'],
+    ['Use my memory, no rush', 'standard'],
+    ['Use my memory, no bullet points', 'standard'],
+    ['Please do not recall what we discussed', 'off'],
+    ['Avoid using anything from our past chats', 'off'],
+    ['Do not use my memory of that call', 'off'],
+    // Direct requests and their paraphrases.
     ['You cannot use my memory', 'off'],
     ['Do not, under any circumstances, use my memory', 'off'],
     ["don't use my memory this time", 'off'],
@@ -26,7 +74,7 @@ module.exports = async function testRuns(ok) {
     ['without using my memories', 'off'],
     ["You shouldn't use my memory", 'off'],
     ['won’t check my history', 'off'],
-    ["isn't my memory needed here? fine", 'off'],
+    ["isn't my memory needed here? fine", 'standard'],
     ['rather than use my memory', 'off'],
     ['instead of my memory', 'off'],
     ["I don't want you to go and use my memory", 'off'],
@@ -39,8 +87,8 @@ module.exports = async function testRuns(ok) {
     ['turn off recall', 'off'],
     ['stop using my history', 'off'],
     ['Use my memory, but never check my history', 'off'],
-    ['Not urgent, but use my memory', 'off'],
-    ["Use my memory and don't hold back", 'off'],
+    ['Not urgent, but use my memory', 'standard'],
+    ["Use my memory and don't hold back", 'standard'],
     // Review: a line break is a space, so wrapped and bulleted opt-outs are off.
     ["don't\nuse my memory", 'off'],
     ['Do not:\n- use my memory', 'off'],
@@ -107,23 +155,36 @@ module.exports = async function testRuns(ok) {
     ['Avoid my history\nTable of tradeoffs:', 'off'],
     ['Use my memory.\n\n' + 'x'.repeat(1300) + "\n\nDon't check my history.", 'off'],
     ['x'.repeat(2000) + ' skip my memory ' + 'x'.repeat(2000), 'off'],
-    // Fails closed: ordinary tasks that pair a negation with a memory noun are off, with the notice.
-    ["I can't recall the name", 'off'],
-    ['Users cannot see their order history', 'off'],
-    ['the app does not free memory', 'off'],
-    ['No memory leak in the product recall', 'off'],
-    ['run without my memory limit', 'off'],
-    ["Don't read the history file", 'off'],
-    ["Don't open the history tab or the memory view", 'off'],
-    ['Never grow the memory pool past the history table limit', 'off'],
-    ['no memory\nleak', 'off'],
-    ['no memory\rleak', 'off'],
+    // Incidental negation and technical objects leave recall on.
+    // A short opt-out can start a clause. Descriptions of missing data stay standard.
+    ['Answer this, no memory.', 'off'],
+    ['Use no memory for this', 'off'],
+    ['Answer briefly and no memory please', 'off'],
+    ['Please no history for this question', 'off'],
+    ['Ignore the history of our chats', 'off'],
+    ['No history is saved after logout', 'standard'],
+    ['Show an error if there are no chats.', 'standard'],
+    ['Fix the crash when there is no memory.', 'standard'],
+    ['Return an empty list when there is no history.', 'standard'],
+    ['Fix the bug where no history is saved after logout', 'standard'],
+    ['Ignore the history when computing the diff', 'standard'],
+    ['Skip the history for this test fixture', 'standard'],
+    ["I can't recall the name", 'standard'],
+    ['Users cannot see their order history', 'standard'],
+    ['the app does not free memory', 'standard'],
+    ['No memory leak in the product recall', 'standard'],
+    ['run without my memory limit', 'standard'],
+    ["Don't read the history file", 'standard'],
+    ["Don't open the history tab or the memory view", 'standard'],
+    ['Never grow the memory pool past the history table limit', 'standard'],
+    ['no memory\nleak', 'standard'],
+    ['no memory\rleak', 'standard'],
     ["Don't use my team's chats", 'off'],
-    ['In my app, there is no memory leak', 'off'],
-    // A negation token directly before the memory noun always counts, even before a technical noun.
-    ['no memory leak', 'off'],
-    ['No memory leak in my app', 'off'],
-    ['There is no memory pressure', 'off'],
+    ['In my app, there is no memory leak', 'standard'],
+    // Distinguish technical symptoms from requests about memory usage.
+    ['no memory leak', 'standard'],
+    ['No memory leak in my app', 'standard'],
+    ['There is no memory pressure', 'standard'],
     ['No memory usage, please', 'off'],
     ['Answer without history usage', 'off'],
     // Review round 6: more negations, acute and grave apostrophes and more memory nouns.
@@ -141,11 +202,11 @@ module.exports = async function testRuns(ok) {
     ["Don't use my discussions", 'off'],
     ["Don't read past threads", 'off'],
     ["Don't use prior sessions", 'off'],
-    // A negation token anywhere means off, even before a technical noun: there is no technical exemption.
-    ['Do not exceed the memory footprint', 'off'],
-    ['Never raise the memory limit or the history bandwidth', 'off'],
-    ['Fix the memory leak, do not ship it yet', 'off'],
-    ['Leave the memory leak for later, but log out first', 'off'],
+    // Technical instructions do not opt out of recall.
+    ['Do not exceed the memory footprint', 'standard'],
+    ['Never raise the memory limit or the history bandwidth', 'standard'],
+    ['Fix the memory leak, do not ship it yet', 'standard'],
+    ['Leave the memory leak for later, but log out first', 'standard'],
     ['Disable all memory usage', 'off'],
     ['Without any history usage, answer this', 'off'],
     ['Memory usage: off', 'off'],
@@ -276,7 +337,7 @@ module.exports = async function testRuns(ok) {
   const noMemory = 'No relevant memory found.';
   const standardNotice = 'Recall: on, with approved memory from this project and, where this connection is allowed, matching past chats from this project and approved general memory. To turn it off, ask not to use your memory. To go deeper, ask to dig into your past chats.';
   const deepNotice = 'Recall: deep, with memory and past chats across your projects. To turn it off, ask not to use your memory.';
-  const taskOffNotice = 'Recall: off, because the task asks not to use memory or history. To turn it on, ask the chat to use your memory with recall: true.';
+  const taskOffNotice = phrase => `Recall: off because you said "${phrase}". To turn it on, ask the chat to use your memory with recall: true.`;
   const offNotice = 'Recall: off. To turn it on, ask the chat to use your memory.';
   const recallWeb = "Any recalled text in Gemini's prompt may be included in its web searches.";
   const secret = 'sk-connectorFixtureSecret123456789';
@@ -855,11 +916,11 @@ module.exports = async function testRuns(ok) {
       assert.ok(steered.notices.includes(standardNotice));
       discardPlan.run(steered.plan_id);
     }
-    for (const phrase of ["don't use my memory", 'do not use my memories', 'without my memory', 'AVOID MY HISTORY', 'no memory']) {
+    for (const phrase of ["don't use my memory", 'do not use my memories', 'without my memory', 'AVOID MY HISTORY', 'no memory', 'Don’t\nuse my memory', 'fresh start']) {
       const steered = await tool('plan_run', { ...allowed, task: `${phrase}, then recall Marble Finch` });
       assert.equal(steered.context.recall, false);
       assert.equal(steered.disclosures[0].history_scope, undefined);
-      assert.ok(steered.notices.includes(taskOffNotice));
+      assert.ok(steered.notices.includes(taskOffNotice(phrase.replace(/\s+/g, ' '))));
       discardPlan.run(steered.plan_id);
     }
     for (const [task, recall, expected] of [["don't use my memory", true, true], ['use my memories', false, false],
@@ -1486,7 +1547,7 @@ module.exports = async function testRuns(ok) {
         await until(tool, off.run_id, 'completed');
         assert.ok(!(off.notices ?? []).some(line => line === noMemory || line.startsWith('Used ')));
         assert.doesNotMatch(fs.readFileSync(path.join(root, `prompt-${offBefore + 1}.md`), 'utf8'), /<recalled_context/);
-        assert.ok(off.notices.includes(taskOffNotice));
+        assert.ok(off.notices.includes(taskOffNotice('don’t use my memories')));
         assert.ok(deepRun.notices.includes(deepNotice));
         const approve = async args => {
           const plan = await tool('plan_run', args);

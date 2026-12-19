@@ -598,6 +598,10 @@ module.exports = async function testRunEngine(ok) {
       assert.ok(instructions(db, planCaller, false, true).includes(CODING_REQUIREMENTS));
       const remoteDeep = await remoteTools.get('spar_plan_run').run(deepPlanArgs);
       assert.ok(remoteDeep.rounds.every(round => round.instructions.includes(CODING_REQUIREMENTS)));
+      const remoteOff = await remoteTools.get('spar_plan_run').run({ ...deepPlanArgs, recall: undefined, task: 'İdea, dont use my memory for this' });
+      assert.ok(remoteOff.notices.includes('Recall: off because you said "dont use my memory". To turn it on, ask the chat to use your memory with recall: true.'));
+      const explicitOff = await remoteTools.get('spar_plan_run').run({ ...deepPlanArgs, recall: false, task: 'No memory please' });
+      assert.ok(explicitOff.notices.includes('Recall: off because you said "No memory". To turn it on, ask the chat to use your memory with recall: true.'));
       const remoteRelay = await remoteTools.get('spar_plan_run').run({ ...deepPlanArgs, mode: 'relay' });
       assert.ok(remoteRelay.disclosures[0].first_prompt.includes(CODING_REQUIREMENTS));
       assert.ok(remoteRelay.peer_prompt.instructions.includes(CODING_REQUIREMENTS));
@@ -617,7 +621,7 @@ module.exports = async function testRunEngine(ok) {
         const offPlan = await localTools.get('spar_plan_run').run(offArgs);
         assert.ok(offPlan.notices.includes(offArgs.recall === false
           ? 'Recall: off. To turn it on, ask the chat to use your memory.'
-          : 'Recall: off, because the task asks not to use memory or history. To turn it on, ask the chat to use your memory with recall: true.'));
+          : "Recall: off because you said \"Don't use my memory\". To turn it on, ask the chat to use your memory with recall: true."));
         assert.throws(() => localTools.get('spar_start_run').run({ plan_id: offPlan.plan_id, recall: true }), /Recall needs a new plan/);
         assert.throws(() => localTools.get('spar_start_run').run({ plan_id: offPlan.plan_id, recall: 'deep' }), /Recall needs a new plan/);
         discard(offPlan.plan_id);
