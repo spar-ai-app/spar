@@ -19,6 +19,14 @@ What you get, free and open source:
 - **Ways to play:** debates in your terminal, code matches in your repo on macOS, image generation through Codex, and runs with up to four players from a Claude or ChatGPT chat with custom MCP support, including on your phone through the connector.
 - **A local hub:** capture history from Claude Code, Codex and Gemini CLI and save spar matches, with search, memory and encrypted sync through a shared folder.
 
+## Stop matches on this computer
+
+Run `spar stop` or `spar stop --reason "maintenance"`. Use a reason you can share with connected chats. The stop applies to all accounts for this OS user, including phone requests routed to this computer. Active matches stop, and new matches and history capture refuse to start. Check it with `spar doctor` or `spar players list`.
+
+The record survives restarts in `~/.spar/STOP` (Windows uses `%USERPROFILE%\.spar\STOP`). To resume, run `spar stop --clear` in a terminal and type `resume`. This appends a line to `~/.spar/stop-audit.jsonl`. Chat cannot clear the stop.
+
+Code players cannot write the stop file under the supported sandbox settings. Until CT-6a-2, unconfined processes running as you, including debate and connector CLIs without an OS sandbox and same-user local model servers, can still change or remove it. Tool restrictions alone cannot prevent that.
+
 ## Generate an image
 
 ```bash

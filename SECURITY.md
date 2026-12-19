@@ -20,4 +20,21 @@ In `--code` mode the agents can edit files in the current git repository and run
 - The branch records tracked changes. It doesn't isolate side effects or keep secrets apart. Don't run code matches on untrusted checkouts from a machine that holds credentials.
 - Known limits: spar can't see managed Claude policy delivered from the server on Claude's first run, or managed Codex config; agents edit your live checkout, so ignored files and nested repos have no backup copy.
 
+## Stop switch
+
+`spar stop` writes `~/.spar/STOP` (Windows: `%USERPROFILE%\.spar\STOP`). Only `spar stop --clear`, typed in a terminal, removes it.
+
+- In Claude code matches, the file tools and the sandboxed Bash are denied writes to the `~/.spar` folder entry, so they can't rename or remove it. They are also denied writes to `STOP`, `STOP.lock` and `stop-audit.jsonl`. The rules use the absolute path spar reads (and the resolved path when your home folder is a link), never a `~` the Claude process expands with its own `HOME`.
+- In Gemini code matches, the sandbox profile denies reading and writing anything under `~/.spar`, the folder entry included. Codex code matches run in `workspace-write`, which can't write outside the repo and the temp folders.
+- To check Claude's sandbox enforcement for real, run `node test/stop-sandbox.js` on macOS outside any sandbox. It starts the real `claude` with spar's code-mode settings and a local stand-in for the API, so it needs no sign-in, and it fails if any write to the stop switch succeeds.
+
+**Residual risk until CT-6a-2.** These player paths have no OS sandbox yet and can still delete or rewrite `~/.spar/STOP`, its lock and audit files, or the folder:
+
+- debates and other non-code matches
+- consults (`spar_consult`) and other connector runs
+- agy (Gemini) outside code mode
+- the PC runner that starts players for phone and remote requests
+
+The same holds for any unconfined process that runs as your OS user, such as local model servers and other tools you start. Tool restrictions narrow this but can't prevent it. If the file is removed, spar runs as if it was never stopped. CT-6a-2 wires the non-code sandbox profile, which must deny the same paths.
+
 Found a vulnerability? Email sumer@mercedesandsingh.com rather than opening a public issue. We'll reply within 3 business days.
