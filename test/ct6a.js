@@ -423,13 +423,11 @@ async function surfaces(home) {
     await assert.rejects(mac.confined('claude', {}, [], {}, () => assert.fail('spawn')), {
       message: 'CT6A_SANDBOX_UNAVAILABLE: claude on darwin: proxy could not start. No player started.'
     });
-    const dir = path.join(home, '.spar-sandbox', 'codex');
-    fs.mkdirSync(dir, { mode: 0o700 });
-    fs.writeFileSync(path.join(dir, 'auth.json'), 'ct6a-canary');
-    assert.equal(mac.auth('codex').CODEX_HOME, fs.realpathSync(dir));
+    // CT-6c: with the proxy up, a missing player launcher refuses before anything starts.
     proxy.start = () => ({ port: 0, close() {} });
-    await assert.rejects(mac.confined('codex', { files: ['/bin/sh'] }, [], {}, () => assert.fail('spawn')), {
-      message: 'CT6A_SANDBOX_UNAVAILABLE: codex on darwin: sandbox profile rejected. No player started.'
+    const site = { ...require('../lib/ct6c/owner').SITE, launcher: path.join(home, 'no-launcher') };
+    await assert.rejects(mac.confined('codex', { files: ['/bin/sh'], digest: 'x' }, [], {}, () => assert.fail('spawn'), undefined, site), {
+      message: 'CT6A_SANDBOX_UNAVAILABLE: codex on darwin: player users are not set up; run spar players confine-setup. No player started.'
     });
   } finally { proxy.start = original; }
 }
