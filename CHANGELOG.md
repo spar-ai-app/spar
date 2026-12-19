@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Failed chat sync notifications retry once per scheduled run. After 12 failures, spar doctor and connector replies flag the missed notification. Pause notices now explain sign-in challenges and rate limits.
+
 - Code matches keep relative paths such as `./users/a.js` and `../home/b.md` readable while hiding absolute home paths after flags and ellipses.
 
 - Code matches now save repo-relative file references in BUGS.md and turn commits and hide outside home paths and file links.

@@ -41,7 +41,7 @@ function writeState(accounts, { mode = 0o600, raw } = {}) {
 // The CLI and connector checks run on the real clock, so their state is relative to now.
 const ago = ms => new Date(Date.now() - ms).toISOString();
 function writeLiveState() {
-  writeState([{ ...paused, paused_at: ago(2 * 86400_000) }, { ...stale, last_run_at: ago(4 * 3600_000) },
+  writeState([{ ...paused, paused_code: 'HTTP_401', paused_at: ago(2 * 86400_000) }, { ...stale, last_run_at: ago(4 * 3600_000) },
     { ...fresh, last_run_at: ago(10 * 60_000) }]);
   const live = status.websyncNotices();
   assert.equal(live.length, 2);
@@ -109,9 +109,27 @@ const notices = status.websyncNotices({ now });
 assert.deepEqual(notices, [pausedText, staleText]);
 noSecrets(JSON.stringify(notices), 'notices');
 ok('paused and stale enabled accounts get plain notices, disabled and fresh ones none');
+for (const paused_code of ['HTTP_401', 'HTTP_403', 'SIGN_IN_CHALLENGE', 'SIGNIN_CHALLENGE', 'CHALLENGE', '403']) {
+  writeState([{ ...paused, paused_code }]);
+  assert.deepEqual(status.websyncNotices({ now }), [pausedText], paused_code);
+}
+for (const paused_code of ['HTTP_429', 'RATE_LIMITED', '429']) {
+  for (const fields of [{ auto_resume: true }, { resume_at: '2026-12-19' }, { paused_until: '2026-12-19' }, { auto_resume: false }]) {
+    writeState([{ ...paused, paused_code, ...fields }]);
+    const hint = fields.auto_resume !== false ? '' : ' Run spar sync resume "ChatGPT A" to resume.';
+    assert.deepEqual(status.websyncNotices({ now }), [
+      'ChatGPT A chat sync paused since 16 Dec (rate limited; it resumes on its own).' + hint]);
+  }
+}
+for (const paused_reason of ['Session expired', 'Bearer abcdef', 'cookie secret', rawReason, 'bad\ntext', 'https://example.org', 'a'.repeat(65)]) {
+  writeState([{ ...paused, paused_code: 'OTHER', paused_reason }]);
+  const expected = paused_reason === 'Session expired' ? paused_reason : 'it needs your attention';
+  assert.deepEqual(status.websyncNotices({ now }), [pausedText.replace('chatgpt.com asked to sign in again', expected)]);
+}
+ok('named pause codes, automatic resume and safe fallback phrases');
 writeState([{ ...paused, paused_code: 429, label: 'ChatGPT C' }, { ...paused, label: 'bad"; rm -rf ~', paused_code: 403 }]);
 assert.deepEqual(status.websyncNotices({ now }), [
-  'ChatGPT C chat sync paused since 16 Dec (chatgpt.com asked spar to slow down). Run spar sync resume "ChatGPT C" to resume.',
+  'ChatGPT C chat sync paused since 16 Dec (rate limited; it resumes on its own). Run spar sync resume "ChatGPT C" to resume.',
   'A ChatGPT account chat sync paused since 16 Dec (chatgpt.com asked to sign in again). Run spar sync signin chatgpt to resume.']);
 ok('a rate limit says resume, and an unsafe label is never echoed');
 writeState(Array.from({ length: 6 }, (_, index) => ({ ...paused, label: `ChatGPT ${index}` })));
@@ -175,8 +193,35 @@ writeState([{ ...paused, paused_at: '2026-12-18T11:00:00Z' }]);
 assert.equal(status.notify({ now, notifier: fake }), 1);
 assert.equal(posted.length, 2);
 ok('a new pause of the same account is posted again');
+writeState([paused, paused]);
+let attempts = 0;
+const retry = text => { attempts++; return attempts > 1 && fake(text); };
+assert.equal(status.notify({ now, notifier: retry, print: () => {} }), 0);
+assert.equal(attempts, 1);
+assert.equal(status.notify({ now, notifier: retry }), 1);
+assert.equal(status.notify({ now, notifier: retry }), 0);
+assert.equal(attempts, 2);
+assert.deepEqual(posted.slice(2), [pausedText]);
+ok('a failed notification retries once next run and success ends retries');
+
+const stuck = { ...paused, label: 'Stuck' };
+writeState([stuck, stuck, paused]);
+let failures = 0;
+const fail = () => { failures++; throw new Error('timeout'); };
+for (let run = 1; run <= 13; run++) {
+  assert.equal(status.notify({ now, notifier: fail, print: () => {} }), 0);
+  assert.equal(failures, Math.min(run, 12));
+  const [notice, other] = status.websyncNotices({ now });
+  assert.equal(notice.includes('notification could not be shown; see spar doctor'), run >= 12);
+  assert.equal(other, pausedText);
+}
+writeState([{ ...stuck, paused_at: now }]);
+assert.equal(status.notify({ now, notifier: fake }), 1);
+assert.doesNotMatch(status.websyncNotices({ now })[0], /could not be shown/);
+ok('twelve failed runs stop delivery only for that pause and leave a visible note');
+
 writeState([{ ...paused, label: 'ChatGPT Z' }]);
-assert.equal(status.notify({ now, notifier: () => false, print: line => printed.push(line) }), 1);
+assert.equal(status.notify({ now, notifier: null, print: line => printed.push(line) }), 1);
 assert.deepEqual(printed, [pausedText.replaceAll('ChatGPT A', 'ChatGPT Z')]);
 assert.equal(status.notify({ now, notifier: null, print: line => printed.push(line) }), 0);
 ok('with no working notifier the notice is printed, once');
@@ -303,8 +348,12 @@ async function connectors() {
   const fixture = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
   const allAccounts = [...fixture.accounts, ...Array.from({ length: 4 }, (_, i) => ({ ...paused, label: 'Work ' + i }))];
   writeState(allAccounts);
+  for (let run = 0; run < 12; run++) status.notify({ notifier: text => !text.startsWith('Work 0 ') });
   const expected = status.websyncNotices({ limit: Infinity });
   assert.equal(expected.length, 6);
+  assert.match(expected[1], /notification could not be shown; see spar doctor/);
+  const doctor = cli('doctor');
+  assert.ok((doctor.stdout + doctor.stderr).includes(expected[1]));
 
   // The wrapper: a run reply carries the notices when it starts or has finished, never while running.
   const fakeTools = new Map([...syncNoticeTools].map(name => [name, { run: args => args.result }]));
