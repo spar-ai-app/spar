@@ -1,3 +1,10 @@
+## 2026-12-19 F5 selected reply paging
+
+- Pass when Claude web, phone and Desktop, ChatGPT, Gemini (PRIVATE and RUNS) and PC stdio can follow selected reply cursors to the exact end.
+- Test run-result-paging with one 4,000, 12,000 and 60,000 character run, offset 5,000, Unicode boundaries and oversized metadata. Check serialized RPC bodies.
+- In runs.js mirror selected cursors, explain continuation and reserve remote space for reply text before optional details. Keep the 38,000 byte escaped payload budget within the 40,000 byte bridge ceiling. Dense text must page if it cannot fit.
+- No storage change. Revert the patch to roll back.
+
 ## 2026-12-18 Paused sync notices
 
 - Show every affected account that fits on local stdio and the PRIVATE and RUNS bridges. Preserve existing notices and summarize overflow within transport limits (the bridge's byte-based wait limit). Keep full terminal notices for players, doctor and matches.
