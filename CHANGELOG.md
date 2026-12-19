@@ -61,10 +61,11 @@ Local players draft; they never review.
 ### Fixed
 
 - Gemini now shows as busy during another match, and runs that name Gemini wait for it to finish.
+- Failed Gemini connector turns now save valid, newer credentials for the same account atomically with private access. If spar cannot verify the saved sign-in, it tells you how to sign in again.
 
 ### Other changes
 
-- The warning after a failed Gemini turn that changed its sign-in file now says plainly that your saved sign-in is unchanged and nothing needs doing.
+- The warning after a failed Gemini turn that changed its sign-in file now says plainly that spar kept your existing sign-in and nothing needs doing.
 
 - Added a zero-dependency code style lint (`node scripts/lint.js`) that runs first in `npm test`, and short coding rules in `docs/CODING.md`.
 

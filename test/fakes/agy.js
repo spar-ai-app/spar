@@ -276,9 +276,14 @@ if (args[0] === '-p' || args.includes('--sandbox') || process.env.FAKE_AGY_WINDO
       signIn.token.access_token = 'refreshed synthetic access';
       fs.writeFileSync(tokenFile, JSON.stringify(signIn));
     }
+    if (mode === 'other-account-fail') {
+      signIn.id_token_email = 'other@example.com';
+      signIn.token.access_token = 'other synthetic access';
+      fs.writeFileSync(tokenFile, JSON.stringify(signIn));
+    }
     fs.writeFileSync(path.join(state, 'agy-win-home'), home);
     // A turn that fails, with or without a changed sign-in copy.
-    if (mode === 'fail' || mode === 'refresh-fail') process.exit(1);
+    if (['fail', 'refresh-fail', 'other-account-fail'].includes(mode)) process.exit(1);
     const result = response => emit({ event: 'result', result: { response } });
     const tool = (name, error) => emit({ event: 'step_update', step_update: {
       step_type: 'tool', duration_seconds: 0, tool_info: { name, error }

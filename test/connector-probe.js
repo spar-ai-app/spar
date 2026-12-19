@@ -808,6 +808,16 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 return true;
               });
             }
+            // A sign-in error already tells the user what to do. Never contradict it with a discard warning.
+            launch = async (_bin, _args, options) => {
+              fs.writeFileSync(path.join(options.env.HOME, ...geminiTokenParts), '{}');
+              options.onStderr('LOGIN REQUIRED ');
+              return { code: 1 };
+            };
+            const authWarnings = [];
+            await assert.rejects(play(true, { onWarning: warning => authWarnings.push(warning) }), /^Error: Gemini sign-in has expired/);
+            assert.deepEqual(authWarnings, []);
+            assert.equal(fs.readFileSync(tokenFile, 'utf8'), syntheticToken);
             const timeout = Object.assign(new Error('Timed out'), { timedOut: true });
             for (const suffix of ['\\n', '']) {
               launch = async (_bin, _args, options) => {
@@ -829,18 +839,49 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             await assert.rejects(play(true), { lockdown: true });
             events = [tool('unknown', { message: 'other failure' })];
             await assert.rejects(play(true), { lockdown: true });
-            events = [active('unknown'), message('Discard this reply')];
-            launch = async (...args) => {
-              const result = await checkedLaunch(...args);
-              fs.writeFileSync(path.join(home, ...geminiTokenParts), refreshedToken);
-              return result;
-            };
-            const warnings = [];
-            await assert.rejects(play(true, { onWarning: warning => warnings.push(warning) }), { lockdownUnverified: true });
-            assert.deepEqual(warnings, ['Gemini changed its sign-in file during a turn that failed, so spar did not keep the change. ' +
-              'Your saved Gemini sign-in is unchanged and nothing needs doing.']);
+            // A failed turn keeps a valid refresh for the same account, so the next turn does not refresh again.
+            // A different account, an invalid file or a lockdown breach is still discarded, and the message says what it means.
+            const keptMessage = "Gemini's turn failed. spar kept your existing Gemini sign-in; nothing to do.";
+            const current = signInToken('current-access');
+            const shorter = JSON.parse(refreshedToken);
+            shorter.token.expiry = new Date(Date.now() + 600_000).toISOString();
+            for (const [kind, copy, failing, expected, saved = syntheticToken] of [
+              ['missing saved file', refreshedToken, [active('unknown')], 'missing'],
+              ['shorter expiry', JSON.stringify(shorter), [active('unknown')], 'discarded', current],
+              ['same expiry', refreshedToken, [active('unknown')], 'discarded', current],
+              ['later expiry', refreshedToken, [active('unknown')], 'kept', JSON.stringify(shorter)],
+              ['valid refresh', refreshedToken, [active('unknown'), message('Discard this reply')], 'kept'],
+              ['different account', signInToken('other-access', 'other@example.com'), [active('unknown'), message('Discard this reply')], 'discarded'],
+              ['not a sign-in', 'synthetic refreshed token', [active('unknown'), message('Discard this reply')], 'discarded'],
+              ['lockdown breach', refreshedToken, [{ event: 'step_update', step_update: { tool_name: 'unknown', duration_seconds: 0 } }], 'discarded']
+            ]) {
+              fs.writeFileSync(tokenFile, saved, { mode: 0o600 });
+              events = failing;
+              launch = async (...args) => {
+                const result = await checkedLaunch(...args);
+                fs.writeFileSync(path.join(home, ...geminiTokenParts), copy);
+                if (expected === 'missing') fs.unlinkSync(tokenFile);
+                return result;
+              };
+              const warnings = [];
+              await assert.rejects(play(true, { onWarning: warning => warnings.push(warning) }),
+                kind === 'lockdown breach' ? { lockdown: true } : { lockdownUnverified: true });
+              assert.ok(!fs.existsSync(path.dirname(home)), kind);
+              if (expected === 'missing') {
+                assert.deepEqual(warnings, ['spar could not verify your saved Gemini sign-in. Sign in again if asked.']);
+                assert.equal(fs.existsSync(tokenFile), false);
+              } else if (expected === 'kept') {
+                assert.deepEqual(warnings, [], kind);
+                assert.equal(fs.readFileSync(tokenFile, 'utf8'), refreshedToken, kind);
+                assert.equal(fs.statSync(tokenFile).mode & 0o777, 0o600, kind);
+                assert.deepEqual(fs.readdirSync(tokenDir).filter(name => name.startsWith('.refresh-')), [], kind);
+                fs.writeFileSync(tokenFile, syntheticToken);
+              } else {
+                assert.deepEqual(warnings, [keptMessage], kind);
+                assert.equal(fs.readFileSync(tokenFile, 'utf8'), saved, kind);
+              }
+            }
             launch = checkedLaunch;
-            assert.ok(!fs.existsSync(path.dirname(home)));
             assert.equal(fs.readFileSync(tokenFile, 'utf8'), syntheticToken);
             if (${refreshOnly}) return;
 
