@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- macOS: the player launcher no longer stops itself when it stops a player's processes, which made the setup's final check fail.
 - macOS: the player-user setup no longer stops on built-in groups that every account on the Mac belongs to, such as Print Operator.
 
 - macOS: confined players can now run as their own hidden macOS users, so a player cannot read your other programs' arguments or environment. `spar players confine-setup` prints the one admin command that sets this up, and `spar players confine-signin claude|codex` stores a separate sign-in for those players (`claude@work` and other named accounts each keep their own). Not yet used by any surface.

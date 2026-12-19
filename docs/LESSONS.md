@@ -351,3 +351,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 
 - Test path redaction with the same folder after `./`, `../`, a directory, a flag and `...`. Only the last two can introduce glued absolute paths.
 - Check a durable stop before launcher maintenance. A broken launcher can otherwise add a warning to the one-line refusal.
+- On macOS, libc's kill(-1) is the POSIX form and also signals the caller. A launcher that stops its uid's processes with it kills itself. Test the signal step itself (a harmless signal in a sandbox), not only the code around it, when the real step can't run in the test build.
