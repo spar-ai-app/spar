@@ -1,3 +1,10 @@
+## 2026-12-18 Durable stop (S8)
+
+- Keep a private per-user STOP outside the hub. Refuse on unreadable state. Preserve the first record until a local TTY confirms resume and an audit entry is saved.
+- Gate terminal, auto, code, debate, plan, image, direct and scheduled history capture and MCP starts on desktop and phone for every provider. Expose state in doctor and player listings.
+- Check every attempt and poll active work within two seconds. Reuse process tree termination and connector cancellation. Save stopped outcomes.
+- Test refusals, noninteractive clear, permissions, Claude sandbox rules and a hung fake player dying within five seconds. No schema change. Unconfined players retain owner access until CT-6a-2.
+
 ## 2026-12-18 Paused sync notices
 
 - Show every affected account that fits on local stdio and the PRIVATE and RUNS bridges. Preserve existing notices and summarize overflow within transport limits (the bridge's byte-based wait limit). Keep full terminal notices for players, doctor and matches.
