@@ -500,3 +500,9 @@ Local players may answer independently or open a relay. Only non-local players c
 ## Local-only replay (owner, 18 Dec 2026)
 
 An all-local roster decides privacy, even if a caller requests web search or configures a cloud always-player. Keep the redacted prompt and reply in the local hub, including the evidence sent in a local-only prompt. Exclude the entire run from sync. A remote app receives the reply and must be told so. Mixed rosters keep normal sync.
+
+## 2026-12-19 History quarantine
+
+The maintainer required quarantine for external history and owner-only release. The implementation uses option (a) from the brief. Release covers the current messages on one device. A later sync cannot grant trust on another device. Approved memory and local spar runs retain their existing recall rules.
+
+The maintainer chose sparse release records for the additive v11 to v12 upgrade, with a free-space check and no full copy. Release requires typing `release` on a terminal. The player environment flag is an extra check. Readers check the schema before recall and require a restart on mismatch.

@@ -268,6 +268,19 @@ async function doctor() {
       for (const line of recent) ui.say(`      ${line}`);
     }
   }
+  const hub = require('../lib/hub/store');
+  if (hub.sqlite()) {
+    try {
+      const db = hub.openHubReadOnly();
+      try {
+        for (const row of require('../lib/hub/quarantine').counts(db)) {
+          ui.say(`  History ${row.source}: ${row.held} quarantined, ${row.ready} released`);
+        }
+      } finally { db.close(); }
+    } catch (error) {
+      if (!error.message.startsWith('No continuity hub')) ui.say('  Could not count history. ' + error.message);
+    }
+  }
   const { download_warning: syncWarning } = require('../lib/hub/sync').onlineOnlyJournals();
   if (syncWarning) ui.say(`  ${c.yellow('!')} Hub sync: ${syncWarning}`);
   if (win) {

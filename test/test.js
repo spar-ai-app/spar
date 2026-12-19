@@ -1180,6 +1180,7 @@ if (CODE_OK) {
   ok('linked worktrees, sandbox boundaries and write scope');
 }
 if (hasSqlite) require('./recall')({ run, ok, parseCall, claudeCodeArgs, codexCodeArgs, CODE_OK });
+if (hasSqlite) require('./quarantine')(ok);
 if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
 {
   const profileHome = fs.mkdtempSync(path.join(__dirname, '.player-home-'));

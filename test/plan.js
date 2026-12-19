@@ -881,9 +881,11 @@ module.exports = function checkPlan(ok, run) {
           db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?, ?)').run(id, 'garden', id, at, at);
           db.prepare('INSERT INTO matches (id, mode, raw_json) VALUES (?, ?, ?)').run(id, 'chat', JSON.stringify({ id, mode: 'chat', ...(kind ? { kind } : {}) }));
           db.prepare(`INSERT INTO conversation_segments (id, conversation_id, provider_account_id, native_id, native_title, imported_from, created_at)
-            VALUES (?, ?, ?, ?, ?, 'spar-match', ?)`).run(`${id}-s`, id, account, `native-${id}`, id, at);
+            VALUES (?, ?, ?, ?, ?, 'spar-match', ?)`).run(`${id}-s`, id, account, `spar-match:${id}:left`, id, at); // the native id the real archive path writes
           db.prepare(`INSERT INTO messages (id, segment_id, native_id, position, role, content, created_at)
             VALUES (?, ?, NULL, 0, 'assistant', ?, ?)`).run(`${id}-m`, `${id}-s`, `The orchard parser notes from ${id}.`, at);
+          // The real archive path (saveMatch) marks each spar-run message released as it writes it.
+          require('../lib/hub/quarantine').markRun(db, `${id}-m`);
         }
         const found = options => searchMessages(db, account, 'orchard', options).map(row => row.conversation_id).sort();
         assert.deepEqual(found({}), ['plan-chat', 'real-chat'], 'every chat is recorded and the owner can search it');
