@@ -33,6 +33,9 @@ process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }))
   assert.equal(lint.status, 0, `lint problems (run node scripts/lint.js):\n${lint.stdout}${lint.stderr}`);
   ok('lint: code style rules');
   require('./lint')(ok);
+  const stop = spawnSync(process.execPath, [path.join(__dirname, 'stop.js')], { encoding: 'utf8', timeout: 60000 });
+  assert.equal(stop.status, 0, stop.stdout + stop.stderr);
+  ok('durable stop switch');
 }
 
 {
@@ -196,12 +199,20 @@ const CODEX_PROFILE_VARS = [
 const CODE_TESTS = ['Bash(npm test:*)', 'Bash(pnpm test:*)', 'Bash(yarn test:*)', 'Bash(pytest:*)', 'Bash(python -m pytest:*)', 'Bash(cargo test:*)', 'Bash(go test:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)'];
 const CLAUDE_CREDENTIAL_DENIES = ['Read', 'Glob', 'Grep', 'Write', 'Edit'].flatMap(tool =>
   ['~/.spar/profiles', '~/.spar/profiles/**', '~/.claude/.credentials.json', '~/.codex/auth.json'].map(file => `${tool}(${file})`));
-function claudeCodeArgs(root, resume, web, model, gitDeny = []) {
+// The stop switch folder and its files, by absolute path under the HOME the spar process saw, spelled and resolved.
+function stopRulePaths(home = os.homedir()) {
+  const dirs = [...new Set([path.join(home, '.spar'), path.join(fs.realpathSync(home), '.spar')])];
+  return dirs.flatMap(dir => [dir, ...['STOP', 'STOP.lock', 'stop-audit.jsonl'].map(name => path.join(dir, name))])
+    .map(p => '//' + p.split(path.sep).join('/').replace(/^([a-z]):/i, (_, d) => d.toLowerCase()).replace(/^\/+/, ''));
+}
+function claudeCodeArgs(root, resume, web, model, gitDeny = [], home = os.homedir()) {
   const r = root.replace(/^\/+/, '');
   const deny = [`Edit(//${r}/.git)`, `Edit(//${r}/.git/**)`, ...CLAUDE_CREDENTIAL_DENIES];
   const sandbox = { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [], network: { allowedDomains: [] } };
+  const stop = stopRulePaths(home);
+  deny.push(...['Edit', 'Write'].flatMap(tool => stop.map(p => `${tool}(${p})`)));
+  const denyWrite = [...stop];
   if (gitDeny.length) {
-    const denyWrite = [];
     for (const dir of gitDeny) {
       const variants = [dir];
       if (process.platform === 'darwin' && /^\/private\/(?:tmp|var)(?:\/|$)/.test(dir)) variants.push(dir.slice('/private'.length));
@@ -213,8 +224,8 @@ function claudeCodeArgs(root, resume, web, model, gitDeny = []) {
         for (const p of [`//${d}`, `//${d}/**`]) if (!denyWrite.includes(p)) denyWrite.push(p);
       }
     }
-    sandbox.filesystem = { denyWrite };
   }
+  sandbox.filesystem = { denyWrite };
   const settings = JSON.stringify({ permissions: { deny }, sandbox });
   return ['claude', '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-prompts', 'none', ...(resume ? ['--resume', resume] : []),
     ...(model ? ['--model', model] : []), '--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'acceptEdits', '--tools', 'Read,Glob,Grep,Edit,Write,Bash' + (web ? ',WebSearch' : ''),
@@ -1694,7 +1705,7 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
         fs.writeFileSync(policy, '{}');
         r = run(args, { cwd: repo, env, pass: 2 });
         assert.equal(r.status, 0, r.stderr);
-        assert.deepStrictEqual(r.log.trim().split('\n').map(parseCall), [claudeCodeArgs(fs.realpathSync(repo), null, false), codexCodeArgs(null, false, true)]);
+        assert.deepStrictEqual(r.log.trim().split('\n').map(parseCall), [claudeCodeArgs(fs.realpathSync(repo), null, false, undefined, [], profileHome), codexCodeArgs(null, false, true)]);
         assert.deepStrictEqual(configs(r).filter(row => row[1] === 'play').map(row => row[2]), [business, work]);
         r = run(['--code', '--auto', '--turns', '4', ...sides, 'x'], {
           cwd: repo, env: { ...env, FAKE_POLICY: policy, FAKE_LOSE: 'claude' },
@@ -2380,8 +2391,10 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
 // The Claude sandbox settings: exact keys, since Claude Code silently ignores misspelt ones.
 {
   const st = JSON.parse(claudeCodeSettings('/Users/me/my repo'));
-  assert.deepStrictEqual(st, { permissions: { deny: ['Edit(//Users/me/my repo/.git)', 'Edit(//Users/me/my repo/.git/**)', ...CLAUDE_CREDENTIAL_DENIES] },
-    sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [], network: { allowedDomains: [] } } });
+  const stop = stopRulePaths();
+  assert.deepStrictEqual(st, { permissions: { deny: ['Edit(//Users/me/my repo/.git)', 'Edit(//Users/me/my repo/.git/**)', ...CLAUDE_CREDENTIAL_DENIES,
+    ...stop.map(p => `Edit(${p})`), ...stop.map(p => `Write(${p})`)] },
+    sandbox: { filesystem: { denyWrite: stop }, enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [], network: { allowedDomains: [] } } });
   assert.ok(!TEST_COMMANDS.some(t => /npm run|pnpm run|\(ls|\(cat/.test(t)), 'no npm run, ls or cat in the allowlist');
   ok('code-mode sandbox settings are spelled exactly and the allowlist has no npm run, ls or cat');
 }

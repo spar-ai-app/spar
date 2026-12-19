@@ -1710,6 +1710,35 @@ module.exports = async function testRuns(ok) {
         const frozen = (stoppedAt - Date.parse(stoppedRecord.started_at)) / 1000;
         assert.equal(cancelled.elapsed_s, frozen);
         assert.equal((await tool('get_run_result', { run_id: heldId })).elapsed_s, frozen);
+        fs.writeFileSync(hold, '');
+        const stoppedId = await fastRun();
+        await waitForHold();
+        const stopFile = path.join(root, '.spar', 'STOP');
+        const started = Date.now();
+        fs.writeFileSync(stopFile, JSON.stringify({ when: new Date().toISOString(), reason: 'maintenance' }));
+        try {
+          assert.equal((await settle(stoppedId)).status, 'stopped');
+          assert.ok(Date.now() - started < 5000);
+          assert.equal(readRecord(stoppedId).outcome.stopped, true);
+          assert.equal((await tool('list_players', { project })).stopped, true);
+          const refusal = await request('tools/call', { name: 'spar_run', arguments: { project, task: 'Question' } });
+          assert.equal(refusal.structuredContent.code, 'SPAR_STOPPED');
+        } finally { fs.unlinkSync(stopFile); }
+        db.prepare("UPDATE connector_runs SET started = '2000-01-01' WHERE id = ?").run(stoppedId);
+        ok('durable stop ends a live connector run and blocks new calls on the same connection');
+        fs.writeFileSync(hold, '');
+        const consult = await tool('consult', { project, player: 'claude', question: 'Stop during this turn', wait_seconds: 0 });
+        assert.equal(consult.status, 'running', JSON.stringify(consult));
+        await waitForHold();
+        const consultStarted = Date.now();
+        fs.writeFileSync(stopFile, JSON.stringify({ when: new Date().toISOString(), reason: 'maintenance' }));
+        try {
+          assert.equal((await settle(consult.run_id)).status, 'stopped');
+          assert.ok(Date.now() - consultStarted < 5000);
+          assert.equal(readRecord(consult.run_id).outcome.stopped, true);
+        } finally { fs.unlinkSync(stopFile); }
+        db.prepare("UPDATE connector_runs SET started = '2000-01-01' WHERE id = ?").run(consult.run_id);
+        ok('durable stop ends a live spar_consult turn within five seconds');
         // A run check that cannot read the hub ends the run as an error, not as a cancel.
         fs.writeFileSync(hold, '');
         const brokenId = await fastRun();

@@ -504,3 +504,7 @@ An all-local roster decides privacy, even if a caller requests web search or con
 ## Independent review (owner, 18 Dec 2026, SPAR-C03)
 
 The writer's provider account cannot review its own work. Models and aliases of one profile count as one player. Separate accounts of one provider may work together with a notice. A plan with no eligible reviewer stays incomplete.
+
+## Durable stop (maintainer, 18 Dec 2026)
+
+The stop belongs to the OS user across all profiles and hubs. Only a terminal can confirm resume. A malformed record still blocks launches. Code sandboxes must protect the record, and future non-code profiles must deny writes to it too. Until CT-6a-2, same-user processes without OS confinement can remove the file.
