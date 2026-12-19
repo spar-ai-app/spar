@@ -127,7 +127,7 @@ module.exports = function windowsLaunchTests({ ok, run }) {
         assert.equal(plan.options.shell, false);
         assert.ok(!('windowsVerbatimArguments' in plan.options));
         assert.deepEqual(plan.args.slice(-4), ['--system-prompt', TASK, '--model', 'x']);
-        if (win) assert.deepEqual(plan, { command: launch.command, args: [...launch.prefix, '--system-prompt', TASK, '--model', 'x'], options: { cwd: 'c', env: {}, shell: false, windowsHide: true } });
+        if (win) assert.deepEqual(plan, { command: launch.command, args: [...launch.prefix, '--system-prompt', TASK, '--model', 'x'], options: { cwd: 'c', env: { GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: '' }, shell: false, windowsHide: true } });
       }
     }
   }
