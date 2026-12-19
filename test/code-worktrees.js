@@ -475,7 +475,8 @@ test('each linked turn carries the canonical Git paths into its sandbox', async 
   assert.deepEqual(options.gitDeny, [path.join(a, '.git'), admin, common]);
   const settings = JSON.parse(claudeCodeSettings(a, options.gitDeny));
   const normal = JSON.parse(claudeCodeSettings(main));
-  assert.equal(normal.sandbox.filesystem, undefined);
+  const heads = '//' + path.join(os.homedir(), '.spar', 'audit-heads').replace(/^\/+/, '');
+  assert.deepEqual(normal.sandbox.filesystem, { denyWrite: [heads, heads + '/**'] });
   const gemini = geminiCodeProfile(a, { home, gitDeny: options.gitDeny });
   for (const file of options.gitDeny) {
     const p = '//' + file.replace(/^\/+/, '');
