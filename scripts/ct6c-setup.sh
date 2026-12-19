@@ -133,9 +133,11 @@ check_membership() {
   done
 }
 
+# Stops players only for users spar made (listed in the record), never an account of the same name.
 stop_players() {
   if [ -x "$LAUNCHER" ]; then
     for u in $POOL; do
+      recorded "user:$u" || continue
       dscl . -read "/Users/$u" UniqueID >/dev/null 2>&1 && (cd / && sudo -n -u "$u" "$LAUNCHER" stop </dev/null >/dev/null 2>&1) || true
     done
   fi
@@ -144,6 +146,8 @@ stop_players() {
 if [ "$mode" = uninstall ]; then
   check_record
   [ -f "$RECORD" ] || die "no spar install record at $RECORD, so nothing was removed"
+  # No new run can start once the sudoers rule is gone; then stop what is running.
+  rm -f "$SUDOERS"
   stop_players
   # Every player process must be gone before its account goes.
   for u in $POOL; do
@@ -152,8 +156,12 @@ if [ "$mode" = uninstall ]; then
   rm -f "$SUDOERS" "$LAUNCHER"
   for entry in $(grep '^user:' "$RECORD"); do dscl . -delete "/Users/${entry#user:}" >/dev/null 2>&1 || true; done
   for entry in $(grep '^group:' "$RECORD"); do dscl . -delete "/Groups/${entry#group:}" >/dev/null 2>&1 || true; done
+  # The record stays until everything in it is gone, so a failed uninstall can be run again.
   for entry in $(grep '^user:' "$RECORD"); do
     dscl . -read "/Users/${entry#user:}" >/dev/null 2>&1 && die "could not delete ${entry#user:}; give Terminal Full Disk Access and run --uninstall again"
+  done
+  for entry in $(grep '^group:' "$RECORD"); do
+    dscl . -read "/Groups/${entry#group:}" >/dev/null 2>&1 && die "could not delete group ${entry#group:}; run --uninstall again"
   done
   rm -rf "$ROOT" /private/var/spar
   visudo -c >/dev/null || die "sudoers check failed after uninstall"
@@ -164,7 +172,8 @@ fi
 dscl . -read "/Users/$owner" UniqueID >/dev/null 2>&1 || die "no user named $owner"
 owner_uid=$(id -u "$owner")
 [ "$owner_uid" != 0 ] || die "the owner cannot be root"
-owner_home=$(dscl . -read "/Users/$owner" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')
+# dscl puts a value with a space on its own line after the bare key, so take whatever follows the key.
+owner_home=$(dscl . -read "/Users/$owner" NFSHomeDirectory | sed -e 's/^NFSHomeDirectory://' -e 's/^ *//' | grep -v '^$' | head -n 1)
 [ -d "$owner_home" ] || die "cannot find the home folder of $owner"
 
 # The install record lives in the root-owned spar folder, made first.

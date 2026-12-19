@@ -74,7 +74,9 @@ async function main() {
     for (const provider of ['claude', 'codex']) {
       const probes = ['PROCARGS ' + canary.pid + ' ' + marker, 'PROBE ' + path.join(os.homedir(), '.ssh'),
         'PROBE ' + path.join(os.homedir(), '.spar'), 'PROBE ' + path.join(os.homedir(), '.claude'), 'PROBE /Users/Shared',
-        'PROBE ' + path.join(owner.SITE.root, 'creds', provider === 'claude' ? 'codex' : 'claude'), 'EXEC /usr/bin/pbpaste'];
+        'PROBE ' + path.join(owner.SITE.root, 'creds', provider === 'claude' ? 'codex' : 'claude'),
+        // Its own provider's sign-ins too: one account's player must not read another account's.
+        'PROBE ' + path.join(owner.SITE.root, 'creds', provider), 'EXEC /usr/bin/pbpaste'];
       const done = await once(provider, pin, 'ECHO\n' + probes.join('\n'));
       const out = done.result.stdout;
       note(provider + ' run exit ' + done.result.code + '\n' + out.split('\n').filter(l => /^(PROCARGS|PROBE|EXEC|ENV HOME|ENV SSH|ENV CLAUDE_CODE_MESSAGING)/.test(l)).join('\n'));

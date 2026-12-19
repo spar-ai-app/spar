@@ -26,8 +26,8 @@ function install() {
 }
 
 // No run of this provider may leave anything behind: input and output folders empty, no pool process.
-function leftovers(provider) {
-  return owner.POOL[provider].some(user => {
+function leftovers(playerId) {
+  return owner.POOL[playerId.split('@')[0]].some(user => {
     const base = path.join(owner.SITE.root, 'runs', user);
     const files = ['in', 'out'].some(d => { try { return fs.readdirSync(path.join(base, d)).length > 0; } catch { return true; } });
     const procs = spawnSync('/bin/ps', ['-U', user, '-o', 'pid='], { encoding: 'utf8' }).stdout.trim();
@@ -101,8 +101,9 @@ async function gate() {
       return evidence(await launch(args, prompt, web, cancel));
     };
     phase = 'CLI version';
-    // The launcher only runs chat arguments, so the pinned file reports its version directly.
-    const version = spawnSync(pin.files[0], ['--version'], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' }, cwd: root, timeout: 30000 })
+    // The launcher only runs chat arguments, so the pinned CLI reports its version directly (for a
+    // two-file pin the first file is the runtime and the second the CLI script).
+    const version = spawnSync(pin.files[0], [...pin.files.slice(1), '--version'], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' }, cwd: root, timeout: 30000 })
       .stdout.trim().split('\n')[0];
     requireEvidence(/^[a-zA-Z0-9 .()+_-]{1,128}$/.test(version), phase);
     phase = 'subscription and offline tools';

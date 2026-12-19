@@ -67,6 +67,8 @@ function setup() {
   fs.chmodSync(path.join(lib, 'creds'), 0o755);
   fs.chmodSync(path.join(lib, 'runs'), 0o755);
   write(path.join(lib, 'creds', 'claude', 'token'), TOKEN, 0o640);
+  // Another account's sign-in of the same provider, so the probe of it tests the sandbox, not a missing file.
+  write(path.join(lib, 'creds', 'claude', 'token-work'), TOKEN, 0o640);
   write(path.join(lib, 'creds', 'codex', 'auth.json'), JSON.stringify({ tokens: { access_token: 'fake' }, last_refresh: '2026-12-01T00:00:00Z' }), 0o640);
   fs.chmodSync(path.join(root, 'home'), 0o755);
   const owner = path.join(root, 'owner-home');
@@ -247,6 +249,7 @@ async function happy(t) {
   await new Promise(resolve => listener.once('listening', resolve));
   const other = listener.address().port;
   const probes = ['PROBE ' + path.join(t.owner, 'canary'), 'PROBE /Users/Shared', 'PROBE ' + path.join(t.lib, 'creds', 'claude', 'token'),
+    'PROBE ' + path.join(t.lib, 'creds', 'claude', 'token-work'),
     'PROBE ' + path.join(t.lib, 'runs', users.codex, 'in'), 'PROBE /private/tmp', 'PROBE /Volumes',
     'EXEC /usr/bin/pbpaste', 'EXEC /usr/bin/python3', 'EXEC /usr/bin/osascript', 'DLOPEN ' + homeLib, 'DLOPEN ' + dylib,
     'CONNECT ' + other];
@@ -567,6 +570,13 @@ async function ownerSide(t) {
   fs.rmSync(path.join(locks, '_sparclaude1.lock'), { recursive: true });
   second.release();
   assert.deepEqual(fs.readdirSync(locks), []);
+  // A fresh lock whose owner file is still empty is being claimed right now: it is not stale.
+  mkdir(path.join(locks, '_sparclaude1.lock'), 0o700);
+  fs.writeFileSync(path.join(locks, '_sparclaude1.lock', 'owner'), '');
+  const busy = await owner.acquire('claude', undefined, site);
+  assert.equal(busy.user, '_sparclaude2', 'a lock being claimed is not taken over');
+  busy.release();
+  fs.rmSync(path.join(locks, '_sparclaude1.lock'), { recursive: true });
   await lockRace(t, locks);
 
   // A user whose stop fails is retired and never used again.
