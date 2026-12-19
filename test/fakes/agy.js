@@ -1,4 +1,5 @@
 'use strict';
+require('../player-env').launched(['agy', ...process.argv.slice(2)]);
 const fs = require('node:fs');
 const path = require('node:path');
 const args = process.argv.slice(2);

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+require('../player-env').launched(process.argv.slice(2));
 // Stand-in for the claude and codex CLIs.
 const fs = require('fs'), path = require('path');
 const who = process.argv[2], args = process.argv.slice(3);

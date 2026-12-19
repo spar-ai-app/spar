@@ -296,11 +296,13 @@ module.exports = async function testRuns(ok) {
     return [line.slice(0, space), JSON.parse(line.slice(space + 1))];
   });
   const env = { ...process.env, SPAR_TEST_DISABLE_API_KEYCHAIN: '1', SPAR_TEST_DISABLE_AUTO_PROBE: '1', HOME: root, USERPROFILE: root, SPAR_HUB_DIR: database,
-    FAKE_STATE: root, FAKE_CONNECTOR_HOLD_FILE: hold, FAKE_CONNECTOR_BREACH_FILE: breach, OPENAI_API_KEY: secret, FAKE_CLAUDE_AUTH_METHOD: 'claude.ai',
+    ...require('./player-env').fixture, FAKE_STATE: root, FAKE_CONNECTOR_HOLD_FILE: hold, FAKE_CONNECTOR_BREACH_FILE: breach, OPENAI_API_KEY: secret, FAKE_CLAUDE_AUTH_METHOD: 'claude.ai',
     CLAUDE_CONFIG_DIR: path.join(root, 'claude'), CODEX_HOME: path.join(root, 'codex'),
     PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH };
   delete env.FAKE_AGY_REFRESH;
   delete env.FAKE_AGY_AUTH_RETRY;
+  const envChecks = require('./player-env');
+  envChecks.track(root);
   const passesPath = path.join(root, '.spar', 'lockdown-probes.json');
   const recipe = require('../lib/connector-recipes').recipes.claude;
   const missingClaude = 'Claude is unavailable for connector runs. Run spar runs probe claude to verify this machine.';
@@ -1301,9 +1303,11 @@ module.exports = async function testRuns(ok) {
       const events = await tool('get_run_events', { run_id: retried.run_id });
       assert.match(events.items[0].reply, /by claude/);
       fs.rmSync(breach, { force: true });
+      const beforeConsult = envChecks.verified(root).length;
       const offlineIndex = launches().length + 1;
       const offline = await tool('consult', { project, player: 'claude', question: 'Offline question', web: false, wait_seconds: 50 });
       await until(tool, offline.run_id, 'completed');
+      const beforeMatch = envChecks.verified(root, beforeConsult).length;
       const offlineMatch = readRecord(offline.run_id);
       const offlineAttempt = offlineMatch.turns[0].attempts[0];
       assert.equal(offlineAttempt.prompt, CODING_REQUIREMENTS + '\n\n' + ANSWER_GUIDANCE + '\n\nOffline question' + noTools);
@@ -1327,6 +1331,7 @@ module.exports = async function testRuns(ok) {
         fastTurns.push(...fastStatus.turns);
       }
       assert.equal(fastStatus.status, 'completed', JSON.stringify(fastStatus));
+      envChecks.verified(root, beforeMatch);
       assert.equal(typeof fastStatus.since, 'string');
       assert.deepEqual(fastTurns.map(turn => turn.turn).sort(), [1, 2, 3]);
       const fastEfforts = launches().slice(fastBefore).map(([, used]) => used[used.indexOf('--effort') + 1]);

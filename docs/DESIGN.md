@@ -1,3 +1,10 @@
+## 2026-12-18 Player environment containment (SPAR-C01)
+
+- Pass when terminal debates, auto and code matches, chat connector runs and consults (PC and phone, local and remote), images, probes and Gemini capture all start players without inherited credentials or Git helpers.
+- Filter at spawnPlan in lib/run.js after profile and provider setup. Keep subscription homes and only the selected CLI's opted-in chat keys. Keep Git config paths and counted pairs, drop parameters and append an empty helper. Restart invalid counts at zero.
+- Exercise real Git in fake players, including the connector supervisor and capture helper. Classify process calls under bin and lib and verify player options. Check the direct Gemini probe and compare independent fake launch and success logs, including sign-in and version checks.
+- No storage changes. Reverting restores inherited credentials.
+
 ## 2026-12-18 Paused sync notices
 
 - Show every affected account that fits on local stdio and the PRIVATE and RUNS bridges. Preserve existing notices and summarize overflow within transport limits (the bridge's byte-based wait limit). Keep full terminal notices for players, doctor and matches.
