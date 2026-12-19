@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Exclude writer accounts before ranking reviewers. Check locks and directives through the same filter and recheck saved connector plans at launch.
 - Reserve space for notices before paging run replies and check escaped bytes as resume history grows. Test both with multibyte text.
 - Preserve notification history when a state read fails. Only a valid snapshot can show that a pause ended.
 - Include connector notices before filling a resume budget. Test the serialized reply with enough history to fill it.

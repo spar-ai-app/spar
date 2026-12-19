@@ -909,13 +909,15 @@ module.exports = async function testRuns(ok) {
     if (canRunClaude) {
       const active = path.join(root, '.spar', 'active');
       const peer = path.join(active, `${process.pid}-${randomUUID()}.json`);
+      const accountNotice = 'These players use the same provider, different accounts.';
+      assert.ok(plan.notices.includes(accountNotice));
       const overlap = '1 other match is running and also uses Claude. They share Claude usage limits.';
       fs.mkdirSync(active, { recursive: true, mode: 0o700 });
       fs.writeFileSync(peer, JSON.stringify({ pid: process.pid, mode: 'chat', players: ['claude'] }), { mode: 0o600 });
       fs.writeFileSync(path.join(root, 'first-reply-prefix'), 'Fixture credential: ' + secret + '\n', { mode: 0o600 });
       const started = await tool('start_run', { plan_id: plan.plan_id, wait_seconds: 0 });
       assert.equal(started.status, 'running');
-      assert.deepEqual(started.notices, [standardNotice, overlap]);
+      assert.deepEqual(started.notices, [accountNotice, standardNotice, overlap]);
       assert.match((await tool('start_run', { plan_id: competing.plan_id })).error, /Player claude is busy/);
       await until(tool, plan.plan_id, 'completed');
       assert.equal((await tool('list_players', { project })).active_matches, 1);
@@ -952,7 +954,7 @@ module.exports = async function testRuns(ok) {
       ok('a finished relay record with CLI players matches its snapshot');
       const result = await tool('get_run_result', { run_id: plan.plan_id });
       assert.equal(result.status, 'completed');
-      assert.deepEqual(result.notices, [standardNotice, overlap]);
+      assert.deepEqual(result.notices, [accountNotice, standardNotice, overlap]);
       assert.match(result.label, /Untrusted quoted/);
       assert.deepEqual(result.billing, ['subscription']);
       const history = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id);

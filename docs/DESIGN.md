@@ -1,3 +1,10 @@
+## 2026-12-18 Independent review (SPAR-C03)
+
+- Reject a writer's account in lib/plan.js before scoring, including locks, directives, proposals and indirect dependencies. Leave unavailable reviews unassigned with a reason.
+- Compare CLI profiles after model and alias resolution in lib/players.js. Refuse duplicate accounts before code matches and on connector planning and start. Note distinct profiles of the same provider.
+- Check terminal and PC plans, chat connector and remote or phone runs with writer-only, Codex model, shared profile folder and separate Claude account tests. Preserve chat matches and paid chat routes.
+- No stored data changes or new services. Revert the checks to roll back.
+
 ## 2026-12-18 Paused sync notices
 
 - Show every affected account that fits on local stdio and the PRIVATE and RUNS bridges. Preserve existing notices and summarize overflow within transport limits (the bridge's byte-based wait limit). Keep full terminal notices for players, doctor and matches.
