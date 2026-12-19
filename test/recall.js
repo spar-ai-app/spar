@@ -44,6 +44,7 @@ function seed(dir) {
         VALUES (?, ?, ?, ?, ?, 'synthetic', ?)`).run(`${id}-s`, id, ids.Archivist, `native-${id}`, `Title of ${id}`, at(day));
       messages.forEach(([role, content], i) => db.prepare(`INSERT INTO messages (id, segment_id, native_id, position, role, content, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)`).run(`${id}-m${i}`, `${id}-s`, `n${i}`, i, role, content, at(day)));
+      require('../lib/hub/quarantine').release(db, id);
     };
     conversation('garden-chat', 'garden', 2, [
       ['user', 'Why does the lunar orchard parser fail on leap years?'],
