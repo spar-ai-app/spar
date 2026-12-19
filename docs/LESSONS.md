@@ -344,3 +344,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Check who actually replied in a multi-turn fixture. A requested turn limit can hide a match that stopped after the first draft.
 
 - Test path redaction with the same folder after `./`, `../`, a directory, a flag and `...`. Only the last two can introduce glued absolute paths.
+- Keep steering offsets in the original task. Lowercasing Unicode text can change its length before a match.

@@ -250,11 +250,9 @@ evidence.
 
 The maintainer made recall automatic for chat-app runs. An explicit tool
 argument takes precedence over task wording, and `recall: true` or
-`recall: "deep"` over an in-task opt-out adds a notice. The maintainer replaced the steering regexes
-with one blunt whole-task rule (DESIGN.md, "Recall steering") that fails
-closed: any memory noun and any negation token anywhere in the task turn
-recall off, with no technical exemption. In the final design change the
-maintainer decided that wording can only turn recall off, never on or deep:
+`recall: "deep"` over an in-task opt-out adds a notice. In M6 the maintainer replaced the whole-task negation rule
+with explicit opt-outs and fresh starts. Plans and runs quote the triggering
+phrase when present. Task wording can only turn recall off, never on or deep:
 deep needs an explicit `recall: "deep"` from the calling chat, and
 `start_run` still refuses to upgrade a plan to deep. The tool descriptions
 and server instructions say recall is on by default with approved project

@@ -1,3 +1,10 @@
+## 2026-12-19 M6 recall steering
+
+- Match explicit opt-outs and fresh starts in lib/hub/recall.js. Keep argument precedence and deep search spans.
+- Use the existing redacted task and span fields in lib/hub/runs.js. Keep generic notices for old plans without a match. No migration.
+- Check local stdio MCP and the shared remote planner for Claude web, phone and desktop, ChatGPT and Gemini across accounts. Terminal --auto does not use this detector.
+- Test incidental negation, direct requests, exact one-line notices and overrides in runs and run-engine. Revert the matcher and notice together if needed.
+
 ## 2026-12-18 Paused sync notices
 
 - Show every affected account that fits on local stdio and the PRIVATE and RUNS bridges. Preserve existing notices and summarize overflow within transport limits (the bridge's byte-based wait limit). Keep full terminal notices for players, doctor and matches.
@@ -1954,8 +1961,7 @@ notice naming the mode used and how to change it in plain words:
   deeper, ask to dig into your past chats.'
 - Deep: 'Recall: deep, with memory and past chats across your projects. To
   turn it off, ask not to use your memory.'
-- Off from the task wording: 'Recall: off, because the task asks not to use
-  memory or history. To turn it on, ask the chat to use your memory with
+- Off from the task wording: 'Recall: off because you said "no memory". To turn it on, ask the chat to use your memory with
   recall: true.'
 - Off from `recall: false`: 'Recall: off. To turn it on, ask the chat to use
   your memory.'
@@ -1980,47 +1986,16 @@ seems to opt out, pass recall: true to keep recall on.'
 Wording can only turn recall off. It never turns recall on or deep.
 `start_run` still refuses to upgrade a plan to deep: that needs a new plan.
 
-One blunt rule over the whole task in `recallSteering` (`lib/hub/recall.js`),
-tested by a phrase table in `test/runs.js`. The schema caps the task, so
-there is no window, paragraph or line split. The task is lower cased and
-curly, acute (´) and grave (`) apostrophes become straight ones.
+Match an opt-out verb with its recall source, a direct setting or
+retraction, or a fresh-start phrase. Unrelated negation and technical
+objects leave recall on. For example, "no memory leak" stays standard,
+while "no memory please" turns recall off. The table in test/runs.js
+covers these distinctions.
 
-1. Negation tokens, whole words: not, no, nope, nah, never, nevermind,
-   nor, none, neither, nobody, nothing, nowhere, cannot, without, w/o, off,
-   negative, zero, aside (so set aside), scratch that, instead, rather, stay
-   away, leave ... out and keep ... out (any words between, within one
-   sentence), any word starting with cancel, bypass, suppress, block, avoid,
-   ignor, skip, disabl, stop, exclud, omit, disregard, forget, forbid,
-   prohibit, refus, refrain, quit, disallow, declin, drop, clear, strip,
-   remove, pause or mute, opt out, opt-out, opting out, cut out,
-   memory-free, history-free, recall: false, any word ending in
-   n't, and dont, cant, wont, didnt, doesnt, isnt, arent, wasnt, werent,
-   hasnt, havent, hadnt, shouldnt, wouldnt, couldnt, mustnt, neednt. "Never
-   mind" is covered by never.
-2. Memory nouns: memory, memories, history, checkpoint(s), any word
-   starting with recall or remember, archive, archives, archived, "what we
-   discussed", "what we decided", "what we talked about", "what I told
-   you", chat(s) and conversation(s) on their own, context after prior,
-   previous, past, my, our, saved, project or background, notes after my or
-   previous, runs after previous or earlier, "earlier work" and "other
-   projects"; and chat(s), conversation(s),
-   discussion(s), thread(s), session(s) or message(s) after my, our, past,
-   previous, prior, earlier, older, old, last, recent, other, saved or
-   archived, with up to three words between.
-3. Off: the task has fresh-start phrasing (start fresh, starting fresh, from
-   scratch, clean slate, blank slate, fresh context, "only use what's in
-   this prompt", "based solely on the text below"), or a memory noun and a
-   negation token anywhere, in any order. There is no technical exemption once a negation token is present:
-   "Do not exceed the memory footprint" is off. A technical phrase such as
-   "memory leak" only stays standard when the task has no negation token,
-   which is true of every task without one.
-4. Anything else is standard. Wording never selects deep: "Use my memory:
-   Compass", "Check my history for Compass" and "What did we decide?" are
-   standard, as are quoted labels, pasted documents and technical starts.
-
-The rule fails closed: "I can't recall the name", "dont use my memory",
-"Not urgent, but use my memory" and "Use my memory, actually nevermind" are
-off, with the notice.
+Keep the first matching span in the redacted task for the plan and run
+notice. Preserve case and apostrophes and collapse whitespace to one line.
+A false argument on its own has no phrase to quote. Deep recall keeps
+its separate search spans.
 
 Standard recall uses the latest project checkpoint, verified run-project
 memory, matching verified global memory and run-project history. Global
