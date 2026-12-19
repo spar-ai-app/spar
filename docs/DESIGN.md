@@ -22,6 +22,7 @@ Changes to the spec found while building, for review:
 5. **Reply cap.** A reply larger than 256 MiB is cut off with a notice so a player cannot exhaust spar's memory. Decided 19 Dec (owner delegated the call): keep 256 MiB.
 6. **sudoers.** `env_keep=""` is a syntax error (visudo rejects it); the drop-in uses `!env_keep`.
 7. **Setup pins a commit on main.** `spar players confine-setup` prints the command only from a clean git checkout whose commit is on `origin/main`, so the fetched script is merged code. An npm or npx install has no checkout and is told to use a clone of main.
+8. **Groups every account is in.** macOS nests `everyone` or `localaccounts` into some built-in groups (Print Operator `_lpoperator`, a Public Folder share), so a new hidden user is in them. Setup reads each group's own nested groups as root and writes those that contain `everyone` or `localaccounts` to the root-owned `shared-groups` (`<gid> <name>` lines), leaving out privileged groups. Setup and the launcher allow a pool user's extra group only when both its id and name are listed there and it is not privileged (admin, wheel, staff, developer tools, process access, remote access and others; one list, kept equal in both). If groups change later, the launcher refuses until setup runs again. Found when the first real setup refused `_lpoperator`. The selftest also fails if its test processes cannot start.
 
 ## 2026-12-19 CT-6a-1 non-code confinement
 
