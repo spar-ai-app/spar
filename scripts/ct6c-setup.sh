@@ -135,16 +135,25 @@ shared_groups() {
   everyone_id=$(dscl . -read /Groups/everyone GeneratedUID | awk '{print $2}')
   local_id=$(dscl . -read /Groups/localaccounts GeneratedUID | awk '{print $2}')
   [ -n "$everyone_id" ] && [ -n "$local_id" ] || die "cannot read the everyone and localaccounts groups"
+  count=0
   for g in $(dscl . -list /Groups); do
     case "$g" in everyone|localaccounts) continue ;; esac
-    is_privileged "$g" && continue
     nested=$(dscl . -read "/Groups/$g" NestedGroups 2>/dev/null | sed 's/^NestedGroups://')
-    for id in $nested; do
-      if [ "$id" = "$everyone_id" ] || [ "$id" = "$local_id" ]; then
-        printf '%s %s\n' "$(dscl . -read "/Groups/$g" PrimaryGroupID | awk '{print $2}')" "$g"
-        break
-      fi
-    done
+    shared=no
+    for id in $nested; do [ "$id" = "$everyone_id" ] || [ "$id" = "$local_id" ] && shared=yes; done
+    [ $shared = yes ] || continue
+    # spar's own groups are its boundaries: one that every account is in is broken, not shared.
+    case "$g" in _spar*|spar-owner) die "group $g contains everyone or localaccounts; remove that nesting and run setup again" ;; esac
+    is_privileged "$g" && continue
+    gid=$(dscl . -read "/Groups/$g" PrimaryGroupID | awk '{print $2}')
+    # Only lines the launcher accepts, or it would refuse every player.
+    case "$gid" in ''|*[!0-9]*) die "cannot read the id of group $g" ;; esac
+    [ ${#gid} -le 9 ] || die "group $g has an id the launcher cannot read"
+    case "$g" in *[!A-Za-z0-9._-]*) die "group $g has a name the launcher cannot read" ;; esac
+    [ ${#g} -le 63 ] || die "group $g has a name the launcher cannot read"
+    count=$((count + 1))
+    [ $count -le 128 ] || die "too many groups contain everyone or localaccounts"
+    printf '%s %s\n' "$gid" "$g"
   done
 }
 
@@ -158,7 +167,9 @@ check_membership() {
     for allowed in "$@" everyone localaccounts; do [ "$g" = "$allowed" ] && ok=yes; done
     [ $ok = yes ] && continue
     is_privileged "$g" && die "$u is in group $g, which it must not be in"
-    awk '{print $2}' "$ROOT/shared-groups" | grep -qx "$g" || die "$u is in group $g, which it must not be in"
+    case "$g" in _spar*|spar-owner) die "$u is in group $g, which it must not be in" ;; esac
+    grep -qxF "$(dscl . -read "/Groups/$g" PrimaryGroupID | awk '{print $2}') $g" "$ROOT/shared-groups" ||
+      die "$u is in group $g, which it must not be in"
   done
 }
 
@@ -435,6 +446,8 @@ static int groups_allowed(const group_id *groups, int n, const group_id *shared,
         strcmp(g, "localaccounts") == 0) continue;
     if (strcmp(provider, "keys") == 0 && (strcmp(g, "_sparclaude") == 0 || strcmp(g, "_sparcodex") == 0)) continue;
     if (one_of(g, PRIVILEGED)) return 0;
+    /* spar's own groups are its boundaries: never shared, whatever is nested in them. */
+    if (strncmp(g, "_spar", 5) == 0 || strcmp(g, "spar-owner") == 0) return 0;
     int listed = 0;
     for (int j = 0; j < ns; j++) if (shared[j].gid == groups[i].gid && strcmp(shared[j].name, g) == 0) listed = 1;
     if (!listed) return 0;

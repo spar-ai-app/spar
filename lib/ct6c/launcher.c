@@ -156,6 +156,8 @@ static int groups_allowed(const group_id *groups, int n, const group_id *shared,
         strcmp(g, "localaccounts") == 0) continue;
     if (strcmp(provider, "keys") == 0 && (strcmp(g, "_sparclaude") == 0 || strcmp(g, "_sparcodex") == 0)) continue;
     if (one_of(g, PRIVILEGED)) return 0;
+    /* spar's own groups are its boundaries: never shared, whatever is nested in them. */
+    if (strncmp(g, "_spar", 5) == 0 || strcmp(g, "spar-owner") == 0) return 0;
     int listed = 0;
     for (int j = 0; j < ns; j++) if (shared[j].gid == groups[i].gid && strcmp(shared[j].name, g) == 0) listed = 1;
     if (!listed) return 0;

@@ -194,6 +194,8 @@ async function grammar(t) {
   assert.equal(groups('somegroup@100'), 3, 'an unlisted name is refused');
   write(shared, '100 _lpoperator\n80 admin\n20 staff\n', 0o644);
   for (const privileged of ['admin@80', 'staff@20']) assert.equal(groups(privileged), 3, privileged + ' is refused even when listed');
+  write(shared, '300 _sparcodex\n301 spar-owner\n302 _sparkeys\n', 0o644);
+  for (const own of ['_sparcodex@300', 'spar-owner@301', '_sparkeys@302']) assert.equal(groups(own), 3, own + ': spar\'s own groups are never shared');
   for (const bad of ['100\n', 'x _lpoperator\n', '100 bad/name\n', '-1 _lpoperator\n']) {
     write(shared, bad, 0o644);
     assert.equal(groups('_lpoperator@100'), 3, 'malformed shared-groups is refused: ' + JSON.stringify(bad));
