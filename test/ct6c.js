@@ -408,13 +408,18 @@ async function lifeline(t) {
   assert(await waitFor(() => survivors(t).length === 0, 3000), 'stop left processes: ' + survivors(t));
   // The stop's signal step reaches the uid's other processes but never the launcher itself: libc's
   // kill(-1) on macOS also signals the caller, which killed the real selftest with SIGKILL during setup.
-  // Run with SIGURG in a sandbox that may signal only the probe's own child.
+  // Run with SIGURG in a sandbox that may signal only itself and its own child. (A "target others" deny does
+  // not cover processes outside the sandbox, so every signal is denied first.)
   const probe = mode => spawnSync('/usr/bin/sandbox-exec', ['-p',
-    '(version 1)(allow default)(deny signal (target others))(allow signal (target children))', t.launcher, mode],
+    '(version 1)(allow default)(deny signal)(allow signal (target self))(allow signal (target children))', t.launcher, mode],
   { encoding: 'utf8', env: envFor(t, 'claude'), cwd: '/', timeout: 30000 });
   const control = probe('killprobe-libc');
   assert.equal(control.status, 0, control.stderr);
   assert.match(control.stdout, /^self=1 child=1$/m, 'the probe sees a signal sent back to the caller');
+  // Outside the sandbox the probe refuses, so it can never reach the developer's other processes.
+  const bare = spawnSync(t.launcher, ['killprobe'], { encoding: 'utf8', env: envFor(t, 'claude'), cwd: '/', timeout: 30000 });
+  assert.equal(bare.status, 6, bare.stdout + bare.stderr);
+  assert.match(bare.stderr, /only in a sandbox/);
   const others = probe('killprobe');
   assert.equal(others.status, 0, others.stderr);
   assert.match(others.stdout, /^self=0 child=1$/m, 'the stop signals other processes but not the launcher');

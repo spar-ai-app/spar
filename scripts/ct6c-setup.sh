@@ -1001,7 +1001,8 @@ extern int __kill(int pid, int signum, int posix);
 static void signal_others(int sig) { __kill(-1, sig, 0); }
 
 /* Stops every other process of this uid. Production: the launcher runs unsandboxed as the pool uid, so
- * kill(-1) reaches all of that uid's processes at once (not this one, and nothing of any other uid).
+ * signal_others reaches all of that uid's processes at once (not this one, and nothing of any other uid).
+ * The per-pid sweep is the backstop if that call ever does nothing: then the stop only gets slower.
  * Test builds run as the developer's own uid, so there each match is killed as soon as it is listed.
  * Done only after three listings in a row, 20 ms apart, find nothing: a process that forks and exits
  * can be missed by one listing but not by three. Gives up after 10 seconds. Returns 0 when none are left. */
@@ -1582,6 +1583,8 @@ static int urg_pipe[2];
 static pid_t g_probe_parent;
 static void on_urg(int s) { (void)s; if (write(urg_pipe[1], getpid() == g_probe_parent ? "s" : "c", 1) < 0) { } }
 static int mode_killprobe(int libc) {
+  /* Only inside a sandbox that denies signals to other processes: the parent must be out of reach. */
+  if (!(kill(getppid(), 0) == -1 && errno == EPERM)) die(6, "killprobe: run only in a sandbox that denies other signals");
   if (pipe(urg_pipe) != 0) die(6, "killprobe: pipe");
   g_probe_parent = getpid();
   signal(SIGURG, on_urg);
@@ -1590,11 +1593,16 @@ static int mode_killprobe(int libc) {
   if (c == 0) { for (int i = 0; i < 40; i++) usleep(25000); _exit(0); }
   usleep(100000);
   if (libc) kill(-1, SIGURG); else signal_others(SIGURG);
-  usleep(200000);
+  /* Wait up to 5 s for the child's delivery, then a little longer for a late one back to this process. */
+  int self = 0, child = 0; char b;
+  struct pollfd pf = { urg_pipe[0], POLLIN, 0 };
+  for (int waited = 0; waited < 5000 && !child; waited += 50) {
+    while (poll(&pf, 1, 50) > 0 && read(urg_pipe[0], &b, 1) == 1) { if (b == 's') self++; else child++; }
+  }
+  usleep(100000);
   kill(c, SIGKILL);
   waitpid(c, NULL, 0);
   close(urg_pipe[1]);
-  int self = 0, child = 0; char b;
   while (read(urg_pipe[0], &b, 1) == 1) { if (b == 's') self++; else child++; }
   printf("self=%d child=%d\n", self, child);
   return 0;
