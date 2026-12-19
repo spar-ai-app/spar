@@ -500,3 +500,7 @@ Local players may answer independently or open a relay. Only non-local players c
 ## Local-only replay (owner, 18 Dec 2026)
 
 An all-local roster decides privacy, even if a caller requests web search or configures a cloud always-player. Keep the redacted prompt and reply in the local hub, including the evidence sent in a local-only prompt. Exclude the entire run from sync. A remote app receives the reply and must be told so. Mixed rosters keep normal sync.
+
+## Independent review (owner, 18 Dec 2026, SPAR-C03)
+
+The writer's provider account cannot review its own work. Models and aliases of one profile count as one player. Separate accounts of one provider may work together with a notice. A plan with no eligible reviewer stays incomplete.
