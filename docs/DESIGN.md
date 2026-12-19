@@ -1,3 +1,12 @@
+## 2026-12-19 CT-6a-1 non-code confinement
+
+- Keep runtime paths readable. Allow execution only for pinned files and named basic tools. Seatbelt does not mediate the same-user process argument sysctls on macOS 26.
+- Check both MIBs against a marked Node sibling, distinguish refused execution from a denied read, and reject directory execution grants in the generated profile.
+- Require the same Gemini and agy refusal at preflight and launch on every platform, including named accounts. Terminal, chat connector, phone or remote and PC callers share this library contract. Surface wiring remains CT-6a-2.
+- In `lib/confine-mac.js`, deny executable mappings after file grants for scratch, the optional Codex home, `/private/tmp` and `/private/var/folders`. In `test/ct6a.js`, check both profile variants and require a scratch library constructor to run in the control and stay blocked through dyld, Node, zsh and bash.
+- System Integrity Protection (SIP) must stay on. Only then can we rely on macOS stripping dyld variables for protected tools in `/bin` and `/usr/bin`.
+- Pinned Node can still load installed generic FFI addons under `/opt/homebrew` or `/usr/local`. A Bun-compiled pinned CLI can use Bun FFI without writing a file, including when any shell child runs `BUN_BE_BUN=1 <pinned>`. Neither needs a dropped file, so the full close is CT-6c, which runs players as a separate macOS user.
+
 ## 2026-12-18 Paused sync notices
 
 - Show every affected account that fits on local stdio and the PRIVATE and RUNS bridges. Preserve existing notices and summarize overflow within transport limits (the bridge's byte-based wait limit). Keep full terminal notices for players, doctor and matches.

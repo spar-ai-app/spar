@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Sandboxed Node CLIs on macOS can resolve scripts and runtime paths by checking parent directory metadata without gaining access to home folder listings or private files.
+
+- The macOS non-code sandbox now blocks native library mappings from player scratch, the writable Codex home and macOS temporary folders.
+
+- The macOS non-code sandbox limits execution to pinned files and basic tools to block interpreters from reading other processes' arguments and environments. Non-code preflight now refuses Gemini and agy on every platform.
+
 - Failed chat sync notifications retry once per scheduled run. After 12 failures, spar doctor and connector replies flag the missed notification. Pause notices now explain sign-in challenges and rate limits.
 
 - Code matches keep relative paths such as `./users/a.js` and `../home/b.md` readable while hiding absolute home paths after flags and ellipses.
