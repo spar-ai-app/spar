@@ -25,7 +25,7 @@ module.exports = (ok, run, hasSqlite) => {
   try {
     const originalAuth = fs.statSync(auth);
     const r = image(['--out', out], 'yes', { env: {
-      FAKE_IMAGE_SIGN_OUT_AFTER_MAKING: '1',
+      ...require('./player-env').fixture, FAKE_IMAGE_SIGN_OUT_AFTER_MAKING: '1',
       FAKE_CODEX_USAGE: JSON.stringify({ type: 'token_count', rate_limits: { primary: { used_percent: 37 } } }),
     } });
     assert.equal(r.status, 0, r.stderr);

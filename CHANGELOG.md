@@ -10,6 +10,8 @@
 
 - The macOS non-code sandbox limits execution to pinned files and basic tools to block interpreters from reading other processes' arguments and environments. Non-code preflight now refuses Gemini and agy on every platform.
 
+- Players no longer inherit GitHub tokens, SSH agents, cloud credentials, npm tokens or unrelated API keys. Player processes keep Git config paths and counted settings while disabling Git prompts and credential helpers. With `--use-api-keys`, each CLI gets only its own supported keys.
+
 - Plans leave reviews unassigned when only the writer can take them. Code matches and connector runs reject duplicate CLI accounts, even across models, and flag separate accounts from the same provider.
 
 - Failed chat sync notifications retry once per scheduled run. After 12 failures, spar doctor and connector replies flag the missed notification. Pause notices now explain sign-in challenges and rate limits.

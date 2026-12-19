@@ -282,11 +282,46 @@ process.on('exit', () => {
 function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env: extra = {} } = {}) {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-'));
   const env = { ...process.env, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH, FAKE_STATE: state, FAKE_PASS_AT: String(pass), FAKE_FAIL: fail, NO_COLOR: '1', ANTHROPIC_API_KEY: 'sk-should-be-removed', SPAR_MANAGED_PATHS: '', CLAUDE_CONFIG_DIR: TEST_CLAUDE_CONFIG, ...extra };
+  if (extra.FAKE_CHECK_ENV) require('./player-env').track(state);
   const ownerCommand = ['image', 'doctor', 'players', 'remote', 'runs', 'mcp', 'hub', 'account', 'project', 'grant', 'history', 'memory', 'checkpoint', 'resume'].includes(args[0]);
   const r = spawnSync('node', [BIN, ...(!history && !ownerCommand ? ['--no-history'] : []), ...args], { input, env, cwd: cwd || state, encoding: 'utf8' });
+  if (extra.FAKE_CHECK_ENV) require('./player-env').verified(state);
   const log = fs.existsSync(path.join(state, 'args.log')) ? fs.readFileSync(path.join(state, 'args.log'), 'utf8') : '';
   const prompt = i => fs.readFileSync(path.join(state, `prompt-${i}.md`), 'utf8');
   return { ...r, log, prompt, state };
+}
+
+{
+  const { fixture, inventory } = require('./player-env');
+  inventory();
+  assert.throws(() => inventory(source => source.replace('spawn(plan.command, plan.args, plan.options)', 'spawn(file, args, {})')), /unclassified spawn/);
+  assert.throws(() => inventory(source => source.replace('spawn(plan.command, plan.args, plan.options)', 'spawn(plan.command, plan.args, {})')), /player options/);
+  require('./player-env').directProbe();
+  require('./player-env').regressions();
+  const { spawnPlan } = require('../lib/run');
+  const launch = { command: process.execPath, prefix: [] };
+  const source = { ...process.env, ...fixture, OPENAI_API_KEY: 'fixture', CODEX_HOME: TEST_HOME };
+  const plan = spawnPlan(launch, ['-e', "require('./test/player-env').check()"], { env: source, bin: 'codex' });
+  const child = spawnSync(plan.command, plan.args, { ...plan.options, cwd: path.dirname(__dirname), encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(plan.options.env.OPENAI_API_KEY, undefined);
+  assert.equal(plan.options.env.CODEX_HOME, TEST_HOME);
+  assert.equal(source.GIT_CONFIG_VALUE_0, 'fixture');
+  for (const flags of [[], ['--auto']]) {
+    const result = run([...flags, '--no-web', '--players', 'claude,codex', 'check'], { pass: 2, env: fixture });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.log, /claude /);
+    assert.match(result.log, /codex /);
+  }
+  require('./player-env').track(TEST_TEMP);
+  const capture = spawnSync(process.execPath, ['-e', `
+    const result = require('./lib/hub/capture-gemini').readSessions({});
+    require('node:assert/strict').equal(result.sessions.length, 1, result.reason);
+  `], { cwd: path.dirname(__dirname), encoding: 'utf8', env: { ...process.env, ...fixture,
+    FAKE_STATE: TEST_TEMP, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH } });
+  assert.equal(capture.status, 0, capture.stderr);
+  assert.ok(require('./player-env').verified(TEST_TEMP).some(([bin, arg]) => bin === 'agy' && arg === 'acp'));
+  ok('player spawn inventory, terminal, auto and Gemini capture environments');
 }
 
 {
@@ -645,7 +680,11 @@ require('./audit')(ok, { sqlite: hasSqlite });
   assert.match(blocked.stderr, /✗ Gemini action denied/);
   ok('Gemini retries a denial once in the same conversation and records both attempts');
 
-  const doctor = run(['doctor']);
+  const doctor = run(['doctor'], { env: require('./player-env').fixture });
+  const probes = require('./player-env').verified(doctor.state).map(args => args.join(' '));
+  for (const command of ['claude auth status', 'codex login status', 'agy usage --json', 'claude --version', 'codex --version', 'agy --version']) {
+    assert.ok(probes.includes(command), command);
+  }
   assert.match(doctor.stderr, /Gemini: 1\.5\.23.*signed in/);
   const list = run(['players', 'list'], { env: { FAKE_SIGNED_OUT: 'agy' } });
   assert.match(list.stderr, /gemini \| gemini \| subscription sign-in \| installed \| signed out/);
@@ -1145,10 +1184,20 @@ assert.equal(r.stderr.trim(), "API keys aren't allowed in code matches. Run code
 assert.deepStrictEqual(fs.readdirSync(r.state), [], 'neither CLI starts');
 ok('code matches refuse --use-api-keys before launching either CLI');
 
-r = run(['--use-api-keys', '--auto', '--turns', '1', 'x']);
+r = run(['--use-api-keys', '--auto', '--turns', '1', 'x'], { env: require('./player-env').fixture });
 assert.equal(r.status, 0, r.stderr);
 assert.ok(recordedKeys(r, 'claude')[0].includes('ANTHROPIC_API_KEY'));
 ok('chat matches with --use-api-keys pass the Anthropic key through');
+
+{
+  const result = run(['--use-api-keys', '--auto', '--players', 'claude,codex', '--turns', '2', 'x'],
+    { env: { ...require('./player-env').fixture, OPENAI_API_KEY: 'fixture' } });
+  assert.equal(result.status, 0, result.stderr);
+  const keys = who => recordedKeys(result, who).flat().filter(name => ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY'].includes(name));
+  assert.deepEqual(keys('claude'), ['ANTHROPIC_API_KEY']);
+  assert.deepEqual(keys('codex'), ['OPENAI_API_KEY']);
+  ok('each opted-in CLI receives only its own provider key');
+}
 
 const { CODE_PLATFORMS, configKeyAllowed } = require('../lib/run');
 {
@@ -1665,7 +1714,7 @@ g(['init', '-q']); fs.writeFileSync(path.join(repo, 'app.js'), '1\n'); g(['add',
 const providerKeys = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_API_KEY',
   'CLAUDE_CODE_OAUTH_TOKEN', 'OPENROUTER_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'XAI_API_KEY'];
 const keyEnv = Object.fromEntries(providerKeys.map(name => [name, 'fake-key']));
-r = run(['--code', '--auto', 'add notes'], { cwd: repo, pass: 3, env: { FAKE_CODE_ANSWER: '1', FAKE_LARGE_DIFF: '1', ...keyEnv } });
+r = run(['--code', '--auto', 'add notes'], { cwd: repo, pass: 3, env: { FAKE_CODE_ANSWER: '1', FAKE_LARGE_DIFF: '1', ...require('./player-env').fixture, ...keyEnv } });
 assert.equal(r.status, 0, r.stderr);
 assert.match(r.stderr, /Changes are on branch spar\//);
 const commits = g(['log', '--oneline']).stdout.trim().split('\n');

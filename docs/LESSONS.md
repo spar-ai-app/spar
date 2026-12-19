@@ -4,6 +4,9 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 
 - Never test a kill loop against a fork-and-exit chain as your own uid, and cap RLIMIT_NPROC in any test that starts a fork loop. One escaped loop filled the Mac's process table until nothing could start.
 - A launcher that cleans up on lifeline close must not be killed by its caller first. Close the lifeline, and kill only as a late last resort.
+- Trace generic executable names to their callers and check player options in the spawn inventory. Record fake launches separately from successful checks so ignored probe failures still fail tests.
+- Keep Git config paths and counted settings when resetting helpers. Drop parameters that Git applies after the reset.
+- Apply credential filtering at the final player launch. Profile setup alone misses custom environments and helpers that inherit the parent environment.
 - Exclude writer accounts before ranking reviewers. Check locks and directives through the same filter and recheck saved connector plans at launch.
 - Reserve space for notices before paging run replies and check escaped bytes as resume history grows. Test both with multibyte text.
 - Preserve notification history when a state read fails. Only a valid snapshot can show that a pause ended.
