@@ -268,19 +268,24 @@ async function check() {
     assert.equal(refreshed.token.refresh_token, 'synthetic refresh');
     fs.writeFileSync(token, signIn);
 
-    // A failed turn never saves the copy. The warning is plain, harmless and only shown when the copy differed.
+    // A failed turn keeps a valid refresh for the same account and discards anything else with a plain message.
     const failedTurn = async mode => {
       process.env.FAKE_AGY_WINDOWS_FIXTURE = mode;
       const warnings = [];
       await assert.rejects(play({ onWarning: text => warnings.push(text) }), /did not finish the connector turn/);
-      assert.equal(fs.readFileSync(token, 'utf8'), signIn, 'the saved sign-in stays untouched');
       return warnings;
     };
     assert.deepEqual(await failedTurn('fail'), []);
-    assert.deepEqual(await failedTurn('refresh-fail'), [
-      'Gemini changed its sign-in file during a turn that failed, so spar did not keep the change. ' +
-      'Your saved Gemini sign-in is unchanged and nothing needs doing.'
+    assert.equal(fs.readFileSync(token, 'utf8'), signIn, 'an unchanged copy leaves the saved sign-in alone');
+    assert.deepEqual(await failedTurn('refresh-fail'), []);
+    const kept = JSON.parse(fs.readFileSync(token, 'utf8'));
+    assert.equal(kept.token.access_token, 'refreshed synthetic access');
+    assert.equal(kept.token.refresh_token, 'synthetic refresh');
+    fs.writeFileSync(token, signIn);
+    assert.deepEqual(await failedTurn('other-account-fail'), [
+      "Gemini's turn failed. spar kept your existing Gemini sign-in; nothing to do."
     ]);
+    assert.equal(fs.readFileSync(token, 'utf8'), signIn, 'a different account is never saved');
     process.env.FAKE_AGY_WINDOWS_FIXTURE = 'normal';
     assert.equal((await play()).text, 'Gemini connector answer');
 
