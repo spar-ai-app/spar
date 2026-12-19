@@ -348,6 +348,17 @@ function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env
 }
 
 {
+  for (const opponent of ['codex', 'codex:gpt-6.3-astra']) {
+    const denied = run(['--code', '--auto', '--left', 'codex', '--right', opponent, 'check']);
+    assert.equal(denied.status, 1);
+    assert.match(denied.stderr, /another account or provider/);
+    assert.equal(denied.log, '');
+  }
+  // S4 fix 3: a code match seats exactly two players, so no third or fourth seat escapes the check.
+  const crowd = run(['--code', '--auto', '--players', 'claude,codex,codex:gpt-6.3-astra', 'check']);
+  assert.equal(crowd.status, 2);
+  assert.match(crowd.stderr, /--players needs two players/);
+  assert.equal(crowd.log, '');
   const chosen = run(['--auto', '--no-web', '--players', 'claude:River-X,codex:Finch.2', 'check'], { pass: 2 });
   assert.equal(chosen.status, 0, chosen.stderr);
   assert.match(chosen.stderr, /Finch\.2/);
@@ -1628,6 +1639,37 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
         };
         git('init', '-q');
         git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-qm', 'start');
+        const pair = ['--code', '--auto', '--turns', '2', '--players', 'claude,claude@business', 'check'];
+        const sharedEnv = { ...env, CLAUDE_CONFIG_DIR: business };
+        const shared = run(pair, { cwd: repo, env: sharedEnv });
+        assert.equal(shared.status, 1, shared.stderr);
+        assert.match(shared.stderr, /another account or provider/);
+        assert.equal(shared.log, '');
+        const pieces = [{ title: 'Write', type: 'code', size: 'small' },
+          { title: 'Check', type: 'review', size: 'small', depends: ['p1'] }];
+        const plan = run(['plan', '--players', 'claude,claude@business', '--json', 'check'],
+          { history: true, env: { ...sharedEnv, FAKE_REPLY: JSON.stringify(pieces) } });
+        assert.equal(plan.status, 3, plan.stderr);
+        assert.match(JSON.parse(plan.stdout).pieces[1].reason, /^no reviewer: /);
+        // S4 fix 1: a model suffix on a named profile is still that profile's account.
+        const suffixed = run(['plan', '--players', 'claude@business,claude@business:River-X', '--json', 'check'],
+          { history: true, env: { ...env, FAKE_REPLY: JSON.stringify(pieces) } });
+        assert.equal(suffixed.status, 3, suffixed.stderr);
+        assert.match(JSON.parse(suffixed.stdout).pieces[1].reason, /^no reviewer: /);
+        // S4 fix 4: with the environment key kept, every profile of one CLI counts as one account.
+        const prose = [{ title: 'Write', type: 'writing', size: 'small' },
+          { title: 'Check', type: 'review', size: 'small', depends: ['p1'] }];
+        const keyed = run(['plan', '--use-api-keys', '--players', 'claude,claude@business', '--json', 'check'],
+          { history: true, env: { ...env, ANTHROPIC_API_KEY: 'fake-key', FAKE_REPLY: JSON.stringify(prose) } });
+        assert.equal(keyed.status, 3, keyed.stderr);
+        assert.ok(JSON.parse(keyed.stdout).pieces[0].player, keyed.stdout);
+        assert.match(JSON.parse(keyed.stdout).pieces[1].reason, /^no reviewer: /);
+        const unkeyed = run(['plan', '--players', 'claude,claude@business', '--json', 'check'],
+          { history: true, env: { ...env, FAKE_REPLY: JSON.stringify(prose) } });
+        assert.equal(unkeyed.status, 0, unkeyed.stderr);
+        const separate = run(pair, { cwd: repo, env, pass: 2 });
+        assert.equal(separate.status, 0, separate.stderr);
+        assert.match(separate.stderr, /same provider, different accounts/);
         const alias = path.join(repo, 'linked-home');
         fs.symlinkSync(profileHome, alias);
         const args = ['--code', '--auto', '--turns', '2', ...sides, 'x'];

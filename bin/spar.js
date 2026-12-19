@@ -5,7 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { AGENTS, agyContention, waitForGemini, geminiCodeRefusal, geminiCodePreflight, geminiCodeExtraDeny, GEMINI_AGENTAPI, ensureAgentapi, sweepGeminiTurns } = require('../lib/agents');
-const { subscriptionChoice, validPlayer, isNamedPlayer, player, playerIds, skippedPlayer, playerUsageFallback, runPlayers } = require('../lib/players');
+const { profileAccount, keyAccount, checkProfiles, subscriptionChoice, validPlayer, isNamedPlayer, player, playerIds, skippedPlayer, playerUsageFallback, runPlayers } = require('../lib/players');
 const openrouter = require('../lib/openrouter');
 const anthropicBudget = require('../lib/anthropic-budget');
 const apiKeys = require('../lib/api-keys');
@@ -375,6 +375,8 @@ async function runPlan(args) {
       if (forecast) localWarnings.push(forecast.warning);
       return { descriptor: { ...a.descriptor, name: a.name, optIn: true } };
     }
+    // With the environment key kept, every Claude or Codex profile counts as that CLI's key account.
+    let account = a.api ? undefined : (o.keepKeys && keyAccount(id)) || profileAccount(id);
     if (a.api) {
       if (a.id === 'openrouter' && !process.env.OPENROUTER_API_KEY?.trim()) return { problem: 'no OpenRouter key' };
       const config = apiKeys.selectorProvider(id);
@@ -382,6 +384,7 @@ async function runPlan(args) {
         try {
           const { provider, alias } = apiKeys.parseSelector(id);
           const key = apiKeys.resolveConfigured(provider, alias);
+          if (key) account = provider + '@' + key.id;
           if (!config.player.hasKey(undefined, key ?? undefined)) return { problem: `no ${config.keyName} key` };
         } catch (error) { return { problem: error.message }; }
       }
@@ -404,7 +407,7 @@ async function runPlan(args) {
       try { managed = managedClaudeSources(a.configDir).length > 0; } catch { managed = true; }
     }
     const paid = Boolean(a.api) || (o.keepKeys && a.id !== 'gemini') || overage || managed;
-    return { descriptor: { id, kind: plan.kindOf(id), api: Boolean(a.api), paidPlanner: overage || managed, billing: paid ? 'paid' : 'subscription', optIn: Boolean(o.players?.includes(id)) } };
+    return { descriptor: { id, account, kind: plan.kindOf(id), api: Boolean(a.api), paidPlanner: overage || managed, billing: paid ? 'paid' : 'subscription', optIn: Boolean(o.players?.includes(id)) } };
   };
   const available = [];
   const considered = [];
@@ -1120,6 +1123,8 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     return code;
   };
   if (o.code) {
+    const { error } = checkProfiles([o.left, o.right], { keepKeys: o.keepKeys });
+    if (error) { ui.say(c.red('  ' + error)); return refuse('same_account'); }
     const config = apiKeys.selectorProvider(o.left) ?? apiKeys.selectorProvider(o.right);
     if (config) {
       ui.say(c.red(`  ${config.player.codeRefusal}`));
