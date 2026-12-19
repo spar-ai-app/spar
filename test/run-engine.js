@@ -28,7 +28,14 @@ module.exports = async function testRunEngine(ok) {
     const tools = new Map();
     addRunTools(db, { id: account }, tools, { stops: new Set() });
     const planRun = args => tools.get('spar_plan_run').run({ project, ...args });
+    await assert.rejects(planRun({ task: 'Review code', players: ['chatgpt', 'codex:gpt-6.3-astra'] }), /another account or provider/);
     const storedPlan = id => JSON.parse(db.prepare('SELECT plan FROM connector_runs WHERE id = ?').get(id).plan);
+
+    const old = await planRun({ task: 'Review code', players: ['openrouter:a/one', 'openrouter:b/two'], turns: 2 });
+    const previous = { ...storedPlan(old.plan_id), players: ['codex', 'codex'] };
+    db.prepare('UPDATE connector_runs SET plan = ? WHERE id = ?').run(JSON.stringify(previous), old.plan_id);
+    assert.throws(() => tools.get('spar_start_run').run({ plan_id: old.plan_id }), /another account or provider/);
+    db.prepare('DELETE FROM connector_runs WHERE id = ?').run(old.plan_id);
 
     const { plan_id: relayId, ...relay } = await planRun({ task: 'Compare two options', players: ['openrouter:a/one', 'openrouter:b/two'], turns: 3 });
     assert.deepEqual(relay.turn_order, ['openrouter:a/one', 'openrouter:b/two', 'openrouter:a/one']);

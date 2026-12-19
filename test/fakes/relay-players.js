@@ -172,7 +172,8 @@ const fable = 'anthropic:claude-fable-5-2';
     const four = [...three, 'codex@four'];
     const quartet = await plan(four, 6);
     assert.deepEqual(quartet.turn_order, [...four, 'codex', 'codex@two']);
-    assert.deepEqual(quartet.notices, ['Recall: on, with approved memory from this project and, where this connection is allowed, matching past chats from this project and approved general memory. To turn it off, ask not to use your memory. To go deeper, ask to dig into your past chats.']);
+    // Four Codex accounts: allowed (different accounts), and noted.
+    assert.deepEqual(quartet.notices, ['These players use the same provider, different accounts.', 'Recall: on, with approved memory from this project and, where this connection is allowed, matching past chats from this project and approved general memory. To turn it off, ask not to use your memory. To go deeper, ask to dig into your past chats.']);
     await finish(quartet.plan_id);
     const quartetRecord = shown(quartet.plan_id);
     assert.deepEqual(quartetRecord.players.map(player => player.side), ['left', 'right', 'p3', 'p4']);
