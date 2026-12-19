@@ -2,6 +2,10 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Reserve space for notices before paging run replies and check escaped bytes as resume history grows. Test both with multibyte text.
+- Preserve notification history when a state read fails. Only a valid snapshot can show that a pause ended.
+- Include connector notices before filling a resume budget. Test the serialized reply with enough history to fill it.
+- Size connector notices with the bridge's byte limit (fitsWait), not characters, so a notice never turns a fitting reply into an error.
 - Check both stderr and JSON for automatic plan skips. Recording a JSON notice must still let the terminal warning print.
 - Collect roster notices during selection and print them at match start, after usage and Git checks can no longer refuse the match.
 - Check the first connector reply even when a run finishes during the first wait. Its display instructions must still include roster notices.

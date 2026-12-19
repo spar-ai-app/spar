@@ -13,6 +13,7 @@ Local players draft; they never review.
 
 ### Added
 
+- A paused chat sync now reaches you everywhere. When spar-app's background sync pauses an account (the site asked to sign in again or to slow down), or an enabled account has not synced for 3 hours, chat connector replies (`spar_list_players`, run start and finished replies, `spar_save_conversation`, `spar_resume_context`, locally and over the remote connector), `spar players list`, `spar doctor` and the match header say so in plain words, with the command to fix it. New `spar sync notify` posts one macOS or Windows notification per pause and runs with the five-minute capture schedule. New `spar sync signin <provider> [<label>]` and `spar sync resume <label>` start spar-app's sign-in. Token, cookie and session fields are never read out. See [Paused chat sync notices](docs/HUB.md#paused-chat-sync-notices).
 - Local-only plans and runs skip cloud always-players and web search. Two local terminal players each draft once when the turn limit allows. Terminal and chat apps show where replies go. Local replay includes model and token details and stays out of cloud sync.
 
 - Run code matches in linked Git worktrees. Use `--write-scope 'src/**,test/*.js'` to stop and roll back a turn that edits other paths. Earlier commits stay on the match branch. Scope checks and rollback run without Git filters. The report still warns about earlier changes to `.gitattributes` after a scope violation. Chat connectors cannot start code matches. See [Code matches](docs/CODE.md).

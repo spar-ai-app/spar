@@ -420,6 +420,20 @@ The Windows task runs the installed Node executable and spar script by absolute 
 
 Check standard-user registration, five-minute recurrence after reboot and sign-in, and console flash on a real Windows PC. The built-in `conhost.exe --headless` switch is a console host implementation detail. Windows Terminal as the default terminal may still flash. If it does, try Windows Console Host as the default terminal or turn off the schedule and capture manually. [Microsoft console host source](https://github.com/microsoft/terminal/blob/main/src/host/ConsoleArguments.cpp)
 
+### Paused chat sync notices
+
+spar-app's background chat sync pauses an account when a site asks it to sign in again (HTTP 401 or 403) or to slow down (429), and records that in `~/.spar/websync-state.json`. spar reads that file and tells you, everywhere:
+
+- Chat connectors: replies from `spar_list_players`, `spar_run`, `spar_consult` and `spar_start_run` (when the run starts), `spar_get_run` (once the run has finished), `spar_save_conversation` and `spar_resume_context` carry the notices in their `notices` field, over `spar mcp` on this computer and the remote connector in private and runs mode. Replies include all notices that fit. When space is tight, the last notice tells you how many more accounts to check with `spar doctor`.
+- Terminal: `spar players list`, `spar doctor` and the header of every match print all of them.
+- Desktop: `spar sync notify` posts one notification per pause of each account (macOS Notification Center, or a Windows toast through PowerShell), and prints the notice where neither is available. The automatic capture schedule (`spar history autocapture on`) runs it every five minutes, so a pause reaches you within the hour. What was already shown is kept as hashes in `~/.spar/websync-notified.json`, a private file.
+
+A notice looks like `ChatGPT A chat sync paused since 16 Dec (chatgpt.com asked to sign in again). Run spar sync signin chatgpt "ChatGPT A" to resume.` An enabled account that is not paused but has not run for more than 3 hours gets `Gemini A chat sync has not run since 18 Dec 07:15.` Disabled accounts get no notice.
+
+To resume, run `spar sync signin <provider> [<label>]` (the label can be left out when the provider has one account) or, after a rate limit, `spar sync resume <label>`. spar checks the provider and label against the state file, prints the command and starts spar-app's own sign-in, `<spar-app>/node_modules/.bin/electron <spar-app>/tools/spar-websync.js signin <provider> <label>` (`electron.exe` from `node_modules/electron/dist` on Windows), with an argument list and no shell. spar-app is looked for in `~/.local/share/spar-app`; set `SPAR_APP_DIR` to use another folder.
+
+What spar reads and never shows: only the label, provider, enabled, paused, paused code, paused time and last run time of each account. Token, cookie and session fields are never read out, the free-text pause reason is replaced by a short fixed phrase, and notices carry no paths. The state file is ignored when it is missing, not valid JSON, larger than 256 KB, readable by other users, owned by someone else, or a symlink that leads out of `~/.spar`. A label with characters other than letters, digits, spaces and `._@+-` is shown as "A ChatGPT account" and never echoed. The notification text goes to `osascript` as a separate argument and to PowerShell in an environment variable, never into the script or a shell.
+
 ### Importing chat exports
 
 spar imports the canonical JSONL format documented above. Use the free spar desktop app or any converter that writes this format to convert a provider's export ZIP. Then run `spar history import <file.jsonl>`. Add `--as <account-label>` for an account-scoped import.
