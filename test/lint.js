@@ -108,6 +108,27 @@ module.exports = ok => {
   }, 'use strict after a shebang and comments, and not needed for .mjs modules or tests');
   ok("lint: CommonJS files in bin and lib must start with 'use strict'");
 
+  caught({ 'lib/a.js': "'use strict';\nfs.appendFileSync(path.join(os.homedir(), '.spar', 'anthropic-spend.log'), line);\n" },
+    'lib/a.js:2 audit-append');
+  caught({ 'lib/a.js': "'use strict';\nfs.appendFileSync(\n  paths.log, line);\n" }, 'lib/a.js:2 audit-append');
+  caught({ 'lib/a.js': "'use strict';\nconst file = path.join(dir, 'audit.jsonl');\nfs.appendFileSync(file, line);\n" },
+    'lib/a.js:3 audit-append');
+  caught({ 'lib/a.js': "'use strict';\nconst fd = fs.openSync(\n  paths.log, 'a');\nfs.writeSync(\n  fd, line);\n" },
+    'lib/a.js:4 audit-append');
+  caught({ 'lib/a.js': "'use strict';\nconst fs = require('fs');\nfs.appendFileSync(path.join(dir, 'spend.log'), x);\n" }, 'lib/a.js:3 audit-append');
+  caught({ 'lib/remote/a.js': "'use strict';\nfs.writeFileSync(auditFile, x, { flag: 'a' });\n" }, 'lib/remote/a.js:2 audit-append');
+  caught({ 'bin/a.js': "'use strict';\nfs.createWriteStream('audit.jsonl', { flags: 'a' });\n" }, 'bin/a.js:2 audit-append');
+  caught({ 'lib/a.js': "'use strict';\nfs.writeSync(log, line);\nlog = openPrivate(paths.log, O_WRONLY | O_APPEND);\n" },
+    'lib/a.js:2 audit-append');
+  caught({ 'lib/a.js': "'use strict';\nconst auditFd = fs.openSync(auditFile, 'a');\nfs.writeSync(auditFd, line);\n" },
+    'lib/a.js:3 audit-append');
+  passes({
+    'lib/audit-chain.js': "'use strict';\nconst fs = require('fs');\nfs.writeSync(fd, 'spend.log');\n",
+    'lib/b.js': "'use strict';\nconst fd = fs.openSync(auditFile, 'r');\nfs.writeSync(fd, x);\nrequire('./audit-chain').append(paths.log, {}, log);\n",
+    'test/c.js': "'use strict';\nfs.appendFileSync('audit.jsonl', x);\n",
+  }, 'only lib/audit-chain.js writes chained logs; reads, chained appends and tests are fine');
+  ok('lint: raw appends to chained audit logs are refused outside lib/audit-chain.js');
+
   passes({
     'lib/node_modules/dep/index.js': "const x = ;\t\n",
     'test/fixtures/bad.js': `${DEBUGGER};\t\n`,

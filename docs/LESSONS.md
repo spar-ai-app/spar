@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- A sealed legacy log with no new records must match its exact byte length. Allow a missing newline separator only with the first chained record.
 - Reserve space for notices before paging run replies and check escaped bytes as resume history grows. Test both with multibyte text.
 - Preserve notification history when a state read fails. Only a valid snapshot can show that a pause ended.
 - Include connector notices before filling a resume budget. Test the serialized reply with enough history to fill it.

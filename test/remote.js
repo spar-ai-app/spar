@@ -629,13 +629,13 @@ async function testRemote(ok = console.log, { http = true } = {}) {
     assert.deepEqual(unavailableEntries.map(entry => [entry.site, entry.error_class, entry.generation, entry.switched_ms_ago, entry.method]),
       [['bridge_exception', 'Error', 1, null, 'unknown']]);
     for (const entry of entries) {
-      assert.deepEqual(Object.keys(entry), entry.event === 'initialize'
+      assert.deepEqual(Object.keys(entry), [...(entry.event === 'initialize'
         ? ['time', 'client_id', 'event', 'client_name', 'client_version', 'capabilities_declared', 'capabilities']
         : entry.event === 'tools_list'
           ? ['time', 'client_id', 'event', 'tools_hash']
           : entry.event === 'unavailable'
             ? ['time', 'client_id', 'event', 'site', 'generation', 'switched_ms_ago', 'method', 'error_class']
-          : ['time', 'client_id', 'tool', 'project', 'result', 'bytes', 'progress_token', 'accept', 'protocol_version', 'response', 'progress_sent', ...(['spar_search_history', 'spar_search_memory', 'spar_search_project_files'].includes(entry.tool) ? ['query_length'] : [])]);
+          : ['time', 'client_id', 'tool', 'project', 'result', 'bytes', 'progress_token', 'accept', 'protocol_version', 'response', 'progress_sent', ...(['spar_search_history', 'spar_search_memory', 'spar_search_project_files'].includes(entry.tool) ? ['query_length'] : [])]), 'seq', 'prev', 'hash']);
     }
     if (process.platform !== 'win32') assert.equal(fs.statSync(auditPath).mode & 0o777, 0o600);
     const configPath = path.join(root, 'config.json');

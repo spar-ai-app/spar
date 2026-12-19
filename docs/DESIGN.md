@@ -1,3 +1,34 @@
+## 2026-12-18 Audit chains
+
+- Cover terminal, PC, chat connector and phone or remote activity through the shared remote audit and all legacy and per-key spend writers on every platform. Scratch recall IPC, rotating database diagnostics and replaceable state are outside these durable logs.
+- Use lib/audit-chain.js with the budget lock helper, one append per event and an atomically replaced private head per file. Keep existing event fields and seal existing bytes once. No external service.
+- Verify known paths and saved heads, including removed keys and missing files. Report empty, healthy or first broken sequence through audit verify and doctor. Refuse unsafe storage.
+- Save the head with a pending record (seq, hash, file size) before writing the line, fsync the line, then save the final head. Append and verify complete a pending record whose exact line landed and drop one whose line never landed; any other tail stays broken. Head writes fsync the temp file and the head directory (Windows cannot fsync a directory; NTFS journals the rename).
+- A failed audit write after a settled paid charge never drops the reply. It prints a warning naming the key and asks for spar audit verify, as the failed-settle path already does.
+- Deny Claude writes to the head directory. Preserve logs and heads together on rollback.
+- Limit: a fully unconfined process running as the same user can rewrite both a chain and its head, and spar audit verify will still say ok. The head deny covers Claude code mode only, so Codex, Gemini and every non-code run are unconfined here. Real protection needs the head kept off the player user, under a separate OS user or in an external store. That is the next step; the head store is a small get, put and list interface so it can plug in.
+- Test edits, deletion, swaps, truncation, concurrent processes, migration, doctor, pinned sandbox arguments, a crash between line and head, a dropped pending record, fsync of the head and a head failure on a paid charge.
+
+Writers in lib, from a grep for appendFileSync, writeSync(, O_APPEND, .log and .jsonl. scripts/lint.js (audit-append) refuses raw writes to chained paths outside lib/audit-chain.js.
+
+| Hit | File written | Status |
+| --- | --- | --- |
+| remote/state.js:118, :360 audit() | ~/.spar/remote/audit.jsonl | Chained. Connector initialize, tools/list, tool calls (remote runs included) and rate-limited unavailable events from bridge.js:207, :300, :373, :406, :524 on PRIVATE, RUNS and SYNTHETIC |
+| anthropic-budget.js:25, :581, :608 charge() | ~/.spar/anthropic-spend.log and api-keys/<provider>/<key>/spend.log (paths.log, api-keys.js:169) | Chained. charge() is the only writer of paths.log; :357 only reads it |
+| audit-chain.js:136, :156, :157, :159, :171 | remote, legacy and per-key logs | Chained. Single line writer, discovery and verification allowlist |
+| remote/bridge.js:61 | remote-start.log | Excluded. Comment about an approval ID |
+| All 76 console.log references | standard output | Excluded. Terminal output and default print callbacks |
+| connector-probe.js:344 | probe evidence .stdout and .stderr | Excluded: lockdown probe evidence, not a record of runs or spend |
+| hub/mcp-errors.js:4, :14, :15, :71 | ~/.spar/logs/mcp-errors.log | Excluded: rotating database diagnostics |
+| hub/recall.js:193, :194, :199, :512 and hub/mcp.js:237, :305 | recall scratch lookup log | Excluded: scratch IPC for one recall pin |
+| match.js:214, :221 | BUGS.md in the repo | Excluded: project file the players edit |
+| remote/state.js:242 | remote owner lock | Excluded: replaceable state |
+| agents.js:264, :479 | agy launcher, stderr | Excluded: not a log |
+| hub/matches.js:238, :251, :265, :393, :514 | pending match .jsonl | Excluded: written whole by staging and rename, deleted on replay |
+| codex-telemetry.js:30, hub/capture.js:62, :319, players.js:265, hub/cli.js:44, agents.js:197 | rollout, import and agy state names | Excluded: read only |
+
+No append log exists today for budget configuration, key add or remove, terminal runs or sync notices: budget.json, the key registry and sync state are replaced atomically, and terminal runs live in the hub database. Recording those changes needs a new chained log and is the next change after this one.
+
 ## 2026-12-18 Paused sync notices
 
 - Show every affected account that fits on local stdio and the PRIVATE and RUNS bridges. Preserve existing notices and summarize overflow within transport limits (the bridge's byte-based wait limit). Keep full terminal notices for players, doctor and matches.

@@ -25,6 +25,7 @@ const HELP = `
     cat notes.md | spar "tighten this"      pipe in material
     spar --right openrouter:google/gemini-2.5-pro "..."   any model, your OpenRouter key
     spar image "<prompt>" [--out <file>] [--player codex] [--force]
+    spar audit verify                       check audit and spend logs
     spar doctor                             check which players are ready
     spar plan "<task>" [--code] [--no-web] [--planner <player>] [--players a,b,c]
               [--prefer type=player] [--use-api-keys] [--json]
@@ -192,6 +193,7 @@ async function doctor() {
   const { probeStatus, geminiProbeNotice } = require('../lib/connector-recipes');
   ui.say();
   ui.say(`  ${activeSummary()}`);
+  ui.say('  ' + require('../lib/audit-chain').verify().message);
   const win = process.platform === 'win32';
   const nodePath = file => {
     try { return fs.realpathSync(file).toLowerCase(); }
@@ -741,6 +743,12 @@ async function main() {
     if (!error.agyBusy) process.stderr.write(`  spar could not check agy's launcher: ${error.message}\n`);
   }
   const argv = process.argv.slice(2);
+  if (argv[0] === 'audit') {
+    if (argv.length !== 2 || argv[1] !== 'verify') { ui.say('Run spar audit verify.'); return 2; }
+    const result = require('../lib/audit-chain').verify();
+    console.log(result.message);
+    return result.ok ? 0 : 1;
+  }
   if (argv[0] === 'demo') {
     try { return await runDemo(argv.slice(1)); }
     catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
@@ -1202,6 +1210,10 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     if (inWritable(path.join(usageDir, 'usage.json'), top)) {
       ui.say(c.red('  spar usage settings are in this repo or a temp folder. Move your home outside those folders for code matches.'));
       return refuse('usage_in_writable_location');
+    }
+    if (inWritable(path.join(usageDir, 'audit-heads', 'head.json'), top)) {
+      ui.say(c.red('  Audit heads are in this repo or a temp folder. Keep ~/.spar/audit-heads outside writable folders.'));
+      return refuse('audit_in_writable_location');
     }
     for (const a of [L, R]) {
       if (!a.configDir) continue;
