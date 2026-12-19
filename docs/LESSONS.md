@@ -8,6 +8,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Keep Git config paths and counted settings when resetting helpers. Drop parameters that Git applies after the reset.
 - Apply credential filtering at the final player launch. Profile setup alone misses custom environments and helpers that inherit the parent environment.
 - Exclude writer accounts before ranking reviewers. Check locks and directives through the same filter and recheck saved connector plans at launch.
+- Test changes to conversation titles as well as message bodies. Recall includes titles, so an edit after release can introduce new instructions.
 - Reserve space for notices before paging run replies and check escaped bytes as resume history grows. Test both with multibyte text.
 - Preserve notification history when a state read fails. Only a valid snapshot can show that a pause ended.
 - Include connector notices before filling a resume budget. Test the serialized reply with enough history to fill it.
@@ -351,4 +352,6 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 
 - Test path redaction with the same folder after `./`, `../`, a directory, a flag and `...`. Only the last two can introduce glued absolute paths.
 - Check a durable stop before launcher maintenance. A broken launcher can otherwise add a warning to the one-line refusal.
+
+- Check all history readers, including resume attachments, and keep sync provenance across later match revisions. Test upgrades with realistic row counts before making them automatic.
 - On macOS, libc's kill(-1) is the POSIX form and also signals the caller. A launcher that stops its uid's processes with it kills itself. Test the signal step itself (a harmless signal in a sandbox), not only the code around it, when the real step can't run in the test build.

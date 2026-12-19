@@ -30,6 +30,7 @@ function seedMore(dir) {
         VALUES (?, ?, ?, ?, 'x', 'synthetic', ?)`).run(`${id}-s`, id, account('Archivist'), `native-${id}`, at);
       messages.forEach((content, i) => db.prepare(`INSERT INTO messages (id, segment_id, native_id, position, role, content, created_at)
         VALUES (?, ?, ?, ?, 'assistant', ?, ?)`).run(`${id}-m${i}`, `${id}-s`, `n${i}`, i, content, at));
+      require('../lib/hub/quarantine').release(db, id);
     };
     conversation('pem-chat', [`Quince rotation notes follow. -----BEGIN RSA PRIVATE KEY-----\n${
       Array.from({ length: 40 }, (_, i) => PEM_LINE + i).join('\n')}\n-----END RSA PRIVATE KEY-----`]);
@@ -87,6 +88,7 @@ module.exports = function testRecallHardening({ run, ok, parseCall }) {
       try {
         db.prepare("UPDATE messages SET content = ? WHERE id = 'garden-key-m0'")
           .run(`Orchard archive: ${credential} was recorded here.`);
+        require('../lib/hub/quarantine').release(db, 'garden-key');
       } finally { db.close(); }
       const r = run(['--auto', '--turns', '1', '--no-web', '--recall-project', 'Garden', TASK], {
         history: true,

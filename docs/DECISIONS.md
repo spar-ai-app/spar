@@ -508,3 +508,9 @@ The writer's provider account cannot review its own work. Models and aliases of 
 ## Durable stop (maintainer, 18 Dec 2026)
 
 The stop belongs to the OS user across all profiles and hubs. Only a terminal can confirm resume. A malformed record still blocks launches. Code sandboxes must protect the record, and future non-code profiles must deny writes to it too. Until CT-6a-2, same-user processes without OS confinement can remove the file.
+
+## 2026-12-19 History quarantine
+
+The maintainer required quarantine for external history and owner-only release. The implementation uses option (a) from the brief. Release covers the current messages on one device. A later sync cannot grant trust on another device. Approved memory and local spar runs retain their existing recall rules.
+
+The maintainer chose sparse release records for the additive v11 to v12 upgrade, with a free-space check and no full copy. Release requires typing `release` on a terminal. The player environment flag is an extra check. Readers check the schema before recall and require a restart on mismatch.

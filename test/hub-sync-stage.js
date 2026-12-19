@@ -44,6 +44,7 @@ module.exports = function testStage(ok) {
       INSERT INTO conversation_segments VALUES ('s','c','a','session',NULL,'import','${date}',NULL);
       INSERT INTO messages VALUES ('m','s',NULL,1,'user','text',NULL,'${date}',NULL,NULL),
         ('other','s',NULL,2,'user','text',NULL,'${date}',NULL,NULL)`);
+    require('../lib/hub/quarantine').release(db, 'c');
     for (const spec of attachments) attach(db, spec);
     return db;
   }

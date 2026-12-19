@@ -54,6 +54,14 @@ Changes to the spec found while building, for review:
 - Check every attempt and poll active work within two seconds. Reuse process tree termination and connector cancellation. Save stopped outcomes.
 - Test refusals, noninteractive clear, permissions, Claude sandbox rules and a hung fake player dying within five seconds. No schema change. Unconfined players retain owner access until CT-6a-2.
 
+## 2026-12-19 S11 history quarantine
+
+- Choose (a). Exclude quarantined messages before ranking and from player search, including conversation titles. A deterministic screen cannot reliably identify instructions. Owners retain archive search, approved memory, local spar runs and selective release.
+- Upgrade v11 to v12 in place after a free-space check. Insert only eligible local runs. Missing trust means quarantined. Derive source from segment and account for doctor, search and release. Only the local match writer knows a new run is genuine. Imported labels never grant trust.
+- The owner types `release` on a terminal to confirm a conversation or source. Record the release and its content-free audit event in one transaction. New arrivals and edits require fresh review. No release tool on player or connector connections.
+- Check normal and deep fake-player prompts, scoped search, sparse migration and reopen, local runs and release. Check markers on terminal, local chat, remote and phone through shared hub queries for all accounts and providers on Mac, Linux and Windows. Doctor counts messages by source.
+- A failed migration rolls back. Restart older services at upgrade. Check the version on each recall and refuse stale readers. Filter resume messages and files before budgeting. Use the same import and sync guards on live writes and migration. Older read-only hubs require a writable upgrade first.
+
 ## 2026-12-18 Paused sync notices
 
 - Show every affected account that fits on local stdio and the PRIVATE and RUNS bridges. Preserve existing notices and summarize overflow within transport limits (the bridge's byte-based wait limit). Keep full terminal notices for players, doctor and matches.

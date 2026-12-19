@@ -54,6 +54,8 @@
     "ended_reason": "limit",
     "completed_turns": 2
   },
+  "source": "spar-run",
+  "trust": "released",
   "turns": [
     {
       "turn": 1,
