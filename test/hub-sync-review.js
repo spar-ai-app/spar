@@ -218,6 +218,12 @@ async function testSyncReview(ok) {
           assert.equal(result.isError, undefined, result.content[0].text);
           return JSON.parse(result.content[0].text);
         };
+        const received = findMatch(mac, run.id).id;
+        assert.equal(require('../lib/hub/quarantine').marker(pc, run.id).trust, 'released');
+        assert.equal((await value('spar_get_conversation', { conversation: received })).trust, 'quarantined');
+        assert.equal((await value('spar_search_history', { query: 'Fixture reply' })).items[0].trust, 'quarantined');
+        assert.equal((await value('spar_resume_context', { conversation: received })).trust, 'quarantined');
+        assert.equal((await call('spar_history_release', { conversation: received })).isError, true);
         assert.equal((await value('spar_list_runs', {})).items[0].run_id, run.id);
         assert.equal((await value('spar_get_run', args)).ran_on, 'other device');
         const result = await value('spar_get_run_result', args);
@@ -262,7 +268,7 @@ async function testSyncReview(ok) {
           DROP TRIGGER sync_matches_UPDATE;
           DROP TRIGGER sync_matches_DELETE;
           DROP VIEW sync_identity_matches;
-          DELETE FROM migrations WHERE version = 11;`);
+          DELETE FROM migrations WHERE version >= 11;`);
         const { conversation } = history(a);
         const run = { id: conversation, mode: 'chat', status: 'finished', task: 'Previous version',
           players: [], started_at: date, ended_at: date, revision: 1 };

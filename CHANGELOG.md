@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Synced, imported and captured chats stay out of player recall until you release them with `spar history release`. Type `release` in a terminal to confirm. Restart connectors and runners after upgrading. Resume now excludes quarantined messages and files. Check source counts with `spar doctor` and releases with `spar runs audit`.
+
 - Failed chat sync notifications retry once per scheduled run. After 12 failures, spar doctor and connector replies flag the missed notification. Pause notices now explain sign-in challenges and rate limits.
 
 - Code matches keep relative paths such as `./users/a.js` and `../home/b.md` readable while hiding absolute home paths after flags and ellipses.
