@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+require('../player-env').launched(process.argv.slice(2));
 // Stand-in for the claude and codex CLIs.
 const fs = require('fs'), path = require('path');
 const who = process.argv[2], args = process.argv.slice(3);
@@ -60,7 +61,18 @@ fs.appendFileSync(path.join(state, 'args.log'), `${who} ${JSON.stringify(args)}\
 fs.writeFileSync(path.join(state, `path-${who}`), process.env.PATH || '');
 fs.writeFileSync(path.join(state, `nodeopts-${who}`), process.env.NODE_OPTIONS || '');
 // A turn that never ends. It records its PID so a test can check that spar stopped it.
-if (process.env.FAKE_HANG === who) { fs.writeFileSync(path.join(state, 'agent.pid'), String(process.pid)); setInterval(() => {}, 1000); return; }
+// FAKE_IGNORE_TERM: a hostile player that ignores SIGTERM, SIGINT and SIGHUP and leaves a helper that does too.
+if (process.env.FAKE_HANG === who) {
+  if (process.env.FAKE_IGNORE_TERM) {
+    for (const name of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(name, () => {});
+    const helper = require('child_process').spawn(process.execPath, ['-e',
+      "for (const name of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(name, () => {}); setInterval(() => {}, 1000);"], { stdio: 'ignore' });
+    fs.writeFileSync(path.join(state, 'helper.pid'), String(helper.pid));
+  }
+  fs.writeFileSync(path.join(state, 'agent.pid'), String(process.pid));
+  setInterval(() => {}, 1000);
+  return;
+}
 if (process.env.FAKE_NET_DOWN === who && args.includes('--json')) {
   process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 't-down' }) + '\n');
   setInterval(() => process.stdout.write(JSON.stringify({ type: 'error', message: 'Reconnecting... waiting for network (Connection failed: error sending request)' }) + '\n'), 100);

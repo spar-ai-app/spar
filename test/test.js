@@ -36,6 +36,24 @@ process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }))
   const audit = spawnSync(process.execPath, [path.join(__dirname, 'audit-chain.js')], { encoding: 'utf8' });
   assert.equal(audit.status, 0, audit.stdout + audit.stderr);
   ok('audit chain integrity, migration and concurrent writers');
+  const stop = spawnSync(process.execPath, [path.join(__dirname, 'stop.js')], { encoding: 'utf8', timeout: 60000 });
+  assert.equal(stop.status, 0, stop.stdout + stop.stderr);
+  ok('durable stop switch');
+}
+
+{
+  // CT-6a-1: the macOS confinement library and a hostile fake player inside it. Not yet wired to any surface.
+  const confinement = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
+    path.join(__dirname, 'ct6a.js')], { encoding: 'utf8', timeout: 90000 });
+  assert.equal(confinement.status, 0, confinement.stderr || String(confinement.error));
+  ok('CT-6a confinement library and macOS hostile player');
+}
+
+{
+  // CT-6c-1: the root launcher (test build), the fixed player profile, the setup script and spar's side.
+  const users = spawnSync(process.execPath, [path.join(__dirname, 'ct6c.js')], { encoding: 'utf8', timeout: 400000 });
+  assert.equal(users.status, 0, users.stdout + users.stderr + (users.error ? String(users.error) : ''));
+  ok('CT-6c player users: launcher, profile, setup script and owner side');
 }
 
 {
@@ -186,13 +204,21 @@ const CLAUDE_CREDENTIAL_DENIES = ['Read', 'Glob', 'Grep', 'Write', 'Edit'].flatM
   ['~/.spar/profiles', '~/.spar/profiles/**', '~/.claude/.credentials.json', '~/.codex/auth.json'].map(file => `${tool}(${file})`));
 // The audit heads folder under the HOME spar ran with: the suite's own, unless a test gives spar another one.
 const auditHeadsIn = home => path.join(home, '.spar', 'audit-heads').split(path.sep).join('/').replace(/^([a-z]):/i, (_, d) => '/' + d.toLowerCase());
+// The stop switch folder and its files, by absolute path under the HOME the spar process saw, spelled and resolved.
+function stopRulePaths(home = os.homedir()) {
+  const dirs = [...new Set([path.join(home, '.spar'), path.join(fs.realpathSync(home), '.spar')])];
+  return dirs.flatMap(dir => [dir, ...['STOP', 'STOP.lock', 'stop-audit.jsonl'].map(name => path.join(dir, name))])
+    .map(p => '//' + p.split(path.sep).join('/').replace(/^([a-z]):/i, (_, d) => d.toLowerCase()).replace(/^\/+/, ''));
+}
 function claudeCodeArgs(root, resume, web, model, gitDeny = [], home = os.homedir()) {
   const r = root.replace(/^\/+/, '');
   const deny = [`Edit(//${r}/.git)`, `Edit(//${r}/.git/**)`, ...CLAUDE_CREDENTIAL_DENIES];
   const sandbox = { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [], network: { allowedDomains: [] } };
+  const stop = stopRulePaths(home);
+  deny.push(...['Edit', 'Write'].flatMap(tool => stop.map(p => `${tool}(${p})`)));
+  const denyWrite = [...stop];
   gitDeny = [...gitDeny, auditHeadsIn(home)];
   if (gitDeny.length) {
-    const denyWrite = [];
     for (const dir of gitDeny) {
       const variants = [dir];
       if (process.platform === 'darwin' && /^\/private\/(?:tmp|var)(?:\/|$)/.test(dir)) variants.push(dir.slice('/private'.length));
@@ -204,8 +230,8 @@ function claudeCodeArgs(root, resume, web, model, gitDeny = [], home = os.homedi
         for (const p of [`//${d}`, `//${d}/**`]) if (!denyWrite.includes(p)) denyWrite.push(p);
       }
     }
-    sandbox.filesystem = { denyWrite };
   }
+  sandbox.filesystem = { denyWrite };
   const settings = JSON.stringify({ permissions: { deny }, sandbox });
   return ['claude', '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-prompts', 'none', ...(resume ? ['--resume', resume] : []),
     ...(model ? ['--model', model] : []), '--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'acceptEdits', '--tools', 'Read,Glob,Grep,Edit,Write,Bash' + (web ? ',WebSearch' : ''),
@@ -273,11 +299,46 @@ process.on('exit', () => {
 function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env: extra = {} } = {}) {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-'));
   const env = { ...process.env, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH, FAKE_STATE: state, FAKE_PASS_AT: String(pass), FAKE_FAIL: fail, NO_COLOR: '1', ANTHROPIC_API_KEY: 'sk-should-be-removed', SPAR_MANAGED_PATHS: '', CLAUDE_CONFIG_DIR: TEST_CLAUDE_CONFIG, ...extra };
+  if (extra.FAKE_CHECK_ENV) require('./player-env').track(state);
   const ownerCommand = ['image', 'audit', 'doctor', 'players', 'remote', 'runs', 'mcp', 'hub', 'account', 'project', 'grant', 'history', 'memory', 'checkpoint', 'resume'].includes(args[0]);
   const r = spawnSync('node', [BIN, ...(!history && !ownerCommand ? ['--no-history'] : []), ...args], { input, env, cwd: cwd || state, encoding: 'utf8' });
+  if (extra.FAKE_CHECK_ENV) require('./player-env').verified(state);
   const log = fs.existsSync(path.join(state, 'args.log')) ? fs.readFileSync(path.join(state, 'args.log'), 'utf8') : '';
   const prompt = i => fs.readFileSync(path.join(state, `prompt-${i}.md`), 'utf8');
   return { ...r, log, prompt, state };
+}
+
+{
+  const { fixture, inventory } = require('./player-env');
+  inventory();
+  assert.throws(() => inventory(source => source.replace('spawn(plan.command, plan.args, plan.options)', 'spawn(file, args, {})')), /unclassified spawn/);
+  assert.throws(() => inventory(source => source.replace('spawn(plan.command, plan.args, plan.options)', 'spawn(plan.command, plan.args, {})')), /player options/);
+  require('./player-env').directProbe();
+  require('./player-env').regressions();
+  const { spawnPlan } = require('../lib/run');
+  const launch = { command: process.execPath, prefix: [] };
+  const source = { ...process.env, ...fixture, OPENAI_API_KEY: 'fixture', CODEX_HOME: TEST_HOME };
+  const plan = spawnPlan(launch, ['-e', "require('./test/player-env').check()"], { env: source, bin: 'codex' });
+  const child = spawnSync(plan.command, plan.args, { ...plan.options, cwd: path.dirname(__dirname), encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(plan.options.env.OPENAI_API_KEY, undefined);
+  assert.equal(plan.options.env.CODEX_HOME, TEST_HOME);
+  assert.equal(source.GIT_CONFIG_VALUE_0, 'fixture');
+  for (const flags of [[], ['--auto']]) {
+    const result = run([...flags, '--no-web', '--players', 'claude,codex', 'check'], { pass: 2, env: fixture });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.log, /claude /);
+    assert.match(result.log, /codex /);
+  }
+  require('./player-env').track(TEST_TEMP);
+  const capture = spawnSync(process.execPath, ['-e', `
+    const result = require('./lib/hub/capture-gemini').readSessions({});
+    require('node:assert/strict').equal(result.sessions.length, 1, result.reason);
+  `], { cwd: path.dirname(__dirname), encoding: 'utf8', env: { ...process.env, ...fixture,
+    FAKE_STATE: TEST_TEMP, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH } });
+  assert.equal(capture.status, 0, capture.stderr);
+  assert.ok(require('./player-env').verified(TEST_TEMP).some(([bin, arg]) => bin === 'agy' && arg === 'acp'));
+  ok('player spawn inventory, terminal, auto and Gemini capture environments');
 }
 
 {
@@ -293,6 +354,17 @@ function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env
 }
 
 {
+  for (const opponent of ['codex', 'codex:gpt-6.3-astra']) {
+    const denied = run(['--code', '--auto', '--left', 'codex', '--right', opponent, 'check']);
+    assert.equal(denied.status, 1);
+    assert.match(denied.stderr, /another account or provider/);
+    assert.equal(denied.log, '');
+  }
+  // S4 fix 3: a code match seats exactly two players, so no third or fourth seat escapes the check.
+  const crowd = run(['--code', '--auto', '--players', 'claude,codex,codex:gpt-6.3-astra', 'check']);
+  assert.equal(crowd.status, 2);
+  assert.match(crowd.stderr, /--players needs two players/);
+  assert.equal(crowd.log, '');
   const chosen = run(['--auto', '--no-web', '--players', 'claude:River-X,codex:Finch.2', 'check'], { pass: 2 });
   assert.equal(chosen.status, 0, chosen.stderr);
   assert.match(chosen.stderr, /Finch\.2/);
@@ -625,7 +697,11 @@ require('./audit')(ok, { sqlite: hasSqlite });
   assert.match(blocked.stderr, /✗ Gemini action denied/);
   ok('Gemini retries a denial once in the same conversation and records both attempts');
 
-  const doctor = run(['doctor']);
+  const doctor = run(['doctor'], { env: require('./player-env').fixture });
+  const probes = require('./player-env').verified(doctor.state).map(args => args.join(' '));
+  for (const command of ['claude auth status', 'codex login status', 'agy usage --json', 'claude --version', 'codex --version', 'agy --version']) {
+    assert.ok(probes.includes(command), command);
+  }
   assert.match(doctor.stderr, /Gemini: 1\.5\.23.*signed in/);
   const list = run(['players', 'list'], { env: { FAKE_SIGNED_OUT: 'agy' } });
   assert.match(list.stderr, /gemini \| gemini \| subscription sign-in \| installed \| signed out/);
@@ -1125,10 +1201,20 @@ assert.equal(r.stderr.trim(), "API keys aren't allowed in code matches. Run code
 assert.deepStrictEqual(fs.readdirSync(r.state), [], 'neither CLI starts');
 ok('code matches refuse --use-api-keys before launching either CLI');
 
-r = run(['--use-api-keys', '--auto', '--turns', '1', 'x']);
+r = run(['--use-api-keys', '--auto', '--turns', '1', 'x'], { env: require('./player-env').fixture });
 assert.equal(r.status, 0, r.stderr);
 assert.ok(recordedKeys(r, 'claude')[0].includes('ANTHROPIC_API_KEY'));
 ok('chat matches with --use-api-keys pass the Anthropic key through');
+
+{
+  const result = run(['--use-api-keys', '--auto', '--players', 'claude,codex', '--turns', '2', 'x'],
+    { env: { ...require('./player-env').fixture, OPENAI_API_KEY: 'fixture' } });
+  assert.equal(result.status, 0, result.stderr);
+  const keys = who => recordedKeys(result, who).flat().filter(name => ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY'].includes(name));
+  assert.deepEqual(keys('claude'), ['ANTHROPIC_API_KEY']);
+  assert.deepEqual(keys('codex'), ['OPENAI_API_KEY']);
+  ok('each opted-in CLI receives only its own provider key');
+}
 
 const { CODE_PLATFORMS, configKeyAllowed } = require('../lib/run');
 {
@@ -1559,6 +1645,37 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
         };
         git('init', '-q');
         git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-qm', 'start');
+        const pair = ['--code', '--auto', '--turns', '2', '--players', 'claude,claude@business', 'check'];
+        const sharedEnv = { ...env, CLAUDE_CONFIG_DIR: business };
+        const shared = run(pair, { cwd: repo, env: sharedEnv });
+        assert.equal(shared.status, 1, shared.stderr);
+        assert.match(shared.stderr, /another account or provider/);
+        assert.equal(shared.log, '');
+        const pieces = [{ title: 'Write', type: 'code', size: 'small' },
+          { title: 'Check', type: 'review', size: 'small', depends: ['p1'] }];
+        const plan = run(['plan', '--players', 'claude,claude@business', '--json', 'check'],
+          { history: true, env: { ...sharedEnv, FAKE_REPLY: JSON.stringify(pieces) } });
+        assert.equal(plan.status, 3, plan.stderr);
+        assert.match(JSON.parse(plan.stdout).pieces[1].reason, /^no reviewer: /);
+        // S4 fix 1: a model suffix on a named profile is still that profile's account.
+        const suffixed = run(['plan', '--players', 'claude@business,claude@business:River-X', '--json', 'check'],
+          { history: true, env: { ...env, FAKE_REPLY: JSON.stringify(pieces) } });
+        assert.equal(suffixed.status, 3, suffixed.stderr);
+        assert.match(JSON.parse(suffixed.stdout).pieces[1].reason, /^no reviewer: /);
+        // S4 fix 4: with the environment key kept, every profile of one CLI counts as one account.
+        const prose = [{ title: 'Write', type: 'writing', size: 'small' },
+          { title: 'Check', type: 'review', size: 'small', depends: ['p1'] }];
+        const keyed = run(['plan', '--use-api-keys', '--players', 'claude,claude@business', '--json', 'check'],
+          { history: true, env: { ...env, ANTHROPIC_API_KEY: 'fake-key', FAKE_REPLY: JSON.stringify(prose) } });
+        assert.equal(keyed.status, 3, keyed.stderr);
+        assert.ok(JSON.parse(keyed.stdout).pieces[0].player, keyed.stdout);
+        assert.match(JSON.parse(keyed.stdout).pieces[1].reason, /^no reviewer: /);
+        const unkeyed = run(['plan', '--players', 'claude,claude@business', '--json', 'check'],
+          { history: true, env: { ...env, FAKE_REPLY: JSON.stringify(prose) } });
+        assert.equal(unkeyed.status, 0, unkeyed.stderr);
+        const separate = run(pair, { cwd: repo, env, pass: 2 });
+        assert.equal(separate.status, 0, separate.stderr);
+        assert.match(separate.stderr, /same provider, different accounts/);
         const alias = path.join(repo, 'linked-home');
         fs.symlinkSync(profileHome, alias);
         const args = ['--code', '--auto', '--turns', '2', ...sides, 'x'];
@@ -1594,7 +1711,7 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
         fs.writeFileSync(policy, '{}');
         r = run(args, { cwd: repo, env, pass: 2 });
         assert.equal(r.status, 0, r.stderr);
-        assert.deepStrictEqual(r.log.trim().split('\n').map(parseCall), [claudeCodeArgs(fs.realpathSync(repo), null, false, undefined, [], env.HOME), codexCodeArgs(null, false, true)]);
+        assert.deepStrictEqual(r.log.trim().split('\n').map(parseCall), [claudeCodeArgs(fs.realpathSync(repo), null, false, undefined, [], profileHome), codexCodeArgs(null, false, true)]);
         assert.deepStrictEqual(configs(r).filter(row => row[1] === 'play').map(row => row[2]), [business, work]);
         r = run(['--code', '--auto', '--turns', '4', ...sides, 'x'], {
           cwd: repo, env: { ...env, FAKE_POLICY: policy, FAKE_LOSE: 'claude' },
@@ -1614,7 +1731,7 @@ g(['init', '-q']); fs.writeFileSync(path.join(repo, 'app.js'), '1\n'); g(['add',
 const providerKeys = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_API_KEY',
   'CLAUDE_CODE_OAUTH_TOKEN', 'OPENROUTER_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'XAI_API_KEY'];
 const keyEnv = Object.fromEntries(providerKeys.map(name => [name, 'fake-key']));
-r = run(['--code', '--auto', 'add notes'], { cwd: repo, pass: 3, env: { FAKE_CODE_ANSWER: '1', FAKE_LARGE_DIFF: '1', ...keyEnv } });
+r = run(['--code', '--auto', 'add notes'], { cwd: repo, pass: 3, env: { FAKE_CODE_ANSWER: '1', FAKE_LARGE_DIFF: '1', ...require('./player-env').fixture, ...keyEnv } });
 assert.equal(r.status, 0, r.stderr);
 assert.match(r.stderr, /Changes are on branch spar\//);
 const commits = g(['log', '--oneline']).stdout.trim().split('\n');
@@ -2286,6 +2403,13 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
 // The Claude sandbox settings: exact keys, since Claude Code silently ignores misspelt ones.
 {
   const st = JSON.parse(claudeCodeSettings('/Users/me/my repo'));
+  const stop = stopRulePaths();
+  const heads = auditHeadsIn(os.homedir());
+  const audit = [heads, heads + '/**'];
+  assert.deepStrictEqual(st, { permissions: { deny: ['Edit(//Users/me/my repo/.git)', 'Edit(//Users/me/my repo/.git/**)', ...CLAUDE_CREDENTIAL_DENIES,
+    ...stop.map(p => `Edit(${p})`), ...stop.map(p => `Write(${p})`),
+    ...['Edit', 'Write'].flatMap(tool => audit.map(p => `${tool}(//${p.replace(/^\/+/, '')})`))] },
+    sandbox: { filesystem: { denyWrite: [...stop, ...audit.map(p => '//' + p.replace(/^\/+/, ''))] }, enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [], network: { allowedDomains: [] } } });
   const expected = claudeCodeArgs('/Users/me/my repo');
   assert.deepStrictEqual(st, JSON.parse(expected[expected.indexOf('--settings') + 1]));
   assert.ok(!TEST_COMMANDS.some(t => /npm run|pnpm run|\(ls|\(cat/.test(t)), 'no npm run, ls or cat in the allowlist');

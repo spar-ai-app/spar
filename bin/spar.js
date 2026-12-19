@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 'use strict';
+const stopSwitch = require('../lib/stop');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { AGENTS, agyContention, waitForGemini, geminiCodeRefusal, geminiCodePreflight, geminiCodeExtraDeny, GEMINI_AGENTAPI, ensureAgentapi, sweepGeminiTurns } = require('../lib/agents');
-const { subscriptionChoice, validPlayer, isNamedPlayer, player, playerIds, skippedPlayer, playerUsageFallback, runPlayers } = require('../lib/players');
+const { profileAccount, keyAccount, checkProfiles, subscriptionChoice, validPlayer, isNamedPlayer, player, playerIds, skippedPlayer, playerUsageFallback, runPlayers } = require('../lib/players');
 const openrouter = require('../lib/openrouter');
 const anthropicBudget = require('../lib/anthropic-budget');
 const apiKeys = require('../lib/api-keys');
@@ -26,6 +27,8 @@ const HELP = `
     spar --right openrouter:google/gemini-2.5-pro "..."   any model, your OpenRouter key
     spar image "<prompt>" [--out <file>] [--player codex] [--force]
     spar audit verify                       check audit and spend logs
+    spar stop [--reason "reason"]            stop current and new matches
+    spar stop --clear                       type resume in a terminal to restart
     spar doctor                             check which players are ready
     spar plan "<task>" [--code] [--no-web] [--planner <player>] [--players a,b,c]
               [--prefer type=player] [--use-api-keys] [--json]
@@ -46,6 +49,8 @@ const HELP = `
     spar usage                             show player usage and reading ages
     spar players list                       show player IDs, sign-in status and usage
     spar players add <claude|codex> <profile>   set up a separate sign-in
+    spar players confine-setup              print the one admin command for confined player users (macOS)
+    spar players confine-signin <claude|codex>[@account]  store a sign-in for confined players
     spar remote setup [--tailscale] [--all-projects]
                                             guide private remote connector setup
     spar remote watch                       watch remote connector activity
@@ -226,7 +231,7 @@ async function doctor() {
         ui.say(`  ${c.yellow('!')} ${a.name}: npm shim would use ${sibling}. spar uses ${process.execPath} instead.`);
       }
     }
-    const [v, signed] = await Promise.all([runCli(a.bin, ['--version'], { env: a.id === 'gemini' ? geminiEnv() : agentEnv(), timeoutMs: 30000 }).catch(() => null), a.signedIn()]);
+    const [v, signed] = await Promise.all([runCli(a.bin, ['--version'], { env: a.id === 'gemini' ? geminiEnv() : agentEnv(), timeoutMs: 30000, info: true }).catch(() => null), a.signedIn()]);
     const ver = (v && v.stdout.trim().split('\n')[0]) || 'installed';
     const probeVersion = v?.code === 0 ? v.stdout.trim().split(/\r?\n/)[0] : null;
     const lockdown = ['claude', 'gemini'].includes(a.id) ? probeStatus(a.id, probeVersion) : null;
@@ -372,6 +377,8 @@ async function runPlan(args) {
       if (forecast) localWarnings.push(forecast.warning);
       return { descriptor: { ...a.descriptor, name: a.name, optIn: true } };
     }
+    // With the environment key kept, every Claude or Codex profile counts as that CLI's key account.
+    let account = a.api ? undefined : (o.keepKeys && keyAccount(id)) || profileAccount(id);
     if (a.api) {
       if (a.id === 'openrouter' && !process.env.OPENROUTER_API_KEY?.trim()) return { problem: 'no OpenRouter key' };
       const config = apiKeys.selectorProvider(id);
@@ -379,6 +386,7 @@ async function runPlan(args) {
         try {
           const { provider, alias } = apiKeys.parseSelector(id);
           const key = apiKeys.resolveConfigured(provider, alias);
+          if (key) account = provider + '@' + key.id;
           if (!config.player.hasKey(undefined, key ?? undefined)) return { problem: `no ${config.keyName} key` };
         } catch (error) { return { problem: error.message }; }
       }
@@ -401,7 +409,7 @@ async function runPlan(args) {
       try { managed = managedClaudeSources(a.configDir).length > 0; } catch { managed = true; }
     }
     const paid = Boolean(a.api) || (o.keepKeys && a.id !== 'gemini') || overage || managed;
-    return { descriptor: { id, kind: plan.kindOf(id), api: Boolean(a.api), paidPlanner: overage || managed, billing: paid ? 'paid' : 'subscription', optIn: Boolean(o.players?.includes(id)) } };
+    return { descriptor: { id, account, kind: plan.kindOf(id), api: Boolean(a.api), paidPlanner: overage || managed, billing: paid ? 'paid' : 'subscription', optIn: Boolean(o.players?.includes(id)) } };
   };
   const available = [];
   const considered = [];
@@ -726,7 +734,7 @@ async function runDemo(args) {
   }
 }
 
-async function main() {
+function prepareGeminiLauncher() {
   // A foreign or broken launcher is repaired here. With no agy on PATH, a regular launcher file is left
   // alone (it may start an agy this shell can't see). A folder always requires manual recovery. Turn
   // scratch folders a force-killed spar left behind are removed too.
@@ -742,6 +750,9 @@ async function main() {
   } catch (error) {
     if (!error.agyBusy) process.stderr.write(`  spar could not check agy's launcher: ${error.message}\n`);
   }
+}
+
+async function main() {
   const argv = process.argv.slice(2);
   if (argv[0] === 'audit') {
     if (argv.length !== 2 || argv[1] !== 'verify') { ui.say('Run spar audit verify.'); return 2; }
@@ -749,6 +760,14 @@ async function main() {
     console.log(result.message);
     return result.ok ? 0 : 1;
   }
+  if (argv[0] === 'stop') {
+    try { await stopSwitch.command(argv.slice(1)); return 0; }
+    catch (error) { console.error(error.message); return 1; }
+  }
+  const capture = argv[0] === 'history' && (argv[1] === 'capture' ||
+    (argv[1] === 'autocapture' && ['tick', 'on'].includes(argv[2])));
+  if (capture || ['demo', 'image', 'plan'].includes(argv[0])) stopSwitch.check();
+  if (!stopSwitch.state()) prepareGeminiLauncher();
   if (argv[0] === 'demo') {
     try { return await runDemo(argv.slice(1)); }
     catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
@@ -767,6 +786,7 @@ async function main() {
   }
   if (argv.length === 1 && argv[0] === 'usage') argv.splice(0, 1, 'players', 'list');
   if (argv[0] === 'players' || argv[0] === 'keys') {
+    if (argv[0] === 'players' && (!argv[1] || argv[1] === 'list')) ui.say(stopSwitch.message(stopSwitch.state()));
     try { return await runPlayers(argv[0] === 'keys' && argv[1] !== 'budget' ? argv : argv.slice(1), ui.say); }
     catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
   }
@@ -796,8 +816,10 @@ async function main() {
   if (o.version) { console.log(pkg.version); return 0; }
   if (o.rest[0] === 'doctor') {
     if (o.code) { ui.say(c.red('  doctor checks your setup; run it without --code.')); return 2; }
+    ui.say(stopSwitch.message(stopSwitch.state()));
     return doctor();
   }
+  stopSwitch.check();
   const named = { left: o.left !== null, right: o.right !== null };
   o.left ??= 'claude';
   if (o.left.startsWith('local:') && o.turns === 1 && !o.right) {
@@ -944,6 +966,7 @@ function skippedAlwaysPlayer() {
 
 // A match with its history record and signal handling. spar plan runs its one planner turn through here too.
 async function matchWithHistory(o, task, piped) {
+  stopSwitch.check();
   const ledger = o.noHistory ? null : require('../lib/hub/matches');
   const history = ledger?.startMatch(o, task, piped);
   const startedAt = history ? Date.parse(history.started_at) : Date.now();
@@ -1019,15 +1042,19 @@ async function matchWithHistory(o, task, piped) {
       if (o.save && saved.file) ui.say(c.dim(`  Match history ${history.id} in ${saved.file}`));
     } catch { ui.say(c.red("  Couldn't record match history.")); }
   };
-  const interrupt = code => {
+  const interrupt = (code, stopped) => {
     const endedAt = Date.now();
     interrupted = true;
     exitCode = code;
-    if (history?.outcome) Object.assign(history.outcome, { ended_reason: 'interrupted', stopped: true });
-    if (!o.quiet) ui.say(`  Interrupted after ${Math.round((endedAt - startedAt) / 1000)}s`);
+    if (history) Object.assign(history.outcome ||= {}, { ended_reason: stopped ? 'stopped' : 'interrupted', stopped: true });
+    if (stopped) {
+      require('../lib/run').killRunning();
+      console.error(stopped.message);
+    } else if (!o.quiet) ui.say(`  Interrupted after ${Math.round((endedAt - startedAt) / 1000)}s`);
     finish(endedAt);
     process.exit(code);
   };
+  const unwatch = stopSwitch.watch(error => interrupt(1, error));
   const sigint = () => interrupt(130);
   const sigterm = () => interrupt(143);
   const sighup = () => interrupt(129); // the terminal was closed
@@ -1040,11 +1067,14 @@ async function matchWithHistory(o, task, piped) {
   if (process.platform !== 'win32') process.on('SIGQUIT', sigquit);
   try {
     exitCode = await runMatch(o, task, piped, history, persistHistory, recall);
+    stopSwitch.check();
     return exitCode;
   } catch (error) {
+    if (error.code === 'SPAR_STOPPED') interrupt(1, error);
     if (history) Object.assign(history.outcome ||= {}, { ended_reason: 'error', error: error.message });
     throw error;
   } finally {
+    unwatch();
     process.off('SIGINT', sigint);
     process.off('SIGTERM', sigterm);
     process.off('SIGHUP', sighup);
@@ -1101,6 +1131,8 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     return code;
   };
   if (o.code) {
+    const { error } = checkProfiles([o.left, o.right], { keepKeys: o.keepKeys });
+    if (error) { ui.say(c.red('  ' + error)); return refuse('same_account'); }
     const config = apiKeys.selectorProvider(o.left) ?? apiKeys.selectorProvider(o.right);
     if (config) {
       ui.say(c.red(`  ${config.player.codeRefusal}`));
@@ -1255,7 +1287,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
       if (agent.configDir) side.config_dir = agent.configDir;
       const config = agent.configDir ? { [agent.bin === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME']: agent.configDir } : undefined;
       const result = await runCli(agent.bin, ['--version'], {
-        cwd: o.code ? '/' : undefined, env: agent.id === 'gemini' ? geminiEnv(false, top) : agentEnv(false, top, config), timeoutMs: 3000,
+        cwd: o.code ? '/' : undefined, env: agent.id === 'gemini' ? geminiEnv(false, top) : agentEnv(false, top, config), timeoutMs: 3000, info: true,
       }).catch(() => null);
       if (result?.code === 0) side.cli_version = result.stdout.trim() || null;
     }));
@@ -1310,6 +1342,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     if (registration.warning) ui.say(registration.warning);
     res = await play(opts);
   } catch (e) {
+    if (e.code === 'SPAR_STOPPED') throw e;
     if (history) Object.assign(history.outcome ||= {}, {
       ended_reason: o.code && !history.git?.spar_branch ? 'preflight_refusal' : 'error', error: e.message,
     });
@@ -1333,4 +1366,4 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   return res.refused || !res.turns || (o.localAgents && res.ended === 'error') ? 1 : 0;
 }
 
-main().then(code => { process.exitCode = code; }, e => { console.error(e); process.exitCode = 1; });
+main().then(code => { process.exitCode = code; }, e => { console.error(e.code === 'SPAR_STOPPED' ? e.message : e); process.exitCode = 1; });

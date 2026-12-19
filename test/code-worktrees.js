@@ -39,6 +39,59 @@ function match(cwd, writeScope, ...turns) {
   });
 }
 
+test('the match engine refuses self-review before creating a branch', async t => {
+  const { main } = fixture(t);
+  const branch = git(main, 'branch', '--show-current');
+  await assert.rejects(play({ cwd: main, code: true, left: 'codex', right: 'codex', noHistory: true, quiet: true,
+    models: {}, efforts: {}, turns: 2, task: 'Check the files' }), /another account or provider/);
+  assert.equal(git(main, 'branch', '--show-current'), branch);
+});
+
+test('the match engine checks the agents it will run, not the names it was given', async t => {
+  const { main } = fixture(t);
+  const branch = git(main, 'branch', '--show-current');
+  let played = 0;
+  // A forced fallback: the names say claude and codex, the seated agents are both the default Codex account.
+  const stand = model => ({ id: 'codex', name: 'Codex ' + model, bin: 'codex', play: async () => { played++; return { text: 'x' }; } });
+  await assert.rejects(play({ cwd: main, code: true, left: 'claude', right: 'codex', leftAgent: stand('a'), rightAgent: stand('b'),
+    noHistory: true, quiet: true, models: {}, efforts: {}, turns: 2, task: 'Check the files' }),
+  /^Error: Same account on both sides\. Pick distinct players: one from another account or provider\.$/);
+  assert.equal(played, 0);
+  assert.equal(git(main, 'branch', '--show-current'), branch);
+});
+
+test('a code match refuses a reviewer swapped onto the writer key during usage refresh', async t => {
+  const { main } = fixture(t);
+  const players = require('../lib/players');
+  const original = players.playerUsageFallback;
+  t.after(() => { players.playerUsageFallback = original; });
+  const played = [];
+  const stand = (id, bin) => ({ id, bin, name: id, async play() {
+    played.push(id);
+    return { text: 'Draft ready' };
+  } });
+  const reviewer = stand('gemini', 'agy');
+  players.playerUsageFallback = agent => {
+    if (agent === reviewer && played.length) Object.assign(agent, stand('claude@business', 'claude'));
+  };
+  await assert.rejects(play({ cwd: main, code: true, keepKeys: true, leftAgent: stand('claude', 'claude'),
+    rightAgent: reviewer, noHistory: true, quiet: true, models: {}, efforts: {}, turns: 2, task: 'Check the files' }),
+  /Same account on both sides/);
+  assert.equal(reviewer.id, 'claude@business');
+  assert.deepEqual(played, ['claude']);
+});
+
+test('checkProfiles compares every seat and collapses kept environment keys', () => {
+  const { checkProfiles } = require('../lib/players');
+  const refusal = 'Same account on both sides. Pick distinct players: one from another account or provider.';
+  assert.equal(checkProfiles(['claude', 'gemini', 'codex:gpt-6.3-astra', 'codex']).error, refusal);
+  assert.equal(checkProfiles(['claude@business', 'codex', 'claude@business:River-X']).error, refusal);
+  assert.equal(checkProfiles(['claude', 'claude@business']).error, undefined);
+  assert.equal(checkProfiles(['claude', 'claude@business'], { keepKeys: true }).error, refusal);
+  assert.equal(checkProfiles(['codex', 'codex@work'], { keepKeys: true }).error, refusal);
+  assert.equal(checkProfiles(['claude', 'codex', 'gemini'], { keepKeys: true }).error, undefined);
+});
+
 test('code commits keep local paths private in linked worktrees', async t => {
   const { a, root } = fixture(t);
   const alias = path.join(root, 'alias folder');
@@ -475,8 +528,11 @@ test('each linked turn carries the canonical Git paths into its sandbox', async 
   assert.deepEqual(options.gitDeny, [path.join(a, '.git'), admin, common]);
   const settings = JSON.parse(claudeCodeSettings(a, options.gitDeny));
   const normal = JSON.parse(claudeCodeSettings(main));
+  // Without linked Git paths: the stop switch folder and its files, then the audit heads folder, by absolute path.
+  const stopDirs = [...new Set([path.join(os.homedir(), '.spar'), path.join(fs.realpathSync(os.homedir()), '.spar')])];
   const heads = '//' + path.join(os.homedir(), '.spar', 'audit-heads').replace(/^\/+/, '');
-  assert.deepEqual(normal.sandbox.filesystem, { denyWrite: [heads, heads + '/**'] });
+  assert.deepEqual(normal.sandbox.filesystem, { denyWrite: [...stopDirs.flatMap(dir =>
+    [dir, ...['STOP', 'STOP.lock', 'stop-audit.jsonl'].map(name => path.join(dir, name))]).map(p => '//' + p.replace(/^\/+/, '')), heads, heads + '/**'] });
   const gemini = geminiCodeProfile(a, { home, gitDeny: options.gitDeny });
   for (const file of options.gitDeny) {
     const p = '//' + file.replace(/^\/+/, '');
