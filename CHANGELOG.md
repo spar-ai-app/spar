@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- macOS: confined players can now run as their own hidden macOS users, so a player cannot read your other programs' arguments or environment. `spar players confine-setup` prints the one admin command that sets this up, and `spar players confine-signin claude|codex` stores a separate sign-in for those players (`claude@work` and other named accounts each keep their own). Not yet used by any surface.
+
+- Sandboxed Node CLIs on macOS can resolve scripts and runtime paths by checking parent directory metadata without gaining access to home folder listings or private files.
+
+- The macOS non-code sandbox now blocks native library mappings from player scratch, the writable Codex home and macOS temporary folders.
+
+- The macOS non-code sandbox limits execution to pinned files and basic tools to block interpreters from reading other processes' arguments and environments. Non-code preflight now refuses Gemini and agy on every platform.
+
 - Use `spar stop` to halt matches and block new runs and history capture across accounts. Check the state in doctor or player listings. Run `spar stop --clear` in a terminal and type `resume` to continue.
 
 - Failed chat sync notifications retry once per scheduled run. After 12 failures, spar doctor and connector replies flag the missed notification. Pause notices now explain sign-in challenges and rate limits.
