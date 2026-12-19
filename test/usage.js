@@ -20,6 +20,7 @@ module.exports = function testUsage(ok) {
   const script = (source, extra, args = []) => spawnSync(process.execPath, ['-e', source, '--', ...args],
     { env: { ...env, ...extra }, cwd: path.join(__dirname, '..'), encoding: 'utf8', timeout: 20000 });
   const match = ['--auto', '--turns', '2', 'private task'];
+  const namedMatch = ['--players', 'claude,codex', ...match];
   const reset = Math.floor(Date.now() / 1000) + 3600;
   const claude = structuredClone(fixture.claude);
   claude.rate_limit_info.resetsAt = claude.rate_limit_info.unifiedWindows.seven_day.resetsAt = reset;
@@ -225,6 +226,49 @@ module.exports = function testUsage(ok) {
     {
       const first = run(match, { FAKE_CLAUDE_USAGE: JSON.stringify(claude), FAKE_CLAUDE_PLAN: 'max' });
       assert.match(first.stderr, message);
+      const replacement = run(match);
+      assert.equal(replacement.status, 0, replacement.stderr);
+      assert.match(replacement.stderr, /skipped: Claude, on paid extra usage/);
+      assert.match(replacement.stderr, /ChatGPT +vs +Gemini/);
+      assert.match(replacement.stderr, /2 turns ·/);
+      const short = run(match, { FAKE_SIGNED_OUT: 'agy' });
+      assert.equal(short.status, 1, short.stderr);
+      assert.match(short.stderr, /Cannot start an automatic match because no other player is available/);
+      assert.doesNotMatch(short.stderr, /MATCH REPORT/);
+      ok('auto skips paid Claude for ChatGPT and Gemini and refuses a lone eligible player');
+      if (process.platform === 'darwin') {
+        const codeHome = fs.mkdtempSync(path.join(__dirname, '.home-usage-'));
+        try {
+          const repo = path.join(home, 'auto-code');
+          const codeEnv = { ...env, HOME: codeHome, USERPROFILE: codeHome,
+            CLAUDE_CONFIG_DIR: path.join(codeHome, 'claude'), CODEX_HOME: path.join(codeHome, 'codex') };
+          const code = (args = match) => spawnSync(process.execPath, [path.join(__dirname, '../bin/spar.js'), '--code', ...args],
+            { cwd: repo, env: codeEnv, encoding: 'utf8', timeout: 20000 });
+          assert.equal(spawnSync('git', ['init', '-q', repo], { env: codeEnv }).status, 0);
+          assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-qm', 'start'],
+            { cwd: repo, env: codeEnv }).status, 0);
+          const profile = path.join(codeHome, '.spar', 'profiles', 'claude-business');
+          fs.mkdirSync(profile, { recursive: true, mode: 0o700 });
+          fs.copyFileSync(file, path.join(codeHome, '.spar', 'usage.json'));
+          const rerouted = code();
+          assert.equal(rerouted.status, 0, rerouted.stderr);
+          assert.match(rerouted.stderr, /skipped: Claude, on paid extra usage/);
+          assert.match(rerouted.stderr, /ChatGPT +vs +claude@business/i);
+          assert.match(rerouted.stderr, /2 turns ·/);
+          fs.rmSync(profile, { recursive: true });
+          createUsage({ home: codeHome }).allowOverage('claude', true);
+          const alone = code();
+          assert.equal(alone.status, 1, alone.stderr);
+          assert.match(alone.stderr, /Cannot start an automatic match because no other player is available/);
+          assert.match(alone.stderr, /skipped: Claude, on paid extra usage/);
+          assert.doesNotMatch(alone.stderr, /MATCH REPORT/);
+          const named = code(namedMatch);
+          assert.equal(named.status, 0, named.stderr);
+          assert.match(named.stderr, /Claude +vs +ChatGPT/);
+          assert.doesNotMatch(named.stderr, /skipped: Claude,/);
+          ok('code auto skips paid Claude and unverified Gemini for a profile and refuses a lone eligible player');
+        } finally { fs.rmSync(codeHome, { recursive: true, force: true }); }
+      }
       const switched = run(['--no-history', ...match], { FAKE_CLAUDE_PLAN: 'team' });
       assert.equal(switched.status, 0, 'Team must not inherit the Max limit: ' + switched.stderr);
       assert.equal(JSON.parse(fs.readFileSync(file)).claude.latest.account, 'Max');
@@ -234,7 +278,8 @@ module.exports = function testUsage(ok) {
         const other = run(['--no-history', ...match], { FAKE_CLAUDE_ORG: org });
         assert.equal(other.status, 0, other.stderr);
       }
-      assert.match(run(['--no-history', ...match]).stderr, message);
+      assert.match(run(['--no-history', ...match]).stderr, /skipped: Claude, on paid extra usage/);
+      assert.match(run(['--no-history', ...namedMatch]).stderr, message);
       fs.unlinkSync(file);
       ok('switching the default Claude sign-in from Max to Team leaves the Max limit behind');
     }
@@ -251,6 +296,10 @@ module.exports = function testUsage(ok) {
     if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 
     result = run(['--no-history', ...match]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /ChatGPT +vs +Gemini/);
+    assert.match(result.stderr, /skipped: Claude, on paid extra usage/);
+    result = run(['--no-history', ...namedMatch]);
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, message);
     assert.doesNotMatch(result.stderr, /MATCH REPORT/);
@@ -260,7 +309,14 @@ module.exports = function testUsage(ok) {
     ok('saved private usage blocks later turns and appears in list and doctor');
 
     assert.equal(run(['players', 'overage', 'claude', 'on']).status, 0);
-    result = run(match, { FAKE_CLAUDE_USAGE: JSON.stringify(claude), FAKE_CODEX_USAGE: JSON.stringify(codex) });
+    assert.match(run(match).stderr, /skipped: Claude, on paid extra usage/);
+    assert.match(run(['--left', 'codex', ...match]).stderr, /skipped: Claude, on paid extra usage/);
+    const readings = { FAKE_CLAUDE_USAGE: JSON.stringify(claude), FAKE_CODEX_USAGE: JSON.stringify(codex) };
+    result = run(match, readings);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /skipped: Claude, on paid extra usage/);
+    assert.match(result.stderr, /ChatGPT +vs +Gemini/);
+    result = run(namedMatch, readings);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stderr, /2 turns ·/);
     assert.doesNotMatch(result.stderr, message);

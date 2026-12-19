@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Failed chat sync notifications retry once per scheduled run. After 12 failures, spar doctor and connector replies flag the missed notification. Pause notices now explain sign-in challenges and rate limits.
+- In automatic chat and code matches, spar skips a default player on paid extra usage and looks for another eligible player. Name the player explicitly to use approved extra usage.
+
+- Mark a key budget with `--source free` or clear it with `--source paid`. Renewal keeps the mark. Updating the amount with the same expiry and source preserves recorded spend. Eligible free keys can fill open chat seats. Plans explain why these keys are skipped. Keep the provider's purchased balance at zero.
 
 - Code matches keep relative paths such as `./users/a.js` and `../home/b.md` readable while hiding absolute home paths after flags and ellipses.
 

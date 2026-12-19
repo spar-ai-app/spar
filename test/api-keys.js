@@ -145,6 +145,37 @@ async function main(home, ok) {
     assert.equal(state(legacy).spent_usd, 0.000006);
     ok('Claude API migration preserves the legacy budget output, secret reference, ledger and charge');
 
+    assert.deepEqual(connector.freePlayers(false), []);
+    await run('budget', 'anthropic@default', '--source', 'free');
+    const choice = connector.freePlayers(false).find(item => item.id === connectorId);
+    assert.equal(choice.key.id, select().id);
+    const pinnedFree = connector.budgetPlayer(choice.id, choice.key).agent;
+    const saveFetch = global.fetch;
+    let dispatched = false;
+    global.fetch = async () => { dispatched = true; return response('test', 1); };
+    try {
+      await assert.rejects(pinnedFree.play({ prompt: 'Changed after reservation',
+        onStep: () => budget.configure(['--source', 'paid'], () => {}, ledger('default')) }), /free credit/);
+      assert.equal(dispatched, false);
+    } finally { global.fetch = saveFetch; }
+    await run('budget', 'anthropic@default', '--source', 'paid');
+    await assert.rejects(pinnedFree.play({ prompt: 'Changed before dispatch' }), /free credit/);
+    await run('keys', 'auto', provider, 'default', 'off');
+    await assert.rejects(launch('default'), /auto-pick off/);
+    await run('keys', 'auto', provider, 'default', 'on');
+    assert.equal(requests.length, 0);
+    await add('monthly', 'fixture-monthly');
+    await run('budget', 'anthropic@monthly', '--amount', '12', '--expires', fixtureExpiry, '--source', 'free');
+    await run('keys', 'auto', provider, 'monthly', 'on');
+    assert(connector.freePlayers(false).some(item => item.id === connectorId + '@monthly'));
+    const removeMonthly = () => keys.edit('remove', provider, 'monthly', undefined, select('monthly').id);
+    removeMonthly();
+    await add('monthly', 'fixture-replaced');
+    await run('budget', 'anthropic@monthly', '--amount', '12', '--expires', fixtureExpiry);
+    assert.equal(state(ledger('monthly')).source, undefined);
+    removeMonthly();
+    ok('U1 uses only active free keys, rechecks pinned credit and clears source on replacement');
+
     await add('studio', studioKey);
     assert.equal(select().id, select('default').id);
     assert.equal(select().auto, true);
@@ -687,6 +718,45 @@ module.exports.selection = ok => {
       const first = match(left);
       assert.equal(first.status, 0, 'stderr: ' + first.stderr + '\nstdout: ' + first.stdout);
       assert.match(first.stdout, /Selected studio/);
+      const ranked = path.join(home, 'rank.cjs');
+      fs.writeFileSync(ranked, `
+        const usage = require(${JSON.stringify(require.resolve('../lib/usage'))});
+        const create = usage.createUsage;
+        usage.createUsage = opts => {
+          const store = create(opts);
+          const rank = store.rank;
+          store.rank = ids => ['${left}', 'openrouter:vendor/model', 'local:unknown', ...rank(ids)];
+          store.overage = id => id === 'claude';
+          return store;
+        };
+      `);
+      const rerouted = run(['--auto', '--no-web', '--turns', '2', 'Review'], '', {
+        NODE_OPTIONS: '--require ' + JSON.stringify(ranked),
+      });
+      assert.doesNotMatch(rerouted.stderr + rerouted.stdout, /Selected studio/);
+      assert.equal(rerouted.status, 0, rerouted.stderr);
+      assert.match(rerouted.stderr, /ChatGPT +vs +Gemini/);
+      const automatic = () => run(['--auto', '--no-web', '--turns', '2', 'Review'], '', { FAKE_SIGNED_OUT: 'claude' });
+      const free = run(['keys', 'budget', provider, '--amount', '12', '--source', 'free']);
+      assert.equal(free.status, 0, free.stderr);
+      assert.match(free.stderr, /keep the purchased balance at 0/);
+      const plan = run(['plan', '--json', '--no-web', 'Review'], '', {
+        FAKE_REPLY: JSON.stringify([{ title: 'Review', type: 'review', size: 'small', depends: [] }]),
+      });
+      assert.equal(plan.status, 0, plan.stderr);
+      const proposed = JSON.parse(plan.stdout);
+      assert(!proposed.players.some(id => id.startsWith('anthropic:')));
+      assert(proposed.notices.some(line => /anthropic:.*free credit.*plan/.test(line)));
+      const autoMatch = automatic();
+      assert.equal(autoMatch.status, 0, autoMatch.stderr);
+      assert.match(autoMatch.stderr, /Claude Fable 5.2/);
+      const api = require('../lib/anthropic').adapter;
+      const prepared = api.prepare({ model: 'claude-fable-5-2', messages: [{ role: 'user', content: 'Review' }], options: {} });
+      const exact = (api.bound(prepared) / 1e9).toFixed(9);
+      assert.equal(run(['keys', 'budget', provider, '--amount', exact, '--source', 'free', '--expires', '2099-01-01']).status, 0);
+      const short = automatic();
+      assert.match(short.stderr, /skipped: anthropic:claude-fable-5-2, free credit: not enough for this turn/);
+      assert.doesNotMatch(short.stderr + short.stdout, /Selected studio/);
       { const r = run(['keys', 'add', provider, 'lab', '--stdin'], prefix + '-lab'); assert.equal(r.status, 0, 'stderr: ' + r.stderr + '\nstdout: ' + r.stdout); }
       const list = run(['keys', 'list']).stderr;
       assert.match(list, /anthropic@studio \(default\) \| auto on/);

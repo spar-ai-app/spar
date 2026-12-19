@@ -500,3 +500,12 @@ Local players may answer independently or open a relay. Only non-local players c
 ## Local-only replay (owner, 18 Dec 2026)
 
 An all-local roster decides privacy, even if a caller requests web search or configures a cloud always-player. Keep the redacted prompt and reply in the local hub, including the evidence sent in a local-only prompt. Exclude the entire run from sync. A remote app receives the reply and must be told so. Mixed rosters keep normal sync.
+
+## U1 Change 1 (Maintainer, 18 Dec 2026)
+
+- An active, owner-marked free budget can qualify a managed API player under #105. Preserve auto-pick, account, vendor and code restrictions. Until Change 2, automatic matches use these players to fill gaps in the existing pair. Do not rank seats by U1 yet.
+- Both existing comparators tie. In hub pickPlayers, usage.rank uses the maximum active window utilization ascending (unknown is 50). In plan.assign, the key is preferred(p) descending, then scorePlayer(...).total descending, after eligibility, diversity and room filters. Equal keys share a tier. Give rankU1 ascending tier indices in that order and preserve input order for remaining ties.
+- An explicit expiry or source starts a period. Keep the existing paid ledger policy. A renewed free period carries outstanding calls. Amount-only edits account for outside charges without changing the start or source. Outside calls do not contribute to spar's measured burn.
+- Keep date-only expiry at midnight UTC. Store epoch milliseconds alongside the existing ISO field. Use cached windows only. A newly registered key has its own ID and starts unmarked.
+- The provider does not expose exact prompt token counts locally. Keep conservative UTF-8 bounds with framing, explicit maximum output and applicable search charges. Debit before dispatch under the key mutex. Private exclusive call files identify outstanding ceilings. Missing usage leaves the debit in place.
+- The owner must keep the provider's purchased balance at zero. Marking a key free cannot enforce this at the provider. Verify it before and after the live checks.
