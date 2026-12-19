@@ -44,6 +44,13 @@ process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }))
 }
 
 {
+  // CT-6c-1: the root launcher (test build), the fixed player profile, the setup script and spar's side.
+  const users = spawnSync(process.execPath, [path.join(__dirname, 'ct6c.js')], { encoding: 'utf8', timeout: 400000 });
+  assert.equal(users.status, 0, users.stdout + users.stderr + (users.error ? String(users.error) : ''));
+  ok('CT-6c player users: launcher, profile, setup script and owner side');
+}
+
+{
   const busy = spawnSync(process.execPath, [path.join(__dirname, 'agy-busy.js')], { encoding: 'utf8', timeout: 30000 });
   assert.equal(busy.status, 0, busy.stderr || String(busy.error));
   ok('Gemini launcher contention is busy, and named runs wait for release');

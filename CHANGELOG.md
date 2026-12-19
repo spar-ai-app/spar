@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- macOS: confined players can now run as their own hidden macOS users, so a player cannot read your other programs' arguments or environment. `spar players confine-setup` prints the one admin command that sets this up, and `spar players confine-signin claude|codex` stores a separate sign-in for those players (`claude@work` and other named accounts each keep their own). Not yet used by any surface.
+
 - Sandboxed Node CLIs on macOS can resolve scripts and runtime paths by checking parent directory metadata without gaining access to home folder listings or private files.
 
 - The macOS non-code sandbox now blocks native library mappings from player scratch, the writable Codex home and macOS temporary folders.
