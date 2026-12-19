@@ -32,9 +32,10 @@ module.exports = function testSearch(db, cli, mcp, reader, date, ok, dir) {
   // A read-only open (recall) refuses a version 7 hub with a clear message instead of a raw SQL error.
   assert.throws(() => openHubReadOnly(dir), /needs an upgrade before it can be read/);
   openHub(dir).close();
-  assert.deepEqual(backups(), oldBackups);
+  assert.deepEqual(backups().filter(file => !file.includes('.pre-v7-')), oldBackups);
+  assert.equal(backups().filter(file => file.includes('.pre-v7-')).length, 1);
   assert.deepEqual(indexPages(), pages);
-  ok('hub upgrades version 7 without a database copy or search index rebuild');
+  ok('hub upgrades version 7 with a quarantine backup and no search index rebuild');
 
   const visible = projectByName(db, 'X').id;
   const privateProject = projectByName(db, 'Y').id;

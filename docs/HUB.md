@@ -33,6 +33,14 @@ The JSON result includes the account ID, label, number of grants removed and `sy
 
 `spar account attachments-missing <label> [--limit N] [--after ID] --json` reads the existing hub as the local owner. It lists only segments owned by that account with files still marked `missing`. Each entry in `conversations` gives the segment’s `native_id`, the conversation’s `updated_at` and the number `missing`. Files marked `inaccessible` are excluded. Results are sorted by native ID, with 50 per page by default and a limit of 1 to 500. Pass `next_after` as `--after` to continue after that ID. A null cursor means you reached the end. An unknown label is an error.
 
+### History quarantine
+
+Synced chats, imports and session captures stay searchable, with a source and a trust marker. Players cannot recall quarantined messages, even with deep recall. Local spar runs and approved memory remain available. Restart running connectors and runners when upgrading. Older processes cannot pick up new recall rules until restarted. The version 11 to 12 upgrade checks for 32 MiB of free space and records only local spar runs, without copying the database. Messages without a release record stay quarantined. Resume excludes held messages and their files.
+
+Review the conversation first. Releasing text makes it eligible for player prompts under existing grants. The owner can run `spar history release <conversation-id>` or release all current messages from one source with `spar history release --source chatgpt-web`. Type `release` at the terminal prompt to confirm. Piped input is refused. Use `spar doctor` for source names and message counts. Release applies on this device only. Later messages and edits need fresh review. A conversation stays marked quarantined while any message is held.
+
+Use `spar runs audit` to see release times, targets and counts. Chat connections and players have no release tool.
+
 ### Search history and memory
 
 Use `spar history search "<query>" --as Work` or `spar memory search "<query>" --as Work`. The same search runs in `spar_search_history` and `spar_search_memory` over MCP. Results include an excerpt, source references, and a `match` label.

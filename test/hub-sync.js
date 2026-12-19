@@ -98,6 +98,7 @@ module.exports = function testSync(ok) {
     a.prepare('INSERT INTO access_grants VALUES (?, ?, ?)').run(source.account, source.project, date);
     const { createTools } = require('../lib/hub/mcp-tools');
     const tool = (remote, name, args) => createTools(a, { id: source.account }, { remote }).get(name).run(args);
+    require('../lib/hub/quarantine').release(a, source.conversation);
     const messageTools = [
       ['spar_get_messages', { conversation: source.conversation }],
       ['spar_search_history', { query: '"Local file text"' }],

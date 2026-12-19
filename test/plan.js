@@ -148,11 +148,58 @@ module.exports = function checkPlan(ok, run) {
   const prose = plan.assign([piece('Draft it', 'writing'), piece('Review it', 'review', 'small', [0])], ['gemini', 'claude'], { gemini: { used: 0 }, claude: { used: 99 } });
   assert.equal(prose[0].player, 'claude', 'claude is best at writing');
   assert.equal(prose[1].player, 'gemini');
+  const pair = [piece('Write it', 'code'), piece('Review it', 'review', 'small', [0])];
+  const soloReview = plan.assign(pair, ['codex'])[1];
+  assert.match(soloReview.reason, /^no reviewer: .+/);
+  assert.deepEqual([soloReview.player, soloReview.source, soloReview.billing], [null, null, null]);
+  assert.match(plan.formatPlan([soloReview])[0], /no reviewer: /);
+  for (const options of [{ locked: { p2: 'claude' } }, { proposals: { p2: 'claude' } },
+    ...['SPAR.md', '--prefer'].map(from => ({ directives: [{ type: 'review', player: 'claude', from }] }))]) {
+    const review = plan.assign(pair, ['claude', 'codex'], {}, options)[1];
+    assert.equal(review.player, 'codex');
+    assert.match(review.refused[0].reason, /writer/);
+    assert.deepEqual(review.runners_up, []);
+  }
+  const aliases = [{ id: 'claude', account: 'shared' }, { id: 'claude@work', account: 'shared' }];
+  assert.equal(plan.assign(pair, aliases)[1].player, null);
+  const mixedAuthors = [pair[0], piece('Document it', 'writing', 'small', [0]), piece('Review both', 'review', 'small', [1])];
+  const lockedAuthors = { locked: { p1: 'claude', p2: 'codex', p3: 'claude' } };
+  assert.equal(plan.assign(mixedAuthors, ['claude', 'codex', 'gemini'], {}, lockedAuthors)[2].player, 'gemini');
+  const models = ['openrouter:a/one', 'openrouter:b/two'].map(id => ({ id, optIn: true }));
+  assert.equal(plan.assign([piece('Write', 'writing'), pair[1]], models)[1].player, null);
+  // S4 fix 2: the planner's depends are untrusted. In a code plan every review excludes every code and writing author.
+  for (const depends of [[], ['p9']]) {
+    const loose = [pair[0], piece('Review it', 'review', 'small', depends)];
+    for (const options of [{}, { locked: { p2: 'claude' } }, { proposals: { p2: 'claude' } }]) {
+      const out = plan.assign(loose, ['claude', 'codex'], {}, { locked: { p1: 'claude', ...options.locked }, proposals: options.proposals });
+      assert.equal(out[1].player, 'codex', `review with depends ${JSON.stringify(depends)} went to ${out[1].player}`);
+    }
+    const lone = plan.assign(loose, ['codex'])[1];
+    assert.equal(lone.player, null);
+    assert.match(lone.reason, /^no reviewer: /);
+  }
+  const laterWriter = [piece('Check the notes', 'review'), piece('Write the notes', 'writing'), piece('Wire it', 'code')];
+  const late = plan.assign(laterWriter, ['claude', 'codex'], {}, { locked: { p1: 'claude', p2: 'claude', p3: 'codex' } })[0];
+  assert.deepEqual([late.player, late.source], [null, null]);
+  assert.match(late.reason, /^no reviewer: /);
+  // A review that depends on a later piece is checked once every piece has a player.
+  const forward = [piece('Review it', 'review', 'small', ['p2']), piece('Write it', 'writing')];
+  for (const players of [['claude'], ['claude', 'codex']]) {
+    const out = plan.assign(forward, players, {}, { locked: { p1: 'claude', p2: 'claude' } });
+    assert.equal(out[1].player, 'claude');
+    assert.deepEqual([out[0].player, out[0].billing, out[0].score], [null, null, null]);
+    assert.match(out[0].reason, /^no reviewer: /);
+  }
+  const forwardFree = plan.assign(forward, ['claude', 'codex'], {}, { locked: { p2: 'claude' } });
+  assert.notEqual(forwardFree[0].player, 'claude');
   const alone = plan.assign([piece('Write it', 'code'), piece('Review it', 'review', 'small', [0])], ['claude', 'claude@work']);
   assert.equal(plan.kindOf(alone[1].player), 'claude', 'with no other kind of reviewer, the same kind still reviews');
   assert.doesNotMatch(alone[1].reason, /different player/);
-  assert.match(alone[1].reason, /, same player as the writer, no other reviewer available$/);
-  const unrelated = plan.assign([piece('Write it', 'code'), piece('Review the design', 'review')], ['claude', 'codex'], { codex: { used: 90 }, claude: { used: 0 } });
+  assert.equal(alone[1].player, 'claude@work');
+  assert.match(alone[1].reason, /same provider, different accounts/);
+  // Outside a code plan, a review with no dependencies is not moved. In a code plan it reviews the code (fix 2 above).
+  const unrelated = plan.assign([piece('Write it', 'writing'), piece('Review the design', 'review')], ['claude', 'codex'], { codex: { used: 90 }, claude: { used: 0 } });
+  assert.equal(unrelated[0].player, 'claude');
   assert.equal(unrelated[1].player, 'claude', 'a review with no dependencies is not moved');
   // The Claude API is the same vendor as Claude Code: it is not "a different player from the writer".
   const api = 'anthropic:claude-haiku-5-5';
@@ -294,8 +341,8 @@ module.exports = function checkPlan(ok, run) {
   for (const players of [['claude', { id: or, optIn: true }, { id: an, optIn: true }], ['claude', or, an]]) {
     const out = plan.assign(chain, players, { claude: { used: 99 } });
     assert.equal(out[0].player, 'claude');
-    assert.equal(out[2].player, 'claude', `review of code went to ${out[2].player}`);
-    assert.match(out[2].reason, /same player as the writer, no other reviewer available/);
+    assert.equal(out[2].player, null, `review of code went to ${out[2].player}`);
+    assert.match(out[2].reason, /^no reviewer: /);
   }
   const apisOnly = plan.assign(chain, [{ id: or, optIn: true }, { id: an, optIn: true }]);
   assert.equal(apisOnly[2].player, null, 'no API player reviews code, even alone and opted in');
@@ -312,7 +359,7 @@ module.exports = function checkPlan(ok, run) {
   assert.equal(plan.eligible(keyedClaude, 'writing', { code: true }), false, 'writing in a code task needs a subscription');
   const paidReview = plan.assign([piece('Write it', 'code'), piece('Review it', 'review', 'small', [0])], ['codex', keyedClaude]);
   assert.equal(paidReview[0].player, 'codex');
-  assert.deepEqual([paidReview[1].player, paidReview[1].billing], ['codex', 'subscription'], 'not the paid claude');
+  assert.deepEqual([paidReview[1].player, paidReview[1].billing], [null, null], 'neither the writer nor paid claude');
   assert.equal(plan.assign([piece('Write it', 'code'), piece('Review it', 'review', 'small', [0])], ['codex', keyedClaude], { codex: { blocked: 'out' } })[1].player, null);
   // N2: without --code, any piece that depends on code sees it, so writing or research after code stays off paid players.
   for (const type of ['writing', 'research']) {
@@ -321,8 +368,13 @@ module.exports = function checkPlan(ok, run) {
     assert.equal(plan.assign([piece('Write it', 'code'), piece('Then this', type, 'small', [0])], [{ id: or, optIn: true }])[1].player, null);
   }
   // N2: in a plan with a code piece, a review with empty depends is still a review of code, and API players leave the pool.
+  // S4: it is also a review of claude's code, so claude may not take it either.
   const loose = plan.assign([piece('Write it', 'code'), piece('Review it', 'review')], ['claude', { id: or, optIn: true }, keyedCodex], { claude: { used: 99 } });
-  assert.deepEqual([loose[1].player, loose[1].billing], ['claude', 'subscription']);
+  assert.equal(loose[0].player, 'claude');
+  assert.deepEqual([loose[1].player, loose[1].billing], [null, null]);
+  assert.match(loose[1].reason, /^no reviewer: /);
+  const looseSeen = plan.assign([piece('Write it', 'code'), piece('Review it', 'review')], ['claude', 'claude@work', { id: or, optIn: true }], { claude: { used: 99 } }, { locked: { p1: 'claude' } });
+  assert.deepEqual([looseSeen[1].player, looseSeen[1].billing], ['claude@work', 'subscription']);
   const looseResearch = plan.assign([piece('Write it', 'code'), piece('Look it up', 'research')], ['claude', { id: or, optIn: true }], { claude: { used: 99 } });
   assert.equal(looseResearch[1].player, 'claude', 'a plan with code is a code task');
   // M1: a paid CLI is left out of a code plan too, even opted in, for a piece that declares no dependency.
@@ -526,6 +578,34 @@ module.exports = function checkPlan(ok, run) {
   // End to end with the stand-in CLIs: the planner is one ordinary chat turn on the least used player.
   const reply = '<answer>' + JSON.stringify([piece('Write the parser', 'code'), piece('Make an icon', 'image', 'small'),
     piece('Find prior art', 'research', 'small'), piece('Review the parser', 'review', 'small', [0])]) + '</answer>';
+  const incomplete = run(['plan', '--players', 'codex', '--json', 'write and review'],
+    { history: true, env: { FAKE_REPLY: JSON.stringify(pair) } });
+  assert.equal(incomplete.status, 3, incomplete.stderr);
+  const unreviewed = JSON.parse(incomplete.stdout);
+  assert.equal(unreviewed.ok, false);
+  assert.equal(unreviewed.pieces[1].player, null);
+  assert.match(unreviewed.pieces[1].reason, /^no reviewer: .+/);
+  // S4 fix 1: a model suffix is the same account, in the plan CLI and in profileAccount itself.
+  const suffixed = run(['plan', '--players', 'codex,codex:gpt-6.3-astra', '--json', 'write and review'],
+    { history: true, env: { FAKE_REPLY: JSON.stringify(pair) } });
+  assert.equal(suffixed.status, 3, suffixed.stderr);
+  assert.equal(JSON.parse(suffixed.stdout).pieces[1].player, null);
+  assert.match(JSON.parse(suffixed.stdout).pieces[1].reason, /^no reviewer: /);
+  const writingPair = [piece('Draft it', 'writing'), pair[1]];
+  for (const players of ['claude,claude:River-X', 'codex,codex:Finch.2']) {
+    const result = run(['plan', '--use-api-keys', '--players', players, '--json', 'write and review'],
+      { history: true, env: { OPENAI_API_KEY: 'fake-key', FAKE_REPLY: JSON.stringify(writingPair) } });
+    assert.equal(result.status, 3, players + result.stderr);
+    const [writer, review] = JSON.parse(result.stdout).pieces;
+    assert.ok(writer.player);
+    assert.equal(review.player, null);
+    assert.match(review.reason, /^no reviewer: /);
+  }
+  const { profileAccount, keyAccount } = require('../lib/players');
+  assert.deepEqual(['claude:River-X', 'codex:Finch.2'].map(keyAccount), ['claude:api-key', 'codex:api-key']);
+  assert.equal(profileAccount('codex:gpt-6.3-astra'), profileAccount('codex'));
+  assert.equal(profileAccount('claude@business:River-X'), profileAccount('claude@business'));
+  assert.notEqual(profileAccount('claude@business'), profileAccount('claude'));
   const namedModel = run(['plan', '--players', 'codex:Finch.2,claude', '--json', 'build a parser'],
     { history: true, env: { FAKE_REPLY: reply } });
   assert.equal(namedModel.status, 0, namedModel.stderr);
@@ -881,9 +961,11 @@ module.exports = function checkPlan(ok, run) {
           db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?, ?)').run(id, 'garden', id, at, at);
           db.prepare('INSERT INTO matches (id, mode, raw_json) VALUES (?, ?, ?)').run(id, 'chat', JSON.stringify({ id, mode: 'chat', ...(kind ? { kind } : {}) }));
           db.prepare(`INSERT INTO conversation_segments (id, conversation_id, provider_account_id, native_id, native_title, imported_from, created_at)
-            VALUES (?, ?, ?, ?, ?, 'spar-match', ?)`).run(`${id}-s`, id, account, `native-${id}`, id, at);
+            VALUES (?, ?, ?, ?, ?, 'spar-match', ?)`).run(`${id}-s`, id, account, `spar-match:${id}:left`, id, at); // the native id the real archive path writes
           db.prepare(`INSERT INTO messages (id, segment_id, native_id, position, role, content, created_at)
             VALUES (?, ?, NULL, 0, 'assistant', ?, ?)`).run(`${id}-m`, `${id}-s`, `The orchard parser notes from ${id}.`, at);
+          // The real archive path (saveMatch) marks each spar-run message released as it writes it.
+          require('../lib/hub/quarantine').markRun(db, `${id}-m`);
         }
         const found = options => searchMessages(db, account, 'orchard', options).map(row => row.conversation_id).sort();
         assert.deepEqual(found({}), ['plan-chat', 'real-chat'], 'every chat is recorded and the owner can search it');

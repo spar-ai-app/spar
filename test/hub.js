@@ -146,13 +146,13 @@ module.exports = function testHub(ok) {
     assert.equal(missing.stdout, '');
     assert.match(missing.stderr, /No continuity hub here yet/);
     assert.equal(fs.existsSync(missingHub), false);
-    assert.equal(cli('hub', 'init').schema_version, 11);
+    assert.equal(cli('hub', 'init').schema_version, 12);
     const empty = command('account', 'list');
     assert.equal(empty.status, 0, empty.stderr);
     assert.equal(empty.stdout, '{"accounts":[]}\n');
     assert.equal(empty.stderr, '');
     const status = cli('hub', 'status');
-    assert.equal(status.schema_version, 11);
+    assert.equal(status.schema_version, 12);
     assert.equal(status.node_version, process.version);
     assert.equal(status.sqlite_available, true);
     assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');
@@ -314,6 +314,7 @@ module.exports = function testHub(ok) {
         assert.equal(repeat.status, 'completed');
         assert.equal(repeat.counts.attachments_filled, 0);
       }
+      require('../lib/hub/quarantine').release(filling, 'cA');
       const context = resumeContext(filling, null, { conversation: 'cA', owner: true });
       assert.ok(context.reference_material.files.some(f => f.content === 'abc'));
       const exported = path.join(fillDir, 'owner.jsonl');
@@ -574,6 +575,7 @@ module.exports = function testHub(ok) {
     assert.throws(() => appendSegment(db, outsider, hit.conversation_id, { provider: 'chatgpt', nativeId: 'no' }), /Access denied/);
 
     assert.equal(cli('history', 'cross-account-resume', 'Reader', 'on').cross_account_resume, true);
+    require('../lib/hub/quarantine').release(db, hit.conversation_id);
     const context = cli('resume', '--as', 'Reader', '--project', 'X', '--budget-chars', '2500');
     assert.equal(context.checkpoint.id, save.id);
     assert.deepEqual(context.open_issues, ['An issue']);
@@ -742,11 +744,16 @@ module.exports = function testHub(ok) {
       let [refusal] = mcp('Author', [['resume_context', { conversation: 'lantern' }]]);
       assert.match(refusal.error, /spar grant "Author" global/);
       grant(db, author, null);
-      const [unfiled, exact, partial, ambiguous] = mcp('Author', [
+      const [ambiguous, held] = mcp('Author', [
+        ['resume_context', { chat: 'blue' }], ['resume_context', { conversation: 'lantern' }]
+      ]);
+      assert.deepEqual(held.reference_material.messages, []);
+      assert.deepEqual(held.reference_material.files, []);
+      require('../lib/hub/quarantine').release(db, 'lantern');
+      const [unfiled, exact, partial] = mcp('Author', [
         ['resume_context', { conversation: 'lantern' }],
         ['resume_context', { chat: 'BLUE lantern' }],
-        ['resume_context', { chat: 'lantern notes' }],
-        ['resume_context', { chat: 'blue' }]
+        ['resume_context', { chat: 'lantern notes' }]
       ]);
       assert.equal(unfiled.conversation_id, 'lantern', JSON.stringify(unfiled));
       assert.deepEqual(exact, unfiled);
@@ -754,7 +761,7 @@ module.exports = function testHub(ok) {
       assert.match(ambiguous.question, /Which chat/);
       assert.deepEqual(ambiguous.candidates.map(c => c.conversation_id).sort(), ['lantern', 'lantern-notes']);
       assert.deepEqual(ambiguous.candidates.find(c => c.conversation_id === 'lantern'), {
-        title: 'Blue Lantern', conversation_id: 'lantern', provider: 'claude', account_label: 'Author', last_message_date: date
+        source: 'sync', trust: 'quarantined', title: 'Blue Lantern', conversation_id: 'lantern', provider: 'claude', account_label: 'Author', last_message_date: date
       });
       assert.match(JSON.stringify(exact), /\[redacted\]/i);
       assert.ok(!JSON.stringify(exact).includes(fixtureKey));
@@ -809,6 +816,7 @@ module.exports = function testHub(ok) {
       const insertBudgetMessage = db.prepare(`INSERT INTO messages (id, segment_id, position, role, content, created_at)
         VALUES (?, 'budget-resume-segment', ?, 'user', ?, ?)`);
       insertBudgetMessage.run('budget-newest', 1, 'a'.repeat(4000), date);
+      require('../lib/hub/quarantine').release(db, 'budget-resume');
       const budgetForNewest = 1500;
       const boundedNewest = () => resumeContext(db, author, { ...budgetTarget, budgetChars: budgetForNewest });
       const newestOnly = boundedNewest();
@@ -819,6 +827,7 @@ module.exports = function testHub(ok) {
 
       db.prepare("UPDATE messages SET content = 'Newest turn' WHERE id = 'budget-newest'").run();
       insertBudgetMessage.run('budget-older', 0, 'Older turn '.repeat(30), date);
+      require('../lib/hub/quarantine').release(db, 'budget-resume');
       const bothTurns = resumeContext(db, author, budgetTarget);
       const backfillBudget = JSON.stringify(bothTurns).length;
       const baseSize = JSON.stringify({
@@ -833,6 +842,7 @@ module.exports = function testHub(ok) {
       assert.deepEqual(backfilled.reference_material.messages.map(m => m.message_id), ['budget-older', 'budget-newest']);
       assert.equal(JSON.stringify(backfilled).length, backfillBudget);
       db.prepare("UPDATE messages SET content = ? WHERE id = 'budget-newest'").run('a'.repeat(4000));
+      require('../lib/hub/quarantine').release(db, 'budget-resume');
       assert.deepEqual(boundedNewest(), newestOnly);
       ok('resume fills the budget with the newest turn and backfills in chronological order');
 
@@ -854,6 +864,7 @@ module.exports = function testHub(ok) {
         for (const name of ['draft.txt', 'notes.txt']) {
           longFile.run(id + name, id + '-old-0', name, Buffer.from('File text '.repeat(600)));
         }
+        require('../lib/hub/quarantine').release(db, id);
         const resumed = resumeContext(db, author, { ...target, budgetChars });
         const { messages, memories, files } = resumed.reference_material;
         assert.equal(resumed.conversation_id, id);
@@ -1127,7 +1138,7 @@ module.exports = function testHub(ok) {
       DROP TABLE memory_entries_vocab;
       DELETE FROM migrations WHERE version >= 3;
     `);
-    assert.equal(cli('hub', 'status').schema_version, 11);
+    assert.equal(cli('hub', 'status').schema_version, 12);
     assert.equal(db.prepare('SELECT parent_native_id FROM messages WHERE id = ?').get(stored.id).parent_native_id, 'u1');
     assert.equal(db.prepare('SELECT current_leaf_native_id FROM conversation_segments WHERE id = ?')
       .get(stored.segment_id).current_leaf_native_id, null);
@@ -1338,6 +1349,7 @@ module.exports = function testHub(ok) {
     write([...canonicalPrefix, ...branchRecords]);
     assert.equal(cli('history', 'import', file, '--as', 'Reader').status, 'completed');
     const fork = db.prepare("SELECT id FROM conversations WHERE title = 'Chat Fork'").get().id;
+    require('../lib/hub/quarantine').release(db, fork);
     const forkSegment = db.prepare('SELECT id FROM conversation_segments WHERE conversation_id = ?').get(fork).id;
     const [all, active, activePage, activeResume, allResume] = mcp('Reader', [
       ['get_messages', { conversation: fork }],

@@ -150,6 +150,7 @@ async function testRemote(ok = console.log, { http = true } = {}) {
       addFolder(legacyDb, project, folder);
       scanFiles(legacyDb, project);
     }
+    require('../lib/hub/quarantine').release(legacyDb, 'fake-harbor-chat');
     legacyDb.close();
     const migrated = spawnSync(process.execPath, [...flags, '-e', `
       const assert = require('node:assert/strict');

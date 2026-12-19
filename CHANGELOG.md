@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- macOS: the player-user setup no longer stops on built-in groups that every account on the Mac belongs to, such as Print Operator.
+
+- macOS: confined players can now run as their own hidden macOS users, so a player cannot read your other programs' arguments or environment. `spar players confine-setup` prints the one admin command that sets this up, and `spar players confine-signin claude|codex` stores a separate sign-in for those players (`claude@work` and other named accounts each keep their own). Not yet used by any surface.
+
+- Sandboxed Node CLIs on macOS can resolve scripts and runtime paths by checking parent directory metadata without gaining access to home folder listings or private files.
+
+- The macOS non-code sandbox now blocks native library mappings from player scratch, the writable Codex home and macOS temporary folders.
+
+- The macOS non-code sandbox limits execution to pinned files and basic tools to block interpreters from reading other processes' arguments and environments. Non-code preflight now refuses Gemini and agy on every platform.
+
+- Players no longer inherit GitHub tokens, SSH agents, cloud credentials, npm tokens or unrelated API keys. Player processes keep Git config paths and counted settings while disabling Git prompts and credential helpers. With `--use-api-keys`, each CLI gets only its own supported keys.
+
+- Plans leave reviews unassigned when only the writer can take them. Code matches and connector runs reject duplicate CLI accounts, even across models, and flag separate accounts from the same provider.
+
+- Use `spar stop` to halt matches and block new runs and history capture across accounts. Check the state in doctor or player listings. Run `spar stop --clear` in a terminal and type `resume` to continue.
+
+- Synced, imported and captured chats stay out of player recall until you release them with `spar history release`. Type `release` in a terminal to confirm. Restart connectors and runners after upgrading. Resume now excludes quarantined messages and files. Check source counts with `spar doctor` and releases with `spar runs audit`.
+
 - Reading one player, turn or event now shows the same next_offset on the reply and the response. Remote chats can omit oversized model and key labels to keep replies readable.
 
 - Failed chat sync notifications retry once per scheduled run. After 12 failures, spar doctor and connector replies flag the missed notification. Pause notices now explain sign-in challenges and rate limits.
