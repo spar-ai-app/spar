@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- macOS: the player-user setup no longer stops on built-in groups that every account on the Mac belongs to, such as Print Operator.
+
 - macOS: confined players can now run as their own hidden macOS users, so a player cannot read your other programs' arguments or environment. `spar players confine-setup` prints the one admin command that sets this up, and `spar players confine-signin claude|codex` stores a separate sign-in for those players (`claude@work` and other named accounts each keep their own). Not yet used by any surface.
 
 - Sandboxed Node CLIs on macOS can resolve scripts and runtime paths by checking parent directory metadata without gaining access to home folder listings or private files.

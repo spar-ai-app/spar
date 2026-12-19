@@ -121,15 +121,55 @@ set_members() {
   for m in "$@"; do dscl . -append "/Groups/$group" GroupMembership "$m"; done
 }
 
+# Groups that grant real power. A pool user is never in one, even when every account is. Kept equal to
+# PRIVILEGED in lib/ct6c/launcher.c (test/ct6c.js checks).
+PRIVILEGED="admin wheel staff operator _developer _lpadmin procmod procview certusers _analyticsusers nobody nogroup kmem sys tty daemon bin mail network dialer _www _appserveradm _appserverusr _appstore access_bpf com.apple.access_ssh com.apple.access_ssh-disabled com.apple.access_screensharing com.apple.access_remote_ae com.apple.access_ftp com.apple.access_disabled com.apple.access_loginwindow com.apple.access_smb com.apple.access_afp com.apple.local.ard_admin com.apple.local.ard_interact com.apple.local.ard_manage com.apple.local.ard_reports"
+
+is_member() { dsmemberutil checkmembership -U "$1" -G "$2" 2>/dev/null | grep -q 'is a member'; }
+is_privileged() { for p in $PRIVILEGED; do [ "$1" = "$p" ] && return 0; done; return 1; }
+
+# Groups every local account is in: macOS nests everyone or localaccounts into some built-in groups (Print
+# Operator, a Public Folder share). Read from each group's own nested groups, privileged ones left out.
+# Written as "<gid> <name>" lines; the launcher allows these and nothing else beyond its fixed groups.
+shared_groups() {
+  everyone_id=$(dscl . -read /Groups/everyone GeneratedUID | awk '{print $2}')
+  local_id=$(dscl . -read /Groups/localaccounts GeneratedUID | awk '{print $2}')
+  [ -n "$everyone_id" ] && [ -n "$local_id" ] || die "cannot read the everyone and localaccounts groups"
+  count=0
+  for g in $(dscl . -list /Groups); do
+    case "$g" in everyone|localaccounts) continue ;; esac
+    nested=$(dscl . -read "/Groups/$g" NestedGroups 2>/dev/null | sed 's/^NestedGroups://')
+    shared=no
+    for id in $nested; do [ "$id" = "$everyone_id" ] || [ "$id" = "$local_id" ] && shared=yes; done
+    [ $shared = yes ] || continue
+    # spar's own groups are its boundaries: one that every account is in is broken, not shared.
+    case "$g" in _spar*|spar-owner) die "group $g contains everyone or localaccounts; remove that nesting and run setup again" ;; esac
+    is_privileged "$g" && continue
+    gid=$(dscl . -read "/Groups/$g" PrimaryGroupID | awk '{print $2}')
+    # Only lines the launcher accepts, or it would refuse every player.
+    case "$gid" in ''|*[!0-9]*) die "cannot read the id of group $g" ;; esac
+    [ ${#gid} -le 9 ] || die "group $g has an id the launcher cannot read"
+    case "$g" in *[!A-Za-z0-9._-]*) die "group $g has a name the launcher cannot read" ;; esac
+    [ ${#g} -le 63 ] || die "group $g has a name the launcher cannot read"
+    count=$((count + 1))
+    [ $count -le 128 ] || die "too many groups contain everyone or localaccounts"
+    printf '%s %s\n' "$gid" "$g"
+  done
+}
+
 # Every group a user is in, read the way the kernel decides it (nested and GUID membership included).
+# Besides the groups named, only groups listed in shared-groups are allowed.
 check_membership() {
   u=$1; shift
   for g in $(dscl . -list /Groups); do
-    if dsmemberutil checkmembership -U "$u" -G "$g" 2>/dev/null | grep -q 'is a member'; then
-      ok=no
-      for allowed in "$@" everyone localaccounts; do [ "$g" = "$allowed" ] && ok=yes; done
-      [ $ok = yes ] || die "$u is in group $g, which it must not be in"
-    fi
+    is_member "$u" "$g" || continue
+    ok=no
+    for allowed in "$@" everyone localaccounts; do [ "$g" = "$allowed" ] && ok=yes; done
+    [ $ok = yes ] && continue
+    is_privileged "$g" && die "$u is in group $g, which it must not be in"
+    case "$g" in _spar*|spar-owner) die "$u is in group $g, which it must not be in" ;; esac
+    grep -qxF "$(dscl . -read "/Groups/$g" PrimaryGroupID | awk '{print $2}') $g" "$ROOT/shared-groups" ||
+      die "$u is in group $g, which it must not be in"
   done
 }
 
@@ -194,6 +234,10 @@ set_members spar-owner "$owner"
 set_members _sparclaude _sparclaude1 _sparclaude2 _sparclaude3 _sparclaude4 "$KEYS"
 set_members _sparcodex _sparcodex1 _sparcodex2 _sparcodex3 _sparcodex4 "$KEYS"
 dscacheutil -flushcache
+shared_groups > "$ROOT/shared-groups.new"
+chown root:wheel "$ROOT/shared-groups.new"
+chmod 644 "$ROOT/shared-groups.new"
+mv -f "$ROOT/shared-groups.new" "$ROOT/shared-groups"
 for u in $POOL; do check_membership "$u" "$u" "_spar$(provider_of "$u")"; done
 check_membership "$KEYS" "$KEYS" _sparclaude _sparcodex
 
@@ -371,45 +415,113 @@ static void load_identity(void) {
 }
 
 /* Allowed groups: own group, own provider group, everyone, localaccounts. Pure, so tests cover it. */
-static int groups_allowed(const char *const *groups, int n, const char *user, const char *provider) {
+#define ALNUM "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+static int one_of(const char *s, const char *const *list);
+static int match_chars(const char *s, const char *allowed, size_t min, size_t max);
+static int open_chain(const char *path, uid_t alt, int leaf_any);
+
+/* A group by id and name. */
+typedef struct { gid_t gid; const char *name; } group_id;
+
+/* Groups that grant real power. A pool user is never in one, even when every account is. */
+static const char *const PRIVILEGED[] = { "admin", "wheel", "staff", "operator", "_developer", "_lpadmin", "procmod",
+  "procview", "certusers", "_analyticsusers", "nobody", "nogroup", "kmem", "sys", "tty", "daemon", "bin", "mail",
+  "network", "dialer", "_www", "_appserveradm", "_appserverusr", "_appstore", "access_bpf",
+  "com.apple.access_ssh", "com.apple.access_ssh-disabled", "com.apple.access_screensharing", "com.apple.access_remote_ae",
+  "com.apple.access_ftp", "com.apple.access_disabled", "com.apple.access_loginwindow", "com.apple.access_smb",
+  "com.apple.access_afp", "com.apple.local.ard_admin", "com.apple.local.ard_interact", "com.apple.local.ard_manage",
+  "com.apple.local.ard_reports", NULL };
+
+/* A pool user may be in its own group and its provider group (_sparkeys in both provider groups), and in a
+ * group every local account is in. macOS nests everyone or localaccounts into some built-in groups (Print
+ * Operator, a Public Folder share). Setup reads each group's nested groups as root and lists those in
+ * shared-groups; a group counts only when both its id and name are listed there and it grants nothing. */
+static int groups_allowed(const group_id *groups, int n, const group_id *shared, int ns, const char *user,
+                          const char *provider) {
   char provider_group[32];
   snprintf(provider_group, sizeof provider_group, "_spar%s", provider);
   for (int i = 0; i < n; i++) {
-    const char *g = groups[i];
+    const char *g = groups[i].name;
     if (strcmp(g, user) == 0 || strcmp(g, provider_group) == 0 || strcmp(g, "everyone") == 0 ||
         strcmp(g, "localaccounts") == 0) continue;
     if (strcmp(provider, "keys") == 0 && (strcmp(g, "_sparclaude") == 0 || strcmp(g, "_sparcodex") == 0)) continue;
-    return 0;
+    if (one_of(g, PRIVILEGED)) return 0;
+    /* spar's own groups are its boundaries: never shared, whatever is nested in them. */
+    if (strncmp(g, "_spar", 5) == 0 || strcmp(g, "spar-owner") == 0) return 0;
+    int listed = 0;
+    for (int j = 0; j < ns; j++) if (shared[j].gid == groups[i].gid && strcmp(shared[j].name, g) == 0) listed = 1;
+    if (!listed) return 0;
   }
   return 1;
 }
 
-static void check_groups(void) {
-  const char *list[512];
+/* The groups setup found every account in: root-owned, read-only, "<gid> <name>" per line. Missing means none. */
+static int read_shared_groups(group_id *out, int max) {
+  static char text[16384];
+  int dir = open_chain(g_root, (uid_t)-1, 0);
+  int fd = openat(dir, "shared-groups", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  close(dir);
+  if (fd < 0) {
+    if (errno == ENOENT) return 0;
+    die(3, "cannot read shared-groups: %s", strerror(errno));
+  }
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1 || !is_root_uid(st.st_uid) ||
+      (st.st_mode & (S_IWGRP | S_IWOTH)) || st.st_size >= (off_t)sizeof text)
+    die(3, "shared-groups is not a root-owned, read-only file");
+  ssize_t got = read(fd, text, sizeof text - 1);
+  close(fd);
+  if (got < 0 || got != st.st_size) die(3, "cannot read shared-groups");
+  text[got] = 0;
   int n = 0;
+  char *save = NULL;
+  for (char *line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+    char *sp = strchr(line, ' ');
+    if (!sp || n >= max) die(3, "shared-groups is malformed");
+    *sp = 0;
+    char *end = NULL;
+    long gid = strtol(line, &end, 10);
+    if (!*line || *end || gid < 0 || gid > 0x7fffffff || !match_chars(sp + 1, ALNUM "._-", 1, 63)) die(3, "shared-groups is malformed");
+    out[n++] = (group_id){ (gid_t)gid, sp + 1 };
+  }
+  return n;
+}
+
+static void check_groups(void) {
+  static group_id list[512], shared[128];
+  int n = 0;
+  int ns = read_shared_groups(shared, 128);
 #ifdef SPAR_TEST
+  /* name or name@gid (gid defaults to 0). */
   static char buf[4096];
   snprintf(buf, sizeof buf, "%s", test_env("SPAR_TEST_GROUPS"));
-  for (char *t = strtok(buf, ","); t && n < 512; t = strtok(NULL, ",")) list[n++] = t;
+  for (char *t = strtok(buf, ","); t && n < 512; t = strtok(NULL, ",")) {
+    char *at = strchr(t, '@');
+    if (at) *at++ = 0;
+    list[n++] = (group_id){ at ? (gid_t)atol(at) : 0, t };
+  }
 #else
   static char names[512][64];
   uuid_t uu;
   if (mbr_uid_to_uuid(g_uid, uu) != 0) die(3, "cannot read group membership");
   struct group *gr;
   setgrent();
-  while ((gr = getgrent()) && n < 512) {
+  while ((gr = getgrent())) {
     uuid_t gu;
     int member = 0;
-    if (mbr_gid_to_uuid(gr->gr_gid, gu) != 0) continue;
-    if (mbr_check_membership(uu, gu, &member) != 0) continue;
+    if (mbr_gid_to_uuid(gr->gr_gid, gu) != 0 || mbr_check_membership(uu, gu, &member) != 0) {
+      endgrent();
+      die(3, "cannot read group membership");
+    }
     if (!member) continue;
+    if (n >= 512) { endgrent(); die(3, "user %s is in too many groups", g_user); }
     snprintf(names[n], sizeof names[n], "%s", gr->gr_name);
-    list[n] = names[n];
+    list[n] = (group_id){ gr->gr_gid, names[n] };
     n++;
   }
   endgrent();
 #endif
-  if (!groups_allowed(list, n, g_user, g_provider)) die(3, "user %s is in a group it must not be in", g_user);
+  if (!groups_allowed(list, n, shared, ns, g_user, g_provider)) die(3, "user %s is in a group it must not be in", g_user);
 }
 
 /* ---------- paths ---------- */
@@ -663,7 +775,6 @@ static int match_chars(const char *s, const char *allowed, size_t min, size_t ma
   for (size_t i = 0; i < n; i++) if (!strchr(allowed, s[i])) return 0;
   return 1;
 }
-#define ALNUM "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
 static int is_uuid(const char *s) {
   if (strlen(s) != 36) return 0;
@@ -1097,6 +1208,7 @@ static int mode_selftest(void) {
     setsid();
     signal(SIGTERM, SIG_IGN);
     pid_t g = fork();
+    if (g < 0) _exit(6);
     if (g == 0) {
       setsid();
       signal(SIGTERM, SIG_IGN);
@@ -1110,6 +1222,7 @@ static int mode_selftest(void) {
 #ifndef SPAR_TEST
     /* Only kill(-1) as the pool user stops this chain for sure, so the test build leaves it out. */
     pid_t c = fork();
+    if (c < 0) _exit(6);
     if (c == 0) {
       setsid();
       for (;;) { if (time(NULL) > until) _exit(0); pid_t f = fork(); if (f != 0) _exit(0); }
@@ -1117,7 +1230,12 @@ static int mode_selftest(void) {
 #endif
     _exit(0);
   }
-  waitpid(child, NULL, 0);
+  int status = 0;
+  /* The hostile processes must really have started, or a clean stop proves nothing. */
+  if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    kill_all();
+    die(6, "selftest: could not start its test processes");
+  }
   usleep(200000);
   if (kill_all()) die(6, "selftest: processes survived the stop");
   printf("selftest passed\n");

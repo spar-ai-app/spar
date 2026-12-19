@@ -183,6 +183,33 @@ async function grammar(t) {
   assert.match(r.stderr, /not a spar player user/);
   const staff = sync(t, 'claude', ['stop'], { env: { SPAR_TEST_GROUPS: '_sparclaude1,_sparclaude,everyone,staff' } });
   assert.equal(staff.status, 3, 'a pool user in staff is refused');
+  // Groups every local account is in (macOS nests everyone or localaccounts into Print Operator and a
+  // Public Folder share): setup lists them in shared-groups, and only a listed id and name passes.
+  const shared = path.join(t.lib, 'shared-groups');
+  const groups = extra => sync(t, 'claude', ['stop'], { env: { SPAR_TEST_GROUPS: '_sparclaude1,_sparclaude,everyone,localaccounts,' + extra } }).status;
+  assert.equal(groups('_lpoperator@100'), 3, 'with no shared-groups file, no extra group is allowed');
+  write(shared, '100 _lpoperator\n701 com.apple.sharepoint.group.1\n', 0o644);
+  assert.equal(groups('_lpoperator@100,com.apple.sharepoint.group.1@701'), 0, 'listed every-account groups are allowed');
+  assert.equal(groups('_lpoperator@101'), 3, 'a listed name with another id is refused');
+  assert.equal(groups('somegroup@100'), 3, 'an unlisted name is refused');
+  write(shared, '100 _lpoperator\n80 admin\n20 staff\n', 0o644);
+  for (const privileged of ['admin@80', 'staff@20']) assert.equal(groups(privileged), 3, privileged + ' is refused even when listed');
+  write(shared, '300 _sparcodex\n301 spar-owner\n302 _sparkeys\n', 0o644);
+  for (const own of ['_sparcodex@300', 'spar-owner@301', '_sparkeys@302']) assert.equal(groups(own), 3, own + ': spar\'s own groups are never shared');
+  for (const bad of ['100\n', 'x _lpoperator\n', '100 bad/name\n', '-1 _lpoperator\n']) {
+    write(shared, bad, 0o644);
+    assert.equal(groups('_lpoperator@100'), 3, 'malformed shared-groups is refused: ' + JSON.stringify(bad));
+  }
+  write(shared, '100 _lpoperator\n', 0o664);
+  assert.equal(groups('_lpoperator@100'), 3, 'a group-writable shared-groups is refused');
+  fs.rmSync(shared);
+  fs.symlinkSync(path.join(t.root, 'elsewhere'), shared);
+  assert.equal(groups('_lpoperator@100'), 3, 'a linked shared-groups is refused');
+  fs.unlinkSync(shared);
+  // Setup's privileged list is the launcher's.
+  const cList = /PRIVILEGED\[\] = \{([\s\S]*?)NULL \};/.exec(fs.readFileSync(path.join(repo, 'lib', 'ct6c', 'launcher.c'), 'utf8'))[1].match(/"([^"]+)"/g).map(x => x.slice(1, -1));
+  const shList = /^PRIVILEGED="([^"]+)"/m.exec(fs.readFileSync(path.join(repo, 'scripts', 'ct6c-setup.sh'), 'utf8'))[1].split(' ');
+  assert.deepEqual(shList, cList, 'setup and the launcher refuse the same privileged groups');
   const keysRun = sync(t, 'keys', ['run', 'a'.repeat(32)]);
   assert.equal(keysRun.status, 2, '_sparkeys cannot run players');
 }
@@ -381,6 +408,10 @@ async function lifeline(t) {
   assert(await waitFor(() => survivors(t).length === 0, 3000), 'stop left processes: ' + survivors(t));
   const self = sync(t, 'claude', ['selftest']);
   assert.equal(self.status, 0, self.stderr);
+  // A selftest whose hostile processes cannot start fails, rather than passing a stop of nothing.
+  const starved = sync(t, 'claude', ['selftest'], { env: { SPAR_TEST_NPROC: '1' } });
+  assert.equal(starved.status, 6, starved.stderr);
+  assert.match(starved.stderr, /could not start its test processes/);
   assert(await waitFor(() => survivors(t).length === 0, 3000), 'selftest left processes');
 }
 
