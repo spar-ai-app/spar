@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- A durable stop must wait for the player to exit and for guarded turn cleanup to finish, even when the scope check reports a violation.
 - Never test a kill loop against a fork-and-exit chain as your own uid, and cap RLIMIT_NPROC in any test that starts a fork loop. One escaped loop filled the Mac's process table until nothing could start.
 - A launcher that cleans up on lifeline close must not be killed by its caller first. Close the lifeline, and kill only as a late last resort.
 - Trace generic executable names to their callers and check player options in the spawn inventory. Record fake launches separately from successful checks so ignored probe failures still fail tests.
