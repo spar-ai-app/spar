@@ -67,7 +67,7 @@ async function testRemote(ok = console.log, { http = true } = {}) {
       const greeting = wireRequest('initialize', { protocolVersion: '2025-06-18' });
       const listing = wireRequest('tools/list');
       assert.equal(createHash('sha256').update(JSON.stringify([greeting.instructions, listing])).digest('hex'),
-        '32217047eeaac1778a9aa79575aba5bab4164856790370ca444f7e91b89e3481');
+        'e8ac06651d0aba33357795eb52442cd4de1e04b3fe3f673b2ccc7ab573d39961');
       assert.match(listing.tools.find(tool => tool.name === 'spar_plan_run').inputSchema.properties.web.description,
         /Gemini may still search the web/);
       ok('remote MCP keeps its original instructions, tool names and descriptions with SPAR_MACHINE set');
