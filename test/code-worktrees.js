@@ -157,6 +157,24 @@ test('glued home paths stay private in commits and deduplicated findings', async
   assert.equal(git(a, 'log', '-1', '--format=%s', 'HEAD^'), 'spar: turn 1 (Blue -I<path outside repo>)');
 });
 
+test('repos with a changes file or differently cased Changes path still append LATER findings to BUGS.md', async t => {
+  const cases = [
+    ['CHANGES', dir => fs.writeFileSync(path.join(dir, 'CHANGES'), 'v1\n')],
+    ['Changes', dir => { fs.mkdirSync(path.join(dir, 'Changes')); fs.writeFileSync(path.join(dir, 'Changes', 'v1.md'), 'v1\n'); }],
+    ['changes', dir => fs.writeFileSync(path.join(dir, 'changes'), 'v1\n')],
+  ];
+  for (const [label, setup] of cases) {
+    const { a } = fixture(t);
+    setup(a);
+    git(a, 'add', '.');
+    git(a, 'commit', '-qm', `add ${label}`);
+    const result = await match(a, undefined, () => 'Ready', () => 'LATER: Check copy | edit | Clearer\nVERDICT: PASS');
+    assert.equal(result.bugListError, '', label);
+    assert.equal(result.bugListPath, 'BUGS.md', label);
+    assert.equal(git(a, 'show', 'HEAD:BUGS.md'), `Check copy | edit | Clearer | ${result.gitInfo.branch}`, label);
+  }
+});
+
 test('repo paths through users, home or root folders stay readable', () => {
   const clean = require('../lib/finding-paths');
   for (const text of ['app/controllers/users/index.rb', 'src/home/page.tsx:12', 'my-app/root/x', 'lib\\users\\x.js'])

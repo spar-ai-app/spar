@@ -1,6 +1,7 @@
 // Claude Code SessionStart hook: prints a compact project status into Claude's context.
 // Kept small on purpose (it's added to every session).
 import fs from 'node:fs';
+import logs from '../../scripts/log-entries.js';
 import path from 'node:path';
 import { ROOT, STATE, IN_REVIEW, readJson } from './lib.mjs';
 
@@ -20,8 +21,8 @@ if (progress) {
   }
   parts.push(`## From PROGRESS.md\n${clip((keep.join('\n') || progress).trim(), 1800)}`);
 }
-const lessons = read('docs/LESSONS.md').split('\n').filter(l => /^\s*[-*\d]/.test(l));
-if (lessons.length) parts.push(`## Lessons (don't repeat these)\n${lessons.slice(-20).join('\n')}`);
+const lessons = logs.combined(ROOT, 'lessons').split('\n').filter(l => /^\s*[-*\d]/.test(l));
+if (lessons.length) parts.push(`## Lessons (don't repeat these)\n${lessons.slice(0, 20).join('\n')}`);
 
 const reviewsDir = path.join(ROOT, 'docs/reviews');
 let open = [];

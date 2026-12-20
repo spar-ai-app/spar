@@ -13,6 +13,7 @@ To also run one short chat match with your real `claude` and `codex` (uses your 
 **Working with AI agents:** read `AGENTS.md` first (Claude Code also loads `CLAUDE.md`). Turn on the commit checks once per clone with `git config core.hooksPath .githooks`.
 
 **Ground rules**
+- Add one file per entry in `changes/changelog/`, `changes/bugs/` or `changes/lessons/`. See [changes/README.md](changes/README.md) for the format.
 - No runtime dependencies. Node built-ins only.
 - Never touch people's credentials. spar runs the CLIs people already signed in to; it never reads or stores tokens.
 - The house rules in `lib/prompts.js` are the product. Changes there need a before/after example in the PR.

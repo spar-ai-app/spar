@@ -1,3 +1,13 @@
+## 2026-12-20 Separate log entries
+
+- Keep concurrent PRs from editing the same lines. Store one Markdown file per entry under changes/ and link each archive to its folder. Local merges also use union.
+- Show new entries before the archive with scripts/log-entries.js. Use Git history for committed files and file times for pending entries. Missing folders mean no new entries.
+- Lint entries everywhere and check archive additions when origin/main exists. Allow the initial links. Removing the guard leaves all history readable.
+- Test two branches merging, combined output, invalid entries and archive edits with and without the ref in test/log-entries.js.
+- Terminal, chat connector, phone, remote and PC code matches across accounts and providers share lib/match.js. Save LATER findings in one new changes/bugs/<branch timestamp>-later.md per match. Report the path and commit it on the match branch.
+- Refuse linked folders, create files exclusively and retry name collisions. Only a missing folder selects the existing BUGS.md behavior. Keep an empty .gitkeep so fresh clones retain the folder. No existing entries move.
+- Test consecutive fake matches, archive preservation, linked folders and fallback in test/test.js. Check the empty folder marker in test/log-entries.js.
+
 ## 2026-12-19 CLI version checks
 
 - Terminal, chat connector, phone, remote and PC callers share a 20-second limit across accounts and providers. Keep the version or null interface for metadata.

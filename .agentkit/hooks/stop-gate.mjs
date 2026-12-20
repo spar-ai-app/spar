@@ -42,7 +42,7 @@ if (cfg.stopGate.progressReminder && !s.progressNudged && !s.edits.includes('PRO
   s.progressNudged = true; writeJson(sessionFile, s);
   out({
     decision: 'block',
-    reason: 'Checks pass. Before finishing: briefly update your local, git-ignored PROGRESS.md (Now / Next / Known issues), and add a line to docs/LESSONS.md if you were corrected or hit a wrong assumption this session. Keep it short. Then finish.',
+    reason: 'Checks pass. Before finishing: briefly update your local, git-ignored PROGRESS.md (Now / Next / Known issues), and add a file in changes/lessons/ if you were corrected or hit a wrong assumption this session. Keep it short. Then finish.',
   });
 }
 writeJson(sessionFile, s);

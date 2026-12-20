@@ -1,0 +1,1 @@
+- Give each log entry its own file. GitHub can report a conflict when two branches append to the same file, even with a local union merge rule.

@@ -36,4 +36,4 @@ When reviewing your own work: fix BLOCKING and HIGH now, re-run the checks, and 
 
 End with one line: `VERDICT: PASS`, `VERDICT: CONCERNS`, or `VERDICT: BLOCKING`.
 
-If you found a mistake that a rule could have prevented, add one line to `docs/LESSONS.md`.
+If you found a mistake that a rule could have prevented, add one file in `changes/lessons/`.

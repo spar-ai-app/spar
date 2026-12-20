@@ -1,3 +1,4 @@
+Add new entries in [changes/changelog/](changes/changelog/).
 # Changelog
 
 ## Unreleased

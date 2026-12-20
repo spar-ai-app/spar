@@ -14,6 +14,6 @@ Guess-and-check fixes pile up junk and hide the real bug. Don't change code unti
 5. **Fix the cause, not the symptom.** No special cases that hide the error, no swallowing exceptions, no retry loops around a deterministic bug.
 6. **Verify.** The new test passes, the full checks pass, and the original steps no longer reproduce it.
 7. **Look for siblings.** Search for the same mistake elsewhere and fix those too.
-8. **Record it.** Add one line to `docs/LESSONS.md` if the cause was a wrong assumption another agent could repeat.
+8. **Record it.** Add one file in `changes/lessons/` if the cause was a wrong assumption another agent could repeat.
 
 Tell the user in plain words: what was wrong, why, and what you changed.
