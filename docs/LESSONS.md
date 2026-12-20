@@ -361,5 +361,11 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - An in-place CLI rewrite can leave the size, mtime and ctime unchanged within one clock tick. Read the version fresh for every lockdown decision and probe. Cache only successful reads for display or records.
 - Count committed sync batches because a finished apply can still roll back. Hold a test stream at the expected event instead of racing two timers.
 - Test sync rollback and partial progress separately. Force a row budget and check the saved offset, allow real watchdogs time for gated child processes, and wait for stream closure before reuse.
+<<<<<<< HEAD
+- A hub can migrate while a connector waits for a player. Test a write prepared before migration and executed after it. Checking only when opening the hub or receiving the call misses that race.
+- A changed install stamp does not guarantee a swap. Test a schema upgrade with a run held open and check the new worker answers before releasing the run.
+- SQLite TEMP triggers belong to the connection. Give each sign-in handler its own connection so a new handler cannot change the guard on an old prepared write.
+=======
 
 - `-c features.X=false` did not remove the shell tool from `codex exec`. Use `exec --disable` for both shell tools and `-c skills.include_instructions=false` to prevent skill reads.
+>>>>>>> origin/main

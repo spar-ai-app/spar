@@ -11,7 +11,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const { workerCommand, installStamp } = require('../lib/hub/mcp-front');
-const { openHub, addAccount } = require('../lib/hub/store');
+const { openHub, openHubReadOnly, addAccount, schemaVersion, restarting } = require('../lib/hub/store');
 
 // Tools the stand-in install adds to the real server. "wait" blocks the worker until a gate file
 // exists, so a call is still in flight while the code changes.
@@ -24,7 +24,15 @@ const sleeper = new Int32Array(new SharedArrayBuffer(4));
 while (!fs.existsSync(process.env.FIXTURE_GATE + '.reload')) Atomics.wait(sleeper, 0, 0, 20);
 ` : ''}
 const schema = { type: 'object', properties: {}, required: [], additionalProperties: false };
-module.exports = (tools, stops) => {
+module.exports = (tools, stops, db) => {
+  tools.set('spar_fixture_write', { description: 'Write after migration.', inputSchema: schema, run: () => {
+    const write = db.prepare("UPDATE provider_accounts SET label = 'Stale' WHERE label = 'Caller'");
+    fs.writeFileSync(process.env.FIXTURE_GATE + '.writing', '');
+    const sleeper = new Int32Array(new SharedArrayBuffer(4));
+    while (!fs.existsSync(process.env.FIXTURE_GATE + '.write')) Atomics.wait(sleeper, 0, 0, 20);
+    write.run();
+    return { wrote: true };
+  } });
   tools.set('spar_fixture_pid', { description: 'Worker pid.', inputSchema: schema, run: () => ({ pid: process.pid }) });
   tools.set('spar_fixture_wait', { description: 'Wait for the gate.', inputSchema: schema, run: () => {
     fs.writeFileSync(process.env.FIXTURE_GATE + '.started', '');
@@ -68,7 +76,7 @@ module.exports = async function testMcpReload(ok) {
   const hook = server.split('\n').find(line => line.includes('available.set(imageToolName, imageTool('))?.trim();
   assert.ok(hook);
   fs.writeFileSync(serverFile, "const fixtureTools = require('./fixture-tools');\n" +
-    server.replace(hook, hook + ' fixtureTools(available, stops);'));
+    server.replace(hook, hook + ' fixtureTools(available, stops, used);'));
   const fixtureFile = path.join(install, 'lib', 'hub', 'fixture-tools.js');
   const pkgFile = path.join(install, 'package.json');
   const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
@@ -92,7 +100,17 @@ module.exports = async function testMcpReload(ok) {
   const hub = path.join(root, 'hub');
   const db = openHub(hub);
   addAccount(db, 'test', 'Caller');
-  db.close();
+  db.exec('BEGIN');
+  try {
+    const write = db.prepare("UPDATE provider_accounts SET label = ? WHERE provider = 'test'");
+    db.prepare('DELETE FROM migrations WHERE version > ?').run(schemaVersion - 1);
+    assert.equal(write.run('Older').changes, 1);
+    db.exec('DELETE FROM migrations');
+    assert.equal(write.run('Empty').changes, 1);
+    db.prepare("INSERT INTO migrations VALUES (?, 'fixture')").run(schemaVersion + 1);
+    assert.throws(() => write.run('Newer'), { message: restarting });
+  } finally { db.exec('ROLLBACK'); db.close(); }
+  ok('guarded writes allow older or empty migration history and reject newer versions');
   const gate = path.join(root, 'gate');
   // A start timeout that is not a number falls back to the default instead of failing every reload.
   const env = { ...process.env, HOME: root, USERPROFILE: root, SPAR_HUB_DIR: hub, FIXTURE_GATE: gate, SPAR_MCP_CHECK_MS: '0',
@@ -100,6 +118,133 @@ module.exports = async function testMcpReload(ok) {
   delete env.SPAR_MCP_NO_RELOAD;
   delete env.SPAR_MCP_WORKER;
   const sqliteArgs = process.execArgv.filter(arg => arg === '--experimental-sqlite');
+  const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const gone = async pid => {
+    for (let tries = 0; tries < 250 && alive(pid); tries++) await delay(20);
+    assert.equal(alive(pid), false, `worker ${pid} is still running`);
+  };
+  // A pull replaces files without changing package.json. Keep a run alive through every check.
+  const upgrade = path.join(root, 'upgrade');
+  fs.cpSync(install, upgrade, { recursive: true });
+  const upgradeHub = path.join(root, 'upgrade-hub');
+  const migration = openHub(upgradeHub);
+  addAccount(migration, 'test', 'Caller');
+  // The old tool reads a table renamed by the upgrade.
+  const dir = path.join(upgrade, 'lib', 'hub');
+  const original = path.join(dir, 'fixture-tools.js');
+  migration.exec('CREATE TABLE old_data (value TEXT)');
+  fs.writeFileSync(original, fs.readFileSync(original, 'utf8').replace('run: () => ({ pid: process.pid })',
+    "run: () => ({ pid: process.pid, rows: db.prepare('SELECT * FROM old_data').all() })"));
+  // Use the real scheduler and lease heartbeat, with only the player held at a file gate.
+  const runEnv = { ...env, SPAR_HUB_DIR: upgradeHub, FAKE_STATE: root };
+  const runner = spawn(process.execPath, [...sqliteArgs, '--require', require.resolve('./fakes/connector-leases'), '-e', `
+    const { openHub, addAccount } = require('./lib/hub/store');
+    const { initialize, addRunTools } = require('./lib/hub/runs');
+    const db = openHub();
+    initialize(db);
+    const id = addAccount(db, 'local', 'Runner');
+    const tools = new Map();
+    addRunTools(db, { id, provider: 'local' }, tools, { local: true });
+    (async () => {
+      const { plan_id } = await tools.get('spar_plan_run').run({ task: 'upgrade', players: ['codex@fern'], turns: 1 });
+      await tools.get('spar_start_run').run({ plan_id, wait_seconds: 0 });
+    })();
+  `], { cwd: source, env: runEnv, timeout: 15000 });
+  let errors = '';
+  runner.stderr.on('data', chunk => { errors += chunk; });
+  const done = new Promise(resolve => runner.once('close', resolve));
+  const front = spawn(process.execPath, [...sqliteArgs, path.join(upgrade, 'bin', 'spar.js'), 'mcp', '--as', 'Caller'],
+    { env: { ...env, SPAR_HUB_DIR: upgradeHub } });
+  const output = require('node:readline').createInterface({ input: front.stdout })[Symbol.asyncIterator]();
+  const closed = new Promise(resolve => front.once('close', resolve));
+  const timeout = setTimeout(() => front.kill(), 15000);
+  let serial = 0;
+  const rpc = async (method, params) => {
+    front.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: ++serial, method, params }) + '\n');
+    for (;;) {
+      const message = JSON.parse((await output.next()).value);
+      if (message.id === serial) return message;
+    }
+  };
+  try {
+    assert.ok((await rpc('initialize', { protocolVersion: '2025-06-18' })).result);
+    const held = await rpc('tools/call', { name: 'spar_fixture_hold', arguments: {} });
+    const owner = JSON.parse(held.result.content[0].text).pid;
+    const initial = await rpc('tools/call', { name: 'spar_fixture_pid', arguments: {} });
+    assert.deepEqual(JSON.parse(initial.result.content[0].text), { pid: owner, rows: [] });
+    const before = installStamp(upgrade);
+    const store = path.join(dir, 'store.js');
+    const time = fs.statSync(store).mtime;
+    const version = migration.prepare('SELECT max(version) + 1 AS v FROM migrations').get().v;
+    const renamed = path.join(dir, 'renamed.js');
+    fs.renameSync(original, renamed);
+    fs.writeFileSync(renamed, fs.readFileSync(renamed, 'utf8').replace('old_data', 'new_data'));
+    fs.writeFileSync(original, "module.exports = require('./renamed');");
+    fs.writeFileSync(path.join(dir, 'version.js'), 'module.exports = ' + version);
+    fs.writeFileSync(store + '.new', fs.readFileSync(store, 'utf8')
+      .replace(/schemaVersion = \d+/, "schemaVersion = require('./version')")
+      .replace('function migrate(db, version) {', `function migrate(db, version) {
+        db.exec("ALTER TABLE old_data RENAME TO new_data");
+        db.prepare("INSERT INTO migrations VALUES (?, 'fixture')").run(schemaVersion);`));
+    fs.utimesSync(store + '.new', time, time);
+    fs.renameSync(store + '.new', store);
+    assert.notEqual(installStamp(upgrade), before);
+    for (let i = 0; i < 250 && !fs.existsSync(path.join(root, 'upgrade.started')) && runner.exitCode === null; i++) await delay(20);
+    assert.ok(fs.existsSync(path.join(root, 'upgrade.started')), errors);
+    const lease = migration.prepare("SELECT run_id, heartbeat FROM connector_run_leases WHERE resource = 'run' ORDER BY heartbeat DESC");
+    const active = lease.get();
+    migration.exec(`INSERT INTO connector_run_leases
+      SELECT 'expired', resource, writer, 0, NULL FROM connector_run_leases WHERE resource = 'run'`);
+    const updater = spawn(process.execPath, [...sqliteArgs, '-e', "require('./lib/hub/store').openHub().close()"],
+      { cwd: upgrade, env: runEnv, timeout: 10000 });
+    let notice = '';
+    updater.stderr.on('data', chunk => { notice += chunk; });
+    const updated = new Promise(resolve => updater.once('close', resolve));
+    for (let i = 0; i < 250 && updater.exitCode === null && !notice.includes('waiting'); i++) await delay(20);
+    const heartbeat = lease.get()?.heartbeat;
+    for (let i = 0; i < 250 && updater.exitCode === null && lease.get()?.heartbeat === heartbeat; i++) await delay(20);
+    const renewed = lease.get()?.heartbeat > heartbeat;
+    fs.writeFileSync(path.join(root, 'upgrade.finish'), '');
+    assert.equal(await updated, 0, notice);
+    assert.equal(await done, 0, errors);
+    const saved = migration.prepare('SELECT raw_json FROM matches WHERE id = ?').get(active.run_id);
+    assert.equal(JSON.parse(saved.raw_json).status, 'finished', errors);
+    assert.equal(migration.prepare('SELECT max(version) AS v FROM migrations').get().v, version);
+    const { turns } = require('../lib/hub/matches').matchDetails(migration, saved);
+    assert.deepEqual(turns.flatMap(turn => turn.attempts.map(attempt => attempt.reply)), ['Reply from codex@fern']);
+    assert.ok(renewed, 'the old worker must renew its lease while migration waits');
+    assert.deepEqual(lease.all(), []);
+    assert.match(notice, /spar is waiting for 1 running run to finish before updating its data/);
+    ok('an old worker saves its reply exactly once before a new process migrates the hub');
+    let pid;
+    let failures = 0;
+    for (let i = 0; i < 6; i++) {
+      const answer = await rpc('tools/call', { name: 'spar_fixture_pid', arguments: {} });
+      if (answer.result && !answer.result.isError) pid = JSON.parse(answer.result.content[0].text).pid;
+      else failures++;
+      if (pid && pid !== owner) break;
+    }
+    assert.ok(pid && pid !== owner, `stamp changed but the held run blocked reload, ${failures} failed calls`);
+    assert.ok(alive(owner));
+    fs.writeFileSync(gate + '.release', '');
+    await gone(owner);
+    ok('a schema upgrade routes new calls to a fresh worker while the original worker drains');
+  } finally {
+    runner.kill();
+    migration.close();
+    fs.writeFileSync(gate + '.release', '');
+    front.stdin.end();
+    await closed;
+    clearTimeout(timeout);
+    fs.unlinkSync(gate + '.release');
+  }
+  const stat = fs.statSync;
+  const fixed = stat(fixtureFile);
+  try {
+    fs.statSync = (file, ...args) => file === fixtureFile ? fixed : stat(file, ...args);
+    fs.writeFileSync(fixtureFile, fixtureTools({}).replace('Worker pid.', 'Worker PID.'));
+    assert.notEqual(installStamp(install), stamp);
+  } finally { fs.statSync = stat; }
   const child = spawn(process.execPath, [...sqliteArgs, path.join(install, 'bin', 'spar.js'), 'mcp', '--as', 'Caller'], { env });
   let stderr = '';
   child.stderr.setEncoding('utf8').on('data', text => { stderr += text; });
@@ -140,11 +285,6 @@ module.exports = async function testMcpReload(ok) {
   };
   const names = async () => (await request('tools/list', {})).result.tools.map(tool => tool.name);
   const changes = () => received.filter(message => message.method === 'notifications/tools/list_changed').length;
-  const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
-  const gone = async pid => {
-    for (let tries = 0; tries < 250 && alive(pid); tries++) await delay(20);
-    assert.equal(alive(pid), false, `worker ${pid} is still running`);
-  };
   try {
     const hello = await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'reload-test', version: '1' } });
     assert.equal(hello.result.serverInfo.version, pkg.version);
@@ -260,6 +400,54 @@ module.exports = async function testMcpReload(ok) {
     assert.match(stderr, /updated spar server started/);
     ok('after the front gave up, a changed install is started and serves requests again');
 
+    const stale = openHub(hub);
+    const writer = openHub(hub);
+    const old = (await call('spar_fixture_pid')).pid;
+    const writing = request('tools/call', { name: 'spar_fixture_write', arguments: {} });
+    for (let i = 0; i < 250 && !fs.existsSync(gate + '.writing'); i++) await delay(20);
+    assert.ok(fs.existsSync(gate + '.writing'));
+    const nextVersion = stale.prepare('SELECT max(version) + 1 AS version FROM migrations').get().version;
+    stale.prepare("INSERT INTO migrations VALUES (?, 'fixture')").run(nextVersion);
+    fs.writeFileSync(gate + '.write', '');
+    const blocked = await writing;
+    assert.equal(stale.prepare('SELECT label FROM provider_accounts').get().label, 'Caller');
+    stale.close();
+    try {
+      assert.throws(() => writer.exec('DELETE FROM provider_accounts'), /spar was updated/);
+      for (const open of [openHub, openHubReadOnly]) assert.throws(() => open(hub), { code: 'SPAR_HUB_NEWER' });
+    } finally { writer.close(); }
+    const restarting = 'spar was updated. This connector is restarting; try again in a moment.';
+    assert.equal(blocked.result.content[0].text, restarting);
+    const retry = await request('tools/list', {});
+    assert.equal(retry.error?.message, restarting);
+    const starting = spawn(process.execPath, [...sqliteArgs, path.join(install, 'bin', 'spar.js'), 'mcp', '--as', 'Caller'], { env });
+    const lines = require('node:readline').createInterface({ input: starting.stdout })[Symbol.asyncIterator]();
+    const deadline = setTimeout(() => starting.kill(), 10000);
+    let attempt = 0;
+    const initialize = () => starting.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: ++attempt, method: 'initialize',
+      params: { protocolVersion: '2025-06-18' } }) + '\n');
+    try {
+      initialize();
+      assert.equal(JSON.parse((await lines.next()).value).error.message, restarting);
+      const storeFile = path.join(install, 'lib', 'hub', 'store.js');
+      fs.writeFileSync(storeFile, fs.readFileSync(storeFile, 'utf8').replace(/schemaVersion = \d+/, 'schemaVersion = ' + nextVersion));
+      for (;;) {
+        initialize();
+        const answer = JSON.parse((await lines.next()).value);
+        assert.equal(answer.id, attempt);
+        if (answer.result) {
+          assert.equal(answer.result.serverInfo.name, 'spar');
+          break;
+        }
+        assert.equal(answer.error?.message, restarting);
+        await delay(30);
+      }
+    } finally { clearTimeout(deadline); starting.stdin.end(); }
+    let fresh;
+    for (let i = 0; i < 10 && !fresh; i++) fresh = (await call('spar_fixture_pid')).pid;
+    assert.ok(fresh && fresh !== old);
+    ok('stdio refuses a stale write and reloads compatible code on the same pipes');
+
     // Every request got exactly one answer, under its own id.
     const answered = received.filter(message => !message.method).map(message => message.id);
     assert.deepEqual(answered.toSorted((a, b) => a - b), Array.from({ length: id }, (_, i) => i + 1));
@@ -267,6 +455,7 @@ module.exports = async function testMcpReload(ok) {
     assert.equal(await exited, 0, stderr);
     ok('the front keeps every request id exactly once and exits cleanly when the client closes');
   } finally {
+    fs.writeFileSync(gate + '.write', '');
     fs.writeFileSync(gate, '');
     fs.writeFileSync(gate + '.reload', '');
     child.kill();
