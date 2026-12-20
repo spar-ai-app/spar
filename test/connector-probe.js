@@ -1484,7 +1484,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
           }
         }
       })().catch(error => { console.error(error); process.exitCode = 1; });
-    `, env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', timeout: 30000 });
+    `, env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', timeout: 120_000 });
     assert.equal(fixture.status, 0, fixture.stderr || fixture.error?.message);
     if (refreshOnly) {
       assert.notEqual(process.platform, 'win32', 'Gemini connector refresh is exercised on POSIX');

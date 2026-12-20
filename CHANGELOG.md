@@ -4,6 +4,8 @@
 
 - spar reads the installed CLI version each time it checks or records a lockdown pass. It also reads the version before each image safety check. Only hub run records reuse successful version checks.
 - spar now waits up to 20 seconds for CLI versions and tells you when agy takes too long to reply.
+
+- Sync, connector and local player tests now tolerate busy machines more reliably.
 - During a code turn, `spar stop` now rolls back edits outside `--write-scope` and commits allowed work before exiting.
 - macOS: the player launcher no longer stops itself when it stops a player's processes, which made the setup's final check fail.
 - macOS: the player-user setup no longer stops on built-in groups that every account on the Mac belongs to, such as Print Operator.
