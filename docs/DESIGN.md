@@ -1,3 +1,15 @@
+## 2026-12-20 Connector reload
+
+- Restart any desktop or remote front running from before this fix once. Updating files cannot change the front already in memory.
+- On main, mcp-reload saw the stamp change after module replacements and a table rename, but an active run blocked the swap and six calls failed. After migration, route new calls to a compatible worker. Ordinary updates still wait for runs.
+- In lib/hub/store.js check run leases under the migration write lock. Release the lock between checks so workers can renew leases, save results and release leases before migration. Ignore expired leases. After two minutes, leave the hub unchanged and ask the caller to retry.
+- In test/mcp-reload.js hold a real connector run while another process opens the hub. Check that its heartbeat advances and its reply is saved exactly once before migration.
+- Give each remote OAuth generation its own guarded hub connection. In remote-reload, check a prepared write from the old generation after promotion and run the original RUNS smoke test separately.
+- Keep stdio in mcp-front and HTTP, OAuth and the open tunnel in remote/front. Replace only workers and the remote sign-in handler. Never replay tool calls.
+- Check the live schema before dispatch and after taking the write lock. Temporary SQLite triggers guard prepared writes on each connection, including calls already running. Reload the guard with the remote sign-in handler. Report a retry while compatible code is unavailable. No persistent schema changes.
+- Fingerprint file contents too. Keep startup checks and let retired workers close outstanding requests. A broken install must leave the connection available for a later update.
+- In mcp-reload and remote-reload, upgrade a temporary hub under a live desktop connector and PRIVATE and RUNS phone and web sessions. Check retry, worker replacement and reuse of the same connection across accounts and providers. Check a same-size edit with identical file times and a stale prepared write. Terminal and PC launches use these same servers.
+
 ## 2026-12-19 CLI version checks
 
 - Terminal, chat connector, phone, remote and PC callers share a 20-second limit across accounts and providers. Keep the version or null interface for metadata.

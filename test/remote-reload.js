@@ -238,7 +238,8 @@ async function runScenario() {
   const { servers, counters, tailscaleHost, quickHost, retirement } = global.__remoteReloadFake;
   const install = process.env.TEST_INSTALL;
   const gate = process.env.FIXTURE_GATE;
-  const mode = process.env.TEST_SCENARIO;
+  const schemaUpgrade = ['private-schema', 'runs-schema'].includes(process.env.TEST_SCENARIO);
+  const mode = process.env.TEST_SCENARIO.replace('-schema', '');
   const wallClock = Date.now;
   let clockOffset = 0;
   Date.now = () => wallClock() + clockOffset;
@@ -266,6 +267,10 @@ async function runScenario() {
   const fixtureFile = path.join(install, 'lib', 'remote', 'fixture-tools.js');
   const oauthFile = path.join(install, 'lib', 'remote', 'oauth.js');
   const oauthSource = fs.readFileSync(oauthFile, 'utf8');
+  if (schemaUpgrade) {
+    fs.writeFileSync(oauthFile, oauthSource.replace('previousSession) {', `previousSession) {
+      global.__oldWrite ??= db.prepare("UPDATE provider_accounts SET label = 'Stale' WHERE provider = 'remote'");`));
+  }
   const metadata = async () => (await fetch(issuer + '/.well-known/oauth-authorization-server')).json();
   const basicRegistration = () => fetch(issuer + '/register', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -483,6 +488,28 @@ async function runScenario() {
       assert.equal(response.body.result.serverInfo.version, pkg.version);
       assert.equal((await callTool(alpha.access_token, 'spar_fixture_pid')).data.pid, process.pid);
       assert.equal((await metadata()).fixture_oauth, undefined);
+      assert.equal((await basicRegistration()).status, 201);
+      return;
+    }
+    if (schemaUpgrade) {
+      const before = (await callTool(alpha.access_token, 'spar_fixture_pid')).data;
+      assert.notEqual(before.pid, process.pid);
+      assert.equal(before.version, pkg.version);
+      const migration = openHub();
+      const nextVersion = migration.prepare('SELECT max(version) + 1 AS version FROM migrations').get().version;
+      migration.prepare("INSERT INTO migrations VALUES (?, 'fixture')").run(nextVersion);
+      migration.close();
+      const retry = await rpcRaw(alpha.access_token, 'tools/list');
+      assert.equal(retry.body.error?.message, 'spar was updated. This connector is restarting; try again in a moment.');
+      const file = path.join(install, 'lib', 'hub', 'store.js');
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/schemaVersion = \d+/, 'schemaVersion = ' + nextVersion));
+      await waitGone(before.pid, 8000);
+      const after = (await callTool(alpha.access_token, 'spar_fixture_pid')).data;
+      assert.notEqual(after.pid, before.pid);
+      assert.ok(global.__oldWrite);
+      assert.throws(() => global.__oldWrite.run(), /spar was updated|closed|finalized/i);
+      assert.equal(counters.listens, 1);
+      assert.equal(counters.funnelStops, 0);
       assert.equal((await basicRegistration()).status, 201);
       return;
     }
@@ -1249,6 +1276,10 @@ async function testRemoteReload(ok = console.log) {
     }
   };
 
+  runSub('runs-schema');
+  ok('RUNS keeps the listener, tunnel and token across a hub upgrade');
+  runSub('private-schema');
+  ok('PRIVATE keeps the listener, tunnel and token across a hub upgrade');
   runSub('probe-crash');
   ok('remote reload recovers once when the worker crashes during a work probe');
   runSub('stamp-error');

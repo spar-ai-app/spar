@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Desktop and remote connectors reload after a spar update, even when another process upgrades the hub first. Before updating its data, spar waits up to two minutes for active runs to save their results. If runs are still active, spar asks you to try again. The desktop connection and open remote tunnel stay up. If a call needs a retry, spar tells you.
+
 - spar reads the installed CLI version each time it checks or records a lockdown pass. It also reads the version before each image safety check. Only hub run records reuse successful version checks.
 - spar now waits up to 20 seconds for CLI versions and tells you when agy takes too long to reply.
 
