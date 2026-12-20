@@ -6,6 +6,14 @@
 - In test/agy-busy.js count default and cached launches, retry timeouts and reject stale passes after a rewrite with identical file metadata.
 - Test a four-second agy reply and a hung agy in test/agy-busy.js. Report timeouts separately in connector and Gemini code refusals. Keep missing versions and launcher contention distinct.
 
+## 2026-12-19 Sync and local fixture timing
+
+- Keep terminal, connector, phone, remote and PC behavior unchanged across accounts and providers. Only tests and docs change.
+- Round 1 checks a saved offset in batch three, budgets real time for both gated processes and checks that answer text cancels the thought timer.
+- Count committed sync batches, drive detached slices with a test clock and check the lease while the worker waits. Keep the interrupted snapshot, resume, cap and deadline assertions.
+- Hold Qwen after its first thought until cancellation. Allow the connector fixture 120 seconds to finish.
+- Run all four cases with every CPU busy, then lint and the suite. Restore test settings and stop only the load processes started here.
+
 ## 2026-12-19 Durable stop during a code turn
 
 - Terminal code matches on the host must stop the active player, finish guarded scope rollback or commit allowed edits, then report stopped without retrying. This applies across players and profiles. Chat connectors, phone, remote and PC chat runs do not run scoped code turns.

@@ -150,7 +150,10 @@ module.exports = function testSyncFixes(ok) {
     ['large snapshots apply in bounded transactions, an interrupted tick keeps its progress and a time budget stops early', () => {
       const g = group();
       const apply = data.apply;
+      const chunkMs = sync.timing.chunkMs;
       try {
+        // Keep the 50-row limit and the explicit tick deadline independent of disk speed.
+        sync.timing.chunkMs = Infinity;
         sync.limits.changes = 50;
         const a = g.hub('a');
         const b = g.hub('b');
@@ -160,19 +163,24 @@ module.exports = function testSyncFixes(ok) {
         tick(a);
         g.join(b, a);
         const sizes = [];
-        let applied = 0;
-        data.apply = (db, device, changes, ...rest) => {
-          // Simulate the worker being killed after two finished batches. Count only finished calls:
-          // a slow machine splits a batch into several calls, and those must not bring the kill forward.
-          if (applied >= 100) throw new Error('simulated worker kill');
+        const sender = sync.config(a).device;
+        const progress = b.prepare('SELECT seq FROM sync_peers WHERE device = ?');
+        let split = false;
+        data.apply = (db, device, changes, maps, check, prepared, limit) => {
+          if (split) throw new Error('simulated worker kill');
           sizes.push(changes.length);
-          const complete = apply(db, device, changes, ...rest);
-          if (complete) applied += changes.length;
+          // Exhaust the row budget inside batch three, then interrupt its next transaction.
+          const budget = progress.get(sender)?.seq === 2 ? 7 : limit;
+          const complete = apply(db, device, changes, maps, check, prepared, budget);
+          split = complete === false;
           return complete;
         };
         try { tick(b); } finally { data.apply = apply; }
-        assert.ok((peerOf(sync.status(b), a)?.seq ?? 0) >= 2, 'the interrupted tick kept its finished batches');
+        assert.equal(peerOf(sync.status(b), a)?.seq, 2, 'the interrupted tick kept its finished batches');
         assert.ok(column(b, 'SELECT count(*) FROM messages')[0] > 0);
+        assert.ok(split, 'apply returned false before interruption');
+        const cursor = b.prepare('SELECT value FROM sync_settings WHERE key = ?').get('receive:' + sender);
+        assert.equal(JSON.parse(cursor?.value ?? 'null')?.offset, 7, 'saved seven changes inside batch three');
         assert.ok(Math.max(...sizes) <= 50);
         tick(b);
         assert.equal(column(b, 'SELECT count(*) FROM messages')[0], 400);
@@ -187,6 +195,7 @@ module.exports = function testSyncFixes(ok) {
         assert.equal(column(c, 'SELECT count(*) FROM messages')[0], 400);
       } finally {
         data.apply = apply;
+        sync.timing.chunkMs = chunkMs;
         g.close();
       }
     }],

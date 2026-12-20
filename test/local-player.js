@@ -657,28 +657,43 @@ module.exports = async function localTests(ok, sqlite) {
     const thinking = local.makePlayer('qwen');
     const progress = [], output = [], provenance = {};
     options.reasoning = ['private thought', 'hidden'];
-    options.thinkDelay = 80;
-    await assert.rejects(thinking.play({ prompt: 'Think', localLimits: { think: 35 }, provenance,
-      onOutput: message => { if (message) progress.push(message); }, onText: text => output.push(text) }),
-    { code: 'local_think_timeout', message: /Qwen thought for .*about 5 tokens.*without starting its answer.*spar keys set local@qwen --max-think-minutes 12/ });
-    assert.deepEqual(progress, ['Qwen is thinking (about 5 tokens, 0 s)']);
-    assert.deepEqual(output, []);
-    assert(!JSON.stringify(provenance).includes('private thought'));
-    assert(!('max_tokens' in state.chats.at(-1)));
-    for (let i = 0; i < 100 && state.inFlight; i++) await require('node:timers/promises').setTimeout(10);
-    assert.equal(state.inFlight, 0);
-    options.thinkDelay = 1;
-    options.delay = 40;
-    const answer = await thinking.play({ prompt: 'Answer', localLimits: { think: 60 },
-      onOutput: message => { if (message) progress.push(message); } });
-    assert.equal(answer.text, 'Blue Lake Supply');
-    assert.equal(progress.length, 2);
+    options.hangAfterThought = true;
+    try {
+      await assert.rejects(thinking.play({ prompt: 'Think', localLimits: { think: 35 }, provenance,
+        onOutput: message => { if (message) progress.push(message); }, onText: text => output.push(text) }),
+      { code: 'local_think_timeout', message: /Qwen thought for .*about 5 tokens.*without starting its answer.*spar keys set local@qwen --max-think-minutes 12/ });
+      assert.deepEqual(progress, ['Qwen is thinking (about 5 tokens, 0 s)']);
+      assert.deepEqual(output, []);
+      assert(!JSON.stringify(provenance).includes('private thought'));
+      assert(!('max_tokens' in state.chats.at(-1)));
+      await state.closed;
+      assert.equal(state.inFlight, 0);
+    } finally { delete options.hangAfterThought; }
+
+    // Advance only the thought timer when the first answer text arrives.
+    const { setTimeout, clearTimeout } = global;
+    const think = 60_001;
+    let pending;
+    try {
+      global.setTimeout = (callback, ms, ...args) => {
+        if (ms !== think) return setTimeout(callback, ms, ...args);
+        pending = callback;
+        return callback;
+      };
+      global.clearTimeout = timer => {
+        if (timer === pending) pending = undefined;
+        else clearTimeout(timer);
+      };
+      const answer = await thinking.play({ prompt: 'Answer', localLimits: { think },
+        onOutput: message => { if (message) progress.push(message); },
+        onText: () => pending?.() });
+      assert.equal(answer.text, 'Blue Lake Supply');
+      assert.equal(progress.length, 2);
+    } finally { Object.assign(global, { setTimeout, clearTimeout }); }
     const visible = await run(['--left', id, '--turns', '1', 'Answer directly'], '', true, { SPAR_HUB_DIR: path.join(home, 'thinking-hub') });
     assert.equal(visible.err.match(/Qwen is thinking \(about 5 tokens, 0 s\)/g)?.length, 1);
     assert.doesNotMatch(visible.out + visible.err, /private thought|hidden/);
     delete options.reasoning;
-    delete options.thinkDelay;
-    options.delay = 5;
     assert.equal(thinking.max_think_minutes, 6);
     assert.equal(keys.thinkMinutes({ maxMinutes: 3 }), 2);
     assert.equal(require('../lib/local-slot').speed(url)?.prompt, undefined);

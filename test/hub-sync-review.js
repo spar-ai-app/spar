@@ -1277,18 +1277,26 @@ async function testSyncReview(ok) {
     ['detached catch-up spans slices, stops at its cap, and resumes every batch once', async () => {
       const g = group();
       const originalNodeOptions = process.env.NODE_OPTIONS;
+      const originalClock = process.env.SPAR_FIXTURE_CATCH_UP;
+      const chunkMs = sync.timing.chunkMs;
+      const slices = path.join(g.dir, 'slices');
+      const gate = path.join(g.dir, 'hold');
       const flags = process.execArgv.filter(arg => arg === '--experimental-sqlite');
       const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-      function schedule(db, timeout, catchUpMs) {
+      function schedule(db, sliceMs = 10_000, count = 12) {
+        const catchUpMs = count * sliceMs;
+        fs.writeFileSync(slices, '');
+        process.env.SPAR_FIXTURE_CATCH_UP = JSON.stringify({ slices, gate, catchUpMs });
         return new Promise((resolve, reject) => {
-          const watchdog = setTimeout(() => reject(new Error('detached sync did not finish')), 10000);
-          assert.equal(sync.scheduleSync(db, { detached: true, timeout, catchUpMs,
+          const watchdog = setTimeout(() => reject(new Error('detached sync did not finish')), catchUpMs + 10_000);
+          assert.equal(sync.scheduleSync(db, { detached: true, timeout: 2 * sliceMs, catchUpMs,
             onDone() { clearTimeout(watchdog); resolve(); },
             onError(error) { clearTimeout(watchdog); reject(error); }
           }), true);
         });
       }
       try {
+        sync.timing.chunkMs = Infinity;
         const sender = g.hub('sender');
         const receiver = g.hub('receiver');
         sync.configure(sender, g.shared, { key: Buffer.alloc(32, 17), keystore });
@@ -1301,12 +1309,16 @@ async function testSyncReview(ok) {
         receiver.exec(`CREATE TABLE applied_batches (seq INTEGER);
           CREATE TRIGGER audit_received AFTER INSERT ON sync_peers
           WHEN new.seq > 0 BEGIN INSERT INTO applied_batches VALUES (new.seq); END;`);
-        const preload = path.join(__dirname, 'fakes', 'sync-worker.cjs');
+        const preload = path.join(__dirname, 'fakes', 'sync-catch-up.cjs');
         process.env.NODE_OPTIONS = `--require "${preload.replaceAll('\\', '/')}"`;
-        const capped = schedule(receiver, 240, 1000);
+        fs.writeFileSync(gate, '');
+        // Both real watchdogs must outlast two 30 s child calls while slice two waits.
+        const capped = schedule(receiver, 45_000, 4);
         // Attach the rejection handler immediately while observing the running worker.
         capped.catch(() => {});
-        for (let i = 0; !lease(receiver) && i < 100; i++) await wait(10);
+        while (fs.statSync(slices).size < 2) {
+          await Promise.race([wait(10), capped.then(() => assert.fail('worker ended before its second slice'))]);
+        }
         const active = lease(receiver);
         assert.ok(active);
         assert.equal(sync.scheduleSync(receiver, { detached: true }), false);
@@ -1314,39 +1326,42 @@ async function testSyncReview(ok) {
           const db = require('./lib/hub/store').openHub(process.argv[1]);
           console.log(require('./lib/hub/sync').scheduleSync(db, { detached: true }));
           db.close();
-        `, sync.dbFolder(receiver)], { encoding: 'utf8', timeout: 3000 });
+        `, sync.dbFolder(receiver)], { encoding: 'utf8', timeout: 30_000 });
         assert.equal(other.status, 0, other.stderr);
         assert.equal(other.stdout.trim(), 'false', 'another capture process must skip an active lease');
-        for (let i = 0; !sync.status(receiver).peers[0]?.seq && i < 100; i++) await wait(10);
-        if (!sync.status(receiver).peers[0]?.seq) await capped;
         addProject(receiver, 'Local capture', '', date);
         const cli = spawnSync(process.execPath, [...flags, path.join(__dirname, '../bin/spar.js'),
-          'hub', 'sync', 'status'], { encoding: 'utf8', timeout: 3000,
+          'hub', 'sync', 'status'], { encoding: 'utf8', timeout: 30_000,
           env: { ...process.env, SPAR_HUB_DIR: sync.dbFolder(receiver) } });
         assert.equal(cli.status, 0, cli.stderr);
         const peer = JSON.parse(cli.stdout).peers.find(peer => peer.device === sync.config(sender).device);
         assert.ok(peer, cli.stdout);
         assert.equal(peer.published_seq, 10);
         assert.ok(peer.seq < peer.published_seq);
+        fs.unlinkSync(gate);
         await capped;
         const partial = sync.status(receiver).peers[0].seq;
-        assert.ok(partial > 1 && partial < 10, `cap committed ${partial} of 10 batches`);
+        assert.equal(partial, 4);
+        assert.equal(fs.statSync(slices).size, 4);
         assert.equal(lease(receiver), null);
-        await schedule(receiver, 320, 6000);
+        await schedule(receiver);
         assert.deepEqual(column(receiver, 'SELECT seq FROM applied_batches ORDER BY rowid'),
           Array.from({ length: 10 }, (_, i) => i + 1));
         assert.equal(lease(receiver), null);
         assert.equal(sync.status(receiver).peers[0].seq, 10);
         assert.equal(receiver.prepare("SELECT count(*) AS count FROM projects WHERE name = 'Local capture'").get().count, 1);
-        const started = performance.now();
-        await schedule(receiver, 320, 6000);
-        assert.ok(performance.now() - started < 2000, 'caught-up work ends on the short tick');
+        await schedule(receiver);
+        assert.equal(fs.statSync(slices).size, 1, 'caught-up work ends on the first slice');
 
         const fresh = g.hub('fresh');
         g.join(fresh, sender);
-        await schedule(fresh, 240, 6000);
+        await schedule(fresh);
         assert.equal(sync.status(fresh).peers.find(peer => peer.device === sync.config(sender).device)?.seq, 10);
       } finally {
+        sync.timing.chunkMs = chunkMs;
+        fs.rmSync(gate, { force: true });
+        if (originalClock === undefined) delete process.env.SPAR_FIXTURE_CATCH_UP;
+        else process.env.SPAR_FIXTURE_CATCH_UP = originalClock;
         if (originalNodeOptions === undefined) delete process.env.NODE_OPTIONS;
         else process.env.NODE_OPTIONS = originalNodeOptions;
         g.close();

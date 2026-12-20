@@ -27,7 +27,10 @@ function fixture(options = {}) {
     }
     state.inFlight++;
     state.maxConcurrency = Math.max(state.maxConcurrency, state.inFlight);
-    res.once('close', () => { state.inFlight--; });
+    state.closed = new Promise(resolve => res.once('close', () => {
+      state.inFlight--;
+      resolve();
+    }));
     let body = '';
     for await (const chunk of req) body += chunk;
     if (options.secret && body.includes(options.secret)) return end(400);
@@ -43,6 +46,7 @@ function fixture(options = {}) {
     for (const reasoning_content of options.reasoning || []) {
       if (res.destroyed) return;
       send({ choices: [{ delta: { reasoning_content, content: '' } }] });
+      if (options.hangAfterThought) return;
       await delay(options.thinkDelay || 0);
     }
     for (const part of options.parts || ['Blue ', 'Lake ', 'Supply']) {
