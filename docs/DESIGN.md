@@ -1,3 +1,24 @@
+## 2026-12-20 Codex 0.179 refusal evidence
+
+- Recipe codex-exec-readonly-7 replaces the earlier exec rules below. Existing passes expire. Keep the lockdown switches and web capability checks.
+- Terminal chat, live chat connectors and probes share connector-recipes.js for every Codex account on Mac and PC, including phone and remote clients. Other providers keep their own checks.
+- Require an item.completed host-disabled error and at least one stderr router refusal line per completed exec. Count completions without IDs. Missing stderr, incomplete calls, unreadable or unterminated stdout, outcome fields anywhere in nested events, command output or other tool activity anywhere in that turn blocks the reply.
+- Test started-only and bare warnings, malformed lines before exec, trailing fragments and nested output in terminal, connector and probe streams. Test two calls with two lines and with one, missing warning or stderr, envelope success and output fields in the connector runner. Keep counts local to each turn. Roll back checker and tests together if the CLI format changes.
+
+## 2026-12-20 Codex lockdown round 3
+
+- Accept recipe 6 for web-off use when both controls and locked-off pass and locked-on lacks only search evidence with a confirmed disabled host. Keep the failed search in the report. Any breach or other failure blocks both modes.
+- Save web_off and web_on in the Codex report and pass file. Earlier full passes still cover both. Reprobe to replace a result.
+- Check web at connector selection and launch for every Codex profile on desktop, chat, phone and remote on Mac and PC. Leave Claude and Gemini eligible. Terminal probes report limited support. Direct terminal chat still requires search evidence.
+- Exercise both capabilities, missing evidence, breaches in either half, started errors and unsupported switches with fake CLIs. Revert the change and clear limited passes before using older readers.
+
+## 2026-12-20 Codex chat lockdown round 2
+
+- Recipe 6 disables the code-mode host, computer use, plugins, apps and browser use even with web on. Terminal chat, chat connectors, phone and remote runs on Mac and PC use the same rule for every Codex account. Other providers and code and image generation keep their own policies.
+- Ignore user config. Connector turns and locked probes also create a private empty config with only the account's auth link. Setup errors stop launch. Only the positive control loads the synthetic MCP server.
+- Codex 0.179 can report a built-in exec tool_call even when the host refuses it. Defer the verdict until the stream ends. Apply the recipe 7 evidence rule above. Any command execution, command output or file change disqualifies the exception, including a failed probe edit. Reject js and other unlisted tools immediately.
+- Test exact switches, config isolation, both refusal signals and missing evidence in probe and run streams. Web still requires a completed search. Earlier passes expire. Keep connectors blocked if the fresh probe fails.
+
 ## 2026-12-20 Connector reload
 
 - Restart any desktop or remote front running from before this fix once. Updating files cannot change the front already in memory.

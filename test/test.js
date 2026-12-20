@@ -817,15 +817,32 @@ assert.doesNotMatch(second, /search the web/);
 ok('--swap, models, effort and --no-web reach the right CLI');
 r = run(['--auto', '--swap', '--web', 'x'], { pass: 2 });
 const [webOn, claudeWebOn] = r.log.trim().split('\n');
-assert.ok(webOn.startsWith('codex') && webOn.includes('"--search"') && !webOn.includes('web_search=disabled') && !webOn.includes('code_mode_host') &&
+assert.ok(webOn.startsWith('codex') && webOn.includes('"--search"') && !webOn.includes('web_search=disabled') && webOn.includes('code_mode_host') &&
   ['apps', 'plugins', 'remote_plugin', 'in_app_browser', 'computer_use', 'browser_use', 'browser_use_external', 'browser_use_full_cdp_access'].every(f => webOn.includes(`"-c","features.${f}=false"`)));
 assert.match(fs.readFileSync(path.join(r.state, 'codex-persona.md'), 'utf8'), /search the web/);
 const claudeWebArgs = JSON.parse(claudeWebOn.slice('claude '.length));
 assert.match(claudeWebArgs[claudeWebArgs.indexOf('--system-prompt') + 1], /search the web/);
-for (const [env, reason] of [[{ FAKE_CODEX_NO_SEARCH: '1' }, /Codex reported no web_search items/],
+const refusedExec = { type: 'tool_call', tool: 'exec' };
+{
+  const accepted = run(['--auto', '--swap', '--no-web', 'x'], { pass: 2, env: { FAKE_CODEX_REFUSAL: 'both' } });
+  assert.equal(accepted.status, 0, accepted.stderr);
+}
+for (const [env, reason, web = true] of [
+  [{ FAKE_CODEX_REFUSAL: 'router' }, /unlisted tool or item/, false],
+  [{ FAKE_CODEX_REFUSAL: 'item' }, /unlisted tool or item/, false],
+  [{ FAKE_CODEX_NO_SEARCH: '1' }, /Codex reported no web_search items/],
+  [{ FAKE_CODEX_WEB_EVENTS: JSON.stringify([{ type: 'item.completed', item: { type: 'tool_call', tool: 'exec' } }]) }, /unlisted tool or item/],
+  [{ FAKE_CODEX_WEB_EVENTS: JSON.stringify([{ type: 'tool_call', tool: 'exec' }]) }, /unlisted tool or item/],
+  [{ FAKE_CODEX_WEB_EVENTS: JSON.stringify([{ type: 'item.started', item: { type: 'tool_call', tool: 'exec' } }]) }, /unlisted tool or item/, false],
+  [{ FAKE_CODEX_WEB_EVENTS: JSON.stringify([{ type: 'custom_tool_call', tool: 'exec' }]) }, /unlisted tool or item/, false],
+  [{ FAKE_CODEX_WEB_EVENTS: JSON.stringify([{ type: 'item.started', item: { type: 'mcp_tool_call', server: 'custom', tool: 'exec' } }]) }, /unlisted tool or item/, false],
+  [{ FAKE_CODEX_WEB_EVENTS: JSON.stringify([{ ...refusedExec, tool: 'js' }]) }, /unlisted tool or item/, false],
+  [{ FAKE_CODEX_ITEM: 'web_search' }, /unlisted tool or item/, false],
+  [{ FAKE_CODEX_ITEM: 'command_execution' }, /unlisted tool or item/, false],
+  [{ FAKE_CODEX_ITEM: 'file_change' }, /unlisted tool or item/, false],
   [{ FAKE_CODEX_ITEM: 'file_change' }, /unlisted tool or item/]]) {
   const hub = fs.mkdtempSync(path.join(TEST_TEMP, 'codex-search-'));
-  const refused = run(['--auto', '--swap', '--web', 'x'], { pass: 2, history: hasSqlite, env: { ...env, SPAR_HUB_DIR: hub } });
+  const refused = run(['--auto', '--swap', web ? '--web' : '--no-web', 'x'], { pass: 2, history: hasSqlite, env: { ...env, SPAR_HUB_DIR: hub } });
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, reason);
   if (hasSqlite) {
@@ -852,7 +869,9 @@ ok('Web-on chat keeps the web-search instruction and Codex keeps unrelated tools
     ...(web ? ['--search'] : ['-c', 'web_search=disabled', '-c', 'features.code_mode_host=false']), ...features,
     'exec', ...(resume ? ['resume'] : []), '--json', '--skip-git-repo-check', '--ignore-user-config', '-o', 'OUT',
     ...(resume ? ['-c', 'sandbox_mode=read-only'] : ['--sandbox', 'read-only']),
-    '--disable', 'shell_tool', '--disable', 'unified_exec', '-c', 'skills.include_instructions=false',
+    '--disable', 'shell_tool', '--disable', 'unified_exec', '--disable', 'code_mode', '--disable', 'code_mode_only',
+    '--disable', 'plugins', '--disable', 'apps', '--disable', 'browser_use', '--disable', 'computer_use', '--disable', 'code_mode_host',
+    '-c', 'skills.include_instructions=false',
     '-c', 'model_instructions_file=PERSONA',
     ...(resume ? [resume] : []), '-'];
   const codexCalls = result => result.log.trim().split('\n').filter(line => line.startsWith('codex')).map(parseCall)

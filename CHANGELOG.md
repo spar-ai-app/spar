@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Codex 0.179 turns and probes require a completed disabled-host error and one router refusal line per completed exec. Exec turns reject unreadable or unfinished stdout and nested command outcomes. The probe checks for file writes with web on and off. Run the Codex connector probe again for recipe 7.
+
+- A Codex probe can now approve connector turns with web off when the disabled Code Mode host prevents search. With web on, automatic selection skips that Codex installation.
+
+- Codex chat turns disable the Code Mode host, plugins, apps, browser and computer use. Connector turns ignore your MCP config. Run `spar runs probe codex` again before using Codex through a connector. If Codex does not recognize the new switches, spar asks you to update it.
+
 - Desktop and remote connectors reload after a spar update, even when another process upgrades the hub first. Before updating its data, spar waits up to two minutes for active runs to save their results. If runs are still active, spar asks you to try again. The desktop connection and open remote tunnel stay up. If a call needs a retry, spar tells you.
 
 - spar reads the installed CLI version each time it checks or records a lockdown pass. It also reads the version before each image safety check. Only hub run records reuse successful version checks.

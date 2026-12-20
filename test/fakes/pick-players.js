@@ -23,7 +23,10 @@ players.player = name => ({
     return !state.signedOut.has(name);
   }
 });
-require('../../lib/agents').connectorRefusal = name => state.noPass.has(name) ? 'No lockdown pass.' : null;
+require('../../lib/agents').connectorRefusal = (name, web) => {
+  if (web && state.offlineOnly === name) return require('../../lib/connector-recipes').recipes.codex.webUnsupported;
+  return state.noPass.has(name) ? 'No lockdown pass.' : null;
+};
 require('../../lib/run').pinCli = () => '/fake/cli';
 require('../../lib/usage').createUsage = () => ({
   rank: list => list.filter(id => !state.capped?.includes(id)), refusal: () => undefined, describe: () => 'unknown', overage: id => state.paid.has(id)
@@ -61,6 +64,13 @@ const { callTool } = require('../../lib/hub/mcp');
 
     state.ids = ['claude', 'codex', 'gemini'];
     const warning = 'Gemini may still search the web even when web is off.';
+    state.offlineOnly = 'codex';
+    const online = await run({ web: true });
+    assert.deepEqual(online.players, ['claude', 'gemini']);
+    assert.match(online.notices.join(' '), /Codex 0.179 cannot search the web/);
+    assert.match((await run({ web: true, players: ['claude', 'codex'] })).error, /Codex 0.179 cannot search the web/);
+    assert.deepEqual((await run({ web: false })).players, ['claude', 'codex']);
+    state.offlineOnly = undefined;
     const namedOffline = await run({ players: ['gemini', 'codex'], turns: 2, web: false });
     assert.ok(namedOffline.notices?.includes(warning), JSON.stringify(namedOffline));
     state.budget = true;

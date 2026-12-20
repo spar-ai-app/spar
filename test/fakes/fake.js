@@ -275,7 +275,7 @@ process.stdin.on('end', async () => {
     }
     if (args.includes('--json')) {
       const events = codexStream(tid, out, lookups,
-        !args.includes('code_mode_host') && !process.env.FAKE_CODEX_NO_SEARCH &&
+        !args.includes('web_search=disabled') && !process.env.FAKE_CODEX_NO_SEARCH &&
         !fs.existsSync(path.join(state, 'no-codex-search')) &&
         (!args.includes('--ignore-rules') || args.includes('web_search="live"') || args.includes('--search')));
       // Recorded Codex steps (FAKE_CODEX_WEB_EVENTS) go in just before the final answer. A user MCP server
@@ -284,10 +284,19 @@ process.stdin.on('end', async () => {
       // a CODEX_HOME whose config.toml is empty (a connector run's isolated home), leaves the server out.
       const answerAt = events.findIndex(e => e.type === 'item.completed' && e.item?.type === 'agent_message');
       const recorded = JSON.parse(process.env.FAKE_CODEX_WEB_EVENTS || '[]');
+      if (process.env.FAKE_CODEX_REFUSAL) {
+        const item = { type: 'tool_call', tool: 'exec' };
+        if (process.env.FAKE_CODEX_REFUSAL !== 'item') console.error('ERROR codex_core::tools::router: error=code-mode host is disabled');
+        if (process.env.FAKE_CODEX_REFUSAL !== 'router') recorded.push({ type: 'item.completed', item: { type: 'error', message: 'Code Mode is unavailable because code-mode host is disabled.' } });
+        recorded.push({ type: 'item.started', item }, { type: 'item.completed', item });
+      }
       if (process.env.FAKE_CODEX_CHART) {
         const disabled = name => args.some((arg, i) => arg === '--disable' && args[i + 1] === name);
         if (!args.includes('skills.include_instructions=false') || !disabled('shell_tool') || !disabled('unified_exec')) {
           recorded.push({ type: 'item.started', item: { type: 'command_execution', command: 'python3 chart.py' } });
+        }
+        if (!disabled('code_mode') || !disabled('code_mode_only')) {
+          recorded.push({ type: 'tool_call', tool: 'exec' });
         }
       }
       const homeConfig = config && path.join(config, 'config.toml');
