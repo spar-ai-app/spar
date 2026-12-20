@@ -1059,7 +1059,13 @@ async function matchWithHistory(o, task, piped) {
     finish(endedAt);
     process.exit(code);
   };
-  const unwatch = stopSwitch.watch(error => interrupt(1, error));
+  if (o.code) o.codeTurn = {};
+  const unwatch = stopSwitch.watch(error => {
+    if (!o.codeTurn?.active) return interrupt(1, error);
+    // Let play await the player's close and finish guarded Git cleanup before exiting.
+    o.codeTurn.stopped = error;
+    require('../lib/run').killRunning();
+  });
   const sigint = () => interrupt(130);
   const sigterm = () => interrupt(143);
   const sighup = () => interrupt(129); // the terminal was closed
@@ -1334,7 +1340,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     user: USER, cwd: process.cwd(), spar: SPAR, history, persistHistory, noHistory: o.noHistory,
     rosterNotices: o.rosterNotices,
     solo: o.solo, clean: o.clean, recall: live, quiet: Boolean(o.quiet), noAnim: Boolean(o.noAnim),
-    onStep: o.onStep, onText: o.onText, onTurnStart: o.onTurnStart, onTurnEnd: o.onTurnEnd,
+    codeTurn: o.codeTurn, onStep: o.onStep, onText: o.onText, onTurnStart: o.onTurnStart, onTurnEnd: o.onTurnEnd,
   };
   if (history) history.turn_limit = opts.turns || (opts.interactive ? null : 6);
   let res, registration;

@@ -1,3 +1,9 @@
+## 2026-12-19 Durable stop during a code turn
+
+- Terminal code matches on the host must stop the active player, finish guarded scope rollback or commit allowed edits, then report stopped without retrying. This applies across players and profiles. Chat connectors, phone, remote and PC chat runs do not run scoped code turns.
+- Defer the CLI watcher's exit only while a code turn needs cleanup. Keep the stop through cleanup errors and avoid interactive prompts. Reuse the existing Git guards and history format.
+- Test with a hanging fake after an edit, checking the five-second limit, one launch, stopped output and the resulting tree. No migration or new external action.
+
 ## 2026-12-19 Codex chat shell commands
 
 - Terminal and PC matches, fresh and resumed, and connector runs from chat, phone or remote must keep Codex replies with web on or off for every account.

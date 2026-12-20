@@ -2,7 +2,7 @@
 process.env.NO_COLOR = '1';
 const assert = require('assert/strict');
 const fs = require('fs'), path = require('path'), os = require('os');
-const { execFileSync, spawnSync } = require('child_process');
+const { execFileSync, spawn, spawnSync } = require('child_process');
 const { test } = require('node:test');
 const { play, report } = require('../lib/match');
 const { checkRepoConfig, runUnderProfile } = require('../lib/run');
@@ -457,6 +457,51 @@ test('linked turns recheck shared attributes, custom hooks and per-tree config',
     assert.equal(git(a, 'rev-parse', 'HEAD'), base);
     git(a, 'restore', 'edit');
   }
+});
+
+test('durable stop rolls back an out-of-scope code turn before exiting', async t => {
+  const { main, root } = fixture(t);
+  const bin = path.resolve(__dirname, '../bin/spar.js');
+  const env = { ...process.env, PATH: path.join(__dirname, 'fakes/bin') + ':' + process.env.PATH,
+    FAKE_STATE: root, FAKE_STREAM_THEN_HANG: 'claude', FAKE_EXISTING_BUG: 'allowed edit' };
+  const child = spawn(process.execPath, [bin, '--code', '--auto', '--no-history', '--turns', '2',
+    '--write-scope', 'BUGS.md', 'edit'], { cwd: main, env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let output = '';
+  child.stderr.on('data', data => { output += data; });
+  const delay = require('node:timers/promises').setTimeout;
+  const notes = path.join(main, 'notes.txt');
+  const allowed = path.join(main, 'BUGS.md');
+  try {
+    for (let i = 0; i < 200 && !fs.existsSync(allowed) && child.exitCode === null; i++) await delay(50);
+    assert.ok(fs.existsSync(notes) && fs.existsSync(allowed), output);
+    const start = Date.now();
+    const stopped = spawnSync(process.execPath, [bin, 'stop'], { cwd: main, env, encoding: 'utf8' });
+    assert.equal(stopped.status, 0, stopped.stderr);
+    while (child.exitCode === null && Date.now() - start < 5000) await delay(40);
+    assert.equal(child.exitCode, 1, output);
+    assert.match(output, /spar is stopped/);
+    assert.equal(fs.readFileSync(path.join(root, 'args.log'), 'utf8').trim().split('\n').length, 1);
+    assert.equal(fs.existsSync(notes), false, output);
+    assert.equal(fs.existsSync(allowed), false, output);
+    assert.equal(git(main, 'status', '--porcelain'), '');
+    assert.match(output, /outside --write-scope: notes.txt/);
+  } finally {
+    if (child.exitCode === null) child.kill();
+    fs.rmSync(path.join(home, '.spar', 'STOP'), { force: true });
+  }
+});
+
+test('a stop detected when the player returns commits allowed edits and ends the match', async t => {
+  const { main } = fixture(t);
+  const file = path.join(home, '.spar', 'STOP');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  t.after(() => fs.rmSync(file, { force: true }));
+  await assert.rejects(match(main, 'edit', () => {
+    fs.writeFileSync(path.join(main, 'edit'), 'allowed');
+    fs.writeFileSync(file, JSON.stringify({ when: new Date().toISOString(), reason: 'maintenance' }));
+  }, () => assert.fail('started another player')), { code: 'SPAR_STOPPED' });
+  assert.equal(git(main, 'show', 'HEAD:edit'), 'allowed');
+  assert.match(git(main, 'log', '-1', '--format=%s'), /stopped early/);
 });
 
 test('normal CLI checks write scope even after an interrupted turn', t => {
