@@ -1,3 +1,11 @@
+## 2026-12-19 CLI version checks
+
+- Terminal, chat connector, phone, remote and PC callers share a 20-second limit across accounts and providers. Keep the version or null interface for metadata.
+- Read fresh by default in lib/run.js for every match gate and both ends of each probe. Read the version fresh in lib/image.js because Codex uses it to look up image safety features. Only lib/hub/run-engine.js may reuse successful reads for run records. No stored data changes. Remove that opt-in to disable reuse.
+- In test/image-version.js rewrite a fake Codex in place with unchanged size and timestamps. The second image check must see the new version and refuse missing features. Allow 180 seconds for agy-busy.js in test/test.js.
+- In test/agy-busy.js count default and cached launches, retry timeouts and reject stale passes after a rewrite with identical file metadata.
+- Test a four-second agy reply and a hung agy in test/agy-busy.js. Report timeouts separately in connector and Gemini code refusals. Keep missing versions and launcher contention distinct.
+
 ## 2026-12-19 Durable stop during a code turn
 
 - Terminal code matches on the host must stop the active player, finish guarded scope rollback or commit allowed edits, then report stopped without retrying. This applies across players and profiles. Chat connectors, phone, remote and PC chat runs do not run scoped code turns.

@@ -1265,8 +1265,11 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     }
     if ([L, R].some(a => a.id === 'gemini')) {
       let agyVersion;
-      try { agyVersion = cliVersion('agy', { throwIfBusy: true }); }
-      catch (error) { ui.say(c.red(`  ${error.message}`)); return refuse('agy_busy'); }
+      try { agyVersion = cliVersion('agy', { throwIfBusy: true, throwIfTimeout: true }); }
+      catch (error) {
+        ui.say(c.red(`  ${error.message}`));
+        return refuse(error.code === 'ETIMEDOUT' ? 'gemini_code_unverified' : 'agy_busy');
+      }
       const refusal = geminiCodeRefusal(agyVersion);
       if (refusal) {
         ui.say(c.red(`  ${refusal}`));

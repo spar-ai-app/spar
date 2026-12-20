@@ -39,6 +39,12 @@ process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }))
 }
 
 {
+  const image = spawnSync(process.execPath, [path.join(__dirname, 'image-version.js')], { encoding: 'utf8', timeout: 60000 });
+  assert.equal(image.status, 0, image.stderr || String(image.error));
+  ok('image safety checks detect a rewritten Codex with unchanged file metadata');
+}
+
+{
   // CT-6a-1: the macOS confinement library and a hostile fake player inside it. Not yet wired to any surface.
   const confinement = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
     path.join(__dirname, 'ct6a.js')], { encoding: 'utf8', timeout: 90000 });
@@ -54,7 +60,7 @@ process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }))
 }
 
 {
-  const busy = spawnSync(process.execPath, [path.join(__dirname, 'agy-busy.js')], { encoding: 'utf8', timeout: 30000 });
+  const busy = spawnSync(process.execPath, [path.join(__dirname, 'agy-busy.js')], { encoding: 'utf8', timeout: 180000 });
   assert.equal(busy.status, 0, busy.stderr || String(busy.error));
   ok('Gemini launcher contention is busy, and named runs wait for release');
 }
@@ -3091,6 +3097,12 @@ if (CODE_OK && process.platform === 'darwin') {
     provider: 'gemini-code', platform: 'darwin', recipe: recipes['gemini-code'].id, version, passed: true,
   }]), { mode: 0o600 });
   try {
+    writeGemPass('1.5.23');
+    const hung = run(['--code', '--auto', '--turns', '2', '--right', 'gemini', 'edit code'],
+      { cwd: gRepo, env: { HOME: gemHome, USERPROFILE: gemHome, FAKE_AGY_VERSION_WAIT: 'hang' } });
+    assert.strictEqual(hung.status, 1, hung.stderr);
+    assert.match(hung.stderr, /agy took too long to report its version/);
+
     // Wrong version pass is refused after pinning.
     writeGemPass('9.9.9');
     let gr = run(['--code', '--auto', '--turns', '2', '--right', 'gemini', 'edit code'], { cwd: gRepo, env: { HOME: gemHome, USERPROFILE: gemHome } });

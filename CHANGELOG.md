@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- spar reads the installed CLI version each time it checks or records a lockdown pass. It also reads the version before each image safety check. Only hub run records reuse successful version checks.
+- spar now waits up to 20 seconds for CLI versions and tells you when agy takes too long to reply.
 - During a code turn, `spar stop` now rolls back edits outside `--write-scope` and commits allowed work before exiting.
 
 - Codex chat turns disable shell tools and skill instructions so command attempts no longer cost you the reply. Connector users need to run `spar runs probe codex` again.

@@ -120,7 +120,7 @@ function inventory(transform = source => source) {
   player('run', "spawnSync:'/usr/bin/sandbox-exec'", 'direct Gemini probe',
     "'/usr/bin/sandbox-exec', ['-p', profile, command, ...args], { cwd, env: playerEnv(env), encoding: 'utf8', timeout: timeoutMs })");
   player('run', 'spawnSync:plan.command', 'version',
-    "plan.command, plan.args, { ...plan.options, detached: false, encoding: 'utf8', timeout: 3000 })");
+    "plan.command, plan.args, { ...plan.options, detached: false, encoding: 'utf8', timeout: 20000, killSignal: 'SIGKILL' })");
   player('run', 'spawn:plan.command', 'sign-in, probes and turns',
     "plan.command, plan.args, plan.options)");
   other('run', 'spawnSync:exe spawn:exe', 'gitBin for global config and Git commands');
