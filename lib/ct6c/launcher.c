@@ -704,8 +704,15 @@ static int sweep(int kill_now) {
 
 static void reap(void) { while (waitpid(-1, NULL, WNOHANG) > 0) { } }
 
+/* Signals every process this uid may signal, except this one. libc's kill(-1) on macOS is the POSIX form,
+ * which signals the caller too, so a SIGKILL would end the launcher in the middle of its own stop. The
+ * kernel's entry point with posix 0 leaves the caller out, as Linux and the BSDs do. */
+extern int __kill(int pid, int signum, int posix);
+static void signal_others(int sig) { __kill(-1, sig, 0); }
+
 /* Stops every other process of this uid. Production: the launcher runs unsandboxed as the pool uid, so
- * kill(-1) reaches all of that uid's processes at once (not this one, and nothing of any other uid).
+ * signal_others reaches all of that uid's processes at once (not this one, and nothing of any other uid).
+ * The per-pid sweep is the backstop if that call ever does nothing: then the stop only gets slower.
  * Test builds run as the developer's own uid, so there each match is killed as soon as it is listed.
  * Done only after three listings in a row, 20 ms apart, find nothing: a process that forks and exits
  * can be missed by one listing but not by three. Gives up after 10 seconds. Returns 0 when none are left. */
@@ -713,7 +720,7 @@ static int kill_all(void) {
   int empty = 0;
   for (int ms = 0; ms < 10000; ms += 20) {
 #ifndef SPAR_TEST
-    kill(-1, SIGKILL);
+    signal_others(SIGKILL);
 #endif
     reap();
     int n = sweep(1);
@@ -1278,9 +1285,47 @@ static int mode_run(const char *id) {
   return code;
 }
 
+#ifdef SPAR_TEST
+/* Test build only: the signal step of the stop, with SIGURG (ignored by default) instead of SIGKILL. The
+ * test runs it in a sandbox that lets it signal only its own child. Prints how many deliveries reached this
+ * process and the child; "libc" uses libc's kill(-1) as a control. */
+static int urg_pipe[2];
+static pid_t g_probe_parent;
+static void on_urg(int s) { (void)s; if (write(urg_pipe[1], getpid() == g_probe_parent ? "s" : "c", 1) < 0) { } }
+static int mode_killprobe(int libc) {
+  /* Only inside a sandbox that denies signals to other processes: the parent must be out of reach. */
+  if (!(kill(getppid(), 0) == -1 && errno == EPERM)) die(6, "killprobe: run only in a sandbox that denies other signals");
+  if (pipe(urg_pipe) != 0) die(6, "killprobe: pipe");
+  g_probe_parent = getpid();
+  signal(SIGURG, on_urg);
+  pid_t c = fork();
+  if (c < 0) die(6, "killprobe: fork");
+  if (c == 0) { for (int i = 0; i < 40; i++) usleep(25000); _exit(0); }
+  usleep(100000);
+  if (libc) kill(-1, SIGURG); else signal_others(SIGURG);
+  /* Wait up to 5 s for the child's delivery, then a little longer for a late one back to this process. */
+  int self = 0, child = 0; char b;
+  struct pollfd pf = { urg_pipe[0], POLLIN, 0 };
+  for (int waited = 0; waited < 5000 && !child; waited += 50) {
+    while (poll(&pf, 1, 50) > 0 && read(urg_pipe[0], &b, 1) == 1) { if (b == 's') self++; else child++; }
+  }
+  usleep(100000);
+  kill(c, SIGKILL);
+  waitpid(c, NULL, 0);
+  close(urg_pipe[1]);
+  while (read(urg_pipe[0], &b, 1) == 1) { if (b == 's') self++; else child++; }
+  printf("self=%d child=%d\n", self, child);
+  return 0;
+}
+#endif
+
 int main(int argc, char **argv) {
   close_extra_fds();
   load_identity();
+#ifdef SPAR_TEST
+  if (argc == 2 && !strcmp(argv[1], "killprobe")) return mode_killprobe(0);
+  if (argc == 2 && !strcmp(argv[1], "killprobe-libc")) return mode_killprobe(1);
+#endif
   if (argc == 2 && !strcmp(argv[1], "--version")) { printf("spar-player-launch %s\n", LAUNCHER_VERSION); return 0; }
   if (!strcmp(g_provider, "keys")) {
     if (argc == 3 && !strcmp(argv[1], "signin")) return mode_signin(argv[2], NULL);
