@@ -82,6 +82,7 @@ module.exports = (ok, run, hasSqlite) => {
     const reviewArgs = codexReview.log.split('\n').filter(line => line.startsWith('codex ')).map(line => JSON.parse(line.slice('codex '.length)))
       .find(list => list.includes('--image'));
     assert.ok(reviewArgs, codexReview.log);
+    assert.ok(!reviewArgs.some(arg => ['shell_tool', 'unified_exec', 'skills.include_instructions=false'].includes(arg)));
     assert.equal(reviewArgs.at(-1), '-');
     assert.match(reviewArgs[reviewArgs.indexOf('--image') + 2], /^--/);
     ok('a Codex reviewer gets the image as one --image value, with the prompt still read from stdin');

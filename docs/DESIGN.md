@@ -20,6 +20,12 @@
 - Defer the CLI watcher's exit only while a code turn needs cleanup. Keep the stop through cleanup errors and avoid interactive prompts. Reuse the existing Git guards and history format.
 - Test with a hanging fake after an edit, checking the five-second limit, one launch, stopped output and the resulting tree. No migration or new external action.
 
+## 2026-12-19 Codex chat shell commands
+
+- Terminal and PC matches, fresh and resumed, and connector runs from chat, phone or remote must keep Codex replies with web on or off for every account.
+- Disable both shell tools after exec in lib/agents.js. Turn off skill instructions there and in the connector recipe, which already disables both tools. Accept only false in the macOS launcher.
+- Check exact arguments, a fake command attempt and the launcher allowlist. Keep breach handling, code matches and image generation unchanged. No data changes. Revert the launch changes together to roll back.
+
 ## 2026-12-19 CT-6c-1 players as their own macOS users
 
 Spec: the owner's CT-6c spec v4 (reviewed READY). Why: Seatbelt does not mediate `kern.procargs2` or `kern.procargs`, so any same-user process can read another's arguments and environment. The kernel refuses that across users, so every confined player now runs as a hidden pool user.

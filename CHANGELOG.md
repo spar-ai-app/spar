@@ -7,6 +7,9 @@
 
 - Sync, connector and local player tests now tolerate busy machines more reliably.
 - During a code turn, `spar stop` now rolls back edits outside `--write-scope` and commits allowed work before exiting.
+
+- Codex chat turns disable shell tools and skill instructions so command attempts no longer cost you the reply. Connector users need to run `spar runs probe codex` again.
+
 - macOS: the player launcher no longer stops itself when it stops a player's processes, which made the setup's final check fail.
 - macOS: the player-user setup no longer stops on built-in groups that every account on the Mac belongs to, such as Print Operator.
 

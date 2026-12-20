@@ -361,3 +361,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - An in-place CLI rewrite can leave the size, mtime and ctime unchanged within one clock tick. Read the version fresh for every lockdown decision and probe. Cache only successful reads for display or records.
 - Count committed sync batches because a finished apply can still roll back. Hold a test stream at the expected event instead of racing two timers.
 - Test sync rollback and partial progress separately. Force a row budget and check the saved offset, allow real watchdogs time for gated child processes, and wait for stream closure before reuse.
+
+- `-c features.X=false` did not remove the shell tool from `codex exec`. Use `exec --disable` for both shell tools and `-c skills.include_instructions=false` to prevent skill reads.

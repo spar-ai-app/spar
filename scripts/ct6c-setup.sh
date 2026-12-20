@@ -903,6 +903,7 @@ static int codex_config_ok(const char *kv, const run_paths *rp) {
     if (!strcmp(v, "disabled") || !strcmp(v, "\"disabled\"")) return 1;
     return rp->web && (!strcmp(v, "live") || !strcmp(v, "\"live\""));
   }
+  if (!strcmp(key, "skills.include_instructions")) return !strcmp(v, "false");
   if (!strcmp(key, "project_doc_max_bytes")) return !strcmp(v, "0");
   if (!strcmp(key, "mcp_servers")) return !strcmp(v, "{}");
   if (!strcmp(key, "model_reasoning_effort")) return one_of(v, EFFORTS);
