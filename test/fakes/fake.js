@@ -132,7 +132,8 @@ process.stdin.on('end', async () => {
       fs.appendFileSync('notes.txt', `${who} ${n}\n`);
       if (process.env.FAKE_EXISTING_BUG) {
         const branch = require('child_process').execFileSync('git', ['branch', '--show-current'], { encoding: 'utf8' }).trim();
-        fs.writeFileSync('BUGS.md', `${process.env.FAKE_EXISTING_BUG} | ${branch}\n`);
+        const file = process.env.FAKE_BUG_ENTRY ? 'changes/bugs/' + branch.slice(5) + '-later.md' : 'BUGS.md';
+        fs.writeFileSync(file, `${process.env.FAKE_EXISTING_BUG} | ${branch}\n`);
       }
       if (process.env.FAKE_LARGE_DIFF) fs.appendFileSync('notes.txt', 'Juniper\n'.repeat(6250));
     }

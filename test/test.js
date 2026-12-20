@@ -33,6 +33,7 @@ process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }))
   assert.equal(lint.status, 0, `lint problems (run node scripts/lint.js):\n${lint.stdout}${lint.stderr}`);
   ok('lint: code style rules');
   require('./lint')(ok);
+  require('./log-entries')(ok);
   const stop = spawnSync(process.execPath, [path.join(__dirname, 'stop.js')], { encoding: 'utf8', timeout: 60000 });
   assert.equal(stop.status, 0, stop.stdout + stop.stderr);
   ok('durable stop switch');
@@ -1767,6 +1768,46 @@ ok('code match sign-in checks and turns strip provider credentials from both CLI
   const branch = () => g(['branch', '--show-current']).stdout.trim();
   const bugs = path.join(repo, 'BUGS.md');
   const line = () => `Improve label | app.js | Easier to scan | ${branch()}`;
+
+  const folder = path.join(repo, 'changes/bugs');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, '.gitkeep'), '');
+  fs.writeFileSync(bugs, 'Archive');
+  g(['add', 'changes', 'BUGS.md']);
+  g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'separate entries']);
+  const saved = new Map();
+  for (let i = 0; i < 2; i++) {
+    const collision = i === 1 ? { FAKE_EXISTING_BUG: 'Keep this', FAKE_BUG_ENTRY: '1' } : {};
+    const match = review([later + '\nLATER: Fix typo | README | Clarity'], collision);
+    assert.equal(match.status, 0, match.stderr);
+    assert.equal(fs.readFileSync(bugs, 'utf8'), 'Archive');
+    const id = branch().slice(5);
+    if (i === 1) saved.set(id + '-later.md', 'Keep this | ' + branch() + '\n');
+    const name = id + (i === 1 ? '-2' : '') + '-later.md';
+    saved.set(name, line() + '\nFix typo | README | Clarity | ' + branch() + '\n');
+    assert.equal(saved.size, i === 1 ? 3 : 1);
+    assert.deepEqual(fs.readdirSync(folder).sort(), ['.gitkeep', ...saved.keys()].sort());
+    for (const [file, body] of saved) assert.equal(g(['show', 'HEAD:changes/bugs/' + file]).stdout, body);
+    assert.ok(match.stderr.includes('Saved in changes/bugs/' + name), match.stderr);
+  }
+  ok('each match commits one new file for all LATER findings and leaves the archive untouched');
+  g(['checkout', '-f', '--detach', start]);
+
+  for (const part of ['changes', 'changes/bugs']) {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'linked-bugs-'));
+    if (part === 'changes') fs.mkdirSync(path.join(outsideDir, 'bugs'));
+    else fs.mkdirSync(path.join(repo, 'changes'), { recursive: true });
+    fs.symlinkSync(outsideDir, path.join(repo, part));
+    g(['add', 'changes']);
+    g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'linked folder']);
+    const match = review([later]);
+    assert.equal(match.status, 0, match.stderr);
+    assert.match(match.stderr, /Could not update the bug list/);
+    assert.deepEqual(fs.readdirSync(folder), []);
+    assert.ok(!fs.existsSync(bugs));
+    g(['checkout', '-f', '--detach', start]);
+  }
+  ok('linked bug folders cannot redirect findings or trigger archive writes');
 
   let result = review([later]);
   assert.equal(result.status, 0, result.stderr);

@@ -1,6 +1,5 @@
+Add new entries in [changes/lessons/](../changes/lessons/).
 # Lessons
-
-One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
 - Trace every use of a recorded CLI version before caching it. Codex also uses the image record’s version to decide whether safety features are available.
 - A durable stop must wait for the player to exit and for guarded turn cleanup to finish, even when the scope check reports a violation.

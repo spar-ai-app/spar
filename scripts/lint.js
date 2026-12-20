@@ -12,7 +12,8 @@
 const fs = require('fs');
 const path = require('path');
 const { builtinModules } = require('module');
-const { spawn } = require('child_process');
+const { spawn, spawnSync, execFileSync } = require('child_process');
+const { archives } = require('./log-entries');
 
 const DIRS = ['bin', 'lib', 'scripts', 'test'];
 const CODE = /\.(?:js|mjs|cjs)$/;
@@ -145,10 +146,57 @@ function checkSyntax(root, files) {
   return Promise.all(Array.from({ length: Math.min(BATCH, files.length) }, worker)).then(() => failures);
 }
 
+function checkLogs(root, docs, add) {
+  let base = '';
+  if (fs.existsSync(path.join(root, '.git'))) {
+    const options = { cwd: root, encoding: 'utf8' };
+    const main = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/main'], options);
+    if (main.status === 0) {
+      base = main.stdout.trim();
+      const mergeBase = spawnSync('git', ['merge-base', base, 'HEAD'], options);
+      if (mergeBase.status === 0) base = mergeBase.stdout.trim();
+      else if (mergeBase.status === 1 && execFileSync('git', ['rev-parse', '--is-shallow-repository'], options).trim() === 'true') {
+        // The oldest visible branch snapshot predates every change we can verify.
+        base = execFileSync('git', ['rev-list', '--first-parent', '--max-parents=0', 'HEAD'], options).trim();
+        console.error('lint: shallow history hides the fork. Skipping archive changes before the first visible snapshot.');
+      }
+    }
+  }
+  for (const [kind, archive] of Object.entries(archives)) {
+    const dir = 'changes/' + kind;
+    for (const flags of base ? [[], ['--cached']] : []) {
+      const diff = execFileSync('git', ['diff', ...flags, '--no-ext-diff', '--no-textconv', '--text', '--no-color', '--unified=0', base, '--', archive],
+        { cwd: root, encoding: 'utf8' });
+      // Permit only the initial link at the top while this change lands on main.
+      const link = kind === 'lessons' ? '../' + dir : dir;
+      const pointer = '+Add new entries in [' + dir + '/](' + link + '/).';
+      const additions = diff.split(/\r?\n/).filter(line => line.startsWith('+')).slice(1);
+      const initial = additions.length === 1 && additions[0] === pointer && /^@@ -0,0 \+1 @@/m.test(diff);
+      if (additions.length && !initial) {
+        add(archive, 1, 'archive', 'Put each new entry in ' + dir + '/<slug>.md');
+        break;
+      }
+    }
+    const folder = path.join(root, dir);
+    if (!fs.existsSync(folder)) continue;
+    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+      const rel = dir + '/' + entry.name;
+      if (rel === 'changes/bugs/.gitkeep' && entry.isFile() && fs.statSync(path.join(root, rel)).size === 0) continue;
+      if (!entry.isFile() || !/^[a-z0-9]+(?:-[a-z0-9]+)*\.md$/.test(entry.name)) {
+        add(rel, 1, 'entry', 'Use a short kebab-case name ending in .md');
+        continue;
+      }
+      docs.push(rel);
+      if (!fs.readFileSync(path.join(root, rel), 'utf8').trim()) add(rel, 1, 'entry', 'Write a non-empty entry');
+    }
+  }
+}
+
 async function lint(root) {
   const problems = [];
   const add = (rel, line, rule, message) => problems.push({ rel, line, rule, message });
   const { code, docs } = listFiles(root);
+  checkLogs(root, docs, add);
   const readable = [];
   for (const rel of code) {
     let text;

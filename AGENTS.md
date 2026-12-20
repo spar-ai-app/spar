@@ -16,7 +16,7 @@ The rulebook for every AI agent working in this repo: Claude Code, Codex and Cur
 ## Before you start
 
 1. Read your local, git-ignored `PROGRESS.md` (if present): what's done, what's next, known issues.
-2. Read `docs/LESSONS.md`: mistakes already made here. Don't repeat them.
+2. Run `node scripts/log-entries.js lessons`: mistakes already made here. Don't repeat them.
 3. Before changing architecture, the code-mode security design or a past decision, read `docs/DECISIONS.md`.
 4. Read any open review in `docs/reviews/` and deal with BLOCKING and HIGH findings first.
 
@@ -46,7 +46,8 @@ Small fixes (a typo, a one-line bug) skip planning. Use judgement.
 - Code-mode changes keep the exact-argument tests for both CLIs (`claudeCodeArgs`, `codexCodeArgs` in `test/test.js`) in step with `lib/agents.js`.
 - Anything that depends on real Claude Code or Codex behaviour was checked with the real CLIs, with the raw output saved, or you say plainly that it wasn't.
 - Still works on Node 18. No new runtime dependencies.
-- Local, git-ignored `PROGRESS.md` is updated for session handoff; `CHANGELOG.md` is updated for user-visible changes.
+- Local, git-ignored `PROGRESS.md` is updated for session handoff; add a changelog entry for user-visible changes.
+- Add one file per entry in `changes/changelog/`, `changes/bugs/` or `changes/lessons/`. See [changes/README.md](changes/README.md) for the format.
 
 ## Never
 

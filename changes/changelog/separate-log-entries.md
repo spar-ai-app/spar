@@ -1,0 +1,1 @@
+- Contributors can now add separate log files and read each complete log with `node scripts/log-entries.js changelog`, `bugs` or `lessons`.
