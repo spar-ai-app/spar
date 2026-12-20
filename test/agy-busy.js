@@ -24,6 +24,29 @@ for (const value of [undefined, '/private/blue-lake', 'secret-token']) {
 }
 fs.unlinkSync(lock);
 {
+  const { cliVersion } = require('../lib/run');
+  const launches = path.join(home, 'env-launches');
+  fs.writeFileSync(launches, '');
+  const count = () => fs.readFileSync(launches, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const command = ['agy', '--version'];
+  assert.equal(cliVersion('agy'), pass.version);
+  assert.equal(cliVersion('agy'), pass.version);
+  assert.deepEqual(count(), [command, command], 'two default reads launch agy twice');
+  fs.writeFileSync(launches, '');
+  const codePass = { ...pass, provider: 'gemini-code', platform: 'darwin', recipe: recipes['gemini-code'].id };
+  process.env.FAKE_AGY_VERSION_WAIT = 'hang';
+  const refusal = require('../lib/agents').geminiCodeRefusal(undefined, 'darwin', [codePass]);
+  assert.equal(refusal, 'agy took too long to report its version.');
+  assert.equal(cliVersion('agy', { cached: true }), null);
+  assert.deepEqual(count(), [command, command], 'both timed out reads ran');
+  fs.writeFileSync(launches, '');
+  process.env.FAKE_AGY_VERSION_WAIT = 'slow';
+  assert.equal(cliVersion('agy', { cached: true }), pass.version);
+  delete process.env.FAKE_AGY_VERSION_WAIT;
+  assert.equal(cliVersion('agy', { cached: true }), pass.version);
+  assert.deepEqual(count(), [command], 'retry after timeout succeeds and two cached reads launch agy once');
+}
+{
   const original = process.env.PATH;
   const bin = path.join(home, 'bin');
   fs.mkdirSync(bin);
@@ -33,6 +56,39 @@ fs.unlinkSync(lock);
   } else fs.writeFileSync(path.join(bin, 'agy'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   process.env.PATH = bin + path.delimiter + original;
   assert.equal(status(), 'no_version');
+  const windows = process.platform === 'win32';
+  const file = windows ? path.join(home, 'agy.js') : path.join(bin, 'agy');
+  const writeVersion = version => fs.writeFileSync(file, windows
+    ? `console.log(process.env.FAKE_VERSION_OVERRIDE || '${version}');`
+    : `#!/bin/sh\necho "\${FAKE_VERSION_OVERRIDE:-${version}}"\n`);
+  writeVersion('2.0.0');
+  const { cliVersion } = require('../lib/run');
+  assert.equal(cliVersion('agy', { cached: true }), '2.0.0');
+  process.env.FAKE_VERSION_OVERRIDE = '3.0.0';
+  assert.equal(cliVersion('agy'), '3.0.0', 'a probe detects an update');
+  assert.equal(cliVersion('agy', { cached: true }), '2.0.0');
+  delete process.env.FAKE_VERSION_OVERRIDE;
+  writeVersion('4.0.0');
+  const changed = new Date(Date.now() - 60000);
+  fs.utimesSync(file, changed, changed);
+  assert.equal(cliVersion('agy', { cached: true }), '4.0.0', 'same path, replaced CLI');
+  // Simulate a rewrite within one filesystem tick, including unchanged ctime.
+  const real = fs.realpathSync(file);
+  const before = fs.statSync(real, { bigint: true });
+  const stat = fs.statSync;
+  const old = { ...pass, version: '4.0.0' };
+  const code = { ...old, provider: 'gemini-code', platform: 'darwin', recipe: recipes['gemini-code'].id };
+  fs.statSync = (name, options) => name === real && options?.bigint ? before : stat(name, options);
+  try {
+    for (const version of ['5.0.0', '6.0.0']) {
+      writeVersion(version);
+      assert.equal(stat(file, { bigint: true }).size, before.size);
+      assert.equal(cliVersion('agy', { cached: true }), old.version, 'metadata still matches');
+      assert.equal(cliVersion('agy'), version, 'same size and timestamps, rewritten CLI');
+      assert.equal(probeStatus('gemini', undefined, process.platform, [old]), 'stale');
+      assert.ok(require('../lib/agents').geminiCodeRefusal(undefined, 'darwin', [code]).includes('agy ' + version));
+    }
+  } finally { fs.statSync = stat; }
   process.env.PATH = original;
 }
 
