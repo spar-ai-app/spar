@@ -921,12 +921,17 @@ module.exports = async function testPongAnim(ok) {
     `);
     const modes = [];
     try {
+      const launch = { command: process.execPath, prefix: [script], files: [script] };
+      // Chat must discard this stream. Code turns can display the full sequence of tool modes.
+      await assert.rejects(AGENTS.codex.play({ prompt: 'hello', cwd: tmpDir, code: false, web: false, launch }),
+        { lockdown: true });
       const res = await AGENTS.codex.play({
         prompt: 'hello',
         cwd: tmpDir,
-        code: false,
+        root: tmpDir,
+        code: true,
         web: false,
-        launch: { command: process.execPath, prefix: [script], files: [script] },
+        launch,
         onMode: (kind, meta) => modes.push({ kind, meta }),
       });
       assert.equal(res.text, 'Final reply');

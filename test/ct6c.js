@@ -168,7 +168,9 @@ function codexArgs(r) {
   return ['-c', 'cli_auth_credentials_store=file', '-c', 'web_search=disabled', '-c', 'features.code_mode_host=false',
     '-c', 'features.apps=false', 'exec', '--json', '--skip-git-repo-check', '--ignore-user-config', '-o',
     path.join(r.out, 'reply'), '--sandbox', 'read-only',
-    '--disable', 'shell_tool', '--disable', 'unified_exec', '-c', 'skills.include_instructions=false',
+    '--disable', 'shell_tool', '--disable', 'unified_exec', '--disable', 'code_mode', '--disable', 'code_mode_only',
+    '--disable', 'plugins', '--disable', 'apps', '--disable', 'browser_use', '--disable', 'computer_use', '--disable', 'code_mode_host',
+    '-c', 'skills.include_instructions=false',
     '-c', "model_instructions_file='" + path.join(r.in, 'persona.md') + "'",
     '-m', 'gpt-test', '-c', 'model_reasoning_effort=high', '-'];
 }
@@ -240,6 +242,10 @@ async function refusals(t) {
     ['claude', { args: ['--tools', '', '--disallowedTools', 'Bash,Edit,Write,WebSearch,WebFetchX', '--settings', SETTINGS] }, /refused arguments/],
     ['claude', { args: [...minClaude, '--model', '--dangerously-skip-permissions'] }, /refused arguments/],
     ['codex', { args: ['exec', '-c', 'skills.include_instructions=true', '-'] }, /refused arguments/],
+    ['codex', { args: ['exec', '--enable', 'code_mode', '-'] }, /refused arguments/],
+    ['codex', { args: ['exec', '--enable', 'code_mode_only', '-'] }, /refused arguments/],
+    ['codex', { args: ['exec', '-c', 'features.code_mode=true', '-'] }, /refused arguments/],
+    ['codex', { args: ['exec', '-c', 'features.code_mode_only=true', '-'] }, /refused arguments/],
     ['codex', { args: ['exec', '--enable', 'apps', '-'] }, /refused arguments/],
     ['claude', { args: ['--resume', 'not-a-session'] }, /refused arguments/],
     ['claude', { args: minClaude, extra: 1 }, /unknown key/],

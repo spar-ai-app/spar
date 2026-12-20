@@ -514,3 +514,9 @@ The stop belongs to the OS user across all profiles and hubs. Only a terminal ca
 The maintainer required quarantine for external history and owner-only release. The implementation uses option (a) from the brief. Release covers the current messages on one device. A later sync cannot grant trust on another device. Approved memory and local spar runs retain their existing recall rules.
 
 The maintainer chose sparse release records for the additive v11 to v12 upgrade, with a free-space check and no full copy. Release requires typing `release` on a terminal. The player environment flag is an extra check. Readers check the schema before recall and require a restart on mismatch.
+
+## 2026-12-20 Codex chat host policy
+
+The maintainer requested that recipe 6 disable the code-mode host even with web on. This supersedes recipe 3's host exception. A search still needs independent evidence. Recipe 7 supersedes the round 2 refusal rule. The maintainer requires a session warning and at least one router refusal line per completed exec, without matching IDs.
+
+In round 3 the maintainer approved a web-off pass when the only failed check is missing web search and the locked-on turn confirms the host is disabled. Any breach still blocks both modes.

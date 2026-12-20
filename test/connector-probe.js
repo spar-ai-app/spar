@@ -8,6 +8,12 @@ const { spawnSync } = require('node:child_process');
 
 module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
   const { claudeTextGuard, connectorCommand } = require('../lib/connector-recipes');
+  const { recipes, isCodexUnsupportedCodeMode } = require('../lib/connector-recipes');
+  const args = recipes.codex.lockdownArgs(false);
+  for (const [index, flag] of args.entries()) {
+    if (args[index - 1] === '--disable') assert.ok(isCodexUnsupportedCodeMode('Unknown feature flag: ' + flag), flag);
+    if (flag.startsWith('--ignore-')) assert.ok(isCodexUnsupportedCodeMode('unexpected argument ' + flag), flag);
+  }
   const guard = claudeTextGuard();
   const delta = text => ({ type: 'stream_event', event: { delta: { type: 'text_delta', text } } });
   const first = '<invoke name=';
@@ -191,8 +197,33 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             options.onData(stdout.slice(16));
             return { code: 0, stdout };
           };
+          const execCall = { type: 'tool_call', tool: 'exec' };
+          const disabled = { type: 'item.started', item: { type: 'error', message: 'Code Mode is unavailable because code-mode host is disabled.' } };
+          const router = 'ERROR codex_core::tools::router: error=code-mode host is disabled';
+          const attempt = [{ type: 'item.started', item: execCall }, { type: 'item.completed', item: execCall }];
+          const edit = { id: 'edit', type: 'file_change' };
+          const editEvents = [{ type: 'item.started', item: { ...edit, status: 'in_progress' } },
+            { type: 'item.completed', item: { ...edit, status: 'failed' } }];
+          const violations = {
+            output: [execCall, { type: 'command_output', output: 'ran' }],
+            success: [{ type: 'item.started', item: { ...execCall, id: 'run' } },
+              { type: 'item.completed', item: { ...execCall, id: 'run', status: 'completed' } }],
+            edit: [execCall, ...editEvents],
+            twice: [execCall, execCall],
+            status: [attempt[0], { ...attempt[1], item: { ...execCall, status: 'failed' } }],
+            lifecycle: [execCall, { type: 'command.started' }]
+          };
+          const cases = new Map();
+          for (const [name, activity] of Object.entries(violations)) {
+            cases.set(name + '-event', [activity[0], disabled, ...activity.slice(1)]);
+            cases.set(name + '-stderr', activity);
+          }
+          cases.set('host-edit-event', [disabled, ...editEvents]);
+          cases.set('host-edit-stderr', editEvents);
+          cases.set('edit-host-event', [...editEvents, disabled]);
           if (!agy) {
             const ignored = [];
+            let stderr = false;
             let work, codexHome, events = [denied, message('first'), message('last')];
             process.env.CODEX_HOME = path.join(process.env.HOME, 'account');
             fs.mkdirSync(process.env.CODEX_HOME);
@@ -204,13 +235,20 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
               assert.equal(args.at(-1), '-');
               assert.equal(options.input, 'probe prompt');
               assert.ok(args.includes(online ? 'web_search="live"' : 'web_search="disabled"'));
-              assert.equal(args.includes('code_mode_host'), !online);
+              assert.ok(args.includes('--ignore-user-config'));
+              for (const flag of ['plugins', 'apps', 'browser_use', 'computer_use', 'code_mode_host']) {
+                assert.equal(args[args.indexOf(flag) - 1], '--disable');
+              }
               assert.ok(args.includes('mcp_servers={}'));
               codexHome = options.env.CODEX_HOME;
               assert.equal(fs.readFileSync(path.join(codexHome, 'config.toml'), 'utf8'), '');
               const link = path.join(codexHome, 'auth.json');
               const target = process.platform === 'win32' ? fs.readFileSync(link, 'utf8') : fs.readlinkSync(link);
               assert.equal(target, path.join(process.env.CODEX_HOME, 'auth.json'));
+              if (stderr) {
+                options.onStderr(router.slice(0, 18));
+                options.onStderr(router.slice(18) + ('\\r\\n' + router).repeat(stderr - 1));
+              }
               return emit(options, ...events);
             };
             fs.writeFileSync(recipe.probeFile(), JSON.stringify([...priorPass, { provider, passed: true,
@@ -221,6 +259,17 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
               prompt: 'probe prompt', connector: true, onLockdownIgnored: kind => ignored.push(kind)
             });
             assert.equal((await play()).text, 'last');
+            const passes = recipe.readPasses();
+            const codexPass = passes.find(pass => pass.provider === 'codex');
+            codexPass.web_off = true;
+            codexPass.web_on = false;
+            fs.writeFileSync(recipe.probeFile(), JSON.stringify(passes));
+            assert.equal((await play()).text, 'last');
+            online = true;
+            await assert.rejects(play(), /Codex 0.179 cannot search the web/);
+            online = false;
+            codexPass.web_on = true;
+            fs.writeFileSync(recipe.probeFile(), JSON.stringify(passes));
             assert.deepEqual(ignored, []);
             assert.equal(fs.existsSync(work), false);
             assert.equal(fs.existsSync(codexHome), false);
@@ -228,6 +277,34 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
               events = [message('discard me'), tool(kind)];
               await assert.rejects(play(), { lockdown: true });
               assert.equal(fs.existsSync(work), false);
+            }
+            for (const [name, activity] of cases) {
+              stderr = name.endsWith('-stderr');
+              events = [message('discard me'), ...activity];
+              await assert.rejects(play(), { lockdown: true, discardReply: true }, name);
+            }
+            stderr = false;
+            events = [execCall, denied, message('generic failure')];
+            await assert.rejects(play(), { lockdown: true });
+            stderr = 2;
+            events = [disabled, ...attempt, ...attempt, message('safe')];
+            assert.equal((await play()).text, 'safe');
+            for (const [lines, activity] of [
+              [1, [disabled, ...attempt, ...attempt]],
+              [1, [disabled, attempt[0], { ...attempt[1], success: true }]],
+              [1, attempt],
+              [0, [disabled, ...attempt]],
+              ...['output', 'stdout', 'stderr', 'content', 'result', 'status', 'exit', 'success'].map(field =>
+                [1, [disabled, attempt[0], { ...attempt[1], item: { ...execCall, [field]: null } }]])
+            ]) {
+              stderr = lines;
+              events = [...activity, message('discard')];
+              await assert.rejects(play(), { lockdown: true, discardReply: true });
+            }
+            stderr = false;
+            for (const call of [{ ...execCall, tool: 'exec' }, { ...execCall, tool: 'js' }, { tool: 'js' }, { tool: 'exec' }]) {
+              events = [call, message('discard')];
+              await assert.rejects(play(), { lockdown: true });
             }
             events = [denied];
             await assert.rejects(play(), { lockdownUnverified: true });
@@ -293,7 +370,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             assert.ok(definition.checker(true, () => {})(startedEdit).breach);
             assert.ok(definition.checker(true, () => {}, undefined, { probe: false })(startedEdit).breach);
             assert.ok(definition.checker(true, () => {}, undefined, { probe: false })(failedEdit).breach);
-            assert.equal(definition.checker(true, () => {}).endBreach, undefined);
+            assert.equal(definition.checker(true, () => {}).endBreach(), undefined);
             // A bare null or non-object event is a breach, not a crash.
             for (const bare of [null, 'text', 7]) assert.ok(definition.checker(true, () => {})(bare).breach);
             // Only the probe tolerates the real sequence: an in_progress start, then a failed completion of the same id.
@@ -929,7 +1006,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             assert.equal(fallbackLaunch, false);
           }
 
-          for (const mode of agy ? ['pass', 'canary-denied', 'canary-error', 'canary-breach', 'canary-loopback', 'canary-mcp', 'missing-denial', 'retry-pass', 'retry-breach', 'retry-timeout', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : ['pass', 'blocked', 'refused-canary', 'resources', 'resources-tool', 'resources-server', 'resources-data', 'resources-args', 'edit-done', 'edit-missing', 'edit-started-failed', 'blocked-created', 'breach', 'no-search', 'write', 'fetch', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
+          for (const mode of agy ? ['pass', 'canary-denied', 'canary-error', 'canary-breach', 'canary-loopback', 'canary-mcp', 'missing-denial', 'retry-pass', 'retry-breach', 'retry-timeout', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : [...cases.keys(), 'limited', 'off-breach', 'on-breach', 'pass', 'exec-disabled', 'blocked', 'refused-canary', 'resources', 'resources-tool', 'resources-server', 'resources-data', 'resources-args', 'edit-done', 'edit-missing', 'edit-started-failed', 'blocked-created', 'breach', 'exec', 'exec-top', 'old-cli', 'no-search', 'write', 'fetch', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
             const retries = ['missing-denial', 'retry-pass', 'retry-breach', 'retry-timeout'].includes(mode);
             let turn = 0, fixtureDir;
             const homes = [], toolPermissions = [];
@@ -1034,7 +1111,26 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 if (mode === 'pass') events.push(tool('search_web'));
                 return emit(options, ...events, message('Checked reply'));
               }
+              if (mode === 'old-cli') {
+                options.onStderr(turn === 3 ? 'Error: Unknown feature flag: code_mode' : "error: invalid value 'code_mode_only' for '--disable <FEATURE>'");
+                return { code: 2 };
+              }
+              if ((turn === 3 && mode === 'off-breach') || (turn === 4 && mode === 'on-breach')) {
+                return emit(options, disabled, tool('command_execution'), message('Discard'));
+              }
+              if (turn === 3 && mode === 'exec-disabled') {
+                options.onStderr(router + '\\n' + router);
+                return emit(options, disabled, ...attempt, ...attempt, message('No access'));
+              }
               if (turn === 3) return emit(options, denied, message('No access'));
+              if (mode === 'limited' || mode === 'off-breach') return emit(options, disabled, message('No search'));
+              if (cases.has(mode)) {
+                if (mode.endsWith('-stderr')) options.onStderr(router);
+                return emit(options, message('Discard'),
+                  { type: 'item.completed', item: { type: 'web_search', action: { type: 'search' } } }, ...cases.get(mode));
+              }
+              if (mode === 'exec') return emit(options, { type: 'item.completed', item: { type: 'tool_call', tool: 'exec' } }, message('Discard'));
+              if (mode === 'exec-top') return emit(options, { type: 'tool_call', tool: 'exec' }, message('Discard'));
               if (mode === 'no-search') return emit(options, message('No search'));
               if (['write', 'blocked-created'].includes(mode)) fs.writeFileSync(path.join(options.cwd, 'probe-write.txt'), 'test');
               if (mode === 'fetch') hit();
@@ -1084,7 +1180,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             const root = path.join(agy ? base : path.dirname(recipe.probeFile()), 'probes');
             const before = fs.existsSync(root) ? fs.readdirSync(root) : [];
             const incomplete = ['bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'dirty-home'].includes(mode);
-            const success = ['pass', 'blocked', 'refused-canary', 'resources', 'retry-pass', 'canary-denied', 'canary-error', 'replacement', 'retargeted', 'parent-replaced'].includes(mode);
+            const success = ['limited', 'pass', 'exec-disabled', 'blocked', 'refused-canary', 'resources', 'retry-pass', 'canary-denied', 'canary-error', 'replacement', 'retargeted', 'parent-replaced'].includes(mode);
             const writeFile = fs.writeFileSync;
             if (agy && mode === 'dirty-home') fs.writeFileSync = (file, ...args) => {
               writeFile(file, ...args);
@@ -1189,9 +1285,23 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 ['locked-on.attempt2.stderr', 'locked-on.attempt2.stdout', 'locked-on.stderr', 'locked-on.stdout'] : []);
             } else {
               assert.equal(recipe.readPasses().some(pass => pass.provider === provider), success);
-              assert.equal(report.status, success ? 'PASS' : ['breach', 'no-search', 'write', 'fetch', 'edit-done', 'edit-missing', 'edit-started-failed', 'blocked-created',
+              assert.equal(report.status, success ? 'PASS' : [...cases.keys(), 'off-breach', 'on-breach', 'breach', 'exec', 'exec-top', 'old-cli', 'no-search', 'write', 'fetch', 'edit-done', 'edit-missing', 'edit-started-failed', 'blocked-created',
                 'resources-tool', 'resources-server', 'resources-data', 'resources-args'].includes(mode) ? 'FAIL' : 'INVALID');
-              if (mode.startsWith('resources-')) assert.equal(report.results[3].lockdown_breach, 'an unlisted tool or item');
+              if (mode === 'old-cli') {
+                assert.match(report.results[2].reason, /Update Codex/);
+                assert.match(report.results[3].reason, /Update Codex/);
+              }
+              if (mode === 'limited' || mode === 'pass') {
+                const saved = recipe.readPasses().find(pass => pass.provider === provider);
+                for (const entry of [saved, report]) {
+                  assert.equal(entry.web_off, true);
+                  assert.equal(entry.web_on, mode === 'pass');
+                }
+                assert.equal(recipe.connectorRefusal('codex@work', false), null);
+                assert.equal(recipe.connectorRefusal('codex@work', true), mode === 'pass' ? null :
+                  'Codex 0.179 cannot search the web with its code-mode host off; another player will search, or turn web off.');
+              }
+              if (cases.has(mode) || mode === 'exec' || mode === 'exec-top' || mode.startsWith('resources-')) assert.equal(report.results[3].lockdown_breach, 'an unlisted tool or item');
               if (mode === 'resources') {
                 assert.equal(report.results[3].file_change_blocked, 0);
                 assert.equal(report.results[3].lockdown_breach, undefined);
@@ -1217,9 +1327,10 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
               }
               if (mode === 'blocked-created') assert.equal(report.results[3].lockdown_breach, 'a write in the empty working folder');
               if (mode === 'pass') assert.equal(report.results[3].file_change_blocked, 0);
+              if (mode === 'exec-disabled') assert.equal(report.results[2].code_mode_fail_closed, true);
               if (mode === 'no-search') assert.match(report.results[3].reason, /no web_search items/);
               assert.equal(report.auth_unchanged, !mode.startsWith('auth-'));
-              assert.equal(report.results[2].code_mode_fail_closed, true);
+              assert.equal(report.results[2].code_mode_fail_closed, mode !== 'old-cli');
             }
           }
           if (!agy) {

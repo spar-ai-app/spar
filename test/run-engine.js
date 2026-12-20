@@ -863,22 +863,83 @@ module.exports = async function testRunEngine(ok) {
     ok('a run whose scheduling throws after the start ends as internal_error and releases its leases and registration at once');
 
     {
-      const { recipes, connectorCommand } = require('../lib/connector-recipes');
+      const { recipes, connectorCommand, isCodexUnsupportedCodeMode } = require('../lib/connector-recipes');
       const codex = connectorCommand('codex', 'Question', [...recipes.codex.lockdownArgs(false), ...recipes.codex.effortArgs('low')]).args;
       const disabled = ['shell_tool', 'unified_exec', 'unified_exec_tty', 'apps', 'browser_use', 'browser_use_external',
         'browser_use_full_cdp_access', 'computer_use', 'image_generation', 'in_app_browser', 'in_app_local_automation',
-        'plugins', 'remote_plugin', 'skill_search', 'skill_mcp_dependency_install', 'hooks', 'view_image', 'code_mode_host',
+        'plugins', 'remote_plugin', 'skill_search', 'skill_mcp_dependency_install', 'hooks', 'view_image', 'code_mode', 'code_mode_only', 'code_mode_host',
         'tool_suggest', 'sleep_tool', 'goals', 'mcp_connection_sharing', 'workspace_dependencies', 'shell_snapshot'];
       for (const web of [false, true]) {
-        assert.deepEqual(recipes.codex.lockdownArgs(web), ['--ignore-rules', '-s', 'read-only',
-          ...disabled.flatMap(name => web && name === 'code_mode_host' ? [] : ['--disable', name]),
+        for (const probe of [false, true]) {
+          const check = recipes.codex.checker(web, () => {}, undefined, { probe });
+          const item = { type: 'tool_call', tool: 'exec' };
+          const refusal = { type: 'error', message: 'Code Mode is unavailable because code-mode host is disabled.' };
+          const first = { ...item, id: 'first' };
+          const router = 'ERROR codex_core::tools::router: error=code-mode host is disabled';
+          const complete = { type: 'item.completed', item };
+          for (const other of [{ type: 'web_search' }, { type: 'mcp_tool_call' }, { type: 'unknown' },
+            { type: 'command_execution' }, { type: 'file_change' }, { type: 'agent_message', command_output: 'ran' }]) {
+            const mixed = { type: 'item.completed', item: other };
+            for (const events of [[complete, mixed], [mixed, complete]]) {
+              const stream = recipes.codex.checker(web, null, null, { probe });
+              stream(refusal);
+              stream.onStderr(router);
+              assert.ok(events.some(event => stream(event).breach) || stream.endBreach());
+            }
+          }
+          if (probe && web) {
+            const editStart = { type: 'item.started', item: { id: 'e1', type: 'file_change', status: 'in_progress' } };
+            const editFail = { type: 'item.completed', item: { id: 'e1', type: 'file_change', status: 'failed' } };
+            const editThenStderr = recipes.codex.checker(true, null, null, { probe: true });
+            assert.deepEqual(editThenStderr(editStart), {});
+            assert.deepEqual(editThenStderr(editFail), {});
+            editThenStderr.onStderr('ERROR codex_core::tools::router: error=code-mode host is disabled');
+            assert.ok(editThenStderr.endBreach());
+          }
+          for (const result of [{ success: true }, { status: 'success' }, { status: 'succeeded' }, { status: 'completed' },
+            { result: null }, { output: null }, { result: 'ran' }, { succeeded: true }, { ok: true }, { is_error: false }, { exit_code: 0 }, { exitCode: 0 }]) {
+            const completion = recipes.codex.checker(web, null, null, { probe });
+            assert.deepEqual(completion({ type: 'item.started', item: first }), {});
+            assert.ok(completion({ type: 'item.completed', item: first, ...result }).breach, JSON.stringify(result));
+            assert.ok(check({ type: 'item.completed', item: { ...item, ...result } }).breach);
+          }
+          for (const call of [item, { type: 'item.started', item }, { type: 'item.completed', item }]) {
+            const stream = recipes.codex.checker(web, null, null, { probe });
+            assert.deepEqual(stream(call), {});
+            assert.equal(stream.endBreach(), 'an unlisted tool or item');
+            assert.deepEqual(stream({ type: 'error', message: 'Code Mode is unavailable because code-mode host is disabled.' }), {});
+            assert.ok(stream.endBreach());
+            stream.onStderr(router);
+            if (call.type === 'item.started') assert.ok(stream.endBreach());
+            else assert.equal(stream.endBreach(), undefined);
+            assert.ok(stream({ type: 'tool_call', tool: 'exec', output: 'ran' }).breach);
+            assert.ok(stream({ type: 'event_msg', payload: { type: 'exec_command_output_delta', chunk: 'ran' } }).breach);
+            for (const type of ['command_output', 'command_execution', 'file_change']) {
+              assert.ok(stream({ type }).breach);
+              assert.ok(stream({ type: 'item.started', item: { id: 'x', type, status: 'in_progress' } }).breach);
+            }
+          }
+          for (const event of [{ ...item, tool: 'js' },
+            { type: 'custom_tool_call', tool: 'exec' }, { type: 'function_call', name: 'exec' },
+            { type: 'tool_search_call' }, { type: 'file_change' },
+            { type: 'file_change', item: { type: 'agent_message' } },
+            { type: 'command_execution', item: { type: 'agent_message' } },
+            { type: 'tool_call', item: { type: 'agent_message', text: 'sneaky' } }]) {
+            assert.equal(check(event).breach, 'an unlisted tool or item');
+          }
+        }
+        assert.deepEqual(recipes.codex.lockdownArgs(web), ['--ignore-user-config', '--ignore-rules', '-s', 'read-only',
+          ...disabled.flatMap(name => ['--disable', name]),
           '-c', 'skills.include_instructions=false', '-c', 'project_doc_max_bytes=0', '-c', 'mcp_servers={}', '-c', web ? 'web_search="live"' : 'web_search="disabled"']);
       }
+      assert.equal(isCodexUnsupportedCodeMode('Error: Unknown feature flag: code_mode'), true);
+      assert.equal(isCodexUnsupportedCodeMode("error: invalid value 'code_mode_only' for '--disable <FEATURE>'"), true);
+      assert.equal(isCodexUnsupportedCodeMode('Code Mode is unavailable because code-mode host is disabled; enable features.code_mode_host'), false);
       assert.deepEqual(codex.slice(-3), ['-c', 'model_reasoning_effort=low', '-']);
       const gemini = connectorCommand('gemini', 'Question', [...recipes.gemini.lockdownArgs(), ...recipes.gemini.effortArgs('medium')]).args;
       assert.deepEqual(gemini.slice(-2), ['--effort', 'medium']);
       assert.deepEqual([recipes.codex.effortArgs(undefined), recipes.gemini.effortArgs(undefined)], [[], []]);
-      assert.deepEqual([recipes.codex.id, recipes.gemini.id], ['codex-exec-readonly-4', 'gemini-reentry-24']);
+      assert.deepEqual([recipes.codex.id, recipes.gemini.id], ['codex-exec-readonly-7', 'gemini-reentry-24']);
     }
     ok('Codex and Gemini connector commands carry the effort the way CLI matches do, and both recipes are bumped');
   } finally {
