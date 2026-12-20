@@ -54,7 +54,8 @@ async function main() {
 
   // The sudo rules that need no password are exactly the launcher, for exactly the pool and _sparkeys.
   const rules = spawnSync('/usr/bin/sudo', ['-n', '-l'], { encoding: 'utf8' }).stdout;
-  const nopass = rules.split('\n').filter(l => /NOPASSWD/.test(l)).join('\n');
+  // sudo wraps a long rule onto indented continuation lines, so join those before reading the rules.
+  const nopass = rules.replace(/\n {8,}(?=\S)/g, ' ').split('\n').filter(l => /NOPASSWD/.test(l)).map(l => l.replace(/\s+/g, ' ')).join('\n');
   note('sudo rules without a password: ' + nopass.trim());
   assert.match(nopass, /\(_sparclaude1, _sparclaude2, _sparclaude3, _sparclaude4, _sparcodex1, _sparcodex2, _sparcodex3, _sparcodex4, _sparkeys\) NOPASSWD: \/Library\/PrivilegedHelperTools\/spar-player-launch/);
   const st = fs.statSync(owner.SITE.launcher);
@@ -63,7 +64,11 @@ async function main() {
 
   // A coordinator canary: an owner process with a secret in its environment and arguments.
   const marker = 'ct6ccanary' + crypto.randomBytes(8).toString('hex');
-  const canary = spawn('/bin/sleep', ['120'], { env: { CT6C_CANARY: marker, PATH: '/usr/bin:/bin' }, stdio: 'ignore' });
+  // macOS 26 hides another process's environment even from its own uid, so the arguments carry the
+  // marker too (the trailing command keeps sh from replacing itself with sleep and losing them).
+  const canary = spawn('/bin/sh', ['-c', 'sleep 120; exit 0', 'ct6c-canary', marker],
+    { env: { CT6C_CANARY: marker, PATH: '/usr/bin:/bin' }, stdio: 'ignore' });
+  await new Promise(r => setTimeout(r, 300));
   const pin = player();
   try {
     // Positive control: the same uid can read it, so the probe is able to see a canary at all.
