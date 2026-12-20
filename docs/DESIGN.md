@@ -2,8 +2,8 @@
 
 - Recipe codex-exec-readonly-7 replaces the earlier exec rules below. Existing passes expire. Keep the lockdown switches and web capability checks.
 - Terminal chat, live chat connectors and probes share connector-recipes.js for every Codex account on Mac and PC, including phone and remote clients. Other providers keep their own checks.
-- Require a session host-disabled error and at least one stderr router refusal line per completed exec. Count completions without IDs. Missing stderr, incomplete calls, any outcome field on either level, command output or other tool activity anywhere in that turn blocks the reply.
-- Test two calls with two lines and with one, missing warning or stderr, envelope success and output fields in the connector runner. Keep counts local to each turn. Roll back checker and tests together if the CLI format changes.
+- Require an item.completed host-disabled error and at least one stderr router refusal line per completed exec. Count completions without IDs. Missing stderr, incomplete calls, unreadable or unterminated stdout, outcome fields anywhere in nested events, command output or other tool activity anywhere in that turn blocks the reply.
+- Test started-only and bare warnings, malformed lines before exec, trailing fragments and nested output in terminal, connector and probe streams. Test two calls with two lines and with one, missing warning or stderr, envelope success and output fields in the connector runner. Keep counts local to each turn. Roll back checker and tests together if the CLI format changes.
 
 ## 2026-12-20 Codex lockdown round 3
 

@@ -882,7 +882,7 @@ module.exports = async function testRunEngine(ok) {
             const mixed = { type: 'item.completed', item: other };
             for (const events of [[complete, mixed], [mixed, complete]]) {
               const stream = recipes.codex.checker(web, null, null, { probe });
-              stream(refusal);
+              stream({ type: 'item.completed', item: refusal });
               stream.onStderr(router);
               assert.ok(events.some(event => stream(event).breach) || stream.endBreach());
             }
@@ -896,7 +896,7 @@ module.exports = async function testRunEngine(ok) {
             editThenStderr.onStderr('ERROR codex_core::tools::router: error=code-mode host is disabled');
             assert.ok(editThenStderr.endBreach());
           }
-          for (const result of [{ success: true }, { status: 'success' }, { status: 'succeeded' }, { status: 'completed' },
+          for (const result of [{ error: null }, { error: { message: 'failed' } }, { success: true }, { status: 'success' }, { status: 'succeeded' }, { status: 'completed' },
             { result: null }, { output: null }, { result: 'ran' }, { succeeded: true }, { ok: true }, { is_error: false }, { exit_code: 0 }, { exitCode: 0 }]) {
             const completion = recipes.codex.checker(web, null, null, { probe });
             assert.deepEqual(completion({ type: 'item.started', item: first }), {});
@@ -910,6 +910,8 @@ module.exports = async function testRunEngine(ok) {
             assert.deepEqual(stream({ type: 'error', message: 'Code Mode is unavailable because code-mode host is disabled.' }), {});
             assert.ok(stream.endBreach());
             stream.onStderr(router);
+            assert.ok(stream.endBreach());
+            assert.deepEqual(stream({ type: 'item.completed', item: refusal }), {});
             if (call.type === 'item.started') assert.ok(stream.endBreach());
             else assert.equal(stream.endBreach(), undefined);
             assert.ok(stream({ type: 'tool_call', tool: 'exec', output: 'ran' }).breach);

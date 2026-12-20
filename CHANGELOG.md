@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Codex 0.179 turns and probes require a disabled-host warning and one router refusal line per completed exec. Any outcome or output stops the turn. Run the Codex connector probe again for recipe 7.
+- Codex 0.179 turns and probes require a completed disabled-host error and one router refusal line per completed exec. Exec turns reject unreadable or unfinished stdout and nested command outcomes. The probe checks for file writes with web on and off. Run the Codex connector probe again for recipe 7.
 
 - A Codex probe can now approve connector turns with web off when the disabled Code Mode host prevents search. With web on, automatic selection skips that Codex installation.
 

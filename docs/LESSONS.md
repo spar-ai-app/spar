@@ -2,7 +2,9 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
-- Count distinct refused calls, not repeated diagnostics. Check exec success and output on both the envelope and the item.
+- Codex 0.179 reports host disablement once per session in an item.completed error. Require one stderr router line per completed exec, even across chunks.
+- For exec turns, retain unreadable and unterminated stdout through final validation and check nested objects and arrays for outcomes.
+- Check the empty working folder after both locked Codex probe turns, including web off.
 - Codex 0.179 may need the code-mode host for search. Keep search capability separate from the web-off lockdown result.
 - Codex 0.179 can announce exec with the host disabled. Check the same turn's error and output streams before deciding whether it ran.
 - Trace every use of a recorded CLI version before caching it. Codex also uses the image record’s version to decide whether safety features are available.
@@ -374,5 +376,3 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 >>>>>>> origin/main
 - Check both top-level and nested Codex tool calls with web on and off. A disabled host alone does not prove a tool is absent.
 - A host-disabled diagnostic covers one exec call. Match refusals by call id or stream order and never count the same refusal twice across stdout and stderr.
-
-- Codex 0.179 reports host disablement once per session. Count router lines across stderr chunks and exec completions across stdout events independently.
