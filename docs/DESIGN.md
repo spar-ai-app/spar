@@ -1,3 +1,9 @@
+## 2026-12-19 Durable stop during a code turn
+
+- Terminal code matches on the host must stop the active player, finish guarded scope rollback or commit allowed edits, then report stopped without retrying. This applies across players and profiles. Chat connectors, phone, remote and PC chat runs do not run scoped code turns.
+- Defer the CLI watcher's exit only while a code turn needs cleanup. Keep the stop through cleanup errors and avoid interactive prompts. Reuse the existing Git guards and history format.
+- Test with a hanging fake after an edit, checking the five-second limit, one launch, stopped output and the resulting tree. No migration or new external action.
+
 ## 2026-12-19 CT-6c-1 players as their own macOS users
 
 Spec: the owner's CT-6c spec v4 (reviewed READY). Why: Seatbelt does not mediate `kern.procargs2` or `kern.procargs`, so any same-user process can read another's arguments and environment. The kernel refuses that across users, so every confined player now runs as a hidden pool user.

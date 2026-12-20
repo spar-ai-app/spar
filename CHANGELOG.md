@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- During a code turn, `spar stop` now rolls back edits outside `--write-scope` and commits allowed work before exiting.
 - macOS: the player launcher no longer stops itself when it stops a player's processes, which made the setup's final check fail.
 - macOS: the player-user setup no longer stops on built-in groups that every account on the Mac belongs to, such as Print Operator.
 

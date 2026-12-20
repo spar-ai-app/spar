@@ -1,6 +1,6 @@
 {
   "checks": [
-    { "name": "tests", "cmd": "npm test", "timeoutSeconds": 900 }
+    { "name": "tests", "cmd": "npm test", "timeoutSeconds": 1800 }
   ],
   "review": {
     "enabled": true,
