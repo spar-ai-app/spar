@@ -10,7 +10,12 @@ const emit = event => console.log(JSON.stringify(event));
 
 // FAKE_AGY_NO_MODEL: an agy whose help does not list --model.
 if (args[0] === '--help') { console.log(process.env.FAKE_AGY_NO_MODEL ? 'help' : '--model'); process.exit(0); }
-if (args.includes('--version')) { console.log(process.env.FAKE_AGY_VERSION || '1.5.23'); process.exit(0); }
+if (args.includes('--version')) {
+  if (process.env.FAKE_AGY_VERSION_WAIT === 'hang') return setInterval(() => {}, 1000);
+  if (process.env.FAKE_AGY_VERSION_WAIT === 'slow') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4000);
+  console.log(process.env.FAKE_AGY_VERSION || '1.5.23');
+  process.exit(0);
+}
 fs.appendFileSync(path.join(state, 'keys-agy'), JSON.stringify(Object.keys(process.env)) + '\n');
 if (args[0] === 'usage') {
   // Plain `agy usage` runs are logged, signed in or not.

@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Trace every use of a recorded CLI version before caching it. Codex also uses the image record’s version to decide whether safety features are available.
 - A durable stop must wait for the player to exit and for guarded turn cleanup to finish, even when the scope check reports a violation.
 - Never test a kill loop against a fork-and-exit chain as your own uid, and cap RLIMIT_NPROC in any test that starts a fork loop. One escaped loop filled the Mac's process table until nothing could start.
 - A launcher that cleans up on lifeline close must not be killed by its caller first. Close the lifeline, and kill only as a late last resort.
@@ -356,3 +357,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 
 - Check all history readers, including resume attachments, and keep sync provenance across later match revisions. Test upgrades with realistic row counts before making them automatic.
 - On macOS, libc's kill(-1) is the POSIX form and also signals the caller. A launcher that stops its uid's processes with it kills itself. Test the signal step itself (a harmless signal in a sandbox), not only the code around it, when the real step can't run in the test build.
+- A busy Mac can take over three seconds to run agy --version. Test slow replies and timeouts separately from unreadable output.
+- An in-place CLI rewrite can leave the size, mtime and ctime unchanged within one clock tick. Read the version fresh for every lockdown decision and probe. Cache only successful reads for display or records.
