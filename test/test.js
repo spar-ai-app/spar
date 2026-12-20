@@ -845,16 +845,19 @@ ok('Web-on chat keeps the web-search instruction and Codex keeps unrelated tools
   const codexChatArgs = (web, resume) => ['codex',
     ...(web ? ['--search'] : ['-c', 'web_search=disabled', '-c', 'features.code_mode_host=false']), ...features,
     'exec', ...(resume ? ['resume'] : []), '--json', '--skip-git-repo-check', '--ignore-user-config', '-o', 'OUT',
-    ...(resume ? ['-c', 'sandbox_mode=read-only'] : ['--sandbox', 'read-only']), '-c', 'model_instructions_file=PERSONA',
+    ...(resume ? ['-c', 'sandbox_mode=read-only'] : ['--sandbox', 'read-only']),
+    '--disable', 'shell_tool', '--disable', 'unified_exec', '-c', 'skills.include_instructions=false',
+    '-c', 'model_instructions_file=PERSONA',
     ...(resume ? [resume] : []), '-'];
   const codexCalls = result => result.log.trim().split('\n').filter(line => line.startsWith('codex')).map(parseCall)
     .map(args => args.map(arg => arg.replace(/^model_instructions_file='.*'$/, 'model_instructions_file=PERSONA')));
   for (const web of [false, true]) {
-    r = run(['--auto', '--swap', '--turns', '3', web ? '--web' : '--no-web', 'x']);
+    r = run(['--auto', '--swap', '--turns', '3', web ? '--web' : '--no-web', 'x'], { env: { FAKE_CODEX_CHART: '1' } });
     assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), 'Version 3 by codex');
     assert.deepStrictEqual(codexCalls(r), [codexChatArgs(web), codexChatArgs(web, 'thread-codex-1')]);
   }
-  ok('terminal Codex chat launches pass exec --ignore-user-config and no mcp_servers override, web on or off, fresh and resumed');
+  ok('terminal Codex chat keeps replies with shell tools and skills off, web on or off, fresh and resumed');
 
   {
     // The stand-in behaves like real Codex: a configured user server is called unless the launch carries

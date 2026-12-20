@@ -355,3 +355,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 
 - Check all history readers, including resume attachments, and keep sync provenance across later match revisions. Test upgrades with realistic row counts before making them automatic.
 - On macOS, libc's kill(-1) is the POSIX form and also signals the caller. A launcher that stops its uid's processes with it kills itself. Test the signal step itself (a harmless signal in a sandbox), not only the code around it, when the real step can't run in the test build.
+
+- `-c features.X=false` did not remove the shell tool from `codex exec`. Use `exec --disable` for both shell tools and `-c skills.include_instructions=false` to prevent skill reads.

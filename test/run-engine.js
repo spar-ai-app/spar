@@ -872,13 +872,13 @@ module.exports = async function testRunEngine(ok) {
       for (const web of [false, true]) {
         assert.deepEqual(recipes.codex.lockdownArgs(web), ['--ignore-rules', '-s', 'read-only',
           ...disabled.flatMap(name => web && name === 'code_mode_host' ? [] : ['--disable', name]),
-          '-c', 'project_doc_max_bytes=0', '-c', 'mcp_servers={}', '-c', web ? 'web_search="live"' : 'web_search="disabled"']);
+          '-c', 'skills.include_instructions=false', '-c', 'project_doc_max_bytes=0', '-c', 'mcp_servers={}', '-c', web ? 'web_search="live"' : 'web_search="disabled"']);
       }
       assert.deepEqual(codex.slice(-3), ['-c', 'model_reasoning_effort=low', '-']);
       const gemini = connectorCommand('gemini', 'Question', [...recipes.gemini.lockdownArgs(), ...recipes.gemini.effortArgs('medium')]).args;
       assert.deepEqual(gemini.slice(-2), ['--effort', 'medium']);
       assert.deepEqual([recipes.codex.effortArgs(undefined), recipes.gemini.effortArgs(undefined)], [[], []]);
-      assert.deepEqual([recipes.codex.id, recipes.gemini.id], ['codex-exec-readonly-3', 'gemini-reentry-24']);
+      assert.deepEqual([recipes.codex.id, recipes.gemini.id], ['codex-exec-readonly-4', 'gemini-reentry-24']);
     }
     ok('Codex and Gemini connector commands carry the effort the way CLI matches do, and both recipes are bumped');
   } finally {

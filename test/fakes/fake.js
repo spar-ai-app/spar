@@ -284,6 +284,12 @@ process.stdin.on('end', async () => {
       // a CODEX_HOME whose config.toml is empty (a connector run's isolated home), leaves the server out.
       const answerAt = events.findIndex(e => e.type === 'item.completed' && e.item?.type === 'agent_message');
       const recorded = JSON.parse(process.env.FAKE_CODEX_WEB_EVENTS || '[]');
+      if (process.env.FAKE_CODEX_CHART) {
+        const disabled = name => args.some((arg, i) => arg === '--disable' && args[i + 1] === name);
+        if (!args.includes('skills.include_instructions=false') || !disabled('shell_tool') || !disabled('unified_exec')) {
+          recorded.push({ type: 'item.started', item: { type: 'command_execution', command: 'python3 chart.py' } });
+        }
+      }
       const homeConfig = config && path.join(config, 'config.toml');
       const emptyHome = homeConfig && fs.existsSync(homeConfig) && !fs.readFileSync(homeConfig, 'utf8').trim();
       if (process.env.FAKE_CODEX_USER_MCP && !args.includes('--ignore-user-config') && !emptyHome) {
