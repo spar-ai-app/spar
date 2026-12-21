@@ -45,7 +45,9 @@ const HELP = `
     spar keys remove <provider> <alias>
     spar keys budget <provider>[@alias] [--amount <usd> --expires <date>]
     spar players overage <claude player> on|off   control paid extra usage
-    spar usage                             show player usage and reading ages
+    spar players check <claude player>     send a fixed OK check, even at the weekly cap
+    spar usage [--json]                    show usage or Claude windows as JSON
+    spar status                            list players and usage
     spar players list                       show player IDs, sign-in status and usage
     spar players add <claude|codex> <profile>   set up a separate sign-in
     spar players confine-setup              print the one admin command for confined player users (macOS)
@@ -498,9 +500,9 @@ async function runPlan(args) {
   });
   if (privacy) ui.say('  ' + privacy);
   for (const [id, model] of choices) {
-    if (id !== planner && !available.some(p => p.id === id)) continue;
+    if (id !== planner && (!available.some(p => p.id === id) || usage[id]?.blocked)) continue;
     ui.say(c.dim(`  ${id} model ${model}. The model check uses your plan and may cost more.`));
-    await require('../lib/connector-recipes').checkModel(player(id), model);
+    await require('../lib/connector-recipes').checkModel(player(id), model, { usage: store });
   }
   let pieces = null, problem = null;
   if (localOnly) pieces = plan.fallbackPieces(task, o.code);
@@ -567,6 +569,10 @@ async function runPlan(args) {
     pieces = plan.fallbackPieces(task, o.code);
   }
   const web = !localOnly && !o.noWeb;
+  // The planner or a model check may have consumed the last available weekly headroom.
+  for (const { id } of available) {
+    if (/^claude(?:@|$)/.test(id)) usage[id] = plan.usageFor(store, id);
+  }
   const planned = plan.assign(pieces, available, usage, { directives, code: o.code, web, local: policy });
   for (const p of planned) {
     for (const r of p.refused) ui.say(c.yellow(`  Piece ${p.id}: ${r.from} asked for ${r.player}, refused: ${r.reason}.`));
@@ -581,7 +587,7 @@ async function runPlan(args) {
     const avoided = directives.some(d => d.type === 'avoid' && plan.matchesPattern(d.player, p.id));
     const skip = reason => skippedPlayer(p.id, reason, p.kind === 'local' ? p.name : undefined);
     if (avoided) return skip('avoided by a directive');
-    if (usage[p.id].blocked) return skip('usage limit reached');
+    if (usage[p.id].blocked) return skip(store.budget(p.id)?.reason ?? 'usage limit reached');
     const matching = planned.filter(piece => plan.eligible(p, piece.type, { code, web }));
     if (!matching.length && p.kind === 'local' && web && planned.some(piece => piece.type === 'research')) return skip(rules.reasons.web);
     if (!matching.length && p.kind === 'local' && planned.some(piece => piece.type === 'image')) return skip(rules.reasons.images);
@@ -789,7 +795,23 @@ async function main() {
     try { return await require('../lib/ledger-cli').runBudget(argv.slice(1), line => console.log(line)); }
     catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
   }
-  if (argv.length === 1 && argv[0] === 'usage') argv.splice(0, 1, 'players', 'list');
+  if (argv.length === 2 && argv[0] === 'usage' && argv[1] === '--json') {
+    const usage = require('../lib/usage').createUsage();
+    try {
+      const readings = {};
+      for (const id of playerIds().filter(id => /^claude(?:@|$)/.test(id))) {
+        const agent = player(id);
+        if (pinCli(agent.bin)) await agent.signedIn(false, os.homedir());
+        readings[id] = usage.budget(id);
+      }
+      console.log(JSON.stringify(readings));
+      return 0;
+    } catch (error) {
+      console.log(JSON.stringify({ error: error.message }));
+      return 2;
+    }
+  }
+  if (argv.length === 1 && ['usage', 'status'].includes(argv[0])) argv.splice(0, 1, 'players', 'list');
   if (argv[0] === 'players' || argv[0] === 'keys') {
     if (argv[0] === 'players' && (!argv[1] || argv[1] === 'list')) ui.say(stopSwitch.message(stopSwitch.state()));
     try { return await runPlayers(argv[0] === 'keys' && argv[1] !== 'budget' ? argv : argv.slice(1), ui.say); }
@@ -863,13 +885,13 @@ async function main() {
   const skipped = automatic && !o.code ? await autoSeats(o, task, piped) : undefined;
   // Every seated player counts, so one cloud player anywhere keeps the match from being local-only.
   const seated = (o.players ?? ['left', 'right', 'p3', 'p4'].map(side => o[side])).filter(id => typeof id === 'string');
+  const usage = require('../lib/usage').createUsage();
   if (automatic) {
-    const usage = require('../lib/usage').createUsage();
     let ids;
     try { ids = playerIds(); } catch { ids = Object.keys(AGENTS); }
     for (const id of ids) {
       if (seated.includes(id)) continue;
-      const reason = usage.refusal(id) ? 'usage limit reached' : o.omitted?.get(id) ?? `roster limit ${seated.length}`;
+      const reason = usage.budget(id)?.reason ?? (usage.refusal(id) ? 'usage limit reached' : o.omitted?.get(id) ?? `roster limit ${seated.length}`);
       o.rosterNotices.push(skippedPlayer(id, reason));
     }
     if (!o.code) suggestFable(o.rosterNotices, task, Boolean(o.web && o.webExplicit), seated.length < 2);
@@ -929,11 +951,11 @@ async function autoSeats(o, task, piped) {
   if (!open) return rules.leftOut(entries);
   const usage = require('../lib/usage').createUsage();
   const down = async id => {
-    if (usage.refusal(id)) return 'usage limit reached';
     try {
       const cloud = player(id);
       if (!pinCli(cloud.bin)) return 'not installed';
-      return await cloud.signedIn(false, os.homedir()) === false ? 'not signed in' : null;
+      if (await cloud.signedIn(false, os.homedir()) === false) return 'not signed in';
+      return usage.refusal(id) ? 'usage limit reached' : null;
     } catch { return 'unavailable'; }
   };
   const pair = [o.left, o.right];
@@ -1312,11 +1334,18 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     const out = cli.filter((a, i) => signed[i] === false);
     if (out.length) { for (const a of out) ui.say(c.red(`  ${a.name} isn't signed in.`) + c.dim(` Run: ${a.login}  (uses your ${a.bin === 'claude' ? 'Claude' : a.id === 'gemini' ? 'Google AI' : 'ChatGPT'} plan)`)); return refuse(`signed_out:${out.map(agent => agent.id).join(',')}`); }
   }
+  {
+    const usage = require('../lib/usage').createUsage();
+    for (const agent of [L, R]) {
+      const limit = usage.limit(agent.id);
+      if (limit) { ui.say(c.red('  ' + limit.message)); return refuse(limit.code); }
+    }
+  }
   for (const [side, agent] of [['left', L], ['right', R]]) {
     const model = o.models[side];
     if (!model || agent.api || agent.kind === 'local' || o.kind === 'plan') continue;
     ui.say(c.dim(`  ${agent.id} model ${model}. The check and match use your ${o.keepKeys && agent.bin !== 'agy' ? 'API key' : 'plan'} and may cost more.`));
-    try { await require('../lib/connector-recipes').checkModel(agent, model, { top: o.code ? top : null, keepKeys: o.keepKeys }); }
+    try { await require('../lib/connector-recipes').checkModel(agent, model, { top: o.code ? top : null, keepKeys: o.keepKeys, usage: require('../lib/usage').createUsage() }); }
     catch (error) { ui.say(c.red(`  ${error.message}`)); return refuse('model_unavailable'); }
   }
   if (!o.solo && L.name === R.name) R.name += ' 2';

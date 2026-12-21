@@ -879,13 +879,13 @@ module.exports = function checkPlan(ok, run) {
   } finally { fs.rmSync(avoidFolder, { recursive: true, force: true }); }
   ok('plan: --use-api-keys, paid overage on or a managed Claude policy make pieces paid; avoid and plan: directives steer the planner');
 
-  // Calm output: only the asking line and the plan, no match banner.
+  // Calm output: the asking line, usage warning and plan, no match banner.
   r = run(['plan', '--players', 'claude,codex', 'build a parser'], { history: true, env: { FAKE_REPLY: reply } });
   assert.equal(r.status, 0, r.stderr);
   // Without node:sqlite (Node 20 and older) history is queued for import, and that one notice is kept.
-  assert.equal(r.stderr.split('\n').filter(line => line.trim() && !/^\s*Match history queued for import at /.test(line)).join('\n').trim(), 'Asking claude to split the task.', r.stderr);
+  assert.equal(r.stderr.split('\n').filter(line => line.trim() && !/^\s*Match history queued for import at /.test(line)).join('\n').trim(), 'Asking claude to split the task.\n  Claude weekly usage is unknown. The reading is missing or out of date.', r.stderr);
   for (const noise of [/SPAR/, / vs /, /serves|opens the rally|steps up/, /score/, /thinking/, /turn 1/]) assert.doesNotMatch(r.stderr, noise);
-  ok('plan: the planner turn prints only "Asking <player> to split the task." and the plan');
+  ok('plan: the planner shows the weekly usage warning without match output');
 
   // An explicit planner that can't run is an error, not a silent fallback.
   // An explicit --planner gets the same installed and signed-in checks as candidates, before it runs.

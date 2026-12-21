@@ -199,6 +199,19 @@ async function terminalRoster(run, ok, home, sqlite) {
     return result;
   };
   assert.match((await match('Write a note offline', { FAKE_SIGNED_OUT: 'codex' })).err, /Picked Pond/);
+  const meters = require('../lib/usage');
+  meters.claudeAccount('claude@alias', require('./fixtures/player-usage.json').signIn);
+  meters.createUsage({ home }).observe('claude@alias', { type: 'rate_limit_event', rate_limit_info: {
+    status: 'allowed', rateLimitType: 'seven_day', utilization: 0.8
+  } });
+  const log = path.join(home, 'args.log');
+  const launches = () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '';
+  const before = launches().length;
+  const capped = await match('Write a short note');
+  assert.match(capped.err, /Claude is at 80%/);
+  assert.match(capped.err, /Picked Pond/);
+  assert.doesNotMatch(launches().slice(before), /^claude /m);
+  fs.unlinkSync(path.join(home, '.spar', 'usage.json'));
   const seated = await match('Write a note privately');
   assert(seated.err.includes('Picked Pond (local, $0): a private, local or offline request.'), seated.err);
   assert(seated.err.includes('This private request will also be sent to Claude (cloud). Name only pond to keep it on your PC.'), seated.err);

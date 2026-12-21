@@ -274,6 +274,7 @@ module.exports = async function testRuns(ok) {
   const hold = path.join(root, 'hold');
   const breach = path.join(root, 'breach.json');
   const noMemory = 'No relevant memory found.';
+  const unknownUsage = 'Claude weekly usage is unknown. The reading is missing or out of date.';
   const standardNotice = 'Recall: on, with approved memory from this project and, where this connection is allowed, matching past chats from this project and approved general memory. To turn it off, ask not to use your memory. To go deeper, ask to dig into your past chats.';
   const deepNotice = 'Recall: deep, with memory and past chats across your projects. To turn it off, ask not to use your memory.';
   const taskOffNotice = 'Recall: off, because the task asks not to use memory or history. To turn it on, ask the chat to use your memory with recall: true.';
@@ -729,9 +730,14 @@ module.exports = async function testRuns(ok) {
     const reset = Math.floor(Date.now() / 1000) + 3600;
     usageEvent.rate_limit_info.resetsAt = usageEvent.rate_limit_info.unifiedWindows.seven_day.resetsAt = reset;
     require('../lib/usage').claudeAccount('claude', require('./fixtures/player-usage.json').signIn);
+    usageEvent.rate_limit_info.unifiedWindows.seven_day.utilization = 0.79;
+    usage.observe('claude', usageEvent);
+    const below = (await tool('list_players', { project })).items.find(item => item.id === 'claude');
+    assert.equal(below.available, canRunClaude, 'a paused listing cannot verify a cached overage');
+    usageEvent.rate_limit_info.unifiedWindows.seven_day.utilization = 1;
     usage.observe('claude', usageEvent);
     const paid = (await tool('list_players', { project })).items.find(item => item.id === 'claude');
-    assert.equal(paid.available, canRunClaude, 'a paused listing cannot verify a cached account');
+    assert.equal(paid.available, false, 'the weekly gate uses last known usage even while paused');
     assert.equal(paid.account, 'Max');
     assert.equal(paid.age_minutes, 0);
     assert.equal(paid.stale, false);
@@ -764,6 +770,21 @@ module.exports = async function testRuns(ok) {
     assert.deepEqual(players.items.filter(item => item.id.startsWith('gemini:')).map(item => [item.id, item.available]),
       [['gemini:gemini-2.5-flash-lite', false]]);
     if (canRunClaude) {
+      const args = { project, task: 'Weekly gate', players: ['claude'], turns: 1 };
+      const plan = await tool('plan_run', args);
+      assert.ok(plan.plan_id, JSON.stringify(plan));
+      const log = path.join(root, 'args.log');
+      const launched = () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '';
+      const before = launched();
+      require('../lib/usage').claudeAccount('claude@alias', require('./fixtures/player-usage.json').signIn);
+      usage.observe('claude@alias', { type: 'rate_limit_event', rate_limit_info: {
+        status: 'allowed', rateLimitType: 'seven_day', utilization: 0.8, resetsAt: reset
+      } });
+      assert.match((await tool('run', args)).error, /Claude is at 80%/);
+      assert.match((await tool('start_run', { plan_id: plan.plan_id })).error, /Claude is at 80%/);
+      assert.equal(launched(), before);
+      fs.unlinkSync(path.join(root, '.spar', 'usage.json'));
+      ok('spar mcp refuses both a new run and an existing plan at 80% without launching Claude');
       assert.equal(players.total, 10);
       assert.deepEqual(players.items.slice(0, 4).map(item => [item.id, item.available]),
         [['claude', true], ['gemini', false], ['codex', false], ['claude@second', true]]);
@@ -912,6 +933,7 @@ module.exports = async function testRuns(ok) {
       const active = path.join(root, '.spar', 'active');
       const peer = path.join(active, `${process.pid}-${randomUUID()}.json`);
       const accountNotice = 'These players use the same provider, different accounts.';
+      const secondUsage = 'claude@second weekly usage is unknown. The reading is missing or out of date.';
       assert.ok(plan.notices.includes(accountNotice));
       const overlap = '1 other match is running and also uses Claude. They share Claude usage limits.';
       fs.mkdirSync(active, { recursive: true, mode: 0o700 });
@@ -919,7 +941,7 @@ module.exports = async function testRuns(ok) {
       fs.writeFileSync(path.join(root, 'first-reply-prefix'), 'Fixture credential: ' + secret + '\n', { mode: 0o600 });
       const started = await tool('start_run', { plan_id: plan.plan_id, wait_seconds: 0 });
       assert.equal(started.status, 'running');
-      assert.deepEqual(started.notices, [accountNotice, standardNotice, overlap]);
+      assert.deepEqual(started.notices, [accountNotice, unknownUsage, secondUsage, standardNotice, overlap]);
       assert.match((await tool('start_run', { plan_id: competing.plan_id })).error, /Player claude is busy/);
       await until(tool, plan.plan_id, 'completed');
       assert.equal((await tool('list_players', { project })).active_matches, 1);
@@ -945,6 +967,7 @@ module.exports = async function testRuns(ok) {
         const { matchDetails } = require('../lib/hub/matches');
         const record = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id));
         const strip = JSON.stringify(record, (key, value) => {
+          if (key === 'observedAt' && Number.isFinite(value)) return '<time>';
           if (['host', 'spar_version', 'revision', 'updated_at', 'writer', 'last_output_at'].includes(key)) return undefined;
           if (typeof value !== 'string') return value;
           if (/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(value)) return '<time>';
@@ -956,7 +979,7 @@ module.exports = async function testRuns(ok) {
       ok('a finished relay record with CLI players matches its snapshot');
       const result = await tool('get_run_result', { run_id: plan.plan_id });
       assert.equal(result.status, 'completed');
-      assert.deepEqual(result.notices, [accountNotice, standardNotice, overlap]);
+      assert.deepEqual(result.notices, [accountNotice, unknownUsage, secondUsage, standardNotice, overlap]);
       assert.match(result.label, /Untrusted quoted/);
       assert.deepEqual(result.billing, ['subscription']);
       const history = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id);
@@ -1181,7 +1204,7 @@ module.exports = async function testRuns(ok) {
       // A fast plan with web off still says Gemini searches: in its notice and in web_access.
       const fastGemini = await tool('plan_run', { project, task: 'Review this', players: ['gemini', 'claude'], web: false });
       db.prepare('DELETE FROM connector_runs WHERE id = ?').run(fastGemini.plan_id);
-      assert.deepEqual([fastGemini.mode, fastGemini.web, fastGemini.notices], ['fast', false, [offlineNotice, notice, recallWeb, standardNotice]]);
+      assert.deepEqual([fastGemini.mode, fastGemini.web, fastGemini.notices], ['fast', false, [unknownUsage, offlineNotice, notice, recallWeb, standardNotice]]);
       assert.deepEqual(fastGemini.web_access, [{ player: 'gemini', web: offlineNotice + ' Search only, no URL fetching.' }, { player: 'claude', web: 'none' }]);
       assert.deepEqual(fastGemini.disclosures.map(item => item.web), [true, false]);
       const plan = await tool('plan_run', { ...geminiArgs, web: true });

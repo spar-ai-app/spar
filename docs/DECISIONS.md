@@ -176,6 +176,8 @@ and warns on stderr. Only an injected test key reader can use a test endpoint.
 
 ## Player usage and paid overage (Maintainer)
 
+20 Dec 2026, founder rule 0.8. For the Claude weekly gate, keep each window with the verified subscription identity across profiles. Do not carry unverified readings into a verified sign-in. Warn after six hours or when unknown. A reading of 80% or more blocks work until a lower reading or reset. Only the fixed prompt in spar players check can override this gate. The separate paid-overage rules below still apply.
+
 16 Dec 2026, maintainer request M5. Show the provider plan and age of each reading. Match Claude sign-ins by plan and a hash of the organization ID. For Gemini, use the plan and a hash of the account ID when both are reported. A profile name alone cannot verify an account. Use only readings up to two hours old for the same account when ranking players or applying cached limits. Keep each Claude window's own reading time.
 
 Store observations per subscription player ID in private local JSON. A no-history match can use saved settings and limits, and its new observations stay in memory. Claude paid overage stops further play unless the owner enabled it for that player. An elapsed provider reset clears the block. Codex utilization informs notices and ranking. API billing retains its own controls.

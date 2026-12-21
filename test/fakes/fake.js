@@ -42,7 +42,7 @@ if (checkingStatus) {
   // Arm after preflight checks have read the CLI version.
   if (failVersion && fs.existsSync(failVersion + '.pending')) fs.renameSync(failVersion + '.pending', failVersion);
 }
-if (who === 'claude' && args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: !out_, orgId: process.env.FAKE_CLAUDE_ORG ?? 'blue-lake', subscriptionType: process.env.FAKE_CLAUDE_PLAN ?? 'max', authMethod: process.env.FAKE_CLAUDE_AUTH_METHOD || 'claude.ai' })); process.exit(out_ ? 1 : 0); }
+if (who === 'claude' && args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: !out_, email: process.env.FAKE_CLAUDE_EMAIL, orgId: process.env.FAKE_CLAUDE_ORG ?? 'blue-lake', subscriptionType: process.env.FAKE_CLAUDE_PLAN ?? 'max', authMethod: process.env.FAKE_CLAUDE_AUTH_METHOD || 'claude.ai' })); process.exit(out_ ? 1 : 0); }
 if (who === 'codex' && checkingStatus) {
   const unavailable = out_ || (process.env.FAKE_IMAGE_SIGN_OUT_AFTER_MAKING && fs.existsSync(path.join(state, 'image-cwd.json')));
   console.log(unavailable ? 'Not logged in' : 'Logged in using ChatGPT'); process.exit(unavailable ? 1 : 0);

@@ -775,7 +775,9 @@ module.exports = async function testRunEngine(ok) {
       const reset = Math.floor(Date.now() / 1000) + 3600;
       const allowed = used => ({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', resetsAt: reset,
         unifiedWindows: { five_hour: { utilization: used, resetsAt: reset } } } });
-      require('../lib/usage').claudeAccount('claude@second', require('./fixtures/player-usage.json').signIn);
+      const { signIn } = require('./fixtures/player-usage.json');
+      require('../lib/usage').claudeAccount('claude', signIn);
+      require('../lib/usage').claudeAccount('claude@second', { ...signIn, orgId: 'second' });
       const paid = structuredClone(require('./fixtures/player-usage.json').claude);
       paid.rate_limit_info.resetsAt = paid.rate_limit_info.unifiedWindows.seven_day.resetsAt = reset;
       const ctx = context([async ({ signal, usage: shared }) => {
@@ -796,7 +798,9 @@ module.exports = async function testRunEngine(ok) {
       assert.equal(usage.refusal('claude'), undefined);
       assert.equal(usage.entry('claude@second').latest.paid, true);
       assert.match(usage.refusal('claude@second'), /plan limit is used up/);
-      assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(root, '.spar', 'usage.json'), 'utf8'))).sort(), ['claude', 'claude@second']);
+      const saved = JSON.parse(fs.readFileSync(path.join(root, '.spar', 'usage.json'), 'utf8'));
+      assert.deepEqual(Object.keys(saved).sort(), ['claude', 'claude@second', 'claudeAccounts']);
+      assert.equal(Object.keys(saved.claudeAccounts).length, 2);
     }
     ok('one real usage store shared by two overlapping fast plays keeps each player apart and stops the run on paid overage');
 

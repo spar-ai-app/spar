@@ -2,6 +2,11 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Normalize sign-in emails before hashing and test the saved key with a fresh process that gets a differently formatted email.
+- Scope a usage exemption to a fixed prompt. A match option lets arbitrary work use it.
+- Preserve identity on each cached window. A partial event only verifies the windows it reports.
+- Test budget refusals through automatic seating, stdio and the remote bridge. Check the player launch log too.
+- Keep sign-in probes available when a cached usage limit blocks work. Otherwise a switch to another subscription cannot clear the old account's refusal.
 - Trace every use of a recorded CLI version before caching it. Codex also uses the image record’s version to decide whether safety features are available.
 - A durable stop must wait for the player to exit and for guarded turn cleanup to finish, even when the scope check reports a violation.
 - Never test a kill loop against a fork-and-exit chain as your own uid, and cap RLIMIT_NPROC in any test that starts a fork loop. One escaped loop filled the Mac's process table until nothing could start.
@@ -369,3 +374,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 
 - `-c features.X=false` did not remove the shell tool from `codex exec`. Use `exec --disable` for both shell tools and `-c skills.include_instructions=false` to prevent skill reads.
 >>>>>>> origin/main
+
+- Check weekly caps in a fresh process after a partial update. In-memory readings can hide a missing profile lookup on disk.

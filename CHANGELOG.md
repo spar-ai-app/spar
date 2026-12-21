@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- spar stops routing work to each Claude subscription at 80% weekly usage. Check both windows with `spar status`, `spar players list` or `spar usage --json`. Readings older than six hours trigger a warning and the last known weekly limit still applies until reset. Profiles sharing a verified subscription share its readings. When Claude reports neither an account nor an organization ID, spar keeps the profile’s weekly reading across restarts even if the sign-in email changes case, surrounding whitespace or Unicode composition. Only `spar players check claude` or the same check for a named Claude profile can send a fixed OK prompt above the cap. Paid overage and API budgets still apply. Match history records each Claude attempt's before and after readings.
+
 - Desktop and remote connectors reload after a spar update, even when another process upgrades the hub first. Before updating its data, spar waits up to two minutes for active runs to save their results. If runs are still active, spar asks you to try again. The desktop connection and open remote tunnel stay up. If a call needs a retry, spar tells you.
 
 - spar reads the installed CLI version each time it checks or records a lockdown pass. It also reads the version before each image safety check. Only hub run records reuse successful version checks.

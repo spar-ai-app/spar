@@ -1,3 +1,12 @@
+## 2026-12-20 Claude weekly budget
+
+- Protect each subscription at 80% weekly across terminal chat, code, reviews, automatic picks, plans, desktop MCP and phone or PC remote runs. Check before assignment and again at launch. Team Fable uses its Claude profile. API players keep their own budgets.
+- In lib/usage.js retain the last seven_day and five_hour windows independently in the existing private cache. Read old latest entries directly. Missing or older than six hours means warn and keep the last weekly decision. A known reset ends that window.
+- Show readings in players list, status and usage --json. Only spar players check with a fixed OK prompt can bypass the weekly rule. Paid overage checks still apply.
+- Save before and after readings on each Claude attempt in existing run history. No extra provider calls. Removing the feature leaves older readers able to use latest.
+- Test 79 and 80, stale and partial events, model selectors, API isolation, live checks, automatic selection, code, MCP and remote refusals through CLI code, local auto seating, spar mcp run and start, and remote bridge run. Verify no Claude turn launches.
+- Key weekly and five-hour readings by verified identity across aliases. Use the account ID first, then organization ID. Without either, reuse readings only within the profile for the same trimmed, lowercased, NFC-normalized email or the same unknown profile key. Preserve legacy verified latest events, expose no identity hashes in reports, and return JSON errors for corrupt usage. Reverting leaves latest readable.
+
 ## 2026-12-20 Connector reload
 
 - Restart any desktop or remote front running from before this fix once. Updating files cannot change the front already in memory.
