@@ -1,3 +1,10 @@
+## 2026-12-20 Windows CLI fixes
+
+- PC detection and launch share lib/run.js across terminal, connector, phone and remote for every Gemini account. Test PATH first, then the newest matching WinGet folder containing agy.exe on Windows.
+- Terminal argv in bin/spar.js accepts both PowerShell splits for all players. Test that flags and the task stay separate and errors show quoting.
+- Terminal key removal in lib/api-key-cli.js accepts one trailing --yes for any provider. Test refusal, deletion and stderr with a disposable local alias. Keep the ID check and interactive prompt. Remote clients gain no deletion command.
+- No storage changes. Reverting restores previous behavior. Removed keys must be added again.
+
 ## 2026-12-20 Codex 0.179 refusal evidence
 
 - Recipe codex-exec-readonly-7 replaces the earlier exec rules below. Existing passes expire. Keep the lockdown switches and web capability checks.

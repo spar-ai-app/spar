@@ -271,3 +271,6 @@ An ID-less stdout refusal arriving after a named refusal drops a concurrent pair
 `isError: false` (camelCase) is not checked alongside `is_error: false` | lib/connector-recipes.js:384 | `exitCode` handles both casings while `is_error` only checks snake_case. | spar/20261220-200531
 Pre-existing merge conflict markers and an outdated per-call lesson remain | docs/LESSONS.md:369-378 | Unresolved markers and contradicting guidance can mislead later sessions | spar/20261220-203442
 Recipe 7 passes missing both `web_off` and `web_on` fields default to valid for both modes | lib/connector-recipes.js:818 | An incomplete recipe 7 record could authorize web-on launch (open medium item in docs/reviews/2026-12-20-2035-f0c960b.md) | spar/20261220-203442
+Non-Windows guard for WinGet agy lookup is untested | test/windows-launch.js:273-290 | A regression dropping the IS_WIN gate in lib/run.js:36 would not be caught | spar/20261221-030032
+Split --players test uses default claude/codex order | test/test.js:364-368 | A reversed pair like codex,claude would also verify left/right assignment | spar/20261221-030032
+spar plan --players does not handle PowerShell trailing-comma splits or suggest quoting | bin/spar.js:345 | Unquoted multi-player lists in spar plan on PowerShell still split into task words | spar/20261221-030032

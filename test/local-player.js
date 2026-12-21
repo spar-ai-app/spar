@@ -921,8 +921,10 @@ module.exports = async function localTests(ok, sqlite) {
     await terminalRoster(run, ok, home, sqlite);
     assert.match((await run(['players', 'list'])).err, /local:qwen .*ready/);
     assert.match((await run(['doctor'])).err, /local:qwen .*ready/);
-    await run(['keys', 'remove', 'local', 'pond'], '', false);
-    keys.edit('remove', 'local', 'pond', undefined, keys.removalTarget('local', 'pond'));
+    const remove = ['keys', 'remove', 'local', 'pond'];
+    assert.match((await run(remove, '', false)).err, /--yes/);
+    await run([...remove, '--yes', '--yes'], '', false);
+    assert.match((await run([...remove, '--yes'])).err.trim(), /^Warning:.*local@pond.*$/);
     assert.equal(keys.inventory('local').length, 1);
     assert.deepEqual(fs.readdirSync(path.join(root, keys.resolve('local', 'qwen').ledgerDir)), ['secret']);
     server.close();

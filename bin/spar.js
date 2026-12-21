@@ -42,7 +42,7 @@ const HELP = `
     spar keys rename <provider> <alias> <new-alias>
     spar keys default <provider> <alias>
     spar keys auto <provider>@<alias> on|off   (local: let spar pick it, e.g. spar keys auto local@qwen on)
-    spar keys remove <provider> <alias>
+    spar keys remove <provider> <alias> [--yes]
     spar keys budget <provider>[@alias] [--amount <usd> --expires <date>]
     spar players overage <claude player> on|off   control paid extra usage
     spar usage                             show player usage and reading ages
@@ -126,8 +126,16 @@ function parseArgs(argv) {
       case '-v': case '--version': o.version = true; break;
       case '-f': case '--file': o.files.push(val()); break;
       case '--players': {
-        const ids = val().split(',').map(id => id.trim());
-        if (ids.length !== 2 || ids.some(id => !id)) throw new Error('--players needs two players separated by a comma.');
+        // PowerShell can split an unquoted pair into two arguments.
+        let pair = argv[++i] || '';
+        const next = argv[i + 1];
+        if ((!pair.includes(',') || pair.endsWith(',')) && next && !next.startsWith('-')) {
+          pair += (pair.endsWith(',') ? '' : ',') + argv[++i];
+        }
+        const ids = pair.split(',').map(id => id.trim());
+        if (ids.length !== 2 || ids.some(id => !id || id.startsWith('-'))) {
+          throw new Error('--players needs two players separated by a comma. Try --players "a,b".');
+        }
         [o.left, o.right] = ids;
         break;
       }
