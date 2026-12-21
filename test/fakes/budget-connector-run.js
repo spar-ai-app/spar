@@ -638,18 +638,26 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
 
     const local = require('../../lib/local-player');
     const makeLocal = local.makePlayer;
+    const { AGENTS } = require('../../lib/agents');
+    const codex = AGENTS.codex;
     keys.add('local', 'reef', 'fixture-local-key', { url: 'http://127.0.0.1:8080', model: 'reef', displayName: 'Reef', contextTokens: 8192, auto: false });
-    local.makePlayer = alias => ({ ...makeLocal(alias),
+    const fakePlayer = (agent, text) => ({ ...agent,
       reachable: () => ({ ok: true, done: Promise.resolve(true) }),
-      play: async () => ({ text: 'Local answer', cost: 0 }) });
-    for (const [player, billing] of [['codex', 'subscription'], ['local:reef', 'local']]) {
-      const run = await invoke('consult', player);
-      assert.equal(run.status, 'completed', JSON.stringify(run));
-      const saved = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(run.run_id));
-      assert.equal(saved.turns[0].attempts.at(-1).billing, billing);
+      play: async () => ({ text, cost: 0 }) });
+    try {
+      local.makePlayer = alias => fakePlayer(makeLocal(alias), 'Local answer');
+      AGENTS.codex = fakePlayer(codex, 'Subscription answer');
+      for (const [player, billing] of [['codex', 'subscription'], ['local:reef', 'local']]) {
+        const run = await invoke('consult', player);
+        assert.equal(run.status, 'completed', JSON.stringify(run));
+        const saved = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(run.run_id));
+        assert.equal(saved.turns[0].attempts.at(-1).billing, billing);
+      }
+      assert.equal(requests.length, beforePaid + 2);
+    } finally {
+      AGENTS.codex = codex;
+      local.makePlayer = makeLocal;
     }
-    assert.equal(requests.length, beforePaid + 2);
-    local.makePlayer = makeLocal;
 
     global.fetch = originalFetch;
     console.log('connector inventory, plan binding, refusals and handoffs pass, and fast, relay and consult use the approved key');
