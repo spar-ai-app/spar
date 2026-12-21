@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Test Windows CLI lookup through the shared launcher and pass PowerShell split arguments separately in CLI tests.
 - Codex 0.179 reports host disablement once per session in an item.completed error. Require one stderr router line per completed exec, even across chunks.
 - For exec turns, retain unreadable and unterminated stdout through final validation and check nested objects and arrays for outcomes.
 - Check the empty working folder after both locked Codex probe turns, including web off.

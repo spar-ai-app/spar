@@ -361,6 +361,12 @@ function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env
     assert.equal(denied.log, '');
   }
   // S4 fix 3: a code match seats exactly two players, so no third or fourth seat escapes the check.
+  for (const first of ['claude', 'claude,']) {
+    const split = run(['--auto', '--no-web', '--players', first, 'codex', 'check'], { pass: 2 });
+    assert.equal(split.status, 0, split.stderr);
+    assert.match(split.prompt(1), /check/);
+  }
+  assert.match(run(['--players', 'claude', '--code']).stderr, /--players "a,b"/);
   const crowd = run(['--code', '--auto', '--players', 'claude,codex,codex:gpt-6.3-astra', 'check']);
   assert.equal(crowd.status, 2);
   assert.match(crowd.stderr, /--players needs two players/);

@@ -259,6 +259,15 @@ module.exports = function windowsLaunchTests({ ok, run }) {
     const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-path-'));
     const quotedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-quoted-'));
     try {
+      const packages = path.join(here, 'Microsoft', 'WinGet', 'Packages');
+      for (const [name, time] of [['Google.AntigravityCLI_old', 100], ['Google.AntigravityCLI_new', 200],
+        ['Google.AntigravityCLI_empty', 300], ['Other', 400]]) {
+        const dir = path.join(packages, name);
+        fs.mkdirSync(dir, { recursive: true });
+        if (!name.endsWith('_empty')) fs.writeFileSync(path.join(dir, 'agy.exe'), '');
+        fs.utimesSync(dir, time, time);
+      }
+      fs.writeFileSync(path.join(quotedDir, 'agy.exe'), '');
       fs.writeFileSync(path.join(here, 'claude.exe'), '');
       fs.writeFileSync(path.join(here, 'claude.cmd'), shim('current.cmd'));
       fs.writeFileSync(path.join(quotedDir, 'claude.exe'), '');
@@ -270,10 +279,24 @@ module.exports = function windowsLaunchTests({ ok, run }) {
           process.env.PATH = PATH; process.env.PATHEXT = '.EXE;.CMD';
           out[name] = which('claude');
         }
+        process.env.LOCALAPPDATA = process.argv[4];
+        out.pathAgy = which('agy');
+        process.env.PATH = '';
+        out.winget = which('agy');
         process.stdout.write(JSON.stringify(out));
-      `, path.join(ROOT, 'lib', 'run.js'), elsewhere, quotedDir], { cwd: here, encoding: 'utf8' });
+      `, path.join(ROOT, 'lib', 'run.js'), elsewhere, quotedDir, here], { cwd: here, encoding: 'utf8' });
       assert.equal(r.status, 0, r.stderr);
-      assert.deepEqual(JSON.parse(r.stdout), { empty: null, blank: null, quoted: null, quotedFound: path.join(quotedDir, 'claude.exe') });
+      assert.deepEqual(JSON.parse(r.stdout), { empty: null, blank: null, quoted: null, quotedFound: path.join(quotedDir, 'claude.exe'),
+        pathAgy: path.join(quotedDir, 'agy.exe'), winget: path.join(packages, 'Google.AntigravityCLI_new', 'agy.exe') });
+
+      const list = spawnSync(process.execPath, ['-e', `
+        Object.defineProperty(process, 'platform', { value: 'win32' });
+        process.env.PATH = '';
+        require('./lib/agents').AGENTS.gemini.signedIn = async () => false;
+        require('./lib/players').runPlayers(['list'], console.log);
+      `], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, HOME: here, USERPROFILE: process.platform === 'win32' ? here : 'C:/fixture', LOCALAPPDATA: here } });
+      assert.equal(list.status, 0, list.stderr);
+      assert.match(list.stdout, /^gemini [|] gemini [|] subscription sign-in [|] installed [|]/m);
     } finally {
       fs.rmSync(here, { recursive: true, force: true });
       fs.rmSync(elsewhere, { recursive: true, force: true });
