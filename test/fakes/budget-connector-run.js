@@ -617,6 +617,40 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     assert.ok(removedDuringContinuation.notices.some(notice => /key was removed/i.test(notice)));
     assert.equal(continuationRequests, 1);
     assert.equal(ledgerState(alternateLedger).calls, alternateBefore.calls + 1);
+
+    // Two Haiku replies cost $0.01024 each. The balance cannot reserve a third turn.
+    db.prepare('DELETE FROM connector_run_settings WHERE key = ?').run(alwaysSetting);
+    anthropic.makePlayer = make;
+    global.fetch = fetch;
+    keys.add(provider, 'spruce', birch);
+    const beforePaid = requests.length;
+    const smallLedger = keys.budgetPaths(provider, 'spruce');
+    configure(['--cap', '0.08', '--until', until], () => {}, smallLedger);
+    const paid = () => invoke('consult', other + '@spruce');
+    for (let i = 0; i < 2; i++) {
+      const run = await paid();
+      assert.equal(run.status, 'completed', JSON.stringify(run));
+    }
+    const refused = await paid();
+    assert.match(refused.error, /budget has .* left, less than .* one turn of this player needs.*anthropic@spruce/);
+    assert.equal(requests.length, beforePaid + 2);
+    assert.equal(ledgerState(smallLedger).spent_usd, 0.02048);
+
+    const local = require('../../lib/local-player');
+    const makeLocal = local.makePlayer;
+    keys.add('local', 'reef', 'fixture-local-key', { url: 'http://127.0.0.1:8080', model: 'reef', displayName: 'Reef', contextTokens: 8192, auto: false });
+    local.makePlayer = alias => ({ ...makeLocal(alias),
+      reachable: () => ({ ok: true, done: Promise.resolve(true) }),
+      play: async () => ({ text: 'Local answer', cost: 0 }) });
+    for (const [player, billing] of [['codex', 'subscription'], ['local:reef', 'local']]) {
+      const run = await invoke('consult', player);
+      assert.equal(run.status, 'completed', JSON.stringify(run));
+      const saved = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(run.run_id));
+      assert.equal(saved.turns[0].attempts.at(-1).billing, billing);
+    }
+    assert.equal(requests.length, beforePaid + 2);
+    local.makePlayer = makeLocal;
+
     global.fetch = originalFetch;
     console.log('connector inventory, plan binding, refusals and handoffs pass, and fast, relay and consult use the approved key');
     db.close();

@@ -96,24 +96,52 @@ module.exports = async function testRunAccess(ok) {
     db.exec('DELETE FROM connector_run_settings');
     ok('a local account runs in a project with no grant row, one created later and with no project (filed under Chats), with no grant step');
 
-    // 2. Runs everywhere still observes the global and daily caps.
+    // 2. Runs everywhere still observes the concurrent limit and pause.
     const writer = JSON.stringify({ status: 'running', writer: { pid: process.pid },
       host: { hostname_hash: require('node:crypto').createHash('sha256').update(os.hostname()).digest('hex') } });
     for (let i = 0; i < 4; i++) db.prepare("INSERT INTO connector_run_leases VALUES (?, 'run', ?, ?, NULL)")
       .run('other-' + i, writer, Date.now());
     const busy = await call(local(), 'start_run', { plan_id: chatPlan.plan_id });
     db.exec('DELETE FROM connector_run_leases');
-    const insertRun = db.prepare("INSERT INTO connector_runs (id, account_id, project_id, plan, created, started) VALUES (?, ?, ?, '{}', ?, ?)");
-    const today = new Date().toISOString();
-    for (let i = 0; i < 100; i++) insertRun.run('done-' + i, helper, second, today, today);
-    assert.deepEqual(await call(local(), 'start_run', { plan_id: chatPlan.plan_id }), { error: 'Daily connector run limit reached.' });
-    db.exec("DELETE FROM connector_runs WHERE id LIKE 'done-%'");
     assert.deepEqual(busy, { error: '4 connector runs are active (the limit). Wait for one to end or cancel one.' });
     db.exec("INSERT INTO connector_run_settings VALUES ('paused')");
     assert.deepEqual(await call(local(), 'start_run', { plan_id: chatPlan.plan_id }), {
       error: 'Connector runs are paused on this computer for every project. The owner can turn them back on with: spar runs resume' });
     db.exec('DELETE FROM connector_run_settings');
-    ok('runs everywhere keeps the run limits: the global cap, the daily cap and pause');
+    ok('runs everywhere keeps the concurrent limit and pause');
+
+    const { timers } = require('node:test').mock;
+    const originalFetch = global.fetch;
+    const key = 'SPAR_CONNECTOR_OPENROUTER_API_KEY';
+    const originalKey = process.env[key];
+    try {
+      process.env[key] = 'test-key';
+      global.fetch = async url => {
+        if (url.endsWith('/key')) return Response.json({ data: { limit: 1, limit_remaining: 1, limit_reset: null,
+          is_management_key: false, include_byok_in_limit: true } });
+        if (url.endsWith('/models')) return Response.json({ data: [{ id: 'test/model',
+          pricing: { prompt: '0.000002', completion: '0.00001' }, top_provider: { max_completion_tokens: 32000 } }] });
+        return new Response('data: {"choices":[{"delta":{"content":"Answer"}}],"usage":{"cost":0.01}}\n');
+      };
+      const tools = local();
+      const instant = '2025-01-01T23:59:59.999Z';
+      timers.enable({ apis: ['Date'], now: Date.parse(instant) });
+      const startedAt = db.prepare('SELECT started FROM connector_runs WHERE id = ?');
+      for (let i = 1; i <= 150; i++) {
+        const start = await call(tools, 'consult', { player: 'openrouter:test/model', question: 'x', wait_seconds: 0 });
+        assert.ok(start.run_id, 'Run ' + i + ': ' + JSON.stringify(start));
+        await delay(1);
+        const run = await call(tools, 'get_run', { run_id: start.run_id, progress: false, wait_seconds: 10 });
+        assert.equal(run.status, 'completed', 'Run ' + i + ': ' + JSON.stringify(run));
+        assert.equal(startedAt.get(start.run_id).started, instant);
+      }
+      ok('150 sequential connector runs complete on the same UTC day');
+    } finally {
+      timers.reset();
+      global.fetch = originalFetch;
+      if (originalKey === undefined) delete process.env[key];
+      else process.env[key] = originalKey;
+    }
 
     // 3. A remote account is still refused without a grant, never runs in Chats, and its request tool
     //    refuses with the CLI command and shows no prompt.
