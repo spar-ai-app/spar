@@ -169,6 +169,8 @@ async function main() {
 
   const db = openHub(hubDir);
   initialize(db);
+  // This matrix repeats the same prompt across player combinations.
+  require('../../lib/hub/run-guards').configure(db, ['loop', '100']);
   db.exec("INSERT INTO sync_config(singleton,enabled,device,folder,group_id) VALUES(1,1,'device','folder','group1')");
   // A private bridge reads this table on every request.
   db.exec(`CREATE TABLE IF NOT EXISTS remote_checkpoint_grants (
@@ -387,6 +389,8 @@ async function main() {
         for (const ids of [team(preview), stored(run.run_id).players, match.players.map(player => player.id)]) {
           assert.deepEqual([...ids].sort(), ['codex', 'local:qwen']);
         }
+        // Keep the matrix outside the burst window.
+        db.prepare("UPDATE connector_runs SET started = '2000-01-01' WHERE id = ?").run(run.run_id);
         const unnamed = await call('consult', { question: request });
         assert.match(unnamed.error, /Missing required argument "player"/);
       }

@@ -96,19 +96,75 @@ module.exports = async function testRunAccess(ok) {
     db.exec('DELETE FROM connector_run_settings');
     ok('a local account runs in a project with no grant row, one created later and with no project (filed under Chats), with no grant step');
 
-    // 2. Runs everywhere still observes the concurrent limit and pause.
+    // 2. Runs everywhere still observes the concurrency and account guards.
     const writer = JSON.stringify({ status: 'running', writer: { pid: process.pid },
       host: { hostname_hash: require('node:crypto').createHash('sha256').update(os.hostname()).digest('hex') } });
     for (let i = 0; i < 4; i++) db.prepare("INSERT INTO connector_run_leases VALUES (?, 'run', ?, ?, NULL)")
       .run('other-' + i, writer, Date.now());
     const busy = await call(local(), 'start_run', { plan_id: chatPlan.plan_id });
     db.exec('DELETE FROM connector_run_leases');
-    assert.deepEqual(busy, { error: '4 connector runs are active (the limit). Wait for one to end or cancel one.' });
+    assert.deepEqual(busy, { error: '4 connector runs are active. Wait for one to end or call spar_cancel_run with its run_id.' });
+    const seed = db.prepare('INSERT INTO connector_runs (id, account_id, project_id, plan, created, started) VALUES (?, ?, ?, ?, ?, ?)');
+    const today = new Date().toISOString();
+    for (const provider of ['claude', 'chatgpt', 'local']) {
+      const id = addAccount(db, provider, 'Loop ' + provider);
+      const tools = local(id);
+      const args = { ...planArgs(), task: '  Check   ITEM 439' };
+      const plan = await call(tools, 'plan_run', args);
+      for (let i = 0; i < 5; i++) seed.run(provider + i, id, second, JSON.stringify({ task: 'check item 439' }), today, today);
+      const result = await call(tools, 'start_run', { plan_id: plan.plan_id, wait_seconds: 0 });
+      assert.match(result.error, /loop.*until .*Z/i);
+      assert.equal(tools.has('spar_runs_guards'), false);
+      const trip = db.prepare('SELECT * FROM connector_guard_trips WHERE account_id = ?').get(id);
+      assert.equal(trip.clears, Date.parse(today) + 600000);
+      assert.match(trip.task_hash, /^[a-f0-9]{64}$/);
+      const status = spar('status').stdout;
+      assert.ok(status.includes(`${new Date(trip.time).toISOString()} ${id} loop ${trip.task_hash} ${result.error}`));
+      assert.ok(!status.includes('ITEM 439'));
+      for (let i = 5; i < 60; i++) seed.run(provider + i, id, second, '{}', today, today);
+      const burst = await call(tools, 'consult', { question: 'Another task', player: 'openrouter:test/model' });
+      assert.match(burst.error, /burst.*until .*Z/i);
+      assert.ok(spar('status').stdout.includes(burst.error));
+    }
+    assert.match(busy.error, /^4 connector runs are active.*spar_cancel_run/);
+    assert.ok(spar('status').stdout.includes(busy.error));
+    const redirected = spar('runs', 'guards', 'loop', '8');
+    assert.notEqual(redirected.status, 0);
+    assert.match(redirected.stderr, /in a terminal, not inside an AI session/);
+    assert.match(spar('runs', 'guards').stdout, /loop 5/);
+    assert.notEqual(spar('runs', 'guards', 'reset').status, 0);
+    const terminalEnv = { ...env };
+    const markers = ['CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'GEMINI_CLI'];
+    for (const marker of markers) delete terminalEnv[marker];
+    const terminal = (stdin, stdout, session, ...args) => spawnSync(process.execPath, [...flags, '-e',
+      `process.stdin.isTTY = ${stdin}; process.stdout.isTTY = ${stdout}; require(process.argv[1])`,
+      cli, 'runs', 'guards', ...args], { env: { ...terminalEnv, ...session }, encoding: 'utf8' });
+    for (const marker of markers) {
+      assert.notEqual(terminal(true, true, { [marker]: '1' }, 'loop', '8').status, 0, marker);
+    }
+    assert.notEqual(terminal(false, true, {}, 'loop', '8').status, 0);
+    assert.notEqual(terminal(true, false, {}, 'reset').status, 0);
+    const owner = (...args) => terminal(true, true, {}, ...args);
+    assert.match(owner('loop', '8').stdout, /loop 8/);
+    assert.match(owner('reset').stdout, /loop 5/);
+    assert.notEqual(owner('burst', '0').status, 0);
+    // A short custom pause must clear even when the burst window is longer.
+    assert.match(owner('pause-minutes', '1').stdout, /pause-minutes 1/);
+    assert.match(owner('burst', '1').stdout, /burst 1/);
+    const past = new Date(Date.now() - 90000).toISOString();
+    seed.run('before-pause', caller, second, '{}', past, past);
+    const guarded = await call(local(), 'start_run', { plan_id: chatPlan.plan_id });
+    assert.match(guarded.error, /burst/i);
+    const event = db.prepare("SELECT * FROM connector_guard_trips WHERE account_id = ? AND guard = 'burst'").get(caller);
+    assert.equal(event.clears - event.time, 60000);
+    db.prepare('UPDATE connector_guard_trips SET clears = ? WHERE account_id = ?').run(Date.now() - 1000, caller);
+    const pending = db.prepare('SELECT * FROM connector_runs WHERE id = ?').get(chatPlan.plan_id);
+    assert.equal(require('../lib/hub/run-guards').check(db, pending, 0, 4, false), undefined);
     db.exec("INSERT INTO connector_run_settings VALUES ('paused')");
     assert.deepEqual(await call(local(), 'start_run', { plan_id: chatPlan.plan_id }), {
       error: 'Connector runs are paused on this computer for every project. The owner can turn them back on with: spar runs resume' });
     db.exec('DELETE FROM connector_run_settings');
-    ok('runs everywhere keeps the concurrent limit and pause');
+    ok('runs everywhere keeps the run limits: concurrency, account guards and pause');
 
     const { timers } = require('node:test').mock;
     const originalFetch = global.fetch;
@@ -123,17 +179,20 @@ module.exports = async function testRunAccess(ok) {
           pricing: { prompt: '0.000002', completion: '0.00001' }, top_provider: { max_completion_tokens: 32000 } }] });
         return new Response('data: {"choices":[{"delta":{"content":"Answer"}}],"usage":{"cost":0.01}}\n');
       };
-      const tools = local();
-      const instant = '2025-01-01T23:59:59.999Z';
+      const tools = local(addAccount(db, 'local', 'Daily runs'));
+      const instant = '2025-01-01T00:00:00.000Z';
       timers.enable({ apis: ['Date'], now: Date.parse(instant) });
       const startedAt = db.prepare('SELECT started FROM connector_runs WHERE id = ?');
       for (let i = 1; i <= 150; i++) {
-        const start = await call(tools, 'consult', { player: 'openrouter:test/model', question: 'x', wait_seconds: 0 });
+        timers.tick(9 * 60000);
+        const start = await call(tools, 'consult', { player: 'openrouter:test/model', question: 'Review project ' + i, wait_seconds: 0 });
         assert.ok(start.run_id, 'Run ' + i + ': ' + JSON.stringify(start));
         await delay(1);
         const run = await call(tools, 'get_run', { run_id: start.run_id, progress: false, wait_seconds: 10 });
         assert.equal(run.status, 'completed', 'Run ' + i + ': ' + JSON.stringify(run));
-        assert.equal(startedAt.get(start.run_id).started, instant);
+        const timestamp = startedAt.get(start.run_id).started;
+        assert.equal(timestamp, new Date().toISOString());
+        assert.equal(timestamp.slice(0, 10), instant.slice(0, 10));
       }
       ok('150 sequential connector runs complete on the same UTC day');
     } finally {

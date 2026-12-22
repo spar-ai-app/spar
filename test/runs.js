@@ -689,6 +689,10 @@ module.exports = async function testRuns(ok) {
       }
     `, project, account], { cwd: path.dirname(path.dirname(cli)), env, encoding: 'utf8' });
     assert.equal(preflight.status, 0, preflight.stderr);
+    // This provider matrix deliberately repeats the same prompt across many runs.
+    const guards = require('../lib/hub/run-guards');
+    guards.configure(db, ['loop', '200']);
+    guards.configure(db, ['burst', '200']);
     ok('start_run refuses paused, unapproved and expired plans before registering an active match');
     assert.equal((await tool('list_players', { project })).items.find(item => item.id === 'claude').available, false);
     if (canRunClaude) {
@@ -2298,6 +2302,21 @@ module.exports = async function testRuns(ok) {
       assert.deepEqual((await replacement.tool('plan_run', params)).turn_order, roster.slice(0, 2));
       ok('three-player relay sends both peers to turn four and history list and detail show all three players');
     }
+    guards.configure(db, ['reset']);
+    const seed = db.prepare('INSERT INTO connector_runs (id, account_id, project_id, plan, created, started) VALUES (?, ?, ?, ?, ?, ?)');
+    db.exec("UPDATE connector_runs SET started = '2000-01-01' WHERE started IS NOT NULL");
+    for (let i = 0; i < 60; i++) seed.run('limit-' + i, account, project, '{}', new Date().toISOString(), new Date().toISOString());
+    db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(api, 'test-provider', 2);
+    const limited = await replacement.tool('plan_run', { ...params, players: [api], turns: 1 });
+    assert.ok(limited.plan_id);
+    const attempt = () => replacement.tool('start_run', { plan_id: limited.plan_id, wait_seconds: 0 });
+    const paused = await attempt();
+    assert.match(paused.error, /burst.*until .*Z/i);
+    db.exec("UPDATE connector_runs SET started = '2000-01-01' WHERE id LIKE 'limit-%'");
+    assert.deepEqual(await attempt(), paused);
+    db.exec("UPDATE connector_guard_trips SET clears = clears - 300001 WHERE guard = 'burst'");
+    assert.equal((await attempt()).run_id, limited.plan_id);
+    db.prepare('DELETE FROM connector_api_players').run();
     const { startMatch, saveMatch, matchDetails } = require('../lib/hub/matches');
     const { fileArtifact } = require('../lib/hub/artifacts');
     const made = fileArtifact(path.join(root, 'result.md'), Buffer.from('# Searchable artifact'), true);
@@ -2544,7 +2563,7 @@ module.exports = async function testRuns(ok) {
       assert.equal(autocapture.status, 0, autocapture.stderr);
       ok('a launch agent that macOS refuses to load is removed, a later load installs it, and an agent loaded meanwhile keeps its file');
     }
-    ok('Connector stdio grants and pagination');
+    ok('Connector stdio grants, pagination and burst protection');
   } finally {
     for (const { child, closed } of children) { child.stdin.end(); await closed; }
     db.close();
