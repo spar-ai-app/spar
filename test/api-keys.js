@@ -16,7 +16,7 @@ const prefix = 'fixture-credential';
 const priorKey = prefix + '-previous';
 const studioKey = prefix + '-studio-"\\';
 const labKey = prefix + '-lab';
-const fixtureExpiry = new Date(Date.now() + 2 * 3600000).toISOString();
+const freshExpiry = () => new Date(Date.now() + 2 * 3600000).toISOString();
 const credentials = { ANTHROPIC_API_KEY: priorKey, OPENROUTER_API_KEY: labKey, SPAR_TEST_API_KEY: studioKey };
 const outputIsSafe = output => !output.includes(prefix);
 
@@ -44,6 +44,7 @@ function windowsAclGrant(file, operation, grant) {
 async function main(home, ok) {
   assert(home && process.env.HOME === home && process.env.USERPROFILE === home && os.homedir() === home,
     'The API key fixture requires an isolated home');
+  const fixtureExpiry = freshExpiry();
   const originalSpawn = child.spawnSync;
   const originalFetch = global.fetch;
   const installed = new Map([['spar-anthropic-api', priorKey]]);
@@ -572,7 +573,7 @@ module.exports.cli = ok => {
     ok('Registry lock cleanup failure preserves a published key and reports a warning');
     for (const alias of ['studio', 'lab']) {
       run(['keys', 'add', 'anthropic', alias, '--stdin'], prefix + '-' + alias + '\n');
-      run(['players', 'budget', 'anthropic@' + alias, '--amount', '5', '--expires', fixtureExpiry]);
+      run(['players', 'budget', 'anthropic@' + alias, '--amount', '5', '--expires', freshExpiry()]);
     }
     run(['players', 'keys', 'default', 'anthropic', 'lab']);
     const list = run(['keys', 'list']).stderr;
@@ -628,7 +629,7 @@ module.exports.cli = ok => {
     ok('A managed Claude API match keeps Anthropic credentials out of the companion CLI environment');
     run(['keys', 'rename', provider, 'studio', 'maple']);
     run(['keys', 'auto', provider, 'maple', 'on']);
-    run(['players', 'budget', 'anthropic@maple', '--cap', '6', '--until', fixtureExpiry]);
+    run(['players', 'budget', 'anthropic@maple', '--cap', '6', '--until', freshExpiry()]);
     assert.match(run(['players', 'keys', 'list', provider]).stderr, /anthropic@maple \| auto on \| \$5\./);
     run(['players', 'budget', 'anthropic@maple', '--off']);
     assert.match(run(['keys', 'list', provider]).stderr, /anthropic@maple \| auto on \| no budget/);
@@ -682,7 +683,7 @@ module.exports.selection = ok => {
     default: () => {
       { const r = run(['keys', 'add', provider, 'studio', '--stdin'], prefix + '-studio'); assert.equal(r.status, 0, 'stderr: ' + r.stderr + '\nstdout: ' + r.stdout); }
       assert.match(run(['keys', 'list']).stderr, /anthropic@studio \(default\) \| auto on/);
-      const configured = run(['keys', 'budget', provider, '--amount', '5', '--expires', fixtureExpiry]);
+      const configured = run(['keys', 'budget', provider, '--amount', '5', '--expires', freshExpiry()]);
       assert.equal(configured.status, 0, configured.stderr);
       const first = match(left);
       assert.equal(first.status, 0, 'stderr: ' + first.stderr + '\nstdout: ' + first.stdout);
@@ -695,12 +696,12 @@ module.exports.selection = ok => {
     auto: () => {
       for (const alias of ['studio', 'lab']) {
         { const r = run(['keys', 'add', provider, alias, '--stdin'], prefix + '-' + alias); assert.equal(r.status, 0, 'stderr: ' + r.stderr + '\nstdout: ' + r.stdout); }
-        { const r = run(['players', 'budget', provider + '@' + alias, '--amount', '5', '--expires', fixtureExpiry]); assert.equal(r.status, 0, 'stderr: ' + r.stderr + '\nstdout: ' + r.stdout); }
+        { const r = run(['players', 'budget', provider + '@' + alias, '--amount', '5', '--expires', freshExpiry()]); assert.equal(r.status, 0, 'stderr: ' + r.stderr + '\nstdout: ' + r.stdout); }
       }
       { const r = run(['keys', 'default', provider, 'studio']); assert.equal(r.status, 0, 'stderr: ' + r.stderr + '\nstdout: ' + r.stdout); }
       { const r = run(['keys', 'auto', provider + '@studio', 'off']); assert.equal(r.status, 0, 'stderr: ' + r.stderr + '\nstdout: ' + r.stdout); }
       { const r = run(['keys', 'auto', provider, 'lab', 'on']); assert.equal(r.status, 0, 'stderr: ' + r.stderr + '\nstdout: ' + r.stdout); }
-      const updated = run(['keys', 'budget', provider, '--amount', '6', '--expires', fixtureExpiry]);
+      const updated = run(['keys', 'budget', provider, '--amount', '6', '--expires', freshExpiry()]);
       assert.equal(updated.status, 0, updated.stderr);
       assert.match(run(['keys', 'list']).stderr, /anthropic@studio \(default\) \| auto off \| \$6\.00 left/);
       const refused = match(left);
@@ -802,7 +803,7 @@ module.exports.concurrent = async ok => {
       const budget = require('./lib/anthropic-budget');
       keys.add('anthropic', 'maple', 'fixture-credential-maple');
       budget.configure(['--cap', '1', '--until', process.argv[1]], () => {}, keys.budgetPaths('anthropic', 'maple'));
-    `, [fixtureExpiry]);
+    `, [freshExpiry()]);
     assert.equal(await setup.done, 0, setup.diagnostic());
     const reserve = `
       const keys = require('./lib/api-keys');
