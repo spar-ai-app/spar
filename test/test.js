@@ -3474,6 +3474,20 @@ if (CODE_OK && process.platform === 'darwin') check('gemini-code', () => {
   }
 });
 
+check('quiet-auto', () => {
+  function output(flags) {
+    const r = run([...flags, '--auto', '-t', '2', 'question']);
+    assert.equal(r.status, 0, r.stderr);
+    // Ignore randomized rally commentary and compare the banner, turn cards and scores.
+    return r.stderr.split('\n').filter(line => /^  (SPAR |▌|●|score |  )/.test(line))
+      .join('\n').replace(/\b\d+s\b|\bv?\d+\.\d+\.\d+\b/g, '');
+  }
+  const normal = output([]);
+  assert.match(normal, /SPAR .*\n.*vs .*\n.*turn 1[\s\S]*turn 2[\s\S]*score /);
+  assert.equal(output(['--quiet']), normal);
+  ok('--quiet keeps the match banner, turns and scores');
+});
+
 check('command-typos', () => {
   const tty = path.join(TEST_TEMP, 'terminal.cjs');
   fs.writeFileSync(tty, `
@@ -3485,6 +3499,10 @@ check('command-typos', () => {
     };
   `);
   const terminal = (answer, input) => ({ NODE_OPTIONS: '--require ' + JSON.stringify(tty), ANSWER: answer, INPUT: input });
+  const question = run(['--quiet', '--no-anim', 'question'], { env: { ...terminal('d'), FAKE_ASK: 'claude' } });
+  assert.equal(question.status, 0, question.stderr);
+  assert.match(question.stderr, /Which city are you in\?[\s\S]*your answer for Claude/);
+  ok('--quiet shows the player question before asking for an answer');
   for (const args of [['plan', '--', 'today'], ['player', '--', 'list']]) {
     const r = run(args, { history: true });
     assert.equal(r.status, 2, r.stderr);
@@ -3550,6 +3568,8 @@ check('command-typos', () => {
   assert.match(unsafe.stderr, /plna is not a spar command\. Did you mean `spar plan`\?/);
   assert.doesNotMatch(unsafe.stderr, /hidden123|run it/);
   const help = run(['--help']).stderr;
+  assert.match(help, /Press y to run a suggestion that only shows information\./);
+  assert.match(help, /it can create or update spar's own local data\./);
   assert.match(help, /spar -- player list/);
   assert.match(help, /spar --web -- player list/);
   assert.match(help, /spar plan -- today/);

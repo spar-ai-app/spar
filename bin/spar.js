@@ -27,7 +27,8 @@ function hubCommand(args, name) {
 }
 
 const runs = args => require('../lib/hub/run-owner').runOwner(args);
-// Only fixed read-only arguments may run on confirmation. Omit read to print a hint only.
+// Use read for fixed arguments that only show information. Omit it for a hint only.
+// The command can still create or update spar's own local data.
 const commands = new Map(Object.entries({
   stop: { run: args => stopSwitch.command(args), error: 1 },
   demo: { run: runDemo, match: true },
@@ -110,6 +111,8 @@ const HELP = `
     spar account list                       list hub account metadata as JSON
 
   Short questions that look like command typos need confirmation.
+  Press y to run a suggestion that only shows information.
+  Like the command itself, it can create or update spar's own local data.
   Without a prompt, spar stops with exit code 2.
   To ask a question, put -- before the first word, after any flags.
   For example, spar --web -- player list asks about "player list".
@@ -121,7 +124,7 @@ const HELP = `
 
   ${c.bold('Options')}
         --                     before the first word, take the rest literally
-        --quiet                skip prompts for possible command typos
+        --quiet                skip only the command typo prompt
     -f, --file <path>          give them a file to work with (repeatable)
         --players a,b          choose both sides, e.g. claude:<model>,codex:<model>
                                use codex@work:<model> for a profile
@@ -176,7 +179,7 @@ function parseArgs(argv) {
     const a = argv[i];
     const val = () => { const v = argv[++i]; if (v === undefined) throw new Error(`${a} needs a value`); return v; };
     switch (a) {
-      case '--quiet': o.quiet = true; break;
+      case '--quiet': o.noTypoPrompt = true; break;
       case '-h': case '--help': o.help = true; break;
       case '-v': case '--version': o.version = true; break;
       case '-f': case '--file': o.files.push(val()); break;
@@ -890,7 +893,7 @@ async function confirmCommand(name, o) {
   const command = [name, ...(read || [])];
   const first = o.rest[0];
   const hint = `${first} is not a spar command. Did you mean \`spar ${command.join(' ')}\`?`;
-  if (!process.stdin.isTTY || !process.stderr.isTTY || o.auto || o.quiet) {
+  if (!process.stdin.isTTY || !process.stderr.isTTY || o.auto || o.noTypoPrompt) {
     const example = read?.length && o.rest[1] === read[0] ? first + ' ' + read[0] : first;
     ui.say(`${hint} To ask instead, start with spar -- ${example}`);
     return 2;
