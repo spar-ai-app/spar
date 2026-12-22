@@ -1159,7 +1159,6 @@ module.exports = async function testRuns(ok) {
       const failures = await refreshTool('get_run', { run_id: debate.plan_id });
       assert.deepEqual(failures.turns.map(turn => turn.tool_errors), Array(3).fill({ web_search: 1 }));
       assert.doesNotMatch(JSON.stringify(failures), /synthetic private text/);
-      db.prepare("UPDATE connector_runs SET started = '2000-01-01' WHERE id = ?").run(debate.plan_id);
       refreshClient.child.stdin.end();
       await refreshClient.closed;
       const authClient = startClient('Caller', { FAKE_AGY_AUTH_RETRY: '1' });
@@ -1203,8 +1202,6 @@ module.exports = async function testRuns(ok) {
       assert.equal(record.players[0].cli_version, '1.5.23');
       assert.equal(record.turns[0].attempts[0].reply, 'Gemini connector answer');
       assert.equal(record.turns[0].attempts[0].lockdown_ignored?.search_web, undefined);
-      db.prepare("UPDATE connector_runs SET started = '2000-01-01' WHERE id = ?").run(plan.plan_id);
-      db.prepare("UPDATE connector_runs SET started = '2000-01-01' WHERE id = ?").run(consult.run_id);
       fs.writeFileSync(passesPath, prior);
       ok('Gemini lists token status without creating directories, warns on web-off runs and discloses successful search in MCP responses');
     }
@@ -1237,9 +1234,6 @@ module.exports = async function testRuns(ok) {
       await until(other.tool, searchedAgain.run_id, 'completed');
       // A failed version lookup is not kept: the next run reads the version again.
       assert.equal(readRecord(searchedAgain.run_id).players[0].cli_version, 'fake-claude 1.0');
-      // These two runs would put the remaining fixtures over the daily limit.
-      db.prepare("UPDATE connector_runs SET started = '2000-01-01T00:00:00.000Z' WHERE id IN (?, ?)")
-        .run(searched.run_id, searchedAgain.run_id);
       {
         const web = true, text = ['<invoke na', 'me="one"> <invoke name="two"> ', '<function name="three">'];
         const launchesBefore = launches().length;
@@ -1319,7 +1313,6 @@ module.exports = async function testRuns(ok) {
       assert.equal(offline.turns[0].reply, offlineAttempt.reply);
       assert.equal(typeof offline.since, 'string');
       // Fast mode: both Claude accounts answer at once at low effort, then the first closes at medium.
-      db.prepare("UPDATE connector_runs SET started = '2000-01-01T00:00:00.000Z' WHERE started IS NOT NULL").run();
       const fastBefore = launches().length;
       const fastPlan = await tool('plan_run', { project, task: 'Fast question', players: ['claude', 'claude@second'] });
       assert.equal(fastPlan.mode, 'fast');
@@ -1675,8 +1668,6 @@ module.exports = async function testRuns(ok) {
         ok('connector recall labels pending memory and widens shareable history with a global grant for the caller, and file evidence reaches each player in full');
       }
 
-      // Date back every completed fixture run before starting more runs.
-      db.prepare("UPDATE connector_runs SET started = '2000-01-01T00:00:00.000Z' WHERE started IS NOT NULL").run();
       {
         // A fast run ends with the same stored status and error code as relay: a guarded stop, a second
         // unverified turn, and a cancel written to the database mid-run.
@@ -1727,7 +1718,6 @@ module.exports = async function testRuns(ok) {
           const refusal = await request('tools/call', { name: 'spar_run', arguments: { project, task: 'Question' } });
           assert.equal(refusal.structuredContent.code, 'SPAR_STOPPED');
         } finally { fs.unlinkSync(stopFile); }
-        db.prepare("UPDATE connector_runs SET started = '2000-01-01' WHERE id = ?").run(stoppedId);
         ok('durable stop ends a live connector run and blocks new calls on the same connection');
         fs.writeFileSync(hold, '');
         const consult = await tool('consult', { project, player: 'claude', question: 'Stop during this turn', wait_seconds: 0 });
@@ -1740,7 +1730,6 @@ module.exports = async function testRuns(ok) {
           assert.ok(Date.now() - consultStarted < 5000);
           assert.equal(readRecord(consult.run_id).outcome.stopped, true);
         } finally { fs.unlinkSync(stopFile); }
-        db.prepare("UPDATE connector_runs SET started = '2000-01-01' WHERE id = ?").run(consult.run_id);
         ok('durable stop ends a live spar_consult turn within five seconds');
         // A run check that cannot read the hub ends the run as an error, not as a cancel.
         fs.writeFileSync(hold, '');
@@ -1752,7 +1741,6 @@ module.exports = async function testRuns(ok) {
         const broken = await settle(brokenId);
         assert.deepEqual([broken.status, broken.error_code], ['error', 'run_check_failed']);
         fs.unlinkSync(hold);
-        db.prepare("UPDATE connector_runs SET started = '2000-01-01T00:00:00.000Z' WHERE started IS NOT NULL").run();
       }
       ok('a fast run ends as guarded_stop, lockdown_unverified or cancelled like relay, and a failed run check ends it as run_check_failed');
 
@@ -1763,8 +1751,6 @@ module.exports = async function testRuns(ok) {
         await until(tool, projectless.run_id, 'completed');
         assert.equal(db.prepare('SELECT project_id FROM conversations WHERE id = ?').get(projectless.run_id)?.project_id,
           require('../lib/hub/store').chatsId);
-        db.prepare("UPDATE connector_runs SET started = '2000-01-01T00:00:00.000Z' WHERE id = ?")
-          .run(projectless.run_id);
       } finally {
         setRunsEverywhere(db, account, false);
       }
@@ -1942,7 +1928,6 @@ module.exports = async function testRuns(ok) {
       assert.equal((await replacement.tool('get_run', { run_id: interrupted.run_id })).status, 'cancelled');
       ok('connector runs support cancellation and recover after the server stops');
     }
-    db.prepare('UPDATE connector_runs SET started = ? WHERE started IS NOT NULL').run(new Date().toISOString());
     if (canRunClaude) {
       const { recipes } = require('../lib/connector-recipes');
       const oldPasses = fs.readFileSync(passesPath);
@@ -2223,13 +2208,6 @@ module.exports = async function testRuns(ok) {
       assert.deepEqual((await replacement.tool('plan_run', params)).turn_order, roster.slice(0, 2));
       ok('three-player relay sends both peers to turn four and history list and detail show all three players');
     }
-    const seed = db.prepare('INSERT INTO connector_runs (id, account_id, project_id, plan, created, started) VALUES (?, ?, ?, ?, ?, ?)');
-    for (let i = 0; i < 100; i++) seed.run('limit-' + i, account, project, '{}', new Date().toISOString(), new Date().toISOString());
-    db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(api, 'test-provider', 2);
-    const limited = await replacement.tool('plan_run', { ...params, players: [api], turns: 1 });
-    assert.ok(limited.plan_id);
-    assert.match((await replacement.tool('start_run', { plan_id: limited.plan_id })).error, /Daily connector run limit/);
-    db.prepare('DELETE FROM connector_api_players').run();
     const { startMatch, saveMatch, matchDetails } = require('../lib/hub/matches');
     const { fileArtifact } = require('../lib/hub/artifacts');
     const made = fileArtifact(path.join(root, 'result.md'), Buffer.from('# Searchable artifact'), true);
@@ -2476,7 +2454,7 @@ module.exports = async function testRuns(ok) {
       assert.equal(autocapture.status, 0, autocapture.stderr);
       ok('a launch agent that macOS refuses to load is removed, a later load installs it, and an agent loaded meanwhile keeps its file');
     }
-    ok('Connector stdio grants, pagination and daily limits');
+    ok('Connector stdio grants and pagination');
   } finally {
     for (const { child, closed } of children) { child.stdin.end(); await closed; }
     db.close();

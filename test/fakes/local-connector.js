@@ -387,8 +387,6 @@ async function main() {
         for (const ids of [team(preview), stored(run.run_id).players, match.players.map(player => player.id)]) {
           assert.deepEqual([...ids].sort(), ['codex', 'local:qwen']);
         }
-        // Keep this matrix outside the daily 100-run count shared by the four fixture clients.
-        db.prepare("UPDATE connector_runs SET started = '2000-01-01' WHERE id = ?").run(run.run_id);
         const unnamed = await call('consult', { question: request });
         assert.match(unnamed.error, /Missing required argument "player"/);
       }
