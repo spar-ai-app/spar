@@ -105,6 +105,7 @@ process.stdin.on('end', async () => {
     fs.copyFileSync(mcpArg, path.join(state, `claude-mcp-config-${n}.json`));
   }
   fs.writeFileSync(path.join(state, `prompt-${n}.md`), prompt);
+  if (n === 2 && process.env.FAKE_HOLD_RETRY) await new Promise(resolve => setTimeout(resolve, 20000));
   if (process.env.FAKE_CONNECTOR_HOLD_FILE && fs.existsSync(process.env.FAKE_CONNECTOR_HOLD_FILE)) {
     fs.writeFileSync(process.env.FAKE_CONNECTOR_HOLD_FILE, String(process.pid));
     if (!process.env.FAKE_CONNECTOR_RELEASE_HOLD) {
@@ -118,6 +119,7 @@ process.stdin.on('end', async () => {
   // A resumed session that's gone (and, for the policy test, a policy that appears meanwhile).
   if (process.env.FAKE_LOSE === who && (args.includes('--resume') || args.includes('resume'))) {
     if (process.env.FAKE_POLICY) fs.writeFileSync(process.env.FAKE_POLICY, '{"permissions":{"deny":[]}}');
+    if (process.env.FAKE_LOST_USAGE) fs.writeSync(1, process.env.FAKE_LOST_USAGE + '\n');
     console.error('No conversation found with session ID'); process.exit(1);
   }
   if (process.env.FAKE_FAIL_AFTER_WRITE === who && n > 1) { fs.appendFileSync('notes.txt', `${who} half-done\n`); console.error('Error: something broke'); process.exit(1); }
@@ -320,7 +322,7 @@ process.stdin.on('end', async () => {
         recorded.push({ type: 'item.started', item: { id: 'item-user-mcp', type: 'mcp_tool_call', ...call, status: 'in_progress' } });
       }
       if (recorded.length && answerAt >= 0) events.splice(answerAt, 0, ...recorded);
-      const extra = process.env.FAKE_CODEX_ITEM;
+      const extra = process.env.FAKE_CODEX_ITEM || (n === 1 && process.env.FAKE_CODEX_FIRST_ITEM);
       if (extra) events.push({ type: 'item.completed', item: { type: extra } });
       if (process.env.FAKE_CODEX_USAGE) events.push(JSON.parse(process.env.FAKE_CODEX_USAGE));
       const searchHold = process.env.FAKE_WEB_SEARCH_HOLD;
@@ -330,7 +332,7 @@ process.stdin.on('end', async () => {
         while (fs.existsSync(searchHold)) await require('node:timers/promises').setTimeout(20);
         events.splice(0, searching + 1);
       }
-      if (extra) fs.writeFileSync(path.join(state, 'codex-events.json'), JSON.stringify(events));
+      if (extra && !fs.existsSync(path.join(state, 'codex-events.json'))) fs.writeFileSync(path.join(state, 'codex-events.json'), JSON.stringify(events));
       process.stdout.write(lines(events));
     }
     if (process.env.FAKE_HISTORY_ROLLOUT && config) {
@@ -395,7 +397,7 @@ process.stdin.on('end', async () => {
       // With linger, something outside the process group keeps the output pipe open after spar stops the player.
       if (breach.linger) node(`setTimeout(() => {}, ${Number(breach.linger)})`, { detached: true }).unref();
       fs.writeFileSync(path.join(state, 'breach-emitted'), '');
-      process.stdout.write(lines([...events.slice(0, at), call(breach.tool)]));
+      process.stdout.write(lines([...events.slice(0, at), ...(breach.usage ? [breach.usage] : []), call(breach.tool)]));
       // The real CLI would run the tool next. Leave a mark if spar has not stopped this process by then.
       setTimeout(() => { fs.writeFileSync(survived, ''); process.stdout.write(lines(events.slice(at))); }, 500);
       return;

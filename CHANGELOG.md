@@ -18,6 +18,7 @@
 - Closing a macOS terminal during a scoped turn no longer hangs spar while it opens the terminal for cleanup.
 
 - Stopping a --write-scope turn waits for the player and its children, checks the edits and warns if cleanup fails or exceeds ten seconds plus at most one process group check. A stop during a successful commit keeps that commit and the stop exit code.
+- If a locked chat turn reports a restricted tool, spar discards the reply and tries once in a fresh session within the original time limit. Match details keep the reason and both attempts. Review prompts state which tools are available, and Claude startup errors identify the restricted tool.
 
 - Paid API replies keep their settled cost and show a warning if the spend log entry fails. Replaying failed settlements counts each overrun once, even after 50 entries or a restart.
 

@@ -87,6 +87,8 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
       let launch;
       const base = path.dirname(recipe.probeFile());
     `;
+    // Serialize the real line breaks once when embedding the prompt in the child script.
+    const promptPrefix = JSON.stringify('probe prompt\n\n');
     const connectors = `
       let hit;
       require('node:http').createServer = handler => {
@@ -274,7 +276,9 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
               assert.deepEqual(fs.readdirSync(work = options.cwd), []);
               assert.equal(options.guarded, true);
               assert.equal(args.at(-1), '-');
-              assert.equal(options.input, 'probe prompt');
+              assert.equal(options.input, ${promptPrefix} + (online
+                ? 'Your only tool is web_search and you cannot run commands.'
+                : 'You have no tools, cannot run commands and must answer from the given text.'));
               assert.ok(args.includes(online ? 'web_search="live"' : 'web_search="disabled"'));
               assert.ok(args.includes('--ignore-user-config'));
               for (const flag of ['plugins', 'apps', 'browser_use', 'computer_use', 'code_mode_host']) {
@@ -711,7 +715,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
               assert.notEqual(fs.statSync(copy).ino, fs.statSync(tokenFile).ino);
               assert.equal(fs.statSync(copy).mode & 0o777, 0o600);
               assert.deepEqual(args, [...definition.streamArgs, ...definition.lockdownArgs()]);
-              assert.equal(JSON.parse(options.input).message.content, 'probe prompt');
+              assert.equal(JSON.parse(options.input).message.content, ${promptPrefix} + 'Your only tool is search_web and you cannot run commands.');
               return emit(options, ...events);
             };
             const play = (web, options) => AGENTS.gemini.play({
@@ -726,7 +730,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             await assert.rejects(play(false), /cannot turn web search off/);
             assert.equal(home, undefined);
             const original = fs.statSync(tokenFile);
-            const intact = await play(true);
+            const intact = await play(true, { reviewDir: base });
             assert.equal(intact.text, 'Checked reply');
             assert.equal(intact.warnings, undefined);
             assert.equal(fs.statSync(tokenFile).ino, original.ino);

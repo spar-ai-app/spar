@@ -96,6 +96,52 @@ The harness runs `git init` and `git commit --allow-empty` once per group (`test
 - Open stdout and stderr before registering scoped stops. A closed terminal must let cleanup finish and exit 129. Report unexpected write failures before exiting. Ctrl-\ (SIGQUIT) exits immediately with 131. A fatal error must also end the process without waiting for rollback. A hard kill bypasses exit handlers and a blocked system call can prevent the timer from firing. In these cases check for surviving players and outside edits manually. The terminal tests bound the wait independently and kill spar and detached children on failure.
 - As on an ordinary failed turn, allowed-only changes survive. One outside change rolls back the whole turn, including allowed edits. Git-ignored files, permission bits and names that are not valid UTF-8 remain outside coverage (WRITE-SCOPE-RECORD). A hard kill can leave files behind (part B).
 - Test real child writers, refusal, repeat interrupt and slow Git on supported signal paths. No storage changes. Reverting the handler restores immediate signal exit.
+## 2026-12-22 Attachment instructions
+
+Acceptance covers all profiles on terminal and PC, connector relay and rounds, phone and remote wherever files are allowed. Pass file presence from the current turn, never infer it from prompt text. Check actual prompts in `test/chat-lockdown.js`. Keep permissions and file delivery unchanged.
+
+Append the following sentence only when the message carries the attachment. Gemini connector runs refuse requests with web off before sending any prompt.
+
+| Delivery | Final attachment sentence |
+| --- | --- |
+| Claude, Codex and Gemini connector chat or review, including project text after redaction and explicit files in patch review | The attached files are already included in full in this message and you cannot open their paths. |
+| Codex terminal chat, separate instructions file | The attached files are already included in full in the user's message and you cannot open their paths. |
+| Gemini terminal chat and Claude with recall search | The attached files are already included in full in this message and you cannot open their paths. |
+| Ordinary Claude terminal chat has Read | The attached files are already included in full in this message. |
+| Claude image review, base64 content block, web off | The attached image is already included in full in this message and you cannot open its path. |
+| Codex image review, separate CLI argument | The image is already attached via --image and you cannot open its path. |
+
+Terminal `--file` supplies UTF-8 text only. Connector project files are text only. Gemini has no image review. Image runs disable web. Patch excerpts can be cut and do not count as attachments. Piped input alone and resumed messages without files keep their original wording.
+
+The existing tool sentences stay as follows, alone without attachments or before the attachment sentence.
+
+| Player and web setting | Tool sentence |
+| --- | --- |
+| Claude and Codex connector runs and terminal Codex, web off | You have no tools, cannot run commands and must answer from the given text. |
+| Claude connector, web on | Your only tool is WebSearch and you cannot run commands. |
+| Codex, web on | Your only tool is web_search and you cannot run commands. |
+| Gemini connector, web on | Your only tool is search_web and you cannot run commands. |
+
+For offline Codex image review the first sentence is “You have no tools and cannot run commands.” Claude's offline connector ending stays “Answer in plain text. Do not write tool-call markup.”
+
+## 2026-12-22 Recover a discarded chat turn
+
+- Acceptance covers terminal chat and image review, connector relay and rounds, remote and phone on macOS, Linux and Windows wherever the player is supported. Keep existing attachment restrictions.
+- Give locked CLI players the actual tool policy. Before, "You have no web access in this match". After, "You have no tools, cannot run commands and must answer from the given text." With web, "Your only tool is web_search and you cannot run commands."
+- In match, image and hub turn loops, discard all rejected text, record the safe reason and allow one fresh launch under the same deadline, stop, usage and lease checks. Keep both attempts in existing history. Leave probes, code and API spending unchanged.
+- Exercise late streamed commands, recovery with and without web, repeated breach, cancellation and weekly stop with fake CLIs. Revert the retry branches to restore immediate failure. No migration.
+- Review turns receive file contents inline in an empty directory (`lib/match.js:652-663`). Use the same rule as other connector turns. Before, Claude said "You have no tools in this run." and Codex and Gemini omitted the rule. After, use the offline sentence above or name only WebSearch, web_search or search_web respectively when online. No player can open paths here.
+- Check review prompts, Claude startup tool names, Windows retry cancellation and weekly limits with stand-in CLIs.
+
+### Routes for CODEX-EXEC-RETRY
+
+| Surface | Route and coverage |
+| --- | --- |
+| Terminal on Mac, Linux and Windows PC | Codex chat checks events in `lib/agents.js:1740`. Chat retries in `lib/match.js:681`, including file input and named accounts. CLI image review retries in `lib/image.js:356`. Image generation stays separate. |
+| Other terminal players | Claude chat permits reading files (`lib/agents.js:1372`). Gemini chat uses permission settings (`lib/agents.js:1186`). Neither has the connector breach check here. |
+| Connector and consult | `lib/hub/mcp-tools.js:108` registers runs. Relay retries in `lib/hub/runs.js:876`, fast openings and closing in `lib/hub/run-engine.js:194`. Claude, Codex and Gemini checks are in `lib/connector-recipes.js:212`, `:374` and `:502`. Gemini uses search even when the requested default is offline. |
+| Remote and phone | `lib/remote/bridge.js:139` uses the same tools and loops. PRIVATE can attach granted files. RUNS still refuses attachments at `lib/hub/runs.js:1063`. Platform probe requirements remain in `lib/connector-recipes.js:839`. Windows requires a native Codex connector executable (`lib/run.js:514`, `lib/connector-recipes.js:596`). |
+| Limits and probes | `lib/connector-recipes.js:123` gates retries. Each CLI launch uses the existing usage observer (`lib/run.js:519`). Gemini refreshes its separate quota on breach (`lib/agents.js:1551`). Model checks (`lib/connector-recipes.js:669`) and probes (`lib/connector-probe.js:399`, `:427`) run outside the retry loops. |
 
 ## 2026-12-21 Paid replies and settlement replay
 
