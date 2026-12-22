@@ -2,6 +2,41 @@
 
 - In `lib/remote/oauth.js`, resolve retained refresh digests through the existing reuse lookup before checking ownership and revoking the family. Keep the 200-digest limit, save retry and storage format.
 - In `test/remote-oauth.js`, check both request orders, grace, client isolation and identical replies on full and runs-only connectors shared by claude.ai web and phone, ChatGPT and Gemini on Mac and PC. Check private restart and save failure. Reverting restores the lost-response sign-out bug.
+## 2026-12-21 Shared credential rules
+
+- Add masking without bypassing older checks. Keep path prefixes, URLs and short alphanumeric extensions containing a letter after a nonrandom filename. Check slash-separated API key parts for letter and digit switches or mixed case with digits. Preserve the two short paired groups covered by existing tests. Accept an optional PGP checksum. Only password options bypass the credential check for a leading dash after equals.
+- Check opaque API keys, bearer fields, PowerShell assignments, complete private keys and explicit password options in lib/hub/redact.js. Use the attachment decoder for created files and omit secret copies while keeping checksums.
+- Apply the same rules to terminal and PC history, connector saves and replies on phone and remote, imports, websync, hub sync and artifacts for every account and provider.
+- Require synthetic message and file regressions, unchanged ordinary inputs and timed hostile lines in test/redact.js. No storage migration. Omitted copies cannot be recovered from the hub.
+
+Direct shared filter callers
+
+- `lib/hub/matches.js` `recordMatch` filters terminal and image history and created file copies.
+- `lib/hub/matches.js` `saveMatch` filters connector matches and artifacts.
+- `lib/hub/matches.js` `replayPending` filters recovered matches.
+- `lib/hub/mcp-tools.js` `save_conversation` handler filters titles and messages.
+- `lib/hub/run-engine.js` `playTurn` filters replies and partial replies.
+- `lib/hub/runs.js` `body` filters replies and partial replies.
+- `lib/hub/runs.js` `ownerView` filters the returned match.
+- `lib/hub/runs.js` `makePlan` filters tasks and its `flatMap` callback filters steering prefixes.
+- `lib/hub/capture.js` `importFile` filters Claude and Codex events.
+- `lib/hub/capture-gemini.js` `importSession` filters Gemini messages.
+- `lib/hub/import.js` `insert` filters canonical imports including websync data and attachment bytes. Its checkpoint item callback filters list entries.
+- `lib/hub/import.js` `clean` filters optional text.
+- `lib/hub/import-payload.js` `emit` filters staged attachment text.
+- `lib/hub/import-payload.js` `safe` checks attachment window boundaries.
+- `lib/hub/continuity.js` `resumeContext` filters attachment bytes.
+- `lib/hub/continuity.js` `clean` filters resume text.
+- `lib/hub/continuity.js` `selectResume` checks filtered titles.
+- `lib/hub/sync-data.js` `wireMatch` filters match headers.
+- `lib/hub/sync-data.js` `redactCredentials` inside `wireRow` filters outgoing hub sync rows and list items.
+- `lib/hub/owner.js` `work` rescans stored text and attachments.
+- `lib/hub/mcp-errors.js` `clean` filters diagnostics.
+- `lib/api-player.js` `run` filters errors and its `redact` helper filters responses.
+- `lib/agents.js` `geminiDeniedText` filters denied text.
+- `lib/agents.js` `entries.map` callback in `geminiDeniedCommands` filters denied commands.
+
+In `test/redact.js`, the `message redaction` cases exercise `redactCredentials` on message content. The `created file redaction: UTF-16LE` and `UTF-16BE` cases pass `fileArtifact` output through the same function and check omitted bytes, retained checksums and clean copies.
 
 ## 2026-12-21 Paid replies and settlement replay
 
