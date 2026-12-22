@@ -1,3 +1,28 @@
+## 2026-12-21 Grok billing confirmation
+
+- Store value and recordedAt (Unix milliseconds) as private JSON with the existing atomic write. Require fresh confirmation for legacy records.
+- Check every macOS terminal Grok seat before discovery and each launch. Keep code, chat connector, phone, remote and other PC refusals.
+- Test 30 days, five minutes of clock skew, invalid files and read-only expiry display in test/grok.js. Reconfirm to replace a bad record.
+
+## 2026-12-21 Private Grok errors
+
+- In lib/grok.js classify model discovery and turn failures for every macOS terminal seat. Keep code, chat connectors, phone, remote and other PCs refused.
+- Return fixed text and a private path. Keep five exclusive 64 KiB captures outside sandbox grants. Report unavailable storage safely. No schema changes.
+- In test/grok.js check folded credentials, permissions, rotation, symlinks, timeouts and single attempts. Remove captures manually on rollback.
+
+## 2026-12-21 Grok fix round 1
+
+- Test both explicit macOS terminal rosters through bin/spar.js and lib/players.js with fake CLIs. Keep code, connector, phone, remote and other PCs refused.
+- Test executable probe setup under a restrictive umask in test/grok.js. Restrict shared reads in lib/grok.js while preserving private turn paths, launcher, Keychains and /dev/null.
+- Show a bounded, redacted billing reason. Test hostile output and failure paths. No data changes. Revert this patch if launch checks regress.
+
+## 2026-12-21 Grok via Cursor
+
+- Accept explicit Grok seats in macOS terminal chats and automatic debates. Refuse connector (including remote and phone), code, plans and other PCs including Windows. Keep default seats unchanged.
+- lib/grok.js checks the owner's off/capped record under ~/.spar, discovers only Grok ids and uses runCli for bounded, sandboxed launches. Separate disposable homes and empty working directories prevent cross-turn state. No session reuse.
+- Record the selected model and unknown usage. Stop on errors. Removing the record disables spending. Never run without sandbox-exec.
+- test/grok.js exercises selectors, limits, fake Cursor stdin, environment, model choice, refusals and invalid results. Real Keychain access requires a separate macOS check.
+
 ## 2026-12-21 Paid replies and settlement replay
 
 - For every shared ledger key on terminal, PC, connector, remote, phone and image requests, preserve the paid reply and settled balance if the spend log fails. Return one warning through the API players or stderr for direct ledger calls.

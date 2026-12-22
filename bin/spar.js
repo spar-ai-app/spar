@@ -44,6 +44,7 @@ const HELP = `
     spar keys auto <provider>@<alias> on|off   (local: let spar pick it, e.g. spar keys auto local@qwen on)
     spar keys remove <provider> <alias> [--yes]
     spar keys budget <provider>[@alias] [--amount <usd> --expires <date>]
+    spar players limit grok [off|capped]   show expiry or confirm for 30 days
     spar players overage <claude player> on|off   control paid extra usage
     spar usage                             show player usage and reading ages
     spar players list                       show player IDs, sign-in status and usage
@@ -75,7 +76,7 @@ const HELP = `
                                use agy:<model> for a Gemini API catalog name on subscription
     -l, --left <player>        who serves first (default: claude)
     -r, --right <player>       who returns (default: the other one of claude/codex)
-                               claude, codex, gemini, claude@<profile>, codex@<profile>,
+                               claude, codex, gemini, grok[:model] (macOS chat), claude@<profile>, codex@<profile>,
                                or anthropic:<model>[@alias], gemini:<model>[@alias], openai:<model>[@alias], or openrouter:<model>
                                (e.g. openrouter:google/gemini-2.5-pro, with OPENROUTER_API_KEY set)
         --no-wait-for-busy     refuse a busy Gemini instead of waiting up to 30 minutes
@@ -191,6 +192,7 @@ function parseArgs(argv) {
       if (o.models[side] && o.models[side] !== model) throw new Error(`Choose one model for --${side}.`);
       o.models[side] = model;
     }
+    if (id === 'grok' && (o.code || process.platform !== 'darwin')) throw new Error(require('../lib/grok').refusal);
     if (o[side] !== null && !validPlayer(o[side])) throw new Error(`Invalid --${side} player ID. See ${SPAR} players list.`);
   }
   return o;
@@ -363,6 +365,7 @@ async function runPlan(args) {
   }
   o.planner = account(o.planner);
   if (o.players) o.players = o.players.map(account);
+  if ([o.planner, ...(o.players ?? [])].includes('grok')) throw new Error(require('../lib/grok').refusal);
   if (o.planner !== null && !validPlayer(o.planner)) throw new Error(`Invalid --planner player ID. See ${SPAR} players list.`);
   if (o.planner !== null && !plan.eligible(o.planner, 'plan')) throw new Error(`${o.planner} can't plan. Use a Claude, Codex or Gemini player.`);
   // Code pieces run only on subscriptions (as in code matches), so a --code plan on API keys could assign nothing.
@@ -812,6 +815,10 @@ async function main() {
     catch (e) { console.error(e.message); return 2; }
   }
   if (argv[0] === 'runs') {
+    if (['probe', 'always-player', 'enable-api'].includes(argv[1]) && subscriptionChoice(argv[2]).id === 'grok') {
+      console.error(require('../lib/grok').refusal);
+      return 2;
+    }
     try { return await require('../lib/hub/run-owner').runOwner(argv.slice(1)); }
     catch (e) { console.error(e.message); return 2; }
   }
@@ -1183,9 +1190,19 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   }
   let L, R;
   try {
+    const grok = {};
+    for (const side of ['left', 'right']) {
+      if (o[side] !== 'grok') continue;
+      const seat = await require('../lib/grok').prepare(o.models[side]);
+      grok[side] = seat;
+      o.models[side] = seat.model;
+      if (history) Object.assign(history.players.find(p => p.side === side), {
+        requested_model: seat.model, cli_path: seat.command, cli_realpath: seat.command,
+      });
+    }
     const agent = id => o.localAgents?.[id] ? { ...o.localAgents[id], autoPicked: id === o.autoLocal } : player(id);
-    L = agent(o.left);
-    R = agent(o.right);
+    L = grok.left ?? agent(o.left);
+    R = grok.right ?? agent(o.right);
   }
   catch (e) { ui.say(c.red(`  ${e.message}`)); return refuse(e.message, 2); }
 
@@ -1216,7 +1233,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
 
   const installed = new Map();
   for (const a of [L, R]) {
-    if (a.kind === 'local' || (a.api && apiKeys.getProvider(a.id))) continue;
+    if (a.id === 'grok' || a.kind === 'local' || (a.api && apiKeys.getProvider(a.id))) continue;
     if (a.api) {
       if (!process.env.OPENROUTER_API_KEY) { ui.say(c.red('  No OpenRouter key.') + c.dim(' Get one at https://openrouter.ai/settings/keys and set OPENROUTER_API_KEY.')); return refuse('openrouter_key_missing'); }
       if (o.code) { ui.say(c.red(`  ${a.name} can't edit files.`) + c.dim(' Code matches need Claude Code, Codex or Gemini on both sides.')); return refuse('unsupported_code_player'); }
@@ -1297,7 +1314,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   }
   if (history) {
     await Promise.all([L, R].map(async (agent, i) => {
-      if (agent.api) return;
+      if (agent.api || agent.id === 'grok') return;
       const side = history.players[i];
       if (o.keepKeys && agent.id !== 'gemini' && (agent.bin === 'claude'
         ? process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN
@@ -1322,7 +1339,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   }
   for (const [side, agent] of [['left', L], ['right', R]]) {
     const model = o.models[side];
-    if (!model || agent.api || agent.kind === 'local' || o.kind === 'plan') continue;
+    if (!model || agent.id === 'grok' || agent.api || agent.kind === 'local' || o.kind === 'plan') continue;
     ui.say(c.dim(`  ${agent.id} model ${model}. The check and match use your ${o.keepKeys && agent.bin !== 'agy' ? 'API key' : 'plan'} and may cost more.`));
     try { await require('../lib/connector-recipes').checkModel(agent, model, { top: o.code ? top : null, keepKeys: o.keepKeys }); }
     catch (error) { ui.say(c.red(`  ${error.message}`)); return refuse('model_unavailable'); }

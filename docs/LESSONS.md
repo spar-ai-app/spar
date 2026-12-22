@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Launch the probe outside Seatbelt first to verify its executable permission and confirm both bait files are readable.
 - Test Windows CLI lookup through the shared launcher and pass PowerShell split arguments separately in CLI tests.
 - Codex 0.179 reports host disablement once per session in an item.completed error. Require one stderr router line per completed exec, even across chunks.
 - For exec turns, retain unreadable and unterminated stdout through final validation and check nested objects and arrays for outcomes.
@@ -379,3 +380,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 
 - Keep applied settlement IDs for the full replay history. A rolling list lets old log entries charge the ledger again.
 - A spend log error in a finally block can replace a paid reply. Report the missing entry separately from settlement.
+- Test billing errors with a short stderr label alongside structured stdout and with short credentials embedded in prose.
+- Header continuations can survive line-based credential filters. Use fixed errors and keep raw Cursor diagnostics private.

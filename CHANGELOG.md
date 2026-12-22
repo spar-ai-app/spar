@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Grok billing confirmations expire after 30 days. Run `spar players limit grok` to check the expiry. Confirm again if your old record has no date.
+
+- Grok accepts explicit `--players` pairs, keeps raw Cursor errors in five private files under ~/.spar/grok-errors and restricts reads from shared and temporary folders.
+
+- Choose Grok (via Cursor) in macOS terminal chat after recording your extra charge setting with `spar players limit grok off` or `spar players limit grok capped`.
+
 - Paid API replies keep their settled cost and show a warning if the spend log entry fails. Replaying failed settlements counts each overrun once, even after 50 entries or a restart.
 
 - If a folder sync fails before a paid API request, spar restores the previous budget so a manual retry counts once. If the previous budget cannot be put back in place, spar warns that one unsent call may be counted.
