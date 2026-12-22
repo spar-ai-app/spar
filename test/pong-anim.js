@@ -728,6 +728,14 @@ module.exports = async function testPongAnim(ok) {
       }
       // In unref mode, nothing else keeps the event loop alive so Node must exit right away.
     `;
+    if (process.platform !== 'win32') {
+      const closed = spawnSync(process.execPath, ['-e', childCode + `
+        process.on('exit', () => require('fs').writeSync(1, 'cleaned'));
+        process.emit('SIGHUP');
+      `], { encoding: 'utf8', timeout: 5000 });
+      assert.equal(closed.signal, 'SIGHUP', closed.stderr);
+      assert.equal(closed.stdout, 'cleaned');
+    }
     const unrefRun = spawnSync(process.execPath, ['-e', childCode], {
       env: { ...process.env, MODE: 'unref' },
       encoding: 'utf8',

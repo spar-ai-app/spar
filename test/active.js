@@ -151,6 +151,11 @@ module.exports = function checkActive(ok, run) {
     });
     assert.equal(result.code, 130, result.output);
     assert.equal(result.signalled, true);
+    const closed = child(`void ${registration}; process.emit('SIGHUP');`);
+    assert.deepEqual([closed.status, closed.signal], [null, 'SIGHUP'], closed.stderr);
+    assert.deepEqual(fs.readdirSync(dir), []);
+    const fallback = child(`void ${registration}; process.kill = () => false; process.emit('SIGHUP');`);
+    assert.deepEqual([fallback.status, fallback.signal], [129, null], fallback.stderr);
   }
   assert.deepEqual(fs.readdirSync(dir), []);
   ok('active match records are removed on exit, thrown errors and Ctrl-C');
