@@ -6,181 +6,37 @@ const BIN = path.join(__dirname, '..', 'bin', 'spar.js');
 // Run from a git hook, GIT_DIR and GIT_INDEX_FILE would point every fixture's git at this repo.
 for (const k of Object.keys(process.env)) if (k.toUpperCase().startsWith('GIT_')) delete process.env[k];
 process.env.SPAR_TEST_DISABLE_API_KEYCHAIN = '1';
-let n = 0; const ok = m => console.log(`  ✓ ${++n}. ${m}`);
-// The suite never uses the real home folder. Everything it starts gets this throwaway one unless a
-// check passes its own. It sits outside the temp folders, where a code match refuses a HOME.
-const realErrorLog = path.join(os.homedir(), '.spar', 'logs', 'mcp-errors.log');
-const TEST_HOME = path.join(__dirname, `.home-${process.pid}-suite`);
-const TEST_TEMP = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-suite-'));
-fs.mkdirSync(TEST_HOME, { recursive: true });
-const checkErrorLog = require('./error-log-guard').watchLog(realErrorLog, { temp: TEST_TEMP, testHome: TEST_HOME });
-process.on('exit', () => {
-  try { checkErrorLog(); } catch (error) {
-    process.exitCode = 1;
-    console.error(error.message);
-  }
-});
-process.env.HOME = process.env.USERPROFILE = TEST_HOME;
-process.on('exit', () => fs.rmSync(TEST_HOME, { recursive: true, force: true }));
+const { isWorker, suite } = require('./shards');
+const { check, start, ok } = suite(__filename, { isolateDir: __dirname });
+let TEST_TEMP, TEST_HOME, TEST_CLAUDE_CONFIG;
+if (isWorker()) {
+  for (const key of ['SPAR_PLAYER', 'SPAR_HUB_DIR', 'SPAR_LEDGER_DIR', 'SPAR_REMOTE_SYNTHETIC_DIR',
+    'XDG_STATE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME',
+    'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'GEMINI_CLI_HOME']) delete process.env[key];
+  // The suite never uses the real home folder. Everything it starts gets this throwaway one unless a
+  // check passes its own. It sits outside the temp folders, where a code match refuses a HOME.
+  const realErrorLog = path.join(os.homedir(), '.spar', 'logs', 'mcp-errors.log');
+  TEST_HOME = process.env.SPAR_TEST_HOME;
+  TEST_TEMP = process.env.SPAR_TEST_TEMP;
+  TEST_CLAUDE_CONFIG = process.env.SPAR_TEST_CLAUDE_CONFIG;
+  delete process.env.SPAR_TEST_HOME;
+  delete process.env.SPAR_TEST_TEMP;
+  delete process.env.SPAR_TEST_CLAUDE_CONFIG;
+  process.env.HOME = process.env.USERPROFILE = TEST_HOME;
 
-// Keep the per-user active-match registry isolated from real matches and other test runs.
-process.env.SPAR_ERROR_LOG = path.join(TEST_TEMP, 'logs', 'mcp-errors.log');
-process.env.TMPDIR = process.env.TMP = process.env.TEMP = TEST_TEMP;
-process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }));
-
-{
-  // The code style rules run first, so a lint problem fails the suite before anything slower.
-  const lint = spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'lint.js')], { encoding: 'utf8', timeout: 120000 });
-  assert.equal(lint.error, undefined, String(lint.error));
-  assert.equal(lint.status, 0, `lint problems (run node scripts/lint.js):\n${lint.stdout}${lint.stderr}`);
-  ok('lint: code style rules');
-  require('./lint')(ok);
-  require('./error-log-guard-test')(ok);
-  const ids = spawnSync(process.execPath, [path.join(__dirname, 'player-ids.js')], { encoding: 'utf8' });
-  assert.equal(ids.status, 0, ids.stderr || String(ids.error));
-  ok('player discovery matches the base folder rules and keeps listing warnings');
-  const stop = spawnSync(process.execPath, [path.join(__dirname, 'stop.js')], { encoding: 'utf8', timeout: 60000 });
-  assert.equal(stop.status, 0, stop.stdout + stop.stderr);
-  ok('durable stop switch');
+  // Keep the per-user active-match registry isolated from real matches and other test runs.
+  process.env.SPAR_ERROR_LOG = path.join(TEST_TEMP, 'logs', 'mcp-errors.log');
+  process.env.TMPDIR = process.env.TMP = process.env.TEMP = TEST_TEMP;
+  const checkErrorLog = require('./error-log-guard').watchLog(realErrorLog, { temp: TEST_TEMP, testHome: TEST_HOME });
+  process.on('exit', () => {
+    try { checkErrorLog(); } catch (error) {
+      process.exitCode = 1;
+      console.error(error.message);
+    }
+  });
 }
 
-{
-  const image = spawnSync(process.execPath, [path.join(__dirname, 'image-version.js')], { encoding: 'utf8', timeout: 60000 });
-  assert.equal(image.status, 0, image.stderr || String(image.error));
-  ok('image safety checks detect a rewritten Codex with unchanged file metadata');
-}
-
-{
-  // CT-6a-1: the macOS confinement library and a hostile fake player inside it. Not yet wired to any surface.
-  const confinement = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
-    path.join(__dirname, 'ct6a.js')], { encoding: 'utf8', timeout: 90000 });
-  assert.equal(confinement.status, 0, confinement.stderr || String(confinement.error));
-  ok('CT-6a confinement library and macOS hostile player');
-}
-
-{
-  // CT-6c-1: the root launcher (test build), the fixed player profile, the setup script and spar's side.
-  const users = spawnSync(process.execPath, [path.join(__dirname, 'ct6c.js')], { encoding: 'utf8', timeout: 400000 });
-  assert.equal(users.status, 0, users.stdout + users.stderr + (users.error ? String(users.error) : ''));
-  ok('CT-6c player users: launcher, profile, setup script and owner side');
-}
-
-{
-  const busy = spawnSync(process.execPath, [path.join(__dirname, 'agy-busy.js')], { encoding: 'utf8', timeout: 180000 });
-  assert.equal(busy.status, 0, busy.stderr || String(busy.error));
-  ok('Gemini launcher contention is busy, and named runs wait for release');
-}
-{
-  // SI-1b: paused chat sync notices on every surface, in their own process with a fake state file.
-  const sync = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
-    path.join(__dirname, 'websync-status.js')], { encoding: 'utf8', timeout: 180000 });
-  assert.equal(sync.status, 0, sync.stdout + sync.stderr + (sync.error ? String(sync.error) : ''));
-  ok('paused chat sync notices reach connector replies, the terminal and the desktop notifier');
-}
-require('./api-keys').keychainGuard();
-ok('API key fixtures never launch host Keychain commands');
-{
-  const { codeFindings } = require('../lib/prompts');
-  const found = (text, source) => codeFindings(text, source).later;
-  assert.deepEqual(found('LATER: Blue Lake Supply typo', 'spar/x'), ['Blue Lake Supply typo | spar/x']);
-  assert.deepEqual(found('LATER: typo | docs/a.md | confusing', 'spar/x'), ['typo | docs/a.md | confusing | spar/x']);
-  assert.deepEqual(found('LATER: typo | docs/a.md | confusing | review-1', 'spar/x'), ['typo | docs/a.md | confusing | review-1']);
-  assert.deepEqual(found('- LATER: a | b | c | d | e', 'spar/x'), ['a | b | c | d | e']);
-  assert.deepEqual(found('LATER: none\nLATER: None.\nlater: NONE', 'spar/x'), []);
-  assert.equal(codeFindings('BLOCKING: broken loop').blocking, true);
-  ok('LATER findings with 1, 3, 4 and 5 fields are recorded, "LATER: none" records nothing');
-}
-
-// The hub needs node:sqlite with SQL functions (Node 22.13 or later), as lib/hub/store.js checks.
 const hasSqlite = Boolean(require('../lib/hub/store').sqlite());
-if (hasSqlite) {
-  require('./hub-sync-fixes')(ok);
-  require('./hub-sync-files')(ok);
-  require('./hub-sync-stage')(ok);
-  require('./hub-sync-transfer')(ok);
-  require('./hub-sync-merge')(ok);
-  // Async worker cases (heartbeat thread, checkpoints), so they run in their own process.
-  const review = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
-    path.join(__dirname, 'hub-sync-review.js')], { encoding: 'utf8', timeout: 180000 });
-  assert.equal(review.status, 0, review.stderr || String(review.error));
-  for (const line of review.stdout.trim().split('\n')) ok(line);
-  require('./hub-sync')(ok);
-  require('./hub-sync-keys')(ok);
-  const pair = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
-    path.join(__dirname, 'hub-sync-pair.js')], { encoding: 'utf8', timeout: 15000 });
-  assert.equal(pair.status, 0, pair.stderr || String(pair.error));
-  for (const line of pair.stdout.trim().split('\n')) ok(line);
-  require('./hub')(ok);
-  require('./autocapture')(ok);
-  require('./chat-capture')(ok);
-}
-// The redaction review checks run to the end, so one run names every check that fails.
-ok.failed = [];
-ok.check = (name, run) => {
-  try { run(); ok(name); }
-  catch (error) {
-    ok.failed.push(`${name}: ${String(error.message).split('\n').slice(0, 3).join(' ')}`);
-    console.log(`  ✗ ${ok.failed.at(-1).slice(0, 400)}`);
-  }
-};
-require('./redact')(ok);
-require('./commit-attribution')(ok);
-if (hasSqlite) require('./hub-redact')(ok);
-if (!hasSqlite) console.log('  Hub tests skipped: the hub needs Node 22.13 or later.');
-assert.deepEqual(ok.failed, [], 'redaction review checks failed');
-
-{
-  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-agreement-'));
-  const checker = path.join(__dirname, '..', 'scripts', 'check-contributor-agreement.js');
-  const author = { login: 'contributor', type: 'User' };
-  const acceptance = 'I have read and accept the spar Contributor Agreement v1';
-  const comment = { user: author, body: acceptance };
-
-  function check({ who = author, comments = [], accepted = {}, version = '1' } = {}) {
-    const files = Object.entries({ author: who, comments, accepted }).map(([name, data]) => {
-      const file = path.join(fixture, name + '.json');
-      fs.writeFileSync(file, JSON.stringify(data));
-      return file;
-    });
-    const maintainers = path.join(__dirname, '..', '.github', 'contributor-agreement', 'maintainers.json');
-    return spawnSync(process.execPath, [checker, ...files, maintainers, version], { encoding: 'utf8' });
-  }
-
-  try {
-    const missing = check();
-    assert.equal(missing.status, 1);
-    assert.ok(missing.stderr.includes(acceptance), missing.stderr);
-    ok('contributor agreement: missing acceptance fails with the exact line to post');
-
-    assert.equal(check({ comments: [comment] }).status, 0);
-    assert.equal(check({ comments: [{ ...comment, body: acceptance + ' ' }] }).status, 1);
-    assert.equal(check({ comments: [{ ...comment, body: acceptance + '\n' }] }).status, 1);
-    assert.equal(check({ comments: [{ ...comment, body: acceptance + '9'.repeat(400) }] }).status, 1);
-    ok('contributor agreement: the comment must match exactly');
-
-    assert.equal(check({ comments: [{ ...comment, user: { login: 'someone-else' } }] }).status, 1);
-    ok('contributor agreement: someone else cannot accept for the author');
-
-    const accepted = { contributor: { version: 1, date: '2026-12-02' } };
-    assert.equal(check({ accepted }).status, 0);
-    assert.equal(check({ accepted: { contributor: { version: 1 } } }).status, 1);
-    ok('contributor agreement: the registry needs a version and date');
-
-    assert.equal(check({ who: { ...author, login: 'sumerian12345' } }).status, 0);
-    assert.equal(check({ who: { ...author, type: 'Bot' } }).status, 0);
-    ok('contributor agreement: maintainers and bots are exempt');
-
-    assert.equal(check({ version: '2', comments: [comment], accepted }).status, 1);
-    assert.equal(check({ version: '2', comments: [{ ...comment, body: acceptance.slice(0, -1) + '2' }] }).status, 0);
-    assert.equal(check({ comments: [{ ...comment, body: acceptance.slice(0, -1) + '2' }] }).status, 0);
-    assert.equal(check({ accepted: { contributor: { version: 2, date: '2026-12-02' } } }).status, 0);
-    assert.equal(check({ comments: [{ ...comment, body: acceptance + '0' }], version: '11' }).status, 1);
-    ok('contributor agreement: an older version does not count, the required or a later one does');
-  } finally {
-    fs.rmSync(fixture, { recursive: true, force: true });
-  }
-}
-
 // One line of the fake CLIs' args.log, with the per-run Codex output path masked.
 function parseCall(line) {
   const sp = line.indexOf(' '); const args = JSON.parse(line.slice(sp + 1));
@@ -290,10 +146,6 @@ function geminiCodeArgs({ resume, web, timeoutSec = 1740, model, effort } = {}) 
   ];
 }
 
-// Tests never read the real ~/.claude: a policy cache there would change results.
-const TEST_CLAUDE_CONFIG = path.join(__dirname, `.claude-config-${process.pid}`);
-fs.mkdirSync(TEST_CLAUDE_CONFIG, { recursive: true });
-process.on('exit', () => fs.rmSync(TEST_CLAUDE_CONFIG, { recursive: true, force: true }));
 function prepareRun(args, { stateRoot = os.tmpdir(), input = '', pass = 99, fail = '', cwd, history = false, env: extra = {} } = {}) {
   const state = fs.mkdtempSync(path.join(stateRoot, 'sparcli-'));
   const env = { ...process.env, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH, FAKE_STATE: state, FAKE_PASS_AT: String(pass), FAKE_FAIL: fail, NO_COLOR: '1', ANTHROPIC_API_KEY: 'sk-should-be-removed', SPAR_MANAGED_PATHS: '', CLAUDE_CONFIG_DIR: TEST_CLAUDE_CONFIG, ...extra };
@@ -330,6 +182,192 @@ async function runAsync(args, options) {
   return finishRun(job, result);
 }
 
+// The model values one fake agy launch was given with --model.
+const modelsIn = call => call.args.flatMap((arg, i) => arg === '--model' ? [call.args[i + 1]] : []);
+const { ANSWER_GUIDANCE, CODING_REQUIREMENTS, codeFindings, asksUser, parse, serve, volley } = require('../lib/prompts');
+function recordedKeys(result, who) {
+  return fs.readFileSync(path.join(result.state, `keys-${who}`), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+}
+const { CODE_PLATFORMS, configKeyAllowed } = require('../lib/run');
+const { TEST_COMMANDS, claudeCodeSettings } = require('../lib/agents');
+const CODE_OK = CODE_PLATFORMS.includes(process.platform);
+
+check('lint', () => {
+  // Keep the style checks first in serial runs.
+  const lint = spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'lint.js')], { encoding: 'utf8', timeout: 120000 });
+  assert.equal(lint.error, undefined, String(lint.error));
+  assert.equal(lint.status, 0, `lint problems (run node scripts/lint.js):\n${lint.stdout}${lint.stderr}`);
+  ok('lint: code style rules');
+  require('./lint')(ok);
+  require('./error-log-guard-test')(ok);
+});
+
+check('runner', () => {
+  require('./shards-test')();
+  ok('runner reports all failures, missing and duplicate checks and timeouts');
+});
+
+check('player-ids', () => {
+  const ids = spawnSync(process.execPath, [path.join(__dirname, 'player-ids.js')], { encoding: 'utf8' });
+  assert.equal(ids.status, 0, ids.stderr || String(ids.error));
+  ok('player discovery matches the base folder rules and keeps listing warnings');
+});
+
+check('stop', () => {
+  const stop = spawnSync(process.execPath, [path.join(__dirname, 'stop.js')], { encoding: 'utf8', timeout: 60000 });
+  assert.equal(stop.status, 0, stop.stdout + stop.stderr);
+  ok('durable stop switch');
+});
+
+check('image-version', () => {
+  const image = spawnSync(process.execPath, [path.join(__dirname, 'image-version.js')], { encoding: 'utf8', timeout: 60000 });
+  assert.equal(image.status, 0, image.stderr || String(image.error));
+  ok('image safety checks detect a rewritten Codex with unchanged file metadata');
+});
+
+check('ct6a', () => {
+  // CT-6a-1: the macOS confinement library and a hostile fake player inside it. Not yet wired to any surface.
+  const confinement = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
+    path.join(__dirname, 'ct6a.js')], { encoding: 'utf8', timeout: 90000 });
+  assert.equal(confinement.status, 0, confinement.stderr || String(confinement.error));
+  ok('CT-6a confinement library and macOS hostile player');
+});
+
+check('ct6c', () => {
+  // CT-6c-1: the root launcher (test build), the fixed player profile, the setup script and spar's side.
+  const users = spawnSync(process.execPath, [path.join(__dirname, 'ct6c.js')], { encoding: 'utf8', timeout: 400000 });
+  assert.equal(users.status, 0, users.stdout + users.stderr + (users.error ? String(users.error) : ''));
+  ok('CT-6c player users: launcher, profile, setup script and owner side');
+});
+
+check('agy-busy', () => {
+  const busy = spawnSync(process.execPath, [path.join(__dirname, 'agy-busy.js')], { encoding: 'utf8', timeout: 180000 });
+  assert.equal(busy.status, 0, busy.stderr || String(busy.error));
+  ok('Gemini launcher contention is busy, and named runs wait for release');
+});
+
+check('websync-status', () => {
+  // SI-1b: paused chat sync notices on every surface, in their own process with a fake state file.
+  const sync = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
+    path.join(__dirname, 'websync-status.js')], { encoding: 'utf8', timeout: 180000 });
+  assert.equal(sync.status, 0, sync.stdout + sync.stderr + (sync.error ? String(sync.error) : ''));
+  ok('paused chat sync notices reach connector replies, the terminal and the desktop notifier');
+});
+
+check('findings', () => {
+require('./api-keys').keychainGuard();
+ok('API key fixtures never launch host Keychain commands');
+{
+  const { codeFindings } = require('../lib/prompts');
+  const found = (text, source) => codeFindings(text, source).later;
+  assert.deepEqual(found('LATER: Blue Lake Supply typo', 'spar/x'), ['Blue Lake Supply typo | spar/x']);
+  assert.deepEqual(found('LATER: typo | docs/a.md | confusing', 'spar/x'), ['typo | docs/a.md | confusing | spar/x']);
+  assert.deepEqual(found('LATER: typo | docs/a.md | confusing | review-1', 'spar/x'), ['typo | docs/a.md | confusing | review-1']);
+  assert.deepEqual(found('- LATER: a | b | c | d | e', 'spar/x'), ['a | b | c | d | e']);
+  assert.deepEqual(found('LATER: none\nLATER: None.\nlater: NONE', 'spar/x'), []);
+  assert.equal(codeFindings('BLOCKING: broken loop').blocking, true);
+  ok('LATER findings with 1, 3, 4 and 5 fields are recorded, "LATER: none" records nothing');
+}
+});
+
+if (hasSqlite) {
+  check('hub-sync-fixes', () => require('./hub-sync-fixes')(ok));
+  check('hub-sync-files', () => require('./hub-sync-files')(ok));
+  check('hub-sync-stage', () => require('./hub-sync-stage')(ok));
+  check('hub-sync-transfer', () => require('./hub-sync-transfer')(ok));
+  check('hub-sync-merge', () => require('./hub-sync-merge')(ok));
+  check('hub-sync-review', () => {
+  // Async worker cases (heartbeat thread, checkpoints), so they run in their own process.
+  const review = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
+    path.join(__dirname, 'hub-sync-review.js')], { encoding: 'utf8', timeout: 180000 });
+  assert.equal(review.status, 0, review.stderr || String(review.error));
+  for (const line of review.stdout.trim().split('\n')) ok(line);
+  });
+  check('hub-sync', () => require('./hub-sync')(ok));
+  check('hub-sync-keys', () => require('./hub-sync-keys')(ok));
+  check('hub-sync-pair', () => {
+  const pair = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
+    path.join(__dirname, 'hub-sync-pair.js')], { encoding: 'utf8', timeout: 15000 });
+  assert.equal(pair.status, 0, pair.stderr || String(pair.error));
+  for (const line of pair.stdout.trim().split('\n')) ok(line);
+  });
+  check('hub', () => require('./hub')(ok));
+  check('autocapture', () => require('./autocapture')(ok));
+  check('chat-capture', () => require('./chat-capture')(ok));
+}
+
+check('redaction', () => {
+// The redaction review checks run to the end, so one run names every check that fails.
+ok.failed = [];
+ok.check = (name, run) => {
+  try { run(); ok(name); }
+  catch (error) {
+    ok.failed.push(`${name}: ${String(error.message).split('\n').slice(0, 3).join(' ')}`);
+    console.log(`  ✗ ${ok.failed.at(-1).slice(0, 400)}`);
+  }
+};
+require('./redact')(ok);
+require('./commit-attribution')(ok);
+if (hasSqlite) require('./hub-redact')(ok);
+if (!hasSqlite) console.log('  Hub tests skipped: the hub needs Node 22.13 or later.');
+assert.deepEqual(ok.failed, [], 'redaction review checks failed');
+});
+
+check('agreement', () => {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-agreement-'));
+  const checker = path.join(__dirname, '..', 'scripts', 'check-contributor-agreement.js');
+  const author = { login: 'contributor', type: 'User' };
+  const acceptance = 'I have read and accept the spar Contributor Agreement v1';
+  const comment = { user: author, body: acceptance };
+
+  function check({ who = author, comments = [], accepted = {}, version = '1' } = {}) {
+    const files = Object.entries({ author: who, comments, accepted }).map(([name, data]) => {
+      const file = path.join(fixture, name + '.json');
+      fs.writeFileSync(file, JSON.stringify(data));
+      return file;
+    });
+    const maintainers = path.join(__dirname, '..', '.github', 'contributor-agreement', 'maintainers.json');
+    return spawnSync(process.execPath, [checker, ...files, maintainers, version], { encoding: 'utf8' });
+  }
+
+  try {
+    const missing = check();
+    assert.equal(missing.status, 1);
+    assert.ok(missing.stderr.includes(acceptance), missing.stderr);
+    ok('contributor agreement: missing acceptance fails with the exact line to post');
+
+    assert.equal(check({ comments: [comment] }).status, 0);
+    assert.equal(check({ comments: [{ ...comment, body: acceptance + ' ' }] }).status, 1);
+    assert.equal(check({ comments: [{ ...comment, body: acceptance + '\n' }] }).status, 1);
+    assert.equal(check({ comments: [{ ...comment, body: acceptance + '9'.repeat(400) }] }).status, 1);
+    ok('contributor agreement: the comment must match exactly');
+
+    assert.equal(check({ comments: [{ ...comment, user: { login: 'someone-else' } }] }).status, 1);
+    ok('contributor agreement: someone else cannot accept for the author');
+
+    const accepted = { contributor: { version: 1, date: '2026-12-02' } };
+    assert.equal(check({ accepted }).status, 0);
+    assert.equal(check({ accepted: { contributor: { version: 1 } } }).status, 1);
+    ok('contributor agreement: the registry needs a version and date');
+
+    assert.equal(check({ who: { ...author, login: 'sumerian12345' } }).status, 0);
+    assert.equal(check({ who: { ...author, type: 'Bot' } }).status, 0);
+    ok('contributor agreement: maintainers and bots are exempt');
+
+    assert.equal(check({ version: '2', comments: [comment], accepted }).status, 1);
+    assert.equal(check({ version: '2', comments: [{ ...comment, body: acceptance.slice(0, -1) + '2' }] }).status, 0);
+    assert.equal(check({ comments: [{ ...comment, body: acceptance.slice(0, -1) + '2' }] }).status, 0);
+    assert.equal(check({ accepted: { contributor: { version: 2, date: '2026-12-02' } } }).status, 0);
+    assert.equal(check({ comments: [{ ...comment, body: acceptance + '0' }], version: '11' }).status, 1);
+    ok('contributor agreement: an older version does not count, the required or a later one does');
+  } finally {
+    fs.rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
+check('probe-claude', () => require('./player-env').probeClaude(run), { allowEmpty: true });
+
+check('player-env', () => {
 {
   const { fixture, inventory } = require('./player-env');
   inventory();
@@ -353,7 +391,6 @@ async function runAsync(args, options) {
     assert.match(result.log, /codex /);
     require('./player-env').checkClaude(result.state, 'chat');
   }
-  require('./player-env').probeClaude(run);
   require('./player-env').track(TEST_TEMP);
   const capture = spawnSync(process.execPath, ['-e', `
     const result = require('./lib/hub/capture-gemini').readSessions({});
@@ -418,18 +455,19 @@ async function runAsync(args, options) {
   assert.equal(unsupported.log, '');
   ok('subscription selectors preserve case and reject unknown or unsupported choices before any task');
 }
+});
 
-// The model values one fake agy launch was given with --model.
-const modelsIn = call => call.args.flatMap((arg, i) => arg === '--model' ? [call.args[i + 1]] : []);
+check('image', () => require('./image')(ok, run, hasSqlite));
 
-require('./image')(ok, run, hasSqlite);
-{
+check('chat-lockdown', () => {
   const checks = spawnSync(process.execPath, [path.join(__dirname, 'chat-lockdown.js')], { encoding: 'utf8' });
   assert.equal(checks.status, 0, checks.stderr + checks.stdout);
   ok('chat attachments keep shell tools off and discard command replies');
-}
-require('./usage')(ok);
-if (process.platform !== 'win32') {
+});
+
+check('usage', () => require('./usage')(ok));
+
+if (process.platform !== 'win32') check('gemini', () => {
   const launcher = spawnSync(process.execPath, [path.join(__dirname, 'gemini-launcher.js')], { encoding: 'utf8', timeout: 30000 });
   assert.equal(launcher.status, 0, launcher.stderr || launcher.error?.message);
   ok('Gemini launcher shares across processes, excludes redirects, reaps stale locks and recovers from interrupts');
@@ -620,12 +658,17 @@ if (process.platform !== 'win32') {
   assert.deepStrictEqual(modelled.calls[1].args.filter(a => a !== '--conversation' && a !== 'gemini-code-conversation'), modelled.calls[0].args);
   for (const call of once.calls) assert.deepStrictEqual(modelsIn(call), [], 'no model chosen, none passed');
   ok('Gemini code turn: the chosen model reaches the launch and its resume exactly, and none is passed when none was chosen');
-}
-require('./connector-probe')(ok);
-require('./active')(ok, run);
-require('./plan')(ok, run);
-require('./audit')(ok, { sqlite: hasSqlite });
+});
 
+check('connector-probe', () => require('./connector-probe')(ok));
+
+check('active', () => require('./active')(ok, run));
+
+check('plan', () => require('./plan')(ok, run));
+
+check('audit', () => require('./audit')(ok, { sqlite: hasSqlite }));
+
+check('agy', () => {
 {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-agy-test-'));
   const attachment = path.join(tmp, 'large.txt');
@@ -750,7 +793,9 @@ require('./audit')(ok, { sqlite: hasSqlite });
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
-const { ANSWER_GUIDANCE, CODING_REQUIREMENTS, codeFindings, asksUser, parse, serve, volley } = require('../lib/prompts');
+});
+
+check('prompts', () => {
 for (const code of [false, true]) {
   for (const resumed of [false, true]) {
     const prompt = volley({
@@ -813,7 +858,10 @@ for (const empty of ['- BLOCKING: none', '**BLOCKING:** None found.', 'BLOCKING:
   assert.deepStrictEqual(codeFindings(empty), { blocking: false, noBlocking: true, later: [] }, empty);
 }
 ok('fresh and resumed chat and code prompts enclose peer output and neutralise peer tags');
+});
 
+check('chat', () => {
+let r;
 const concession = run(['--auto', '--turns', '2', 'Describe a spruce.'], { pass: 2 });
 assert.equal(concession.status, 0, concession.stderr);
 assert.equal(concession.stdout.trim(), 'Version 1 by claude');
@@ -822,7 +870,7 @@ assert.match(concession.stderr, /Claude's version stood/);
 assert.doesNotMatch(concession.stderr, /Point Claude/);
 ok('a concession accepts the answer without awarding a debate point');
 
-let r = run(['--auto', 'name my dog'], { pass: 3 });
+r = run(['--auto', 'name my dog'], { pass: 3 });
 assert.equal(r.status, 0, r.stderr);
 assert.equal(r.stdout.trim(), 'Version 2 by codex');
 assert.match(r.stderr, /Claude 0 · 1 ChatGPT/);
@@ -1225,8 +1273,10 @@ ok('Web-on chat keeps the web-search instruction and Codex keeps unrelated tools
   // off, are checked in test/image.js.
   ok('Codex code turns pass the same features off switches as chat, exact arguments, fresh and resumed, web on or off');
 }
+});
 
-r = run(['--auto', 'summarise this'], { input: 'SECRET MATERIAL 123', pass: 2 });
+check('input', () => {
+let r = run(['--auto', 'summarise this'], { input: 'SECRET MATERIAL 123', pass: 2 });
 assert.ok(r.prompt(1).includes('SECRET MATERIAL 123'));
 const f = path.join(r.state, 'brief.txt'); fs.writeFileSync(f, 'FROM A FILE');
 r = run(['--auto', '-f', f, 'x'], { pass: 2 });
@@ -1244,10 +1294,6 @@ ok('a failing side is explained, and the best answer so far is kept');
 r = run(['--auto', '--swap', 'x'], { env: { FAKE_AUTHFAIL: 'claude' } });
 assert.match(r.stderr, /Claude's sign-in on this computer has expired or is missing\. Run: claude auth login/);
 ok('an expired sign-in names the exact command to fix it');
-
-function recordedKeys(result, who) {
-  return fs.readFileSync(path.join(result.state, `keys-${who}`), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-}
 
 r = run(['--code', '--use-api-keys', '--auto', 'x']);
 assert.equal(r.status, 2);
@@ -1270,7 +1316,6 @@ ok('chat matches with --use-api-keys pass the Anthropic key through');
   ok('each opted-in CLI receives only its own provider key');
 }
 
-const { CODE_PLATFORMS, configKeyAllowed } = require('../lib/run');
 {
   const windows = spawnSync(process.execPath, ['-e', `
     Object.defineProperty(process, 'platform', { value: 'win32' });
@@ -1304,9 +1349,9 @@ const { CODE_PLATFORMS, configKeyAllowed } = require('../lib/run');
   ok('Windows agent environments strip selected credentials regardless of case');
 }
 require('./windows-launch')({ ok, run });
-const { TEST_COMMANDS, claudeCodeSettings } = require('../lib/agents');
-const CODE_OK = CODE_PLATFORMS.includes(process.platform);
-if (CODE_OK) {
+});
+
+if (CODE_OK) check('worktrees', () => {
   const main = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'spar-linked-args-')));
   const linked = main + '-linked';
   const git = (...args) => require('child_process').execFileSync('git', args, { cwd: main, encoding: 'utf8' }).trim();
@@ -1324,18 +1369,24 @@ if (CODE_OK) {
   const trees = spawnSync(process.execPath, [path.join(__dirname, 'code-worktrees.js')], { encoding: 'utf8', timeout: 300000 });
   assert.equal(trees.status, 0, trees.stdout + trees.stderr);
   ok('linked worktrees, sandbox boundaries and write scope');
-} else if (['linux', 'win32'].includes(process.platform)) {
+});
+else if (['linux', 'win32'].includes(process.platform)) check('scoped-stop', () => {
   const stops = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=^scoped stop ',
     path.join(__dirname, 'code-worktrees.js')], { encoding: 'utf8', timeout: 300000 });
   assert.equal(stops.status, 0, stops.stdout + stops.stderr);
   const expected = process.platform === 'linux' ? 20 : 7;
   assert.equal(Number(stops.stdout.match(/^# pass (\d+)$/m)?.[1]), expected, stops.stdout);
   ok('scoped stop with fixture players');
-}
-if (hasSqlite) require('./recall')({ run, ok, parseCall, claudeCodeArgs, codexCodeArgs, CODE_OK });
-if (hasSqlite) require('./quarantine')(ok);
-if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
-{
+});
+
+if (hasSqlite) check('recall', () => require('./recall')({ run, ok, parseCall, claudeCodeArgs, codexCodeArgs, CODE_OK }));
+
+if (hasSqlite) check('quarantine', () => require('./quarantine')(ok));
+
+if (hasSqlite) check('recall-hardening', () => require('./recall-hardening')({ run, ok, parseCall }));
+
+check('profiles', () => {
+let r;
   const profileHome = fs.mkdtempSync(path.join(__dirname, '.player-home-'));
   const env = { HOME: profileHome, USERPROFILE: profileHome, CODEX_HOME: path.join(profileHome, 'default-codex') };
   const profiles = path.join(profileHome, '.spar', 'profiles');
@@ -1833,9 +1884,10 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
       } finally { fs.rmSync(repo, { recursive: true, force: true }); }
     }
   } finally { fs.rmSync(profileHome, { recursive: true, force: true }); }
-}
+});
 
-if (CODE_OK) {
+if (CODE_OK) check('code', () => {
+let r;
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'sparrepo-'));
 const g = a => spawnSync('git', a, { cwd: repo, encoding: 'utf8' });
 g(['init', '-q']); fs.writeFileSync(path.join(repo, 'app.js'), '1\n'); g(['add', '-A']); g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start']);
@@ -2504,8 +2556,9 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   } finally { process.env.PATH = saved; process.chdir(cwd); }
   ok('which() returns absolute paths to executables only');
 }
-}
+});
 
+check('sandbox', () => {
 // The Claude sandbox settings: exact keys, since Claude Code silently ignores misspelt ones.
 {
   const st = JSON.parse(claudeCodeSettings('/Users/me/my repo'));
@@ -3188,8 +3241,9 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
     ok('agy launches outside the sandbox and spar doctor repair a wrong launcher first, in one line');
   }
 }
+});
 
-{
+check('match-schedule', () => {
   const { matchSchedule } = require('../lib/match');
   const { claude, gemini } = require('../lib/agents').AGENTS;
   const local = { kind: 'local', autoPicked: true };
@@ -3205,10 +3259,10 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   assert.ok(matchSchedule({ turns: 1 }, [local, gemini]).players.includes(gemini));
   assert.ok(matchSchedule(one, [claude, claude, gemini]).players.includes(gemini));
   ok('resolved schedules retain reviewers, fallback players and uncertain extra seats');
-}
+});
 
+if (CODE_OK && process.platform === 'darwin') check('gemini-code', () => {
 // Gemini code matches are macOS only, whatever CODE_PLATFORMS holds.
-if (CODE_OK && process.platform === 'darwin') {
   const { recipes } = require('../lib/connector-recipes');
   const gemHome = path.join(__dirname, `.gemcode-home-${process.pid}`);
   fs.mkdirSync(path.join(gemHome, '.spar'), { recursive: true, mode: 0o700 });
@@ -3409,9 +3463,10 @@ if (CODE_OK && process.platform === 'darwin') {
     fs.rmSync(gemHome, { recursive: true, force: true });
     fs.rmSync(gRepo, { recursive: true, force: true });
   }
-}
+});
 
-r = run(['--turns', 'abc', 'x']);
+check('doctor', () => {
+let r = run(['--turns', 'abc', 'x']);
 assert.equal(r.status, 2); assert.match(r.stderr, /--turns needs a whole number/);
 r = run(['--turns', '0', 'x']);
 assert.equal(r.status, 2); assert.match(r.stderr, /--turns needs a whole number/);
@@ -3420,9 +3475,12 @@ assert.equal(r.status, 2); assert.match(r.stderr, /Unknown option --bogus\. See 
 assert.equal(r.log, '', 'no player runs after a bad option');
 ok('a bad option or turn count stops with a short message and exit code 2');
 
-if (hasSqlite) require('./match-history')(run, ok);
+});
 
-r = run(['doctor']);
+if (hasSqlite) check('history', () => require('./match-history')(run, ok));
+
+check('terminal', () => {
+let r = run(['doctor']);
 assert.equal(r.status, 0); assert.match(r.stderr, /fake-claude 1.0/);
 ok('doctor checks both players');
 
@@ -3509,7 +3567,9 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
     fs.rmSync(cwd, { recursive: true, force: true });
   }
 } else console.log('  - real CLI test skipped (set SPAR_REAL_CLI=1 outside CI to run it)');
+});
 
+check('private-material', () => {
 // Private-material guard, with synthetic fixtures only.
 {
   const CHECK = path.join(__dirname, '..', 'scripts', 'check-private-material.js');
@@ -3657,58 +3717,65 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
   }
   ok('public CI checks only the synthetic canary; the agent kit blocks a commit that matches the private list');
 }
+});
+// Weekly occupies one pool slot. Its own queue shares that slot.
+check('weekly', () => require('./weekly')(ok, runAsync, TEST_CLAUDE_CONFIG, 1));
+check('claude-chat-control', () => require('./player-env').claudeChatControl(), { allowEmpty: true });
+check('sandbox-gemini', () => require('./player-env').sandboxGemini(), { allowEmpty: true });
+check('openrouter-budget', () => require('./openrouter-budget')(ok));
+if (hasSqlite) check('ledger', () => require('./ledger')(ok));
+check('gemini-reprobe', async () => {
+  await require('./gemini-reprobe')(ok);
+  require('./gemini-windows')(ok);
+});
+check('windows-connector-job', () => require('./windows-connector-job')(ok));
+check('terminal-model-check', () => require('./terminal-model-check')(ok));
+check('pong-anim', () => require('./pong-anim')(ok));
+check('player-fit', () => require('./player-fit')(ok));
+if (hasSqlite) {
+  check('connector-leases', () => require('./connector-leases')(ok));
+  check('runs', () => require('./runs')(ok));
+  check('one-call', () => require('./one-call')(ok));
+  check('mcp-reload', () => require('./mcp-reload')(ok));
+  check('mcp-errors', () => require('./mcp-errors')(ok, run));
+  check('run-engine', () => require('./run-engine')(ok));
+  check('run-result-paging', () => require('./run-result-paging')(ok));
+  check('deadline-partial', () => require('./deadline-partial')(ok));
+  check('run-access', () => require('./run-access')(ok));
+  check('remote-private', () => require('./remote-private')(ok));
+  check('remote-oauth', () => require('./remote-oauth')(ok));
+  check('remote-reload', () => require('./remote-reload')(ok));
+  check('remote-unavailable', () => require('./remote-unavailable')(ok));
+  check('hub-gemini', () => require('./hub-gemini')(ok));
+}
+check('api-request-golden', () => require('./api-request-golden')(ok));
+check('gemini-api', () => require('./gemini-api')(ok, hasSqlite));
+check('openai-api', () => require('./openai-api')(ok, hasSqlite));
+check('api-player', () => require('./api-player')(ok));
+check('anthropic', async () => {
+  await require('./anthropic-reservation')(ok);
+  await require('./anthropic')(ok);
+});
+check('anthropic-budget', () => require('./anthropic-budget')(ok));
+check('local-player', () => require('./local-player')(ok, hasSqlite));
+check('api-keys', async () => {
+  await require('./api-keys')(ok);
+  require('./api-keys').cli(ok);
+  require('./api-keys').selection(ok);
+  await require('./api-keys').concurrent(ok);
+});
+if (hasSqlite) check('anthropic-connector', () => {
+  require('./anthropic-connector')(ok);
+  require('./anthropic-connector')(ok, true);
+});
+check('remote', () => require('./remote')(ok), { allowEmpty: !hasSqlite });
 
-// OpenRouter: any model with your own key
-{
+check('openrouter', async () => {
   const { spawn } = require('child_process');
   const orState = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-or-'));
   let srv;
-  (async () => {
-    await require('./weekly')(ok, runAsync, TEST_CLAUDE_CONFIG);
-    await require('./player-env').claudeChatControl();
-    await require('./player-env').sandboxGemini();
-    await require('./openrouter-budget')(ok);
-    if (hasSqlite) await require('./ledger')(ok);
-    await require('./gemini-reprobe')(ok);
-    require('./gemini-windows')(ok);
-    await require('./windows-connector-job')(ok);
-    await require('./terminal-model-check')(ok);
-    await require('./pong-anim')(ok);
-    require('./player-fit')(ok);
-    if (hasSqlite) {
-      await require('./connector-leases')(ok);
-      await require('./runs')(ok);
-      await require('./one-call')(ok);
-      await require('./mcp-reload')(ok);
-      await require('./mcp-errors')(ok, run);
-      await require('./run-engine')(ok);
-      await require('./run-result-paging')(ok);
-      await require('./deadline-partial')(ok);
-      await require('./run-access')(ok);
-      require('./remote-private')(ok);
-      await require('./remote-oauth')(ok);
-      await require('./remote-reload')(ok);
-      await require('./remote-unavailable')(ok);
-      await require('./hub-gemini')(ok);
-    }
-    await require('./api-request-golden')(ok);
-    require('./gemini-api')(ok, hasSqlite);
-    require('./openai-api')(ok, hasSqlite);
-    await require('./api-player')(ok);
-    await require('./anthropic-reservation')(ok);
-    await require('./anthropic')(ok);
-    await require('./anthropic-budget')(ok);
-    await require('./local-player')(ok, hasSqlite);
-    await require('./api-keys')(ok);
-    require('./api-keys').cli(ok);
-    require('./api-keys').selection(ok);
-    await require('./api-keys').concurrent(ok);
-    if (hasSqlite) {
-      require('./anthropic-connector')(ok);
-      require('./anthropic-connector')(ok, true);
-    }
-    await require('./remote')(ok);
-    srv = spawn('node', [path.join(__dirname, 'fakes', 'openrouter-server.js'), orState]);
+  try {
+    srv = spawn('node', [path.join(__dirname, 'fakes', 'openrouter-server.js'), orState], { stdio: ['ignore', 'pipe', 'inherit'] });
     const p = await new Promise(res => srv.stdout.once('data', d => res(String(d).trim())));
     const env = { OPENROUTER_API_KEY: 'sk-or-test', OPENROUTER_BASE_URL: `http://127.0.0.1:${p}/api/v1` };
     let r = run(['--auto', '--right', 'openrouter:google/gemini-test', 'Plan a team offsite'], { pass: 2, env });
@@ -3739,7 +3806,7 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
     // Where code matches aren't supported yet, the platform refusal comes first.
     assert.equal(r.status, 1); assert.match(r.stderr, CODE_OK ? /can't edit files/ : /aren't supported on this platform/);
     ok('clear messages for a missing key, an unknown model, and code matches');
-    srv.kill();
-    console.log(`\n${n} checks passed`);
-  })().catch(e => { srv?.kill(); console.error(e); process.exit(1); });
-}
+  } finally { srv?.kill(); }
+});
+
+start();

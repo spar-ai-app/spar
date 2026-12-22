@@ -1,3 +1,112 @@
+## 2026-12-21 Parallel test runner
+
+Reduce CI time without changing product code, assertions, CI jobs or timeouts.
+Register named fixture groups in test/test.js, including terminal, connector, phone, remote and PC coverage for all existing accounts and providers.
+Run one child per group with private home, temp, state and git fixtures. Keep OS-assigned ports. Run timing-sensitive groups alone.
+Start unmeasured pool parts first, then measured parts from longest to shortest. One worker preserves declaration order.
+Every registered part must run and finish. The coordinator checks unique names and matches each worker's ordered stream to its final count and names without loss.
+Before committing, the coordinator compares all suite names from the old and new runners. Source deletions show in the diff. No name list is committed.
+Set SPAR_TEST_NAMES to a file to save sorted names, one per line, after success. Keep elapsed time and memory measurements in console output only.
+
+Registration follows origin/main for all platforms and Node versions.
+
+- The store SQLite probe gates hub-sync and all hub-sync-* parts, hub, autocapture, chat-capture, recall, quarantine, recall-hardening, history, ledger, connector-leases, runs, one-call, mcp-reload, mcp-errors, run-engine, run-result-paging, deadline-partial, run-access, remote-private, remote-oauth, remote-reload, remote-unavailable, hub-gemini and anthropic-connector. Only hub-redact within redaction requires SQLite.
+- Gemini runs off Windows. Worktrees and code require CODE_OK (platform in CODE_PLATFORMS). Gemini-code also requires macOS.
+- All other parts register everywhere. Remote checks its own Node 22.5 minimum and SQLite availability. Anthropic-reservation runs inside anthropic and returns without getuid. Gemini-reprobe returns on Windows but gemini-windows still runs.
+- Keep checks inside parts conditional as on main, including Linux with script and explicit SPAR_REAL_CLI=1 outside CI in terminal.
+
+Test failed children and missing or duplicate completions. Compare one serial and three parallel runs. One worker is the rollback for contention.
+
+### Handover for test/test.js at 9a4c5e8
+
+Original line ranges below include all nested blocks, calls and assertions.
+The setup and helpers at 1-30, 90-92, 181-329, 418, 748, 1243-1245, 1268 and 1302-1303 support the parts that use them.
+The new runner part checks the coordinator, including missing reports and deliberate failures.
+It runs alone, in the coordinator at one worker, and reports self tests separately. Fixtures use the remaining slots. Weekly uses one slot, including its internal queue.
+
+| Original lines | Part | Included calls or blocks |
+| --- | --- | --- |
+| 31-38 | lint | Style, lint fixtures and error-log guard tests |
+| 39-42 | stop | Durable stop |
+| 44-48 | image-version | Rewritten executable |
+| 50-56 | ct6a | Confinement |
+| 58-63 | ct6c | Player users |
+| 65-69 | agy-busy | Contention |
+| 70-76 | websync-status | Paused sync |
+| 77-89 | findings | Keychain guard and code findings |
+| 94 | hub-sync-fixes | |
+| 95 | hub-sync-files | |
+| 96 | hub-sync-stage | |
+| 97 | hub-sync-transfer | |
+| 98 | hub-sync-merge | |
+| 99-103 | hub-sync-review | Worker and stdout checks |
+| 104 | hub-sync | |
+| 105 | hub-sync-keys | |
+| 106-109 | hub-sync-pair | Worker and stdout checks |
+| 110 | hub | |
+| 111 | autocapture | |
+| 112 | chat-capture | |
+| 114-127 | redaction | redact, commit-attribution, hub-redact and failure tally |
+| 129-179 | agreement | |
+| 330-417 | player-env | Blocks at 330, 363 and 375, including directProbe and regressions |
+| 420 | image | |
+| 421-425 | chat-lockdown | Attachment subprocess |
+| 426 | usage | |
+| 427-618 | gemini | Launcher and turn checks |
+| 619 | connector-probe | |
+| 620 | active | |
+| 621 | plan | |
+| 622 | audit | |
+| 624-746 | agy | Large attachments and Gemini launches |
+| 749-810 | prompts | Prompt loops and findings |
+| 812-1222 | chat | Concession, matches, options, refusal loop and web events |
+| 1224-1301 | input | Input, failures, keys, blocks at 1258 and 1269, windows-launch |
+| 1304-1322 | worktrees | Linked arguments and code-worktrees including local code |
+| 1323 | recall | |
+| 1324 | quarantine | |
+| 1325 | recall-hardening | |
+| 1326-1776 | profiles | Player folders and profile setup |
+| 1777-2445 | code | Includes blocks at 1795, 1807, 1890, 1933, 1958, 2040, 2271 and 2434 |
+| 2448-3130 | sandbox | Settings and enforcement blocks at 2448 and 2459 |
+| 3131-3260 | gemini-code | |
+| 3262-3269 | doctor | Option errors |
+| 3271 | history | match-history |
+| 3273-3361 | terminal | Doctor, turns, script, block at 3320 and real CLI gate |
+| 3362-3507 | private-material | CI and hook fixtures |
+| 3515 | weekly | All weekly cases |
+| 3516 | openrouter-budget | |
+| 3517 | ledger | |
+| 3518-3519 | gemini-reprobe | gemini-reprobe and gemini-windows |
+| 3520 | windows-connector-job | |
+| 3521 | terminal-model-check | |
+| 3522 | pong-anim | |
+| 3523 | player-fit | |
+| 3525 | connector-leases | Includes the loop guard |
+| 3526 | runs | |
+| 3527 | one-call | |
+| 3528 | mcp-reload | |
+| 3529 | mcp-errors | |
+| 3530 | run-engine | |
+| 3531 | run-result-paging | |
+| 3532 | deadline-partial | |
+| 3533 | run-access | |
+| 3534 | remote-private | |
+| 3535 | remote-oauth | |
+| 3536 | remote-reload | |
+| 3537 | remote-unavailable | |
+| 3538 | hub-gemini | |
+| 3540 | api-request-golden | |
+| 3541 | gemini-api | |
+| 3542 | openai-api | |
+| 3543 | api-player | |
+| 3544-3545 | anthropic | anthropic-reservation and anthropic |
+| 3546 | anthropic-budget | |
+| 3547 | local-player | |
+| 3548-3551 | api-keys | Default, cli, selection and concurrent |
+| 3553-3554 | anthropic-connector | Both selection modes |
+| 3556 | remote | |
+| 3510-3514, 3557-3591 | openrouter | Server, requests and cleanup. Coordinator prints the total. |
+
 ## 2026-12-21 OAuth 7
 
 - In `lib/remote/oauth.js`, resolve retained refresh digests through the existing reuse lookup before checking ownership and revoking the family. Keep the 200-digest limit, save retry and storage format.
