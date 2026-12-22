@@ -5,6 +5,7 @@
 - Paid API replies keep their settled cost and show a warning if the spend log entry fails. Replaying failed settlements counts each overrun once, even after 50 entries or a restart.
 
 - If a folder sync fails before a paid API request, spar restores the previous budget so a manual retry counts once. If the previous budget cannot be put back in place, spar warns that one unsent call may be counted.
+- Codex image reviews now use the same shell and code mode restrictions as text chat, with web on or off. Chat discards replies if Codex reports a command or exec attempt, even when the host refused it.
 
 - Windows finds Gemini in the newest matching WinGet package folder when agy is missing from PATH. Matches accept player pairs split by PowerShell.
 - Pass `--yes` to `spar keys remove <provider> <alias>` to skip confirmation and print a warning naming the removed key.
@@ -15,7 +16,7 @@
 
 - Scoped code matches can take a diff from a named local writer and commit it after an independent subscription review. Reviewers use offline chat without tools. Chat apps cannot start code matches. Local diffs cannot edit .npmrc. See docs/CODE.md.
 
-- Codex 0.179 turns and probes require a completed disabled-host error and one router refusal line per completed exec. Exec turns reject unreadable or unfinished stdout and nested command outcomes. The probe checks for file writes with web on and off. Run the Codex connector probe again for recipe 7.
+- Codex 0.179 diagnostic probes require a completed disabled-host error and one router refusal line per completed exec. These probes reject unreadable or unfinished stdout and nested command outcomes. The probe checks for file writes with web on and off. Run the Codex connector probe again for recipe 7.
 
 - A Codex probe can now approve connector turns with web off when the disabled Code Mode host prevents search. With web on, automatic selection skips that Codex installation.
 

@@ -5,6 +5,11 @@ require('../player-env').launched(process.argv.slice(2));
 const fs = require('fs'), path = require('path');
 const who = process.argv[2], args = process.argv.slice(3);
 const state = process.env.FAKE_STATE;
+if (process.env.FAKE_CHECK_IMAGE && who === 'codex' && args.includes('--image')) {
+  const file = args[args.indexOf('--image') + 1];
+  require('node:assert/strict').deepEqual(fs.readFileSync(file), fs.readFileSync(path.join(state, 'maker.png')));
+  fs.writeFileSync(path.join(state, 'verified-image'), file);
+}
 const failVersion = process.env.FAKE_FAIL_VERSION_ONCE;
 if (args.includes('--version')) {
   if (failVersion && fs.existsSync(failVersion)) {
@@ -210,6 +215,7 @@ process.stdin.on('end', async () => {
       } else if (process.env.FAKE_IMAGE === 'truncated') fs.writeFileSync(file, png.subarray(0, 20));
       else if (process.env.FAKE_IMAGE === 'cwd-only') fs.writeFileSync('picture.png', png);
       else if (process.env.FAKE_IMAGE) fs.writeFileSync(file, png);
+      if (process.env.FAKE_CHECK_IMAGE) fs.copyFileSync(file, path.join(state, 'maker.png'));
       if (process.env.FAKE_IMAGE_BAD_EVENT) emit(JSON.parse(process.env.FAKE_IMAGE_BAD_EVENT));
       if (process.env.FAKE_IMAGE_EVENT) emit({ type: 'item.started', item: { type: process.env.FAKE_IMAGE_EVENT } });
       for (const [flag, type, value] of [
@@ -316,6 +322,7 @@ process.stdin.on('end', async () => {
         while (fs.existsSync(searchHold)) await require('node:timers/promises').setTimeout(20);
         events.splice(0, searching + 1);
       }
+      if (extra) fs.writeFileSync(path.join(state, 'codex-events.json'), JSON.stringify(events));
       process.stdout.write(lines(events));
     }
     if (process.env.FAKE_HISTORY_ROLLOUT && config) {

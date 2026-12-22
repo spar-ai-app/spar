@@ -15,6 +15,11 @@
 - In local-code.js capture bounded before and after text before testing. Require complete delimited diff, confined npm success and exact PASS. Test forged instructions, control characters and forbidden .npmrc changes.
 - Remove connector launch and relay. Test chat, phone, remote and PC clients have no code option. DAYWALKER-CODE-CONNECTOR follows on normal run records.
 - No schema changes. Keep existing platform gates. Disable local seating if review isolation fails.
+## 2026-12-21 Chat attachment lockdown
+
+- On terminal, connector, phone and remote, including PC and named accounts, Codex chat must disable shell, unified exec and code mode with either web setting. In lib/agents.js an image adds input only. Generation and code turns stay separate.
+- In lib/connector-recipes.js reject command and exec events even with refusal evidence. The recipe 7 refusal exception below now applies only to diagnostic probes. Discard failed replies and history text. No data migration.
+- Test fake image review, flags, late commands, refused exec, Claude's empty tool list and Gemini's command restrictions. If a CLI cannot review under these restrictions, fail the review and keep the generated image.
 
 ## 2026-12-20 Windows CLI fixes
 
