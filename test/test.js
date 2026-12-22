@@ -399,6 +399,11 @@ function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env
 const modelsIn = call => call.args.flatMap((arg, i) => arg === '--model' ? [call.args[i + 1]] : []);
 
 require('./image')(ok, run, hasSqlite);
+{
+  const checks = spawnSync(process.execPath, [path.join(__dirname, 'chat-lockdown.js')], { encoding: 'utf8' });
+  assert.equal(checks.status, 0, checks.stderr + checks.stdout);
+  ok('chat attachments keep shell tools off and discard command replies');
+}
 require('./usage')(ok);
 if (process.platform !== 'win32') {
   const launcher = spawnSync(process.execPath, [path.join(__dirname, 'gemini-launcher.js')], { encoding: 'utf8', timeout: 30000 });
@@ -829,11 +834,8 @@ assert.match(fs.readFileSync(path.join(r.state, 'codex-persona.md'), 'utf8'), /s
 const claudeWebArgs = JSON.parse(claudeWebOn.slice('claude '.length));
 assert.match(claudeWebArgs[claudeWebArgs.indexOf('--system-prompt') + 1], /search the web/);
 const refusedExec = { type: 'tool_call', tool: 'exec' };
-{
-  const accepted = run(['--auto', '--swap', '--no-web', 'x'], { pass: 2, env: { FAKE_CODEX_REFUSAL: 'both' } });
-  assert.equal(accepted.status, 0, accepted.stderr);
-}
 for (const [env, reason, web = true] of [
+  [{ FAKE_CODEX_REFUSAL: 'both' }, /unlisted tool or item/, false],
   [{ FAKE_CODEX_REFUSAL: 'router' }, /unlisted tool or item/, false],
   [{ FAKE_CODEX_REFUSAL: 'item' }, /unlisted tool or item/, false],
   [{ FAKE_CODEX_NO_SEARCH: '1' }, /Codex reported no web_search items/],

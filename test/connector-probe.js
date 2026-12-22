@@ -321,8 +321,8 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             events = [execCall, denied, message('generic failure')];
             await assert.rejects(play(), { lockdown: true });
             stderr = 2;
-            events = [disabled, ...attempt, ...attempt, message('safe')];
-            assert.equal((await play()).text, 'safe');
+            events = [disabled, ...attempt, ...attempt, message('discard')];
+            await assert.rejects(play(), { lockdown: true, discardReply: true });
             for (const [lines, activity] of [
               [1, [disabled, ...attempt, ...attempt]],
               [1, [disabled, attempt[0], { ...attempt[1], success: true }]],

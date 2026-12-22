@@ -2,10 +2,12 @@
 
 ## Unreleased
 
+- Codex image reviews now use the same shell and code mode restrictions as text chat, with web on or off. Chat discards replies if Codex reports a command or exec attempt, even when the host refused it.
+
 - Windows finds Gemini in the newest matching WinGet package folder when agy is missing from PATH. Matches accept player pairs split by PowerShell.
 - Pass `--yes` to `spar keys remove <provider> <alias>` to skip confirmation and print a warning naming the removed key.
 
-- Codex 0.179 turns and probes require a completed disabled-host error and one router refusal line per completed exec. Exec turns reject unreadable or unfinished stdout and nested command outcomes. The probe checks for file writes with web on and off. Run the Codex connector probe again for recipe 7.
+- Codex 0.179 diagnostic probes require a completed disabled-host error and one router refusal line per completed exec. These probes reject unreadable or unfinished stdout and nested command outcomes. The probe checks for file writes with web on and off. Run the Codex connector probe again for recipe 7.
 
 - A Codex probe can now approve connector turns with web off when the disabled Code Mode host prevents search. With web on, automatic selection skips that Codex installation.
 

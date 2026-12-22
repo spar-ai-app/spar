@@ -1,3 +1,9 @@
+## 2026-12-21 Chat attachment lockdown
+
+- On terminal, connector, phone and remote, including PC and named accounts, Codex chat must disable shell, unified exec and code mode with either web setting. In lib/agents.js an image adds input only. Generation and code turns stay separate.
+- In lib/connector-recipes.js reject command and exec events even with refusal evidence. The recipe 7 refusal exception below now applies only to diagnostic probes. Discard failed replies and history text. No data migration.
+- Test fake image review, flags, late commands, refused exec, Claude's empty tool list and Gemini's command restrictions. If a CLI cannot review under these restrictions, fail the review and keep the generated image.
+
 ## 2026-12-20 Windows CLI fixes
 
 - PC detection and launch share lib/run.js across terminal, connector, phone and remote for every Gemini account. Test PATH first, then the newest matching WinGet folder containing agy.exe on Windows.
