@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Likely command typos now stop before a paid match. The prompt names the first word you typed. Confirm a read-only suggestion in the terminal or use `spar -- player list` to ask on purpose. Unattended calls exit with code 2.
+- `--quiet` now skips only the typo prompt and keeps match turns, player questions and scores visible.
+
+- Likely command typos now stop before a paid match. The prompt names the first word you typed. Press **y** to run a suggestion that only shows information. Like the command itself, it can create or update spar's own local data. Use `spar -- player list` to ask on purpose. Unattended calls exit with code 2.
 
 - When spar remote answers 503 because the bridge caught an exception, the audit now records which step failed without saving error messages, paths or tokens.
 
