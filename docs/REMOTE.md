@@ -130,6 +130,8 @@ Revoke disables an entire client while other clients keep working. It also delet
 
 In private mode an approved client stays signed in until you revoke it, reset private setup, or it goes unused for 90 days. Access tokens last 15 minutes. The app then uses its refresh token to get new ones without asking you. Each refresh moves the 90-day limit forward, so a connector you use keeps working with no fixed end date. A restart of `spar remote start --private`, for example after a reboot, costs the app one silent refresh. It does not need a new approval.
 
+On both full and runs-only connectors, revoking the current refresh token or any of the last 200 used refresh tokens still on record immediately ends that sign-in, including access and any pending 15-second retry window.
+
 For apps that sign in without a client secret (Claude, ChatGPT), refresh tokens rotate on every use. If an old refresh token is used again, SPAR treats it as stolen and ends that sign-in, so the app needs a new approval. SPAR remembers used refresh tokens for 90 days after use for this check, also across restarts. Apps that prove themselves with a client secret on every refresh (Gemini) keep the same refresh token, because some of them reuse it; revoking the app or 90 days without use still ends the sign-in.
 
 The bridge saves sign-ins in `~/.spar/remote/private-tokens.json` with mode 0600. The file holds SHA-256 digests of refresh tokens, never the tokens themselves, plus the client ID, scope, resource, expiry and revoked state. Access tokens stay in memory only. Delete the file to sign every private client out. Synthetic and runs-only modes keep sign-ins in memory only.
