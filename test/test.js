@@ -1,7 +1,7 @@
 'use strict';
 const assert = require('assert');
 const fs = require('fs'), os = require('os'), path = require('path');
-const { spawnSync } = require('child_process');
+const { execFile, spawnSync } = require('child_process');
 const BIN = path.join(__dirname, '..', 'bin', 'spar.js');
 // Run from a git hook, GIT_DIR and GIT_INDEX_FILE would point every fixture's git at this repo.
 for (const k of Object.keys(process.env)) if (k.toUpperCase().startsWith('GIT_')) delete process.env[k];
@@ -10,18 +10,20 @@ let n = 0; const ok = m => console.log(`  ✓ ${++n}. ${m}`);
 // The suite never uses the real home folder. Everything it starts gets this throwaway one unless a
 // check passes its own. It sits outside the temp folders, where a code match refuses a HOME.
 const realErrorLog = path.join(os.homedir(), '.spar', 'logs', 'mcp-errors.log');
-const errorLogStats = () => {
-  const stat = fs.statSync(realErrorLog, { bigint: true, throwIfNoEntry: false });
-  return stat && [stat.size, stat.mtimeNs];
-};
-const beforeErrorLog = errorLogStats();
 const TEST_HOME = path.join(__dirname, `.home-${process.pid}-suite`);
+const TEST_TEMP = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-suite-'));
 fs.mkdirSync(TEST_HOME, { recursive: true });
+const checkErrorLog = require('./error-log-guard').watchLog(realErrorLog, { temp: TEST_TEMP, testHome: TEST_HOME });
+process.on('exit', () => {
+  try { checkErrorLog(); } catch (error) {
+    process.exitCode = 1;
+    console.error(error.message);
+  }
+});
 process.env.HOME = process.env.USERPROFILE = TEST_HOME;
 process.on('exit', () => fs.rmSync(TEST_HOME, { recursive: true, force: true }));
 
 // Keep the per-user active-match registry isolated from real matches and other test runs.
-const TEST_TEMP = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-suite-'));
 process.env.SPAR_ERROR_LOG = path.join(TEST_TEMP, 'logs', 'mcp-errors.log');
 process.env.TMPDIR = process.env.TMP = process.env.TEMP = TEST_TEMP;
 process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }));
@@ -33,6 +35,7 @@ process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }))
   assert.equal(lint.status, 0, `lint problems (run node scripts/lint.js):\n${lint.stdout}${lint.stderr}`);
   ok('lint: code style rules');
   require('./lint')(ok);
+  require('./error-log-guard-test')(ok);
   const stop = spawnSync(process.execPath, [path.join(__dirname, 'stop.js')], { encoding: 'utf8', timeout: 60000 });
   assert.equal(stop.status, 0, stop.stdout + stop.stderr);
   ok('durable stop switch');
@@ -288,24 +291,40 @@ function geminiCodeArgs({ resume, web, timeoutSec = 1740, model, effort } = {}) 
 const TEST_CLAUDE_CONFIG = path.join(__dirname, `.claude-config-${process.pid}`);
 fs.mkdirSync(TEST_CLAUDE_CONFIG, { recursive: true });
 process.on('exit', () => fs.rmSync(TEST_CLAUDE_CONFIG, { recursive: true, force: true }));
-process.on('exit', () => {
-  try {
-    assert.deepStrictEqual(errorLogStats(), beforeErrorLog);
-  } catch (error) {
-    process.exitCode = 1;
-    console.error('Could not confirm the real MCP error log stayed unchanged.', error.message);
-  }
-});
-function run(args, { input = '', pass = 99, fail = '', cwd, history = false, env: extra = {} } = {}) {
-  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-'));
+function prepareRun(args, { stateRoot = os.tmpdir(), input = '', pass = 99, fail = '', cwd, history = false, env: extra = {} } = {}) {
+  const state = fs.mkdtempSync(path.join(stateRoot, 'sparcli-'));
   const env = { ...process.env, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH, FAKE_STATE: state, FAKE_PASS_AT: String(pass), FAKE_FAIL: fail, NO_COLOR: '1', ANTHROPIC_API_KEY: 'sk-should-be-removed', SPAR_MANAGED_PATHS: '', CLAUDE_CONFIG_DIR: TEST_CLAUDE_CONFIG, ...extra };
   if (extra.FAKE_CHECK_ENV) require('./player-env').track(state);
   const ownerCommand = ['image', 'doctor', 'players', 'remote', 'runs', 'mcp', 'hub', 'account', 'project', 'grant', 'history', 'memory', 'checkpoint', 'resume'].includes(args[0]);
-  const r = spawnSync('node', [BIN, ...(!history && !ownerCommand ? ['--no-history'] : []), ...args], { input, env, cwd: cwd || state, encoding: 'utf8' });
+  const argv = [BIN, ...(!history && !ownerCommand ? ['--no-history'] : []), ...args];
+  return { argv, options: { env, cwd: cwd || state, encoding: 'utf8' }, input, state, extra };
+}
+
+function finishRun({ state, extra }, r) {
   if (extra.FAKE_CHECK_ENV) require('./player-env').verified(state);
   const log = fs.existsSync(path.join(state, 'args.log')) ? fs.readFileSync(path.join(state, 'args.log'), 'utf8') : '';
   const prompt = i => fs.readFileSync(path.join(state, `prompt-${i}.md`), 'utf8');
   return { ...r, log, prompt, state };
+}
+
+function run(args, options) {
+  const job = prepareRun(args, options);
+  return finishRun(job, spawnSync('node', job.argv, { ...job.options, input: job.input }));
+}
+
+async function runAsync(args, options) {
+  const job = prepareRun(args, options);
+  const result = await new Promise(resolve => {
+    // execFile buffers both streams and calls back after close. Nonzero exits are test results.
+    const child = execFile('node', job.argv, job.options, (error, stdout, stderr) => {
+      const failure = error && typeof error.code !== 'number' && !error.signal ? error : undefined;
+      resolve({ pid: child.pid, status: child.exitCode, signal: child.signalCode, stdout, stderr,
+        output: [null, stdout, stderr], ...(failure && { error: failure }) });
+    });
+    child.stdin.on('error', () => {}); // A refused command may exit before reading stdin.
+    child.stdin.end(job.input);
+  });
+  return finishRun(job, result);
 }
 
 {
@@ -405,7 +424,6 @@ require('./image')(ok, run, hasSqlite);
   ok('chat attachments keep shell tools off and discard command replies');
 }
 require('./usage')(ok);
-require('./weekly')(ok, run);
 if (process.platform !== 'win32') {
   const launcher = spawnSync(process.execPath, [path.join(__dirname, 'gemini-launcher.js')], { encoding: 'utf8', timeout: 30000 });
   assert.equal(launcher.status, 0, launcher.stderr || launcher.error?.message);
@@ -3494,6 +3512,7 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
   const orState = fs.mkdtempSync(path.join(os.tmpdir(), 'sparcli-or-'));
   let srv;
   (async () => {
+    await require('./weekly')(ok, runAsync, TEST_CLAUDE_CONFIG);
     await require('./openrouter-budget')(ok);
     if (hasSqlite) await require('./ledger')(ok);
     await require('./gemini-reprobe')(ok);

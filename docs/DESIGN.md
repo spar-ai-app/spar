@@ -37,6 +37,36 @@ Direct shared filter callers
 - `lib/agents.js` `entries.map` callback in `geminiDeniedCommands` filters denied commands.
 
 In `test/redact.js`, the `message redaction` cases exercise `redactCredentials` on message content. The `created file redaction: UTF-16LE` and `UTF-16BE` cases pass `fileArtifact` output through the same function and check omitted bytes, retained checksums and clean copies.
+## 2026-12-21 Weekly gate test concurrency
+
+The suite awaits `test/weekly.js` with four workers. Independent groups have separate homes, reset times, Git repos, temp registries and logs. The 18 account, cap and reset commands run in order. The key setup and refusals share another home. Connector coverage stays separate.
+
+| System | 79/80/85% | Alone | Keys and refusals | Other picks | Ordered | Starts before | Starts after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| macOS | 30 | 4 | 5 | 10 | 18 | 67 | 67 |
+| Linux | 24 | 3 | 4 | 5 | 18 | 54 | 54 |
+| Windows | 24 | 3 | 4 | 5 | 18 | 54 | 54 |
+
+Counts include every spar command. Only macOS runs the code-mode cases. Linux and Windows counts come from the platform branches.
+
+On macOS with Node 25.3.0, the original synchronous test took 39.40 s once. With isolated fixtures, three alternating runs took 54.42, 55.79 and 60.37 s at concurrency 1 and 16.12, 21.38 and 17.00 s at concurrency 4. All six passed with 67 starts each. The median speedup between the two worker settings was 3.28x.
+
+### Startup measurements for the Windows follow-up
+
+On macOS with Node 25.3.0, one original 79% terminal case took 324 ms from launch to return. A preload timestamped child launches and closes. Parallel Claude and Codex sign-in checks took 62 ms together, the Claude turn 60 ms, Codex help 45 ms and the Codex turn 52 ms. That leaves 105 ms for startup and other work. Windows timings need a Windows runner.
+
+For the same successful 79% terminal start on Windows (`spar --no-history --turns 2 "Write a note"`), the code launches six child processes. The fake CLI shims resolve directly to Node (`lib/run.js:131-145,569`).
+
+| Program | Call site | Condition |
+| --- | --- | --- |
+| `node.exe claude-cli.js auth status` | `lib/agents.js:1485` | Claude is seated and needs a sign-in check. |
+| `node.exe codex-cli.js login status` | `lib/agents.js:1902` | Codex is seated and needs a sign-in check. |
+| `powershell.exe` | `bin/spar.js:1501`, `lib/active.js:277-280,137,153,45,105` | With history off, registration creates or checks the private temporary registry and verifies its permissions. |
+| `node.exe claude-cli.js` | `lib/agents.js:1433` | Claude is below the cap and takes turn one. |
+| `node.exe codex-cli.js exec --help` | `lib/agents.js:1620` | The first Codex chat turn checks support for `--ignore-user-config`. |
+| `node.exe codex-cli.js exec` | `lib/agents.js:1840` | The check passes and Codex takes turn two. |
+
+The harness runs `git init` and `git commit --allow-empty` once per group (`test/weekly.js:48-49`) and starts spar with Node once per case (`test/test.js:324`).
 
 ## 2026-12-21 Paid replies and settlement replay
 
