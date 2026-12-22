@@ -1,3 +1,9 @@
+## 2026-12-22 Terminal hangup
+
+- On Linux and macOS, silence terminal streams on SIGHUP, finish match cleanup and history, then signal the process from the last exit listener. Keep numeric exit as fallback.
+- Share this path with standalone registry and launcher exits. Preserve other signals, Windows, redirected diagnostics and remote cancellation. No storage changes.
+- Test scoped play and rollback, ordinary code and chat in a pty, including early and late exit listeners. Require SIGHUP in wait status. This applies across players and accounts on desktop terminals. Connector, phone and remote clients have no match terminal of their own.
+
 ## 2026-12-22 Player listings and turn history
 
 - Keep both discovery methods on the same fixture roster for all accounts.

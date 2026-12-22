@@ -1646,8 +1646,9 @@ class SlowGit {
 '@`], { cwd: home });
 }
 
-if (!windows) for (const phase of ['play', 'rollback']) {
-  test('scoped stop closes the terminal during ' + phase, t => {
+if (!windows) for (const phase of ['play', 'rollback', 'chat', 'code']) {
+  const scoped = phase === 'play' || phase === 'rollback';
+  test(scoped ? 'scoped stop closes the terminal during ' + phase : 'terminal closes during ordinary ' + phase, t => {
     const { main, root } = fixture(t);
     const env = { ...process.env, PATH: path.join(__dirname, 'fakes/bin') + path.delimiter + process.env.PATH,
       // A violation restores the whole current turn. Keep the first turn's allowed edit.
@@ -1658,6 +1659,9 @@ if (!windows) for (const phase of ['play', 'rollback']) {
     const output = path.join(root, 'output.cjs');
     fs.writeFileSync(output, `
       const cp = require('child_process'), fs = require('fs'), spawn = cp.spawn;
+      const record = name => process.once('exit', () => fs.appendFileSync(__dirname + '/exits', name));
+      record('early');
+      let closed = false;
       cp.spawn = function (file, args, options) {
         const child = spawn(file, args, options);
         if (options?.detached && child.pid) {
@@ -1671,11 +1675,20 @@ if (!windows) for (const phase of ['play', 'rollback']) {
       for (const name of unopened) {
         const descriptor = Object.getOwnPropertyDescriptor(process, name);
         Object.defineProperty(process, name, { ...descriptor, get() {
-          unopened.delete(name);
-          return descriptor.get.call(process);
+          const stream = descriptor.get.call(process);
+          if (unopened.delete(name)) {
+            const write = stream.write;
+            stream.write = function (...args) {
+              if (closed) fs.writeFileSync(__dirname + '/wrote', name);
+              return write.apply(this, args);
+            };
+          }
+          return stream;
         } });
       }
       process.on('SIGHUP', () => {
+        if (!closed) record('late');
+        closed = true;
         if (unopened.size) fs.writeFileSync(__dirname + '/late', [...unopened].join(','));
         setImmediate(() => process.stdout.write('stopping'));
       });
@@ -1706,8 +1719,11 @@ def timeout(*args):
 signal.signal(signal.SIGALRM, timeout)
 signal.alarm(25)
 try:
-    wait_for(Path('data.bin'))
-    assert Path('notes.txt').read_text().splitlines() == ['claude 1', 'codex 2']
+    if '--code' not in sys.argv:
+        wait_for(Path(os.environ['FAKE_STATE']) / 'prompt-2.md')
+    else:
+        wait_for(Path('data.bin'))
+        assert Path('notes.txt').read_text().splitlines() == ['claude 1', 'codex 2']
     if 'SLOW_MARK' in os.environ:
         os.kill(pid, signal.SIGHUP)
         mark = Path(os.environ['SLOW_MARK'])
@@ -1730,14 +1746,18 @@ finally:
             os.killpg(int(marker.name[6:]), signal.SIGKILL)
         except ProcessLookupError:
             pass
-assert os.WIFEXITED(status), status
-sys.exit(os.WEXITSTATUS(status))
-`, process.execPath, '--require', output, ...args, '--code', '--auto', '--no-history', '--turns', '2', '--write-scope', 'notes.txt', 'edit'],
+if not (os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGHUP):
+    raise AssertionError(status)
+`, process.execPath, '--require', output, ...args, ...(phase === 'chat' ? [] : ['--code']), '--auto', '--no-history', '--turns', '2',
+      ...(scoped ? ['--write-scope', 'notes.txt'] : []), 'edit'],
     { cwd: main, env, encoding: 'utf8', timeout: 30000 });
     if (result.error?.code === 'ENOENT') assert.fail('Terminal hangup tests require python3 with the pty module.');
     assert.ifError(result.error);
-    assert.equal(result.status, 129, result.stderr);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.readFileSync(path.join(root, 'exits'), 'utf8'), 'earlylate');
+    assert.ok(!fs.existsSync(path.join(root, 'wrote')), 'terminal write after SIGHUP');
     assert.ok(!fs.existsSync(path.join(root, 'late')), 'output still unopened at SIGHUP');
+    if (!scoped) return;
     assert.equal(fs.existsSync(path.join(main, 'data.bin')), false);
     assert.equal(fs.readFileSync(path.join(main, 'notes.txt'), 'utf8'), 'claude 1\n');
   });
@@ -1750,7 +1770,7 @@ function stopMatch(t) {
 }
 
 for (const [signal, code, scenario = 'outside'] of [
-  ...(windows ? [] : [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]].flatMap(([signal, code]) =>
+  ...(windows ? [] : [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', null]].flatMap(([signal, code]) =>
     [[signal, code], [signal, code, 'allowed']])),
   ...(windows ? [] : [['SIGTERM', 143, 'write error'], ['SIGTERM', 1, 'guards'], ['SIGTERM', 1, 'filters']]),
   ...['outside', 'allowed', 'guards', 'timeout'].map(name => ['stop', 1, name]),
@@ -1805,7 +1825,7 @@ for (const [signal, code, scenario = 'outside'] of [
         for (let i = 0; i < 100 && !output.includes('putting back') && child.exitCode === null; i++) await delay(5);
         child.kill(signal);
       }
-      assert.deepEqual(await exited, [code, null], output);
+      assert.deepEqual(await exited, [code, code === null ? signal : null], output);
       if (['guards', 'filters', 'timeout'].includes(scenario)) {
         assert.match(output, /files outside the allowed paths may have been left/i);
         assert.doesNotMatch(output, /git status/i);

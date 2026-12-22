@@ -254,7 +254,7 @@ async function exercise() {
       assert.equal(fs.lstatSync(launcher, { throwIfNoEntry: false }), undefined);
     } finally { restore(); }
 
-    for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129], ['SIGKILL', null]]) {
+    for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', null], ['SIGKILL', null]]) {
       fs.writeFileSync(launcher, agents.agentapiText(agy));
       const marker = path.join(fixture, 'agent.pid');
       fs.rmSync(marker, { force: true });

@@ -1192,6 +1192,7 @@ async function matchWithHistory(o, task, piped) {
       if (o.save && saved.file) ui.say(c.dim(`  Match history ${history.id} in ${saved.file}`));
     } catch { ui.say(c.red("  Couldn't record match history.")); }
   };
+  const hangup = require('../lib/hangup');
   const interrupt = (code, stopped) => {
     const endedAt = Date.now();
     interrupted = true;
@@ -1202,7 +1203,7 @@ async function matchWithHistory(o, task, piped) {
       console.error(stopped.message);
     } else if (!o.quiet) ui.say(`  Interrupted after ${Math.round((endedAt - startedAt) / 1000)}s`);
     finish(endedAt);
-    process.exit(code);
+    hangup.exit(code);
   };
   if (o.code) o.codeTurn = {};
   const cleanupFailed = reason => interrupt(1, new Error(reason + "\nFiles outside the allowed paths may have been left."));
@@ -1260,7 +1261,10 @@ async function matchWithHistory(o, task, piped) {
   const unwatch = stopSwitch.watch(error => requestStop(1, error));
   const sigint = () => requestStop(130);
   const sigterm = () => requestStop(143);
-  const sighup = () => requestStop(129); // the terminal was closed
+  const sighup = () => {
+    hangup.closeTerminal();
+    requestStop(129);
+  };
   const sigquit = () => interrupt(131); // Ctrl-\
   // Also with history off: the agent CLIs run in their own process group, so a signal from the
   // terminal never reaches them, and only this exit stops them.
@@ -1278,7 +1282,7 @@ async function matchWithHistory(o, task, piped) {
     if (o.codeTurn?.exitCode && error !== o.codeTurn.stopped) {
       if (history) (history.outcome ||= {}).error = error.message;
       // The stream's write method may itself be what failed.
-      try { fs.writeSync(2, error.message + '\n'); } catch { /* Terminal gone. */ }
+      try { hangup.report(error.message); } catch { /* Terminal gone. */ }
     }
     finishStop();
     if (error.code === 'SPAR_STOPPED') interrupt(1, error);

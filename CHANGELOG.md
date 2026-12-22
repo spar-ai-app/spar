@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Closing the terminal during a chat or code match now ends spar by SIGHUP after it saves history and finishes cleanup on macOS and Linux.
+
 - A Codex retry shows a repeated web warning once and keeps the warning on each attempt in history.
 - History now includes the file instructions sent to Claude and Gemini in terminal chat and the image instructions sent to Claude for review.
 
