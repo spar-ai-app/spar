@@ -33,6 +33,9 @@ process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }))
   assert.equal(lint.status, 0, `lint problems (run node scripts/lint.js):\n${lint.stdout}${lint.stderr}`);
   ok('lint: code style rules');
   require('./lint')(ok);
+  const grok = spawnSync(process.execPath, [path.join(__dirname, 'grok.js')], { encoding: 'utf8', timeout: 60000 });
+  assert.equal(grok.status, 0, grok.stdout + grok.stderr);
+  ok('Grok terminal chat, isolation and refusals');
   const stop = spawnSync(process.execPath, [path.join(__dirname, 'stop.js')], { encoding: 'utf8', timeout: 60000 });
   assert.equal(stop.status, 0, stop.stdout + stop.stderr);
   ok('durable stop switch');
