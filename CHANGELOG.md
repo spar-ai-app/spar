@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Paid API replies keep their settled cost and show a warning if the spend log entry fails. Replaying failed settlements counts each overrun once, even after 50 entries or a restart.
+
 - If a folder sync fails before a paid API request, spar restores the previous budget so a manual retry counts once. If the previous budget cannot be put back in place, spar warns that one unsent call may be counted.
 
 - Windows finds Gemini in the newest matching WinGet package folder when agy is missing from PATH. Matches accept player pairs split by PowerShell.

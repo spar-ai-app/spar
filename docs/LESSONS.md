@@ -376,3 +376,6 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 >>>>>>> origin/main
 - Check both top-level and nested Codex tool calls with web on and off. A disabled host alone does not prove a tool is absent.
 - A host-disabled diagnostic covers one exec call. Match refusals by call id or stream order and never count the same refusal twice across stdout and stderr.
+
+- Keep applied settlement IDs for the full replay history. A rolling list lets old log entries charge the ledger again.
+- A spend log error in a finally block can replace a paid reply. Report the missing entry separately from settlement.

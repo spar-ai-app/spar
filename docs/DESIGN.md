@@ -1,3 +1,9 @@
+## 2026-12-21 Paid replies and settlement replay
+
+- For every shared ledger key on terminal, PC, connector, remote, phone and image requests, preserve the paid reply and settled balance if the spend log fails. Return one warning through the API players or stderr for direct ledger calls.
+- Keep all applied reservation IDs with the balance under the existing lock. Replay from logs, memory and markers must count each difference once. The existing array grows with overruns. Older versions can truncate it.
+- Test failed logging after settlement and three replays of 1, 50, 51 and 200 records from two processes. Leave pre-send rollback unchanged.
+
 ## 2026-12-21 Paid API ledger
 
 - Recorded spending must never fall below the cost of requests actually sent. This applies to every paid key and provider using the shared ledger across terminal, chat connector, phone, remote and PC.
