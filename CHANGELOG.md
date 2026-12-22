@@ -14,6 +14,7 @@
 - A detected lockdown breach now clears the saved pass immediately, even if a later check times out.
 
 - Manual and automatic Gemini safety checks reject silent writes in the working folder. Probe markers can no longer overwrite existing files through links.
+- History sync now matches incoming messages by index, so a new batch no longer reads the whole message history.
 
 - Windows finds Gemini in the newest matching WinGet package folder when agy is missing from PATH. Matches accept player pairs split by PowerShell.
 - Pass `--yes` to `spar keys remove <provider> <alias>` to skip confirmation and print a warning naming the removed key.

@@ -394,3 +394,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Count committed starts per connector account. Commit guard events before throwing a refusal so the start transaction cannot roll back the audit record.
 - Check full slots and repeated tasks before recording a burst pause. Test the deadline with a controlled clock through each shared adapter.
 - A pseudo-terminal can have both TTY flags set inside an AI session. Check session markers for guard edits.
+- Check SQLite query plans on large histories. Selecting only IDs from a view can still scan every message body page.
