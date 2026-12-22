@@ -8,6 +8,12 @@
 
 - Windows finds Gemini in the newest matching WinGet package folder when agy is missing from PATH. Matches accept player pairs split by PowerShell.
 - Pass `--yes` to `spar keys remove <provider> <alias>` to skip confirmation and print a warning naming the removed key.
+- Local writers require an npm test script at the base commit. They refuse unsafe file modes and Git index flags before applying a patch and verify both on rollback.
+
+- Local code matches report failed restores by path, pin npm settings and explain when host restrictions prevent testing.
+- Local code matches restore target files and index entries after failed publication, exclude private paths from review, run tests selected from the base commit and show the last failed hunk.
+
+- Scoped code matches can take a diff from a named local writer and commit it after an independent subscription review. Reviewers use offline chat without tools. Chat apps cannot start code matches. Local diffs cannot edit .npmrc. See docs/CODE.md.
 
 - Codex 0.179 turns and probes require a completed disabled-host error and one router refusal line per completed exec. Exec turns reject unreadable or unfinished stdout and nested command outcomes. The probe checks for file writes with web on and off. Run the Codex connector probe again for recipe 7.
 
