@@ -23,6 +23,7 @@
 - Local code matches restore target files and index entries after failed publication, exclude private paths from review, run tests selected from the base commit and show the last failed hunk.
 
 - Scoped code matches can take a diff from a named local writer and commit it after an independent subscription review. Reviewers use offline chat without tools. Chat apps cannot start code matches. Local diffs cannot edit .npmrc. See docs/CODE.md.
+- Connector runs have no daily quota. Repeated tasks and bursts pause only the affected task or account. Loop and full-slot refusals cannot trigger a burst pause. Check refusals with `spar status` and adjust settings from an interactive owner terminal with `spar runs guards`.
 
 - Codex 0.179 diagnostic probes require a completed disabled-host error and one router refusal line per completed exec. These probes reject unreadable or unfinished stdout and nested command outcomes. The probe checks for file writes with web on and off. Run the Codex connector probe again for recipe 7.
 

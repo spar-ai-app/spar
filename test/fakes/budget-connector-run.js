@@ -160,9 +160,9 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     const provider = 'anthropic';
     const other = provider + ':claude-haiku-5-5';
     const until = new Date(Date.now() + 2 * 3600000).toISOString();
-    const invoke = (mode, player) => mode === 'consult'
-      ? callAsync('consult', { project, player, question: 'Check key selection', wait_seconds: 20 })
-      : callAsync('run', { project, task: 'Check key selection', players: [player, other + (player.includes('@') ? '@cedar' : '')],
+    const invoke = (mode, player, task = `Check key selection for ${player} in ${mode}`) => mode === 'consult'
+      ? callAsync('consult', { project, player, question: task, wait_seconds: 20 })
+      : callAsync('run', { project, task, players: [player, other + (player.includes('@') ? '@cedar' : '')],
         mode, wait_seconds: 20, progress: false });
     const modes = ['consult', 'fast', 'relay'];
     // Missing-key advice is available before configuring either player.
@@ -626,12 +626,12 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     const beforePaid = requests.length;
     const smallLedger = keys.budgetPaths(provider, 'spruce');
     configure(['--cap', '0.08', '--until', until], () => {}, smallLedger);
-    const paid = () => invoke('consult', other + '@spruce');
-    for (let i = 0; i < 2; i++) {
-      const run = await paid();
+    const paid = task => invoke('consult', other + '@spruce', task);
+    for (const task of ['Review the introduction', 'Summarize the appendix']) {
+      const run = await paid(task);
       assert.equal(run.status, 'completed', JSON.stringify(run));
     }
-    const refused = await paid();
+    const refused = await paid('Check the conclusion');
     assert.match(refused.error, /budget has .* left, less than .* one turn of this player needs.*anthropic@spruce/);
     assert.equal(requests.length, beforePaid + 2);
     assert.equal(ledgerState(smallLedger).spent_usd, 0.02048);

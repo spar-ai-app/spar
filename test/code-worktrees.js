@@ -917,7 +917,8 @@ test('chat clients cannot request code even with a legacy host grant', async t =
       } else result = await callTool(tools, params);
       return result;
     }
-    const task = 'Fix the parser and commit it';
+    // One task per surface, so six starts do not look like a runaway loop.
+    const task = 'Fix the parser and commit it ' + (remote ? 'remotely' : 'locally');
     for (const [name, args] of Object.entries({
       spar_run: { project, task }, spar_plan_run: { project, task },
       spar_start_run: { plan_id: require('crypto').randomUUID() },

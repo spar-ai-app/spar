@@ -343,7 +343,7 @@ async function connector(keys, paths, id, actual) {
       const before = sends;
       const beforeSpend = JSON.parse(fs.readFileSync(paths.file, 'utf8')).spent_usd;
       limited = true;
-      const refused = await call('consult', { project, question: task, player: id, wait_seconds: 20, progress: false });
+      const refused = await call('consult', { project, question: 'Check the refused provider reply', player: id, wait_seconds: 20, progress: false });
       limited = false;
       assert.equal(sends, before + 1);
       const status = await call('get_run', { run_id: refused.run_id });
