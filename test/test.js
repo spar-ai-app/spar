@@ -270,6 +270,57 @@ ok('API key fixtures never launch host Keychain commands');
 }
 });
 
+check('merge-markers', () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-markers-'));
+  const git = (...args) => require('child_process').execFileSync('git', args, { cwd });
+  const temp = path.join(cwd, 'hook temp');
+  const bin = path.join(cwd, 'bin');
+  const leftovers = () => fs.readdirSync(temp).filter(name => name.startsWith('spar-staged.'));
+  const hook = () => spawnSync('sh', ['-c', 'PATH="$PWD/bin:$PATH" TMPDIR="$PWD/hook temp" exec sh "$1"',
+    'sh', path.resolve(__dirname, '../.githooks/pre-commit')], { cwd, encoding: 'utf8' });
+  const file = path.join(cwd, process.platform === 'win32' ? 'two words.md' : 'two words\nmore.md');
+  try {
+    git('init', '-q');
+    fs.mkdirSync(temp);
+    fs.mkdirSync(bin);
+    fs.mkdirSync(path.join(cwd, '.agentkit/hooks'), { recursive: true });
+    fs.writeFileSync(path.join(cwd, '.agentkit/hooks/pre-commit.mjs'), "console.log('continued');");
+    const empty = hook();
+    assert.equal(empty.status, 0, empty.stderr);
+    assert.match(empty.stdout, /continued/);
+    for (const sign of ['<', '>']) {
+      fs.writeFileSync(file, 'before\n' + sign.repeat(7) + ' branch\n');
+      git('add', '--', file);
+      fs.writeFileSync(file, 'clean');
+      const result = hook();
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /merge marker/i);
+    }
+    fs.writeFileSync(file, ' <<<<<<< branch\n>>>>>>>no-space\n=======\n');
+    git('add', '--', file);
+    fs.writeFileSync(file, '<'.repeat(7) + ' unstaged');
+    const clean = hook();
+    assert.equal(clean.status, 0, clean.stderr);
+    assert.match(clean.stdout, /continued/);
+    assert.deepEqual(leftovers(), []);
+    fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh
+if [ "$1" = diff ] && [ "$2" = --cached ]; then exit 42; fi
+PATH=\${PATH#*:} exec git "$@"
+`, { mode: 0o755 });
+    const failed = hook();
+    assert.equal(failed.status, 1, failed.stderr);
+    assert.match(failed.stderr, /could not list staged files/i);
+    assert.doesNotMatch(failed.stdout, /continued/);
+    assert.deepEqual(leftovers(), []);
+    fs.unlinkSync(path.join(bin, 'git'));
+    fs.writeFileSync(path.join(bin, 'mktemp'), '#!/bin/sh\nexit 42\n', { mode: 0o755 });
+    const noTemp = hook();
+    assert.equal(noTemp.status, 1, noTemp.stderr);
+    assert.match(noTemp.stderr, /could not create a temporary file/i);
+    ok('pre-commit rejects either staged merge marker and ignores unstaged edits');
+  } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
+});
+
 if (hasSqlite) {
   check('hub-sync-fixes', () => require('./hub-sync-fixes')(ok));
   check('hub-sync-files', () => require('./hub-sync-files')(ok));

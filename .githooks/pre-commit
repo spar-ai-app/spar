@@ -1,6 +1,27 @@
 #!/bin/sh
 # Agent kit: runs .agentkit/hooks/pre-commit.mjs. Works from Terminal, Cursor, Codex and Claude Code.
 ROOT="$(git rev-parse --show-toplevel)"
+# Search the index, including unchanged lines in files staged for this commit.
+staged=$(mktemp "${TMPDIR:-/tmp}/spar-staged.XXXXXXXX") || {
+  echo "Commit stopped. Could not create a temporary file for staged paths." >&2
+  exit 1
+}
+trap 'rm -f "$staged"' 0
+trap 'exit 1' HUP INT TERM
+if ! git diff --cached --name-only --diff-filter=ACMRT -z > "$staged"; then
+  echo "Commit stopped. Could not list staged files." >&2
+  exit 1
+fi
+xargs -0 sh -c '
+  [ "$#" -gt 0 ] || exit 0
+  git --literal-pathspecs grep --cached -aqE "^(<<<<<<<|>>>>>>>) " -- "$@"
+  [ "$?" -eq 1 ]
+' sh < "$staged" || {
+  echo "Commit stopped. Check staged files for merge markers." >&2
+  exit 1
+}
+rm -f "$staged" || exit 1
+trap - 0 HUP INT TERM
 if ! command -v node >/dev/null 2>&1; then
   for d in /opt/homebrew/bin /usr/local/bin "$HOME/.volta/bin" "$APPDATA/npm" "/c/Program Files/nodejs"; do
     [ -x "$d/node" ] || [ -x "$d/node.exe" ] && PATH="$d:$PATH"
