@@ -144,15 +144,6 @@ const text = reply => {
     refused = text(await rpc(call, 'consult', { player: 'fable', question: 'One question' }));
     assert.match(refused.error, /^Claude Fable 5\.2 on the Claude API budget is unavailable: No Claude API key is set up\. Run spar keys add anthropic <alias>.*Players that work right now: /);
     lockdown = false;
-    // At the usage limit: Claude is refused with its usage reason and left out of the working names.
-    const usageEvent = structuredClone(require('../fixtures/player-usage.json').claude);
-    const reset = Math.floor(Date.now() / 1000) + 3600;
-    usageEvent.rate_limit_info.resetsAt = usageEvent.rate_limit_info.unifiedWindows.seven_day.resetsAt = reset;
-    await agents.AGENTS.claude.signedIn();
-    require('../../lib/usage').createUsage({ home: root }).observe('claude', usageEvent);
-    refused = text(await rpc(call, 'plan_run', { task: 'Question', players: ['Anthropic', 'codex'] }));
-    assert.match(refused.error, /^Claude's plan limit is used up .*Players that work right now: gemini, codex, openrouter:test\/model\.$/);
-    fs.unlinkSync(path.join(root, '.spar', 'usage.json'));
     const cold = text(await rpc(call, 'consult', { player: 'Google', question: 'One question', recall: false }, { accept: 'application/json' }));
     assert.equal(cold.status, 'error', JSON.stringify(cold));
     assert.ok(cold.notices.some(notice => /^gemini.*Subscription sign-in.*Players that work right now: claude, codex, openrouter:test\/model/.test(notice)), JSON.stringify(cold));
@@ -171,6 +162,16 @@ const text = reply => {
       if (text(await rpc(call, 'list_players', {})).items.find(item => item.id === 'gemini').signed_in === false) break;
       await delay(20);
     }
+    // At the usage limit: Claude is refused with its usage reason and left out of the working names.
+    const usageEvent = structuredClone(require('../fixtures/player-usage.json').claude);
+    const reset = Math.floor(Date.now() / 1000) + 3600;
+    usageEvent.rate_limit_info.resetsAt = usageEvent.rate_limit_info.unifiedWindows.seven_day.resetsAt = reset;
+    await agents.AGENTS.claude.signedIn();
+    require('../../lib/usage').createUsage({ home: root }).observe('claude', usageEvent);
+    refused = text(await rpc(call, 'plan_run', { task: 'Question', players: ['Anthropic', 'codex'] }));
+    // A capped Claude makes spar check sign-ins first. Gemini is not signed in here, so it is not listed.
+    assert.match(refused.error, /^Claude's plan limit is used up .*Players that work right now: codex, openrouter:test\/model\.$/);
+    fs.unlinkSync(path.join(root, '.spar', 'usage.json'));
     refused = text(await rpc(call, 'plan_run', { task: 'Question', players: ['google', 'chatgpt'] }));
     assert.match(refused.error, /^gemini is not signed in on the owner's computer\. Players that work right now: claude, codex, openrouter:test\/model\./);
     const descriptions = (await call({ jsonrpc: '2.0', id: ++next, method: 'tools/list' })).body.result.tools;

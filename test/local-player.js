@@ -198,6 +198,16 @@ async function terminalRoster(run, ok, home, sqlite) {
     if (result.err.includes('Picked Pond')) assert(record.players.some(player => player.id === 'local:pond'));
     return result;
   };
+  {
+    require('./weekly').seed(home, 80, 'claude@alias');
+    const capped = await match('Write a short note');
+    assert.match(capped.err, /Claude is at 80%/);
+    assert.match(capped.err, /Picked Pond/);
+    const refused = await run(['plan', '--players', 'claude', '--planner', 'claude', 'Write'], '', false,
+      { FAKE_FAIL: '', FAKE_SIGNED_OUT: '', SPAR_MANAGED_PATHS: '' });
+    assert.match(refused.err, /Claude is at 80%.*local:pond/);
+    fs.unlinkSync(path.join(home, '.spar', 'usage.json'));
+  }
   assert.match((await match('Write a note offline', { FAKE_SIGNED_OUT: 'codex' })).err, /Picked Pond/);
   const seated = await match('Write a note privately');
   assert(seated.err.includes('Picked Pond (local, $0): a private, local or offline request.'), seated.err);
