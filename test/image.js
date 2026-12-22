@@ -251,12 +251,19 @@ module.exports = (ok, run, hasSqlite) => {
         assert.match(result.stderr, /Claude is at (80|85)%.*reset.*codex/i);
       }
     }
-    const reviewed = image([], 'yes', { env: { ...require('./player-env').fixture, FAKE_SIGNED_OUT: '' } });
+    const reviewed = image([], 'yes', { history: true, env: { ...require('./player-env').fixture, FAKE_SIGNED_OUT: '' } });
     require('./player-env').checkClaude(reviewed.state, 'image');
     assert.equal(reviewed.status, 0, reviewed.stderr);
     assert.doesNotMatch(reviewed.stderr, /Checking signed-in players|is generating the image|is reviewing the image|\x1b|\r/);
     const attached = JSON.parse(reviewed.prompt(2));
     assert.equal(attached.message.content[1].source.data, png.toString('base64'));
+    if (hasSqlite) {
+      const db = require('../lib/hub/store').openHub(hub);
+      try {
+        const row = db.prepare("SELECT raw_json FROM messages WHERE json_extract(raw_json, '$.side') = 'right' ORDER BY rowid DESC LIMIT 1").get();
+        assert.equal(JSON.parse(row.raw_json).attempts[0].prompt, attached.message.content[0].text);
+      } finally { db.close(); }
+    }
     const claude = JSON.parse(reviewed.log.split('\n').find(line => line.startsWith('claude ')).slice(7));
     assert.ok(claude.includes('--strict-mcp-config'));
     assert.equal(claude[claude.indexOf('--tools') + 1], '');

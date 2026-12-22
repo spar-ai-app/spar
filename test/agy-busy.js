@@ -94,7 +94,7 @@ fs.unlinkSync(lock);
 
 async function checkRun() {
   const { openHub, addAccount, addProject } = require('../lib/hub/store');
-  require('../lib/players').playerIds = () => ['gemini', 'claude', 'codex'];
+  require('../lib/players').listedPlayerIds = require('../lib/players').playerIds = () => ['gemini', 'claude', 'codex'];
   require('../lib/agents').connectorRefusal = name => name === 'gemini' ? connectorRefusal(name) : null;
   const { addRunTools, runScope } = require('../lib/hub/runs');
   const { callTool } = require('../lib/hub/mcp');

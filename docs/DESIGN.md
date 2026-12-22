@@ -1,3 +1,10 @@
+## 2026-12-22 Player listings and turn history
+
+- Keep both discovery methods on the same fixture roster for all accounts.
+- Show a repeated retry warning once per turn and retain events on each attempt.
+- Record the final text sent by terminal and image players. Check connector and relay history for chat, phone, remote and PC clients while preserving project file references and redaction.
+- Verify runs, one-call, connector-leases, chat, history and related shards with fake providers. No schema change.
+
 ## 2026-12-21 Parallel test runner
 
 Reduce CI time without changing product code, assertions, CI jobs or timeouts.

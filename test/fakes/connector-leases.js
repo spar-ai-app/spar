@@ -26,7 +26,7 @@ if (process.env.FAKE_START_TIME) {
 
 const root = process.env.FAKE_STATE;
 const ids = ['codex@fern', 'codex@juniper', 'codex@spruce', 'claude@mint', 'claude@basil'];
-players.playerIds = () => ids;
+players.listedPlayerIds = players.playerIds = () => ids;
 players.validPlayer = id => ids.includes(id);
 players.player = id => ({
   id, bin: id.split('@')[0],

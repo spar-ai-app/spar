@@ -13,7 +13,7 @@ Object.assign(process.env, { HOME: root, USERPROFILE: root, SPAR_TEST_DISABLE_AP
 const state = { ids: [], noPass: new Set(), signedOut: new Set(), paid: new Set(), budget: false, webBudget: true, checked: [] };
 
 const players = require('../../lib/players');
-players.playerIds = () => state.ids;
+players.listedPlayerIds = players.playerIds = () => state.ids;
 players.validPlayer = () => true;
 players.player = name => ({
   id: name, ...(state.api === name && { billing: 'api' }), bin: name.split('@')[0] === 'gemini' ? 'agy' : name.split('@')[0],

@@ -55,7 +55,7 @@ if (process.env.FAKE_PLAYERS) {
     }
   });
   const players = require('../../lib/players');
-  players.playerIds = () => ['codex', 'codex@two', 'codex@three', 'codex@four'];
+  players.listedPlayerIds = players.playerIds = () => ['codex', 'codex@two', 'codex@three', 'codex@four'];
   players.validPlayer = () => true;
   players.player = stand;
   require('../../lib/agents').connectorRefusal = () => null;
