@@ -376,3 +376,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 >>>>>>> origin/main
 - Check both top-level and nested Codex tool calls with web on and off. A disabled host alone does not prove a tool is absent.
 - A host-disabled diagnostic covers one exec call. Match refusals by call id or stream order and never count the same refusal twice across stdout and stderr.
+- Five-minute reset drift can overlap across three readings. Keep candidates near the furthest reset so merging in a different order cannot lose the eventual winner.

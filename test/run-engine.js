@@ -775,7 +775,10 @@ module.exports = async function testRunEngine(ok) {
       const reset = Math.floor(Date.now() / 1000) + 3600;
       const allowed = used => ({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', resetsAt: reset,
         unifiedWindows: { five_hour: { utilization: used, resetsAt: reset } } } });
-      require('../lib/usage').claudeAccount('claude@second', require('./fixtures/player-usage.json').signIn);
+      const { signIn } = require('./fixtures/player-usage.json');
+      const { claudeAccount } = require('../lib/usage');
+      claudeAccount('claude', { ...signIn, orgId: 'green-hill' });
+      claudeAccount('claude@second', signIn);
       const paid = structuredClone(require('./fixtures/player-usage.json').claude);
       paid.rate_limit_info.resetsAt = paid.rate_limit_info.unifiedWindows.seven_day.resetsAt = reset;
       const ctx = context([async ({ signal, usage: shared }) => {
@@ -796,7 +799,16 @@ module.exports = async function testRunEngine(ok) {
       assert.equal(usage.refusal('claude'), undefined);
       assert.equal(usage.entry('claude@second').latest.paid, true);
       assert.match(usage.refusal('claude@second'), /plan limit is used up/);
-      assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(root, '.spar', 'usage.json'), 'utf8'))).sort(), ['claude', 'claude@second']);
+      const savedUsage = JSON.parse(fs.readFileSync(path.join(root, '.spar', 'usage.json'), 'utf8'));
+      assert.deepEqual(Object.keys(savedUsage).sort(), ['claude', 'claude@second', 'claudeAccounts']);
+      // Each player has its own subscription and a different window, so any mixing changes these numbers.
+      const accountId = id => savedUsage[id].verified.accountId;
+      const windows = id => savedUsage.claudeAccounts[accountId(id)].windows.map(window => [window.name, window.used]);
+      assert.notEqual(accountId('claude'), accountId('claude@second'));
+      assert.deepEqual(Object.keys(savedUsage.claudeAccounts).sort(), [accountId('claude'), accountId('claude@second')].sort());
+      assert.deepEqual(windows('claude'), [['five_hour', 50]]);
+      assert.deepEqual(windows('claude@second'), [['seven_day', 100]]);
+      claudeAccount('claude', signIn);
     }
     ok('one real usage store shared by two overlapping fast plays keeps each player apart and stops the run on paid overage');
 

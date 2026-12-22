@@ -1,3 +1,9 @@
+## 2026-12-21 Claude usage readings
+
+- In lib/usage.js keep verified and unverified windows per profile and index verified readings by hashed subscription ID. Keep latest for existing overage behavior and backward compatibility.
+- Classify old latest entries on read. Save changes under the existing lock. No-history observations stay in memory.
+- Test fresh processes for partial events, account changes, shared profiles, API keys, inconclusive maxima, resets and literal old JSON. Terminal and connector lists on PC, phone and remote share the report for every Claude profile. Other providers and gates stay unchanged.
+
 ## 2026-12-20 Windows CLI fixes
 
 - PC detection and launch share lib/run.js across terminal, connector, phone and remote for every Gemini account. Test PATH first, then the newest matching WinGet folder containing agy.exe on Windows.

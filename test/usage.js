@@ -35,6 +35,130 @@ module.exports = function testUsage(ok) {
     } };
     const observed = Date.now();
     {
+      const a = { ...fixture.signIn, orgId: 'A' };
+      const b = { loggedIn: true, authMethod: 'oauth', accountId: 'B' };
+      const email = { ...a, orgId: undefined, email: 'new@example.com' };
+      const api = { ...a, authMethod: 'api_key' };
+      let time = 1700000000000;
+      function step(status, windows, id = 'claude') {
+        const result = script(`
+          const { createUsage, claudeAccount } = require('./lib/usage');
+          const { status, windows, id, time } = JSON.parse(process.argv[1]);
+          claudeAccount(id, status);
+          const store = createUsage({ now: () => time });
+          if (windows) store.observe(id, { type: 'rate_limit_event', rate_limit_info: { status: 'allowed',
+            unifiedWindows: Object.fromEntries(Object.entries(windows).map(([name, used]) =>
+              [name, { utilization: used / 100, resetsAt: name === 'seven_day' ? 1700000100 : 1700000050 }])) } });
+          const reading = store.applicable(id);
+          console.log(JSON.stringify(reading ? Object.fromEntries(reading.windows.map(w => [w.name, w.used])) : null));
+        `, {}, [JSON.stringify({ status, windows, id, time: ++time })]);
+        assert.equal(result.status, 0, result.stderr);
+        return JSON.parse(result.stdout);
+      }
+      const same = { ...a, orgId: 'shared' };
+      step(same, { seven_day: 85 }, 'claude@a');
+      step(same, { seven_day: 20 }, 'claude@b');
+      step(same, { five_hour: 10 }, 'claude@a');
+      const shared = step(same, undefined, 'claude@b');
+      const event = (name, used, resetsAt) => ({ type: 'rate_limit_event', rate_limit_info: {
+        status: 'allowed', unifiedWindows: { [name]: { utilization: used / 100, resetsAt } }
+      } });
+      const local = createUsage({ home, memoryOnly: true, now: () => time });
+      local.observe('claude@local', event('five_hour', 10, 1700000050));
+      step(same, { seven_day: 85 }, 'claude@local');
+      step(b, { five_hour: 10 }, 'claude@late');
+      time -= 10;
+      step(b, { seven_day: 85 }, 'claude@late');
+      assert.deepEqual({
+        shared, own: step(undefined, undefined, 'claude@a'),
+        other: step(undefined, undefined, 'claude@b'),
+        local: local.applicable('claude@local').windows.find(w => w.name === 'seven_day')?.used,
+        late: step(undefined, undefined, 'claude@late')
+      }, {
+        shared: { seven_day: 85, five_hour: 10 },
+        own: { seven_day: 85, five_hour: 10 }, other: { seven_day: 20 },
+        local: 85, late: { seven_day: 85, five_hour: 10 }
+      });
+      fs.unlinkSync(file);
+      ok('Claude keeps profile history, reads disk alongside memory and accepts late partial events');
+
+      const profiles = createUsage({ home, memoryOnly: true, now: () => time });
+      claudeAccount('claude@a', same);
+      claudeAccount('claude@b', same);
+      profiles.observe('claude@a', { type: 'rate_limit_event', rate_limit_info: { isUsingOverage: true } }, time - 1);
+      profiles.observe('claude@b', event('five_hour', 10, 1700000050));
+      const report = profiles.report('claude@a');
+      assert.match(report.usage, /five_hour 10% used.*on paid overage/);
+      assert.doesNotMatch(profiles.report('claude@b').usage, /on paid overage/);
+      assert.equal(report.read_at, new Date(time - 1).toISOString());
+      ok('Claude profiles share quota windows but report their own paid overage and event time');
+
+      function permutations(events) {
+        if (!events.length) return [[]];
+        return events.flatMap(e => permutations(events.filter(item => item !== e)).map(rest => [e, ...rest]));
+      }
+      const weekly = (used, offset) => event('seven_day', used, offset == null ? null : 1700000100 + offset);
+      const events = [weekly(95, 0), weekly(85, 300), weekly(20, 600), weekly(40), event('five_hour', 10, 1700000050)];
+      for (const order of permutations(events)) {
+        const store = createUsage({ home, memoryOnly: true, now: () => time });
+        for (const item of order) store.observe('claude', item);
+        const reading = store.applicable('claude');
+        assert.deepEqual(reading.windows, [
+          { name: 'five_hour', used: 10, reset: 1700000050 },
+          { name: 'seven_day', used: 85, reset: 1700000400 }
+        ]);
+        store.observe('claude', order[0]);
+        assert.deepEqual(store.applicable('claude'), reading);
+      }
+      const cycle = createUsage({ home, memoryOnly: true, now: () => time });
+      cycle.observe('claude', weekly(85, 0));
+      cycle.observe('claude', weekly(10, 604800));
+      assert.equal(cycle.applicable('claude').windows[0].used, 10);
+      cycle.observe('claude', weekly(20));
+      assert.deepEqual(cycle.applicable('claude').windows, [{ name: 'seven_day', used: 20, reset: null }]);
+      ok('Claude window merges are independent of order and duplicates and honor real resets');
+      time = 1700000000000;
+      const memory = createUsage({ home, memoryOnly: true });
+      claudeAccount('claude@unknown', b);
+      memory.observe('claude@unknown', { type: 'rate_limit_event', rate_limit_info: { isUsingOverage: true } });
+      assert.equal(memory.refusal('claude@unknown'), undefined);
+      assert.match(memory.describe('claude@unknown'), /on paid overage/);
+      memory.observe('claude@unknown', allowed, Date.now() + 1);
+      assert.doesNotMatch(memory.describe('claude@unknown'), /on paid overage/);
+      step(api, { seven_day: 99 }, 'claude@api');
+      assert.equal(step(undefined, undefined, 'claude@api'), null);
+      step(a, { seven_day: 85 });
+      const verified = JSON.parse(fs.readFileSync(file)).claude.verified;
+      step(undefined, { five_hour: 60 });
+      assert.deepEqual(step({}), { seven_day: 85, five_hour: 60 });
+      step(email, { seven_day: 40 });
+      assert.deepEqual(step({ loggedIn: false }), { seven_day: 85, five_hour: 60 });
+      assert.equal(step(api, { seven_day: 99 }), null);
+      assert.deepEqual(JSON.parse(fs.readFileSync(file)).claude.verified, verified);
+      assert.deepEqual(step(a, { five_hour: 20 }, 'claude@work'), { seven_day: 85, five_hour: 20 });
+      assert.deepEqual(step(a), { seven_day: 85, five_hour: 20 });
+      assert.deepEqual(step(email), { seven_day: 85, five_hour: 60 });
+      assert.equal(step(b), null);
+      assert.deepEqual(step(b, { seven_day: 10 }), { seven_day: 10 });
+      assert.deepEqual(step(a), { seven_day: 85, five_hour: 20 });
+      assert.deepEqual(step(email), { seven_day: 40, five_hour: 60 });
+      time = 1700000050000;
+      assert.deepEqual(step(undefined), { seven_day: 40 });
+      assert.deepEqual(step(a), { seven_day: 85 });
+      time = 1700000100000;
+      assert.equal(step(undefined), null);
+      assert.equal(step(a), null);
+      time = 1700000000000;
+      fs.writeFileSync(file, fs.readFileSync(path.join(__dirname, 'fixtures/usage-main.json')));
+      assert.deepEqual(step(a, undefined, 'claude@other'), { seven_day: 85 });
+      assert.deepEqual(step(undefined, undefined, 'claude@work'), { five_hour: 75 });
+      assert.equal(step(b, undefined, 'claude@work'), null);
+      step(undefined, { five_hour: 60 });
+      assert.deepEqual(step(a), { seven_day: 85 });
+      fs.unlinkSync(file);
+      ok('Claude keeps verified and inconclusive usage separate across processes and upgrades');
+    }
+    {
       const meters = createUsage({ home, now: () => observed });
       const id = 'claude@lake';
       claudeAccount(id, fixture.signIn);

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Claude usage keeps the highest percentage per window across partial and out-of-order updates. Profiles on the same subscription share verified readings and keep their own history for inconclusive sign-ins.
+
 - Windows finds Gemini in the newest matching WinGet package folder when agy is missing from PATH. Matches accept player pairs split by PowerShell.
 - Pass `--yes` to `spar keys remove <provider> <alias>` to skip confirmation and print a warning naming the removed key.
 
