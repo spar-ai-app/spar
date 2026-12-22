@@ -7,6 +7,70 @@ const assert = require('node:assert/strict');
 const { MARK, redactor, redactBytes } = require('../lib/hub/redact');
 
 module.exports = function testRedact(ok) {
+  const { redactCredentials } = require('../lib/hub/redact');
+  const { fileArtifact } = require('../lib/hub/artifacts');
+  const fake = 'FixtureOnly12345';
+  const begin = '-----BEGIN ' + 'PRIVATE KEY-----';
+  const end = begin.replace('BEGIN', 'END');
+  const pgp = begin.replace('PRIVATE KEY', 'PGP PRIVATE KEY BLOCK');
+  const example = [begin, 'ExampleWords', end].join('\n');
+  const proseEnd = example + ' is the closing marker.';
+  // All 20 padded values were masked by d3d1cb2.
+  const padded = Array.from({ length: 10 }, (_, i) =>
+    ['Demo' + i + '/Sample=', '/Sample' + i + 'AB==']).flat();
+  const messages = [
+    ...padded.map(value => ['legacy padded ' + value, 'API_KEY=' + value, 'API_KEY=' + MARK]),
+    ...['a1b2cccc!/x', 'a1b2cccc/x.123', 'a1b2cccc/x.abcdef', 'x/a1b2cccc.txt',
+      'x/a1b2cccc.abc12', 'a1b2cccc/x.a-b'].map(value =>
+      ['slash punctuation ' + value, 'API_KEY=' + value, 'API_KEY=' + MARK]),
+    ...['a1b2cccc/x.a', 'a1b2cccc/x.1234z', 'https://example.org/a1b2cccc'].map(value =>
+      ['slash exception ' + value, 'API_KEY=' + value, 'API_KEY=' + value]),
+    ...[' \t', '\\nnext', '"', "'", ',', ']', '}', ')'].map(tail =>
+      ['PEM boundary ' + JSON.stringify(tail), example + tail, MARK + tail]),
+    ['PEM prose', proseEnd, proseEnd],
+    ['PEM JSON', JSON.stringify({ key: example }), JSON.stringify({ key: MARK })],
+    ['PEM YAML', 'key: |\n  ' + example.replaceAll('\n', '\n  ') + '\nnext: ok', 'key: |\n  ' + MARK + '\nnext: ok'],
+    ...['m7k4q9v2n8x5/tzqwmxpnrsvk', 'x/a1b2cccc', 'x/Abcdefghijk1'].map(value =>
+      ['opaque part ' + value, 'API_KEY=' + value, 'API_KEY=' + MARK]),
+    ...['config2/keys3', 'src/v2/keys', 'secrets/prod-2026/key1', 'src/myFolder123',
+      '/m7k4q9v2/x', './m7k4q9v2/x', '../m7k4q9v2/x', '~/m7k4q9v2/x', 'C:/m7k4q9v2/x',
+      'm7k4q9v2/x.txt'].map(value => ['path ' + value, 'API_KEY=' + value, 'API_KEY=' + value]),
+    ...['\n', '\r\n'].flatMap(eol => [[], ['=Ab3+']].map(checksum =>
+      ['PGP ' + JSON.stringify(eol) + checksum, [pgp, '', 'A'.repeat(64), ...checksum,
+        pgp.replace('BEGIN', 'END')].join(eol), MARK])),
+    ['dash API key', '--api-key=-Ab3Cd4Ef5Gh6', '--api-key=' + MARK],
+    ...['--token=-1', '--max-tokens=-1', '--password --verbose'].map(input => [input, input, input]),
+    ['slash in API key', 'api_key=AbC-123_/def456', 'api_key=' + MARK],
+    ['slash in lowercase API key', 'api_key=abc123/def456', 'api_key=' + MARK],
+    ['bearer field', JSON.stringify({ bearer: fake }), JSON.stringify({ bearer: MARK })],
+    ['PowerShell', `$env:API_KEY = "${fake}"`, `$env:API_KEY = "${MARK}"`],
+    ['letters in PEM', [begin, 'A'.repeat(64), 'FakeDataOnly1234', end].join('\n'), MARK],
+    ['short PEM lines', [begin, 'AAAA', 'BBBB', end].join('\n'), MARK],
+    ['short dash password', 'tool --password=-x', 'tool --password=' + MARK],
+    ['dash in password', 'tool --password=-hunter2', 'tool --password=' + MARK],
+  ];
+  for (const [label, input, expected] of messages) {
+    ok.check('message redaction: ' + label, () => {
+      const record = redactCredentials({ content: 'password=' + fake + '\n' + input }, {});
+      assert.equal(record.content, 'password=' + MARK + '\n' + expected);
+    });
+  }
+  for (const order of ['LE', 'BE']) {
+    ok.check('created file redaction: UTF-16' + order, () => {
+      const copy = text => {
+        const bytes = Buffer.from('\ufeff' + text, 'utf16le');
+        return fileArtifact('notes.txt', order === 'BE' ? bytes.swap16() : bytes, true, process.cwd());
+      };
+      const secret = copy('password=' + fake);
+      const clean = copy('ordinary notes');
+      assert.ok(secret.bytes && clean.bytes);
+      const { artifacts } = redactCredentials({ artifacts: [secret, clean] }, {});
+      assert.equal(artifacts[0].sha256, secret.sha256);
+      assert.ok(!Object.hasOwn(artifacts[0], 'bytes'));
+      assert.equal(artifacts[1].bytes, clean.bytes);
+    });
+  }
+
   const mixed = n => 'Ab3'.repeat(n);
   const key = mixed(8);
   const pass = 'Synth3tic!' + 'Pass';
@@ -20,6 +84,61 @@ module.exports = function testRedact(ok) {
     return { out: redactor({ env, counts })(text), counts };
   };
   const synthetic = /Ab3|Synth3tic|hunter2|Zx9/;
+
+  const pw = 'hunter' + '2xQ9';
+  const token = 'Zq8Lm2Xv9Tn4' + 'Rk7Wp3Jd6Hs1';
+  const options = [
+    [`tool --extra=--password=${pw}`, 'tool --extra=--password=[redacted]'],
+    [`pytest --addopts=--api-key=${token} tests/`, 'pytest --addopts=--api-key=[redacted] tests/'],
+    [`helm --set=--auth-token=${token}`, 'helm --set=--auth-token=[redacted]'],
+    [`mvn -Dargs=-Dpassword=${pw}`, 'mvn -Dargs=-Dpassword=[redacted]'],
+    ['wrap --args=--password="hunter2x Q9"', 'wrap --args=--password="[redacted]"'],
+    [`tool --args=${pw}`, `tool --args=${pw}`],
+    [`tool --args=-${pw}`, `tool --args=-${pw}`],
+    [`tool --args=--token=${token}`, 'tool --args=--token=[redacted]'],
+    [`tool --args="${pw}"`, `tool --args="${pw}"`],
+    [`tool --args="-${pw}"`, `tool --args="-${pw}"`],
+    [`tool --args="--token=${token}"`, 'tool --args="--token=[redacted]"'],
+    [`tool --args='${pw}'`, `tool --args='${pw}'`],
+    [`tool --args='-${pw}'`, `tool --args='-${pw}'`],
+    [`tool --args='--token=${token}'`, "tool --args='--token=[redacted]'"],
+    [`tool --args ${pw}`, `tool --args ${pw}`],
+    [`tool --args -${pw}`, `tool --args -${pw}`],
+    [`tool --args --token=${token}`, 'tool --args --token=[redacted]'],
+    [`tool --args "${pw}"`, `tool --args "${pw}"`],
+    [`tool --args "-${pw}"`, `tool --args "-${pw}"`],
+    [`tool --args "--token=${token}"`, 'tool --args "--token=[redacted]"'],
+    [`tool --args '${pw}'`, `tool --args '${pw}'`],
+    [`tool --args '-${pw}'`, `tool --args '-${pw}'`],
+    [`tool --args '--token=${token}'`, "tool --args '--token=[redacted]'"],
+    [`tool --password=${pw}`, 'tool --password=[redacted]'],
+    [`tool --password=-${pw}`, 'tool --password=[redacted]'],
+    [`tool --password=--token=${token}`, 'tool --password=[redacted]'],
+    [`tool --password="${pw}"`, 'tool --password="[redacted]"'],
+    [`tool --password="-${pw}"`, 'tool --password="[redacted]"'],
+    [`tool --password="--token=${token}"`, 'tool --password="[redacted]"'],
+    [`tool --password='${pw}'`, "tool --password='[redacted]'"],
+    [`tool --password='-${pw}'`, "tool --password='[redacted]'"],
+    [`tool --password='--token=${token}'`, "tool --password='[redacted]'"],
+    [`tool --password ${pw}`, 'tool --password [redacted]'],
+    [`tool --password -${pw}`, `tool --password -${pw}`],
+    [`tool --password --token=${token}`, 'tool --password --token=[redacted]'],
+    [`tool --password "${pw}"`, 'tool --password "[redacted]"'],
+    [`tool --password "-${pw}"`, 'tool --password "[redacted]"'],
+    [`tool --password "--token=${token}"`, 'tool --password "[redacted]"'],
+    [`tool --password '${pw}'`, "tool --password '[redacted]'"],
+    [`tool --password '-${pw}'`, "tool --password '[redacted]'"],
+    [`tool --password '--token=${token}'`, "tool --password '[redacted]'"],
+    ['gcc --opt=-O2', 'gcc --opt=-O2'],
+    [`tool --extra=--args=--password=${pw}`, 'tool --extra=--args=--password=[redacted]'],
+    [`tool --extra="--args=--password=${pw}"`, 'tool --extra="--args=--password=[redacted]"'],
+    [`tool --extra='--args=--password=${pw}'`, "tool --extra='--args=--password=[redacted]'"],
+    [`tool --password=--token="${token}"`, 'tool --password=[redacted]"[redacted]"'],
+    [`tool --extra=--password=-${pw}`, 'tool --extra=--password=[redacted]'],
+  ];
+  for (const [input, expected] of options) {
+    ok.check('option redaction: ' + input, () => assert.equal(run(input).out, expected));
+  }
 
   // Each entry: what it is, the text, the one rule that must fire, and text that must survive.
   const formats = [
@@ -482,6 +601,29 @@ module.exports = function testRedact(ok) {
     kept(text);
     assert.ok(cpuMs(begun) < limit, `${text.slice(0, 20)} took ${cpuMs(begun)} ms`);
   };
+
+  ok.check('shared credential rules preserve paths, URLs, commits, images, prose, certificates and code', () => {
+    for (const text of [
+      'API_KEY=/Users/demo/Keys2026/private.txt', 'API_KEY=config/keys/v123456', 'API_KEY=config/Keys2026',
+      'API_KEY=https://example.org/Keys2026', 'git show ' + 'abcdef12'.repeat(5),
+      'data:image/png;base64,' + 'Ab3/'.repeat(1000),
+      begin + ' introduces a private key.', 'The bearer of this letter is welcome.',
+      '$env:API_KEY = $config.Keys2026', 'tool --password --verbose',
+      '-----BEGIN CERTIFICATE-----\n' + mixed(20) + '\n-----END CERTIFICATE-----',
+    ]) kept(text);
+  });
+
+  ok.check('shared credential rules bound hostile single lines', () => {
+    within(5000, 'API_KEY=' + 'abc/'.repeat(125_000));
+    within(5000, 'API_KEY=' + 'a.'.repeat(200_000) + 'a/x.abc12');
+    within(5000, example.replaceAll('\n', '\\n') + ' '.repeat(500_000) + 'prose');
+    within(5000, pgp + '\\nAAAA\\n=' + 'A'.repeat(500_000));
+    within(5000, 'API_KEY=Ab3/' + 'a'.repeat(500_000) + '.txt');
+    within(5000, JSON.stringify({ bearer: 'g'.repeat(500_000) }));
+    within(5000, '$env:API_KEY' + ' '.repeat(500_000) + '!');
+    within(5000, (begin + '\\n' + 'A'.repeat(64)).repeat(5000));
+    within(5000, ('--password' + ' '.repeat(100) + '--verbose ').repeat(5000));
+  });
 
   ok.check('second review 1: megabytes of dotted names or key label words do not overflow, and both rules still work', () => {
     const dotted = 'a.'.repeat(2_000_000) + '!';
