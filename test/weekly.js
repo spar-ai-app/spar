@@ -98,6 +98,17 @@ async function weekly(ok, run, claudeConfig, concurrency = 4) {
       });
     }
   }
+  if (mac) {
+    group('Gemini with no turn', 85, async ({ cwd, launch }) => {
+      const replaced = await launch(['--code', '--auto', '--right', 'gemini', '--turns', '1', 'Write'], { cwd });
+      assert.equal(replaced.status, 0, replaced.stderr);
+      assert.match(replaced.log, /^codex /);
+      assert.match(replaced.stderr, /Gemini gets no turn/);
+      const reachable = await launch(['--code', '--auto', '--right', 'gemini', '--turns', '2', 'Write'], { cwd });
+      assert.match(reachable.stderr, /spar runs probe gemini-code/);
+      assert.equal(reachable.log, '');
+    });
+  }
   for (const flags of [[], ['--auto'], ['--left', 'codex'], ...mac ? [['--code']] : []]) {
     group('alone ' + JSON.stringify(flags), 85, async ({ home, cwd, launch }) => {
       const result = await launch([...flags, '--turns', '2', 'Write'], { cwd, history: true, env: {
@@ -155,7 +166,7 @@ async function weekly(ok, run, claudeConfig, concurrency = 4) {
     while (groups.length) await withAccounts(groups.shift());
   }
   await Promise.all(Array.from({ length: concurrency }, worker));
-  const expected = mac ? 67 : 54;
+  const expected = mac ? 69 : 54;
   if (starts !== expected) failures.push(`Expected ${expected} weekly starts, got ${starts}`);
   if (failures.length) assert.fail(failures.join('\n'));
   ok('weekly subscription gate across terminal picks, plans, account changes, reset and later turns');

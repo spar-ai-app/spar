@@ -12,6 +12,9 @@
 
 - Image requests and plans can use built-in players when ~/.spar is writable by others and there is no profiles folder. Profile refusals in image requests hide the home path.
 - Named players now explain folder permission problems and show a command you can run. Player lists keep the accounts they can check.
+- Local code matches check settings once, before checking replacement players or Gemini passes. They report missing write scope, a missing reviewer or too few turns.
+
+- A one-turn code match can start with an unused Gemini seat even after an update. The report explains why spar left the code pass unchecked. If Gemini could play, run `spar runs probe gemini-code` on the Mac after updating.
 
 - Paid API replies keep their settled cost and show a warning if the spend log entry fails. Replaying failed settlements counts each overrun once, even after 50 entries or a restart.
 

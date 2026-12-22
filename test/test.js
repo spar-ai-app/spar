@@ -3182,6 +3182,24 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   }
 }
 
+{
+  const { matchSchedule } = require('../lib/match');
+  const { claude, gemini } = require('../lib/agents').AGENTS;
+  const local = { kind: 'local', autoPicked: true };
+  const one = { code: true, turns: 1, interactive: true };
+  assert.deepEqual(matchSchedule(one, [claude, gemini]).players, [claude]);
+  assert.deepEqual(matchSchedule(one, [gemini, gemini]).players, [gemini]);
+  assert.equal(matchSchedule({ code: true, turns: 0 }, [claude, gemini]).maxTurns, 6);
+  assert.equal(matchSchedule({ ...one, turns: 0 }, [claude, gemini]).maxTurns, Infinity);
+  const review = matchSchedule({ code: true, turns: 2 }, [gemini, local]);
+  assert.equal(review.first, 1);
+  assert.equal(review.reviewer, 0);
+  assert.ok(review.players.includes(gemini));
+  assert.ok(matchSchedule({ turns: 1 }, [local, gemini]).players.includes(gemini));
+  assert.ok(matchSchedule(one, [claude, claude, gemini]).players.includes(gemini));
+  ok('resolved schedules retain reviewers, fallback players and uncertain extra seats');
+}
+
 // Gemini code matches are macOS only, whatever CODE_PLATFORMS holds.
 if (CODE_OK && process.platform === 'darwin') {
   const { recipes } = require('../lib/connector-recipes');
@@ -3198,6 +3216,78 @@ if (CODE_OK && process.platform === 'darwin') {
     provider: 'gemini-code', platform: 'darwin', recipe: recipes['gemini-code'].id, version, passed: true,
   }]), { mode: 0o600 });
   try {
+    const initialBranch = gg(['branch', '--show-current']).stdout.trim();
+    const match = args => run(['--code', '--auto', ...args, 'edit code'], {
+      cwd: gRepo, env: { HOME: gemHome, USERPROFILE: gemHome },
+    });
+    for (const stale of [false, true]) {
+      if (stale) writeGemPass('1.5.22');
+      for (const [args, reason] of [
+        [['--right', 'gemini', '--turns', '1', '--write-scope', 'app.js'], /at least two turns/],
+        [['--right', 'gemini', '--turns', '2'], /--write-scope/],
+        [['--turns', '2', '--write-scope', 'app.js'], /explicit non-local reviewer/],
+      ]) {
+        if (!args.includes('--right')) require('./weekly').seed(gemHome, 85);
+        const local = match(['--left', 'local:pond', ...args]);
+        assert.equal(local.status, 1, local.stderr);
+        assert.match(local.stderr, reason);
+        assert.doesNotMatch(local.stderr, /probe gemini-code/);
+        assert.equal(local.log, '');
+        assert.ok(!fs.existsSync(path.join(local.state, 'agy.log')));
+      }
+      fs.unlinkSync(path.join(gemHome, '.spar', 'usage.json'));
+      for (const side of ['--right', '--left']) {
+        for (const limit of [1, 2, 0]) {
+          const result = match([side, 'gemini', ...(limit ? ['--turns', String(limit)] : [])]);
+          if (side === '--right' && limit === 1) {
+            assert.equal(result.status, 0, result.stderr);
+            assert.match(result.log, /^claude /);
+            assert.equal(result.log.trim().split('\n').length, 1);
+            assert.equal(result.stderr.match(/Gemini code pass was not checked because Gemini gets no turn/g)?.length, 1);
+            assert.doesNotMatch(result.stderr, /Gemini code sandbox limits/);
+          } else {
+            assert.equal(result.status, 1, result.stderr);
+            assert.match(result.stderr, /spar runs probe gemini-code/);
+            if (stale) assert.match(result.stderr, /does not match its code-mode probe pass/);
+            assert.equal(result.log, '');
+          }
+          assert.ok(!fs.existsSync(path.join(result.state, 'agy.log')));
+        }
+      }
+      assert.equal(fs.existsSync(passFile), stale);
+      if (stale) assert.equal(JSON.parse(fs.readFileSync(passFile))[0].version, '1.5.22');
+    }
+    for (const question of [true, false]) {
+      const state = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-code-pty-'));
+      const screen = spawnSync(process.execPath, ['-e', `
+        // macOS script needs a pipe for stdin. Node supplies a socket by default.
+        const child = require('node:child_process').spawn('/bin/bash',
+          ['-c', 'cat | /usr/bin/script -q /dev/null node "$CLI" --code --right gemini --turns 1 edit']);
+        child.stderr.pipe(process.stderr);
+        let output = '', reply = process.env.RESPONSE;
+        child.stdout.on('data', data => {
+          process.stdout.write(data);
+          output += data;
+          if (!output.includes('d = done')) return;
+          if (reply === 'd') child.stdin.end('d\\r');
+          else child.stdin.write(reply + '\\r');
+          reply = 'd';
+          output = '';
+        });
+      `],
+      { cwd: gRepo, encoding: 'utf8', timeout: 30000, env: { ...process.env, HOME: gemHome, USERPROFILE: gemHome,
+        PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH, FAKE_STATE: state,
+        CLI: BIN, RESPONSE: question ? 'Calgary' : 'r', [question ? 'FAKE_ASK' : 'FAKE_FAIL']: 'claude',
+        NO_COLOR: '1', SPAR_MANAGED_PATHS: '', CLAUDE_CONFIG_DIR: TEST_CLAUDE_CONFIG } });
+      assert.equal(screen.status, 0, screen.stdout + screen.stderr);
+      assert.match(screen.stdout, question ? /asked you something/ : /r = retry/);
+      assert.equal(fs.readFileSync(path.join(state, 'args.log'), 'utf8').match(/^claude /gm)?.length, 2, screen.stdout);
+      assert.ok(!fs.existsSync(path.join(state, 'agy.log')));
+      fs.rmSync(state, { recursive: true, force: true });
+    }
+    assert.equal(gg(['checkout', '-q', initialBranch]).status, 0);
+    ok('only an unreachable Gemini seat skips the code pass and leaves it unchanged');
+
     writeGemPass('1.5.23');
     const hung = run(['--code', '--auto', '--turns', '2', '--right', 'gemini', 'edit code'],
       { cwd: gRepo, env: { HOME: gemHome, USERPROFILE: gemHome, FAKE_AGY_VERSION_WAIT: 'hang' } });
@@ -3205,7 +3295,7 @@ if (CODE_OK && process.platform === 'darwin') {
     assert.match(hung.stderr, /agy took too long to report its version/);
 
     // Wrong version pass is refused after pinning.
-    writeGemPass('9.9.9');
+    writeGemPass('1.5.22');
     let gr = run(['--code', '--auto', '--turns', '2', '--right', 'gemini', 'edit code'], { cwd: gRepo, env: { HOME: gemHome, USERPROFILE: gemHome } });
     assert.strictEqual(gr.status, 1, gr.stderr);
     assert.match(gr.stderr, /1\.5\.23.*does not match its code-mode probe pass.*spar runs probe gemini-code/);

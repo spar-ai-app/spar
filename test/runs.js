@@ -757,7 +757,7 @@ module.exports = async function testRuns(ok) {
     assert.ok(!fs.existsSync(path.join(root, 'status.log')), 'No sign-in check starts while runs are paused.');
     db.exec("DELETE FROM connector_run_settings WHERE key IN ('approval', 'paused')");
     if (process.platform === 'win32') require('../lib/players').privateWindowsAcl(path.dirname(passesPath), true);
-    const geminiPass = { ...pass, provider: 'gemini', recipe: recipes.gemini.id, version: 'prior' };
+    const geminiPass = { ...pass, provider: 'gemini', recipe: recipes.gemini.id, version: '1.5.22' };
     fs.writeFileSync(passesPath, JSON.stringify([...(canRunClaude ? [pass] : []), geminiPass]), { mode: 0o600 });
     assert.ok((await tool('consult', { project, player: 'gemini', question: 'One question', web: true })).error.startsWith(geminiReason + ' '));
     ok('connector runs refuse Gemini with a stale pass');
@@ -1028,7 +1028,9 @@ module.exports = async function testRuns(ok) {
     if (canRunClaude) {
       const token = path.join(root, '.spar', 'gemini-home', '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
       const prior = fs.readFileSync(passesPath);
-      fs.writeFileSync(passesPath, JSON.stringify([pass, { ...geminiPass, version: '1.5.23' }]));
+      const staleCode = { ...geminiPass, provider: 'gemini-code', recipe: recipes['gemini-code'].id };
+      assert.equal(probeStatus('gemini-code', '1.5.23', pass.platform, [staleCode]), 'stale');
+      fs.writeFileSync(passesPath, JSON.stringify([pass, staleCode, { ...geminiPass, version: '1.5.23' }]));
       const geminiHome = path.join(root, '.spar', 'gemini-home');
       const assertGeminiSignIn = async expected => {
         const client = startClient('Caller');
@@ -1064,6 +1066,60 @@ module.exports = async function testRuns(ok) {
       const notice = 'Gemini runs with web search on; agy cannot disable it. Search queries are written by the model and sent to Google, and may include text from your prompt. File, command, URL-fetch and MCP tools remain blocked.';
       const offlineNotice = 'Gemini may still search the web even when web is off.';
       const geminiArgs = { project, task: 'Review this', players: ['gemini'], turns: 1 };
+      // Exercise the phone bridge with the same host database and fake CLIs as stdio.
+      const phone = addAccount(db, 'remote', 'Phone proof check', undefined, 'spar_client_' + 'b'.repeat(48));
+      db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(phone, project, runScope);
+      const phoneRun = () => {
+        const result = spawnSync(process.execPath, [...process.execArgv.filter(a => a === '--experimental-sqlite'), '-e', `
+          const db = require('./lib/hub/store').openHub(process.env.SPAR_HUB_DIR);
+          const store = require('./lib/remote/state').storage();
+          store.init();
+          const activation = { mode: 'RUNS', pid: process.pid, dir: process.env.SPAR_HUB_DIR, run: 'test', port: 8787 };
+          const client = { id: ${JSON.stringify(phone)}, name: 'Phone proof check', approved: true, revoked: false,
+            created: new Date().toISOString(), last_used: null, redirects: ['https://phone.example.com/callback'] };
+          store.saveState(activation);
+          const config = { clients: [client] };
+          store.saveConfig(config, 'RUNS');
+          const { handle } = require('./lib/remote/bridge').createMcpHandler({ activation, db, store });
+          let id = 0;
+          async function call(name, args) {
+            let reply;
+            const request = JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: args } });
+            const pending = handle(client, request, config, (status, body) => { reply = JSON.parse(body).result; },
+              undefined, undefined, undefined, undefined, () => ({}));
+            await pending?.afterLock();
+            const text = reply.content[0].text;
+            if (reply.isError) return { error: text };
+            return JSON.parse(text);
+          }
+          async function run() {
+            const plan = await call('spar_plan_run', ${JSON.stringify(geminiArgs)});
+            if (plan.error) return plan;
+            const start = await call('spar_start_run', { plan_id: plan.plan_id, wait_seconds: 20, progress: false });
+            if (start.status !== 'completed') return start;
+            const result = await call('spar_get_run_result', { run_id: start.run_id });
+            return { plan_id: plan.plan_id, run_id: start.run_id, status: start.status, reply: result.reply };
+          }
+          run().then(result => console.log(JSON.stringify(result))).finally(() => {
+            store.saveState({ ...activation, mode: 'LOCAL' });
+            db.close();
+          });
+        `], { cwd: path.dirname(path.dirname(cli)), env, encoding: 'utf8', timeout: 30000 });
+        assert.equal(result.status, 0, result.stderr);
+        return JSON.parse(result.stdout);
+      };
+      const current = fs.readFileSync(passesPath);
+      const completed = phoneRun();
+      assert.equal(completed.status, 'completed', JSON.stringify(completed));
+      assert.ok(completed.plan_id);
+      assert.equal(completed.run_id, completed.plan_id);
+      assert.equal(completed.reply, 'Gemini connector answer');
+      assert.match(fs.readFileSync(path.join(root, 'agy-connector-prompt.txt'), 'utf8'), /^Answer as Gemini in a chat\./);
+      assert.deepEqual(fs.readFileSync(passesPath), current);
+      fs.writeFileSync(passesPath, JSON.stringify([pass, geminiPass]));
+      assert.match(phoneRun().error, /spar runs probe gemini on/);
+      fs.writeFileSync(passesPath, current);
+      ok('phone dispatch uses the host connector pass independently of stale code proof');
       const offlinePlan = await tool('plan_run', { ...geminiArgs, web: false });
       assert.ok(offlinePlan.notices.includes(offlineNotice));
       assert.equal(offlinePlan.disclosures[0].web, true);

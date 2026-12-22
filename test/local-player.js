@@ -195,7 +195,9 @@ async function terminalRoster(run, ok, home, sqlite) {
     assert.equal(record.task, task);
     assert(record.players.some(player => ['claude', 'codex'].includes(player.id)));
     assert(!record.local_only);
-    if (result.err.includes('Picked Pond')) assert(record.players.some(player => player.id === 'local:pond'));
+    if (result.err.includes('Picked Pond')) {
+      assert(record.players.some(player => player.id === 'local:pond'));
+    }
     return result;
   };
   {
@@ -209,6 +211,8 @@ async function terminalRoster(run, ok, home, sqlite) {
     fs.unlinkSync(path.join(home, '.spar', 'usage.json'));
   }
   assert.match((await match('Write a note offline', { FAKE_SIGNED_OUT: 'codex' })).err, /Picked Pond/);
+  const implicit = await run(['--code', '--auto', '--swap', '--left', 'local:pond', '--write-scope', 'app.js', '--turns', '2', 'Edit'], '', false);
+  assert.match(implicit.err, /explicit non-local reviewer/);
   const seated = await match('Write a note privately');
   assert(seated.err.includes('Picked Pond (local, $0): a private, local or offline request.'), seated.err);
   assert(seated.err.includes('This private request will also be sent to Claude (cloud). Name only pond to keep it on your PC.'), seated.err);
