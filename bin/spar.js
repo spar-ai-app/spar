@@ -11,7 +11,7 @@ const anthropicBudget = require('../lib/anthropic-budget');
 const apiKeys = require('../lib/api-keys');
 const { runCli, cliLaunch, cliVersion, which, agentEnv, geminiEnv, CODE_PLATFORMS, pinCli, pinnedFiles, inside, inWritable, writableConfigDirs, findRepoTop, managedClaudeSources } = require('../lib/run');
 const { probeStatus } = require('../lib/connector-recipes');
-const { play, report } = require('../lib/match');
+const { play, report, matchSchedule } = require('../lib/match');
 const { registerMatch, activeSummary } = require('../lib/active');
 const ui = require('../lib/ui');
 const { c } = ui;
@@ -887,6 +887,10 @@ async function main() {
   let task = o.rest.join(' ').trim();
   if (!task && !piped && ui.TTY) task = ((await ui.ask(`  ${c.bold('What should they spar about?')} › `)) || '').trim();
   if (!task) { if (piped) await readStdin(); ui.say(HELP); return 2; }
+  // One check suffices because autoSeats is chat-only and code replacements never include local players.
+  const { localCodeRefusal } = require('../lib/roster');
+  const initialRefusal = localCodeRefusal(o);
+  if (initialRefusal) { ui.say(initialRefusal); return 1; }
   // With no player named, spar --auto may seat a local player under the roster rules.
   const automatic = o.auto && !named.left && !named.right;
   o.rosterNotices = [];
@@ -916,9 +920,6 @@ async function main() {
   }
   if (seated.some(id => id.startsWith('local:'))) {
     try {
-      if (o.code && (!o.writeScope || missing || o.turns === 1 || seated.every(id => id.startsWith('local:')))) {
-        throw new Error('Local players can only play chat without --write-scope and an explicit non-local reviewer for at least two turns.');
-      }
       o.clean = apiKeys.localRedactor();
       task = o.clean(task);
       o.localAgents = {};
@@ -942,12 +943,13 @@ async function main() {
   return matchWithHistory(o, task, piped);
 }
 
-async function signedPlayers(usage, top, keepKeys = false) {
+async function signedPlayers(usage, top, keepKeys = false, namedGemini = false) {
   const available = [], automatic = [], signedOut = new Map();
   let known;
   try { known = playerIds(); } catch { known = Object.keys(AGENTS); }
   for (const id of known) {
-    if (id === 'gemini' && (agyContention() || (top && probeStatus('gemini-code', null) === 'no_pass'))) continue;
+    // A named seat gets its proof decision after replacement. Never offer an unchecked substitute.
+    if (id === 'gemini' && (agyContention() || (!namedGemini && top && probeStatus('gemini-code', null) === 'no_pass'))) continue;
     try {
       const agent = player(id);
       if (!pinCli(agent.bin)) continue;
@@ -958,6 +960,7 @@ async function signedPlayers(usage, top, keepKeys = false) {
       if (signed === false) signedOut.set(id, agent);
       if (signed !== true || usage.refusal(id)) continue;
       available.push(id);
+      if (namedGemini && id === 'gemini') continue;
       if (method === 'api_key' || usage.overage(id) || (keepKeys && isNamedPlayer(id))) continue;
       if (keepKeys && agent.bin === 'codex' && (process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY)) continue;
       automatic.push(id);
@@ -983,7 +986,8 @@ async function replaceCappedClaude(o, named, task, piped) {
     try { top = findRepoTop(process.cwd()); } catch { return; }
     if (!top || writableConfigDirs(top).length || inWritable(path.join(os.homedir(), '.spar', 'usage.json'), top)) return;
   }
-  const { available, automatic: ready, signedOut } = await signedPlayers(usage, top, o.keepKeys);
+  const namedGemini = o.code && sides.some(side => named[side] && o[side] === 'gemini');
+  const { available, automatic: ready, signedOut } = await signedPlayers(usage, top, o.keepKeys, namedGemini);
   const reason = usage.weekly('claude');
   if (!reason) return;
   const alternatives = () => workingPlayers(usage, top, available);
@@ -1306,10 +1310,6 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
       return refuse('busy');
     }
   }
-  if (o.code && [o.left, o.right].includes('gemini') && probeStatus('gemini-code', null) === 'no_pass') {
-    ui.say(c.red(`  ${geminiCodeRefusal(null)}`));
-    return refuse('gemini_code_unverified');
-  }
   if (o.keepKeys && [o.left, o.right].some(isNamedPlayer)) {
     ui.say(c.red('  --use-api-keys cannot be used with named player profiles. Run named players on your plans.'));
     return refuse('named_profile_api_keys', 2);
@@ -1322,6 +1322,12 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   }
   catch (e) { ui.say(c.red(`  ${e.message}`)); return refuse(e.message, 2); }
 
+  const interactive = !o.auto && !piped && ui.TTY && !!process.stdin.isTTY;
+  const geminiPlays = o.code && matchSchedule({ ...o, interactive }, [L, R]).players.some(a => a.id === 'gemini');
+  if (geminiPlays && probeStatus('gemini-code', null) === 'no_pass') {
+    ui.say(c.red(`  ${geminiCodeRefusal(null)}`));
+    return refuse('gemini_code_unverified');
+  }
   const materials = [];
   for (const f of o.files) {
     try {
@@ -1408,7 +1414,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
       }
       a.configDir = real;
     }
-    if ([L, R].some(a => a.id === 'gemini')) {
+    if (geminiPlays) {
       let agyVersion;
       try { agyVersion = cliVersion('agy', { throwIfBusy: true, throwIfTimeout: true }); }
       catch (error) {
@@ -1420,6 +1426,8 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
         ui.say(c.red(`  ${refusal}`));
         return refuse(agyVersion ? 'gemini_code_stale_probe' : 'gemini_code_unverified');
       }
+    }
+    if ([L, R].some(a => a.id === 'gemini')) {
       // A repo inside a folder the Gemini sandbox denies, or an agy inside a folder a turn can write.
       const where = geminiCodePreflight(top, { extraDeny: geminiCodeExtraDeny([L, R]) });
       if (where) { ui.say(c.red(`  ${where}`)); return refuse('gemini_code_location'); }
@@ -1491,7 +1499,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   if (live) recall.lookups = live.lookups;
   const opts = {
     task, materials, left: o.left, right: o.right, leftAgent: L, rightAgent: R, code: o.code, web: o.web, webExplicit: o.webExplicit, turns: o.turns,
-    interactive: !o.auto && !piped && ui.TTY && !!process.stdin.isTTY,
+    interactive,
     models: o.models, efforts: o.efforts, keepKeys: o.keepKeys, allowDirty: o.allowDirty, writeScope: o.writeScope, allowManagedClaude: o.allowManagedClaude,
     user: USER, cwd: process.cwd(), spar: SPAR, history, persistHistory, noHistory: o.noHistory,
     rosterNotices: o.rosterNotices, alternatives: usage => workingPlayers(usage, top, undefined, o.keepKeys),
