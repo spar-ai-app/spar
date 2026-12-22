@@ -20,6 +20,11 @@
 - On terminal, connector, phone and remote, including PC and named accounts, Codex chat must disable shell, unified exec and code mode with either web setting. In lib/agents.js an image adds input only. Generation and code turns stay separate.
 - In lib/connector-recipes.js reject command and exec events even with refusal evidence. The recipe 7 refusal exception below now applies only to diagnostic probes. Discard failed replies and history text. No data migration.
 - Test fake image review, flags, late commands, refused exec, Claude's empty tool list and Gemini's command restrictions. If a CLI cannot review under these restrictions, fail the review and keep the generated image.
+## 2026-12-21 Claude usage readings
+
+- In lib/usage.js keep verified and unverified windows per profile and index verified readings by hashed subscription ID. Keep latest for existing overage behavior and backward compatibility.
+- Classify old latest entries on read. Save changes under the existing lock. No-history observations stay in memory.
+- Test fresh processes for partial events, account changes, shared profiles, API keys, inconclusive maxima, resets and literal old JSON. Terminal and connector lists on PC, phone and remote share the report for every Claude profile. Other providers and gates stay unchanged.
 
 ## 2026-12-20 Windows CLI fixes
 

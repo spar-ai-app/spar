@@ -1,0 +1,10 @@
+{
+  "claude": {
+    "latest": {"observedAt":1700000000000,"status":"allowed","rateLimitType":"seven_day","windows":[{"name":"seven_day","used":85,"reset":1700000100}],"reset":1700000100,"paid":false,"blocks":false,"read_at":"2023-11-14T22:13:20.000Z","account":"Max","accountId":"559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd"},
+    "blocks": {}
+  },
+  "claude@work": {
+    "latest": {"observedAt":1700000000000,"status":"allowed","rateLimitType":"five_hour","windows":[{"name":"five_hour","used":75,"reset":1700000050}],"reset":1700000050,"paid":false,"blocks":false,"read_at":"2023-11-14T22:13:20.000Z","account":"account unknown"},
+    "blocks": {}
+  }
+}

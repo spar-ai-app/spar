@@ -384,3 +384,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Keep applied settlement IDs for the full replay history. A rolling list lets old log entries charge the ledger again.
 - A spend log error in a finally block can replace a paid reply. Report the missing entry separately from settlement.
 - Git stores only the executable distinction for regular files. Check filesystem special bits separately and use `git ls-files -v -s` for assume-unchanged and skip-worktree flags.
+- Five-minute reset drift can overlap across three readings. Keep candidates near the furthest reset so merging in a different order cannot lose the eventual winner.
