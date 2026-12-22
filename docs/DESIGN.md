@@ -75,6 +75,12 @@ The harness runs `git init` and `git commit --allow-empty` once per group (`test
 - Terminal chat, code, PC, connector, remote, phone, image, capture and probes must give each CLI only its own sign-in on macOS, Linux and Windows. Keep existing named account and key restrictions.
 - In lib/run.js filter the final environment and rebuild Git pairs from present indices only. Preserve empty and null file overrides. Custom paths lose their settings. No stored data changes.
 - Test both leaks before editing production code in test/player-env.js. Check every tracked launch, Windows casing, sparse pairs, invalid counts and repeated filtering.
+## 2026-12-22 Player folder messages
+
+- Only bare Gemini reports contention. Only named Claude and Codex profiles get folder errors per row. A refused ~/.spar produces a list warning.
+- Preserve lookup failures in players.js. Only a missing profile path means setup is needed. Keep folder policy unchanged and never execute repair commands.
+- Show mode or recognized ACL details on PC, terminal, players list and doctor. Use home-relative paths and controlled text for chat, connector, remote and phone through hub/runs.js. Keep readable accounts in partial listings.
+- Test missing profiles, read and write grants, unreadable ACLs, unknown failures and real Unix modes. No stored data changes. Revert the message changes to roll back.
 
 ## 2026-12-21 Paid replies and settlement replay
 

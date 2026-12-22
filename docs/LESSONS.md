@@ -3,6 +3,8 @@
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
 - Resetting Git helpers leaves earlier environment values readable. Test what each child inherits as well as what Git uses.
+- Test doctor exit status with missing, empty and populated profile folders when ~/.spar permissions fail.
+- Keep listing warnings separate from player discovery. Check for the profiles folder before enforcing storage permissions in playerIds().
 - Keep staged tests inside the host test profile. A reviewer with file or command tools can expose private data even when it only runs tests.
 - Test Windows CLI lookup through the shared launcher and pass PowerShell split arguments separately in CLI tests.
 - Verify rollback against both snapshots, including absent targets.
@@ -396,3 +398,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Check full slots and repeated tasks before recording a burst pause. Test the deadline with a controlled clock through each shared adapter.
 - A pseudo-terminal can have both TTY flags set inside an AI session. Check session markers for guard edits.
 - Check SQLite query plans on large histories. Selecting only IDs from a view can still scan every message body page.
+- Preserve the reason for a player lookup failure. A folder privacy refusal does not tell you whether the account exists.

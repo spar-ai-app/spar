@@ -36,6 +36,9 @@ process.on('exit', () => fs.rmSync(TEST_TEMP, { recursive: true, force: true }))
   ok('lint: code style rules');
   require('./lint')(ok);
   require('./error-log-guard-test')(ok);
+  const ids = spawnSync(process.execPath, [path.join(__dirname, 'player-ids.js')], { encoding: 'utf8' });
+  assert.equal(ids.status, 0, ids.stderr || String(ids.error));
+  ok('player discovery matches the base folder rules and keeps listing warnings');
   const stop = spawnSync(process.execPath, [path.join(__dirname, 'stop.js')], { encoding: 'utf8', timeout: 60000 });
   assert.equal(stop.status, 0, stop.stdout + stop.stderr);
   ok('durable stop switch');
@@ -1371,6 +1374,19 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
     assert.equal(profileModels.status, 0, profileModels.stderr);
     assert.deepEqual(configs(profileModels).filter(([, op]) => op === 'play').map(([, , dir]) => dir),
       [personal, work, personal, work]);
+    if (hasSqlite) {
+      for (const platform of new Set([process.platform, 'win32'])) {
+        const home = fs.mkdtempSync(path.join(profileHome, 'owner-'));
+        const result = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
+          path.join(__dirname, 'fakes', 'profile-connector.js'), platform], {
+          encoding: 'utf8', timeout: 60000,
+          env: { ...process.env, HOME: home, USERPROFILE: home, FAKE_STATE: home, SPAR_HUB_DIR: path.join(home, 'hub'),
+            PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH },
+        });
+        assert.equal(result.status, 0, result.stderr || String(result.error));
+      }
+      ok('MCP distinguishes missing players, folder repairs and lookup failures');
+    }
     const quotedHome = path.join(profileHome, "O'‘’‚‛Connor");
     fs.mkdirSync(quotedHome);
     // Exercise the Windows hint generator on every test platform without launching a CLI.
@@ -1386,38 +1402,8 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
         try {
           process.env.PATH = fakePath;
           process.env.Path = fakePath;
-          require('./lib/run').IS_WIN = true;
-          os.userInfo = () => ({ username: 'Test User' });
-          os.homedir = () => process.env.HOME;
-          const account = 'TEST' + String.fromCharCode(92) + 'Test User';
-          const acls = new Map();
-          const setAcl = (dir, acl) => {
-            const before = fs.statSync(dir, { bigint: true }).ctimeNs;
-            acls.set(dir, acl);
-            // NTFS updates the directory change time when its ACL changes.
-            const child = fs.mkdtempSync(path.join(dir, 'acl-change-'));
-            fs.rmdirSync(child);
-            if (fs.statSync(dir, { bigint: true }).ctimeNs === before) {
-              require('./lib/players').clearWindowsAclCacheForTest();
-            }
-          };
-          let failGrant = false;
-          const summary = '\\r\\n\\r\\nSuccessfully processed 1 files; Failed processing 0 files\\r\\n';
-          require('child_process').spawnSync = (file, args, options) => {
-            assert.equal(options.shell, false);
-            if (file.endsWith('whoami.exe')) return { status: 0, stdout: account + '\\r\\n', stderr: '' };
-            assert.ok(file.endsWith('icacls.exe'));
-            const [dir, ...flags] = args;
-            if (flags.length && failGrant) return { status: 5, stdout: '', stderr: 'Access is denied.' };
-            if (flags.length) {
-              assert.deepEqual(flags, ['/inheritance:r', '/grant:r', account + ':(OI)(CI)F',
-                '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F']);
-              assert.equal(acls.has(dir), false);
-              setAcl(dir, ' ' + account + ':(OI)(CI)(F)' +
-                '\\r\\n    *S-1-5-18:(OI)(CI)(F)\\r\\n    S-1-5-32-544:(OI)(CI)(F)');
-            }
-            return { status: 0, stdout: dir + acls.get(dir) + summary, stderr: '' };
-          };
+          const fixture = require('./test/fakes/profile-connector')();
+          const { account, acls, setAcl } = fixture;
           let chatSettings;
           require('./lib/run').runCli = async (bin, args) => {
             assert.equal(bin, 'claude');
@@ -1449,25 +1435,52 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
           await runPlayers(['add', 'claude', 'quotes'], console.log);
           assert.equal(acls.size, 4);
           await runPlayers(['add', 'codex', 'quotes'], () => {});
-          failGrant = true;
+          fixture.failGrant = true;
           await assert.rejects(runPlayers(['add', 'codex', 'retry'], console.log), /cannot verify a private Windows ACL/i);
           assert.throws(() => player('codex@retry'), /profile folder is missing/);
-          failGrant = false;
+          fixture.failGrant = false;
           await runPlayers(['add', 'codex', 'retry'], () => {});
           assert.equal(acls.size, 5);
           const codex = player('codex@quotes');
           assert.match(codex.login, /^PowerShell command: & /);
           const homeAce = acls.get(sparHome);
           setAcl(sparHome, undefined);
-          await assert.rejects(runPlayers(['list'], console.log), /private Windows ACL/i);
+          const output = [];
+          await runPlayers(['list'], line => output.push(line));
+          assert.equal(output.filter(line => /private Windows ACL/.test(line)).length, 1);
+          assert.ok(output.some(line => line.startsWith('claude |')));
+          assert.ok(!output.some(line => line.includes('@quotes')));
+          const check = pattern => assert.throws(() => player('codex@quotes'), pattern);
+          check(/private Windows ACL.*%USERPROFILE%.*[.]spar/);
+          for (const [right, kind] of [['R', 'read'], ['W', 'write']]) {
+            setAcl(sparHome, homeAce + "\\r\\n    App's Group:(" + right + ")");
+            check(new RegExp("private Windows ACL.*%USERPROFILE%.*[.]spar.*" + kind + ".*icacls.*[$]env:USERPROFILE.*[.]spar.* /remove:g 'App''s Group'", 'i'));
+          }
+          setAcl(sparHome, homeAce);
+          assert.throws(() => player('codex@missing'), /profile folder is missing/);
+          const lstat = fs.lstatSync;
+          fs.lstatSync = (dir, ...args) => {
+            if (dir === sparHome) throw new Error('secret ' + dir);
+            return lstat(dir, ...args);
+          };
+          try { check(/cannot check/i); } finally { fs.lstatSync = lstat; }
+          setAcl(sparHome, undefined);
           await assert.rejects(runPlayers(['add', 'codex', 'quotes'], console.log), /private Windows ACL/i);
           const registry = path.dirname(codex.configDir);
           fs.renameSync(registry, registry + '-aside');
-          await runPlayers(['list'], () => {});
+          const noRegistry = [];
+          await runPlayers(['list'], line => noRegistry.push(line));
+          assert.match(noRegistry[0], /private Windows ACL/);
           fs.renameSync(registry + '-aside', registry);
           setAcl(sparHome, homeAce);
           const dir = codex.configDir;
           const ace = acls.get(dir);
+          setAcl(dir, ace + '\\r\\n    S-1-1-0:(I)(RX)');
+          check(/read and execute.*inheritance:d.*remove:g '[*]S-1-1-0'/);
+          const partial = [];
+          await runPlayers(['list'], line => partial.push(line));
+          assert.ok(partial.some(line => line.startsWith('claude@quotes |')));
+          assert.equal(partial.filter(line => line.includes('/remove:g')).length, 1);
           for (const unexpected of [
             ace + '\\r\\n    Everyone:(RX)',
             ' OTHER' + String.fromCharCode(92) + 'Test User:(OI)(CI)(F)',
@@ -1508,6 +1521,22 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
     }
     ok('Windows profiles verify private ACLs and label PowerShell login hints');
 
+    const windowsHost = process.platform === 'win32';
+    if (windowsHost || process.getuid() !== 0) {
+      const icacls = (...args) => require('child_process').execFileSync('icacls.exe', [profiles, ...args]);
+      try {
+        if (windowsHost) icacls('/deny', '*S-1-1-0:(RD)');
+        else fs.chmodSync(profiles, 0);
+        assert.throws(() => fs.readdirSync(profiles), { code: /^(EACCES|EPERM)$/ });
+        r = run(['doctor'], { env });
+        assert.equal(r.status, 1, r.stderr);
+        assert.match(r.stderr, /^  ✗ .*?(?:private Windows ACL.*profiles|Cannot check named player folders)/m);
+      } finally {
+        if (windowsHost) icacls('/remove:d', '*S-1-1-0');
+        else fs.chmodSync(profiles, 0o700);
+      }
+      assert.ok(fs.readdirSync(profiles).includes('claude-personal'));
+    }
     if (process.platform !== 'win32') {
       const sparHome = path.dirname(profiles);
       for (const dir of [fs.realpathSync(profileHome), sparHome, profiles, personal]) {
@@ -1534,8 +1563,30 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
         assert.ok(r.stderr.includes(`${sparHome} must not be writable by group or others`), r.stderr);
       }
       fs.chmodSync(sparHome, 0o755);
+      for (const mode of [0o750, 0o720]) {
+        fs.chmodSync(profiles, mode);
+        const hint = '0' + mode.toString(8) + '). Run chmod 700 ~/.spar/profiles';
+        for (const args of [['players', 'list'], ['doctor'], ['--left', 'claude@personal', 'x']]) {
+          r = run(args, { env });
+          assert.ok((r.stdout + r.stderr).includes(hint), r.stdout + r.stderr);
+          if (args[0] === 'players') {
+            assert.equal(r.status, 0);
+            assert.match(r.stderr, /claude \|/);
+            assert.equal(r.stderr.split(hint).length, 2);
+          }
+        }
+        assert.equal(fs.statSync(profiles).mode & 0o777, mode);
+      }
+      fs.chmodSync(profiles, 0o700);
       fs.chmodSync(profileHome, 0o770);
       r = run(['players', 'list'], { env });
+      assert.equal(r.status, 2, r.stderr);
+      assert.match(r.stderr, /must not be writable by group or others.*chmod go-w ~/);
+      for (const id of ['claude', 'gemini', 'codex']) {
+        assert.ok(r.stderr.includes(`${id} | ${id} | subscription sign-in | sign-in unknown | usage unknown`), r.stderr);
+      }
+      assert.doesNotMatch(r.stderr, /claude@personal/);
+      r = run(['players', 'add', 'claude', 'personal'], { env });
       assert.equal(r.status, 2, r.stderr);
       assert.match(r.stderr, /must not be writable by group or others/);
       fs.chmodSync(profileHome, 0o700);
