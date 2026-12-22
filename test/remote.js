@@ -625,17 +625,19 @@ async function testRemote(ok = console.log, { http = true } = {}) {
       entry.client_name === b && entry.client_version === null && entry.capabilities_declared === false));
     assert.ok(entries.some(entry => entry.client_id === b && entry.tool === 'spar_create_checkpoint' &&
       entry.project === 'fake-harbor' && entry.result === 'ok' && entry.bytes > 0));
-    // The sign-in save that failed above answered 503. The audit says why, with the error class only.
+    // The failed save ran on the public /authorize route and threw an Error without a code.
     const unavailableEntries = entries.filter(entry => entry.event === 'unavailable');
-    assert.deepEqual(unavailableEntries.map(entry => [entry.site, entry.error_class, entry.generation, entry.switched_ms_ago, entry.method]),
-      [['bridge_exception', 'Error', 1, null, 'unknown']]);
+    assert.deepEqual(unavailableEntries.map(entry => [
+      entry.site, entry.error_class, entry.generation, entry.switched_ms_ago, entry.method, entry.stage, entry.error_code
+    ]), [['bridge_exception', 'Error', 1, null, 'unknown', 'public', 'other']]);
     for (const entry of entries) {
       assert.deepEqual(Object.keys(entry), entry.event === 'initialize'
         ? ['time', 'client_id', 'event', 'client_name', 'client_version', 'capabilities_declared', 'capabilities']
         : entry.event === 'tools_list'
           ? ['time', 'client_id', 'event', 'tools_hash']
           : entry.event === 'unavailable'
-            ? ['time', 'client_id', 'event', 'site', 'generation', 'switched_ms_ago', 'method', 'error_class']
+            ? ['time', 'client_id', 'event', 'site', 'generation', 'switched_ms_ago', 'method',
+              ...(entry.site === 'bridge_exception' ? ['stage', 'error_code'] : []), 'error_class']
           : ['time', 'client_id', 'tool', 'project', 'result', 'bytes', 'progress_token', 'accept', 'protocol_version', 'response', 'progress_sent', ...(['spar_search_history', 'spar_search_memory', 'spar_search_project_files'].includes(entry.tool) ? ['query_length'] : [])]);
     }
     if (process.platform !== 'win32') assert.equal(fs.statSync(auditPath).mode & 0o777, 0o600);

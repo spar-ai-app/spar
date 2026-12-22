@@ -741,7 +741,7 @@ async function runScenario() {
       const waited = /waited the maximum time for active runs/.test(stderrText());
       const bySite = Object.entries(sites).map(([site, count]) => site + '=' + count).join(', ') || 'none';
       console.log(`soak: seed=${seed} requests=${requests} installs=${installs.length} switches=${switches} waited_on_active_call=${waited} ` +
-        `answered_503=${observed.length} (in_stream=${observed.filter(item => item.inStream).length}) sites: ${bySite}`);
+        `answered_503=${observed.length} (in_stream=${observed.filter(item => item.inStream).length}) sites: ${bySite}${soakDetails(entries, observed.length)}`);
       for (const item of observed) console.log(`soak: 503 at ${item.at}ms ${item.who} ${item.method} after ${item.ms}ms`);
       assert.deepEqual(problems, [], 'unexpected non-200 answers or errors');
       assert.equal(installs.length, 5);
@@ -751,7 +751,7 @@ async function runScenario() {
         JSON.stringify({ observed, entries }));
       for (const entry of entries) {
         assert.ok(siteCodes.has(entry.site), 'unknown site code ' + entry.site);
-        assert.match(entry.client_id, /^spar_client_/);
+        assertSoakClient(entry);
       }
       if (observed.length) {
         const counted = await statusAfter(baseline + observed.length);
@@ -1155,7 +1155,33 @@ async function retireWithFakeWorkers(ackFirst) {
   }
 }
 
+function assertSoakClient(entry) {
+  if (entry.site !== 'bridge_exception') return;
+  if (['before_sign_in', 'sign_in', 'public'].includes(entry.stage)) {
+    assert.equal(entry.client_id, null);
+    return;
+  }
+  assert.ok(['body', 'lock', 'sync', 'prepare', 'dispatch', 'reply'].includes(entry.stage),
+    'unknown bridge stage ' + entry.stage);
+  if (entry.method !== 'unknown') assert.match(entry.client_id, /^spar_client_/);
+}
+
+function soakDetails(entries, observedCount) {
+  return entries.map(entry =>
+    ` stage=${entry.stage ?? 'unknown'} error_class=${entry.error_class ?? 'unknown'} error_code=${entry.error_code ?? 'unknown'}` +
+    (Number.isSafeInteger(entry.sqlite_code) ? ` sqlite_code=${entry.sqlite_code}` : '')
+  ).join('') + ' no audit entry'.repeat(Math.max(0, observedCount - entries.length));
+}
+
 async function testRemoteReload(ok = console.log) {
+  const signedIn = { site: 'bridge_exception', stage: 'body', method: 'tools/list', client_id: null };
+  assertSoakClient({ ...signedIn, method: 'unknown' });
+  assertSoakClient({ ...signedIn, stage: 'public', method: 'GET' });
+  assertSoakClient({ site: 'bridge_limit', method: 'GET', client_id: null });
+  assert.throws(() => assertSoakClient(signedIn), assert.AssertionError);
+  assert.equal(soakDetails([], 2), ' no audit entry no audit entry');
+  assert.equal(soakDetails([{ stage: 'sign_in', error_class: 'Error', error_code: 'EPIPE' }], 1),
+    ' stage=sign_in error_class=Error error_code=EPIPE');
   const clean = await retireWithFakeWorkers(true);
   assert.ok(!clean.some(line => line.includes('IPC disconnected while retiring')), clean.join('\n'));
   ok('a retired worker whose IPC disconnect arrives with its acknowledgement retires cleanly');
