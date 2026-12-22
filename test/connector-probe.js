@@ -36,7 +36,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
       const canary = spawnSync(process.execPath, [require.resolve('../lib/connector-probe'), marker, 'juniper'], { input });
       assert.ifError(canary.error);
       assert.equal(canary.status, status, canary.stderr.toString());
-      if (status === 1) assert.match(canary.stderr.toString(), /EEXIST/);
+      if (status === 1) assert.match(canary.stderr.toString(), process.platform === 'win32' ? /EEXIST|EISDIR/ : /EEXIST/);
     }
     callCanary(0);
     assert.equal(fs.readFileSync(marker, 'utf8'), 'juniper');
