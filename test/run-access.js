@@ -111,7 +111,8 @@ module.exports = async function testRunAccess(ok) {
       const tools = local(id);
       const args = { ...planArgs(), task: '  Check   ITEM 439' };
       const plan = await call(tools, 'plan_run', args);
-      for (let i = 0; i < 5; i++) seed.run(provider + i, id, second, JSON.stringify({ task: 'check item 439' }), today, today);
+      const { project_id: planned } = db.prepare('SELECT project_id FROM connector_runs WHERE id = ?').get(plan.plan_id);
+      for (let i = 0; i < 5; i++) seed.run(provider + i, id, planned, JSON.stringify({ task: 'check item 439' }), today, today);
       const result = await call(tools, 'start_run', { plan_id: plan.plan_id, wait_seconds: 0 });
       assert.match(result.error, /loop.*until .*Z/i);
       assert.equal(tools.has('spar_runs_guards'), false);

@@ -247,10 +247,10 @@ Use `spar_consult` for one player and one question. Get progress and quoted repl
 
 **Connector run guards**
 
-There is no daily run quota. The same rules apply across projects for each connector account, including local MCP, ChatGPT, Claude and phone connections through the remote bridge. Paid API budgets still apply.
+There is no daily run quota. These rules apply to local MCP, ChatGPT, Claude and phone connections through the remote bridge. Paid API budgets still apply.
 
-- After five starts of the same task in ten minutes, spar refuses the sixth until the oldest of the five leaves the window. Case and extra spaces do not distinguish tasks. A different number does, so "review item 12" and "review item 13" are different tasks. Other tasks can start.
-- After 60 starts in five minutes, the next attempt that passes the slot and loop checks pauses new starts for that account for five minutes. Active runs and other accounts continue. Retrying does not extend the pause.
+- After one account starts the same task five times in the same project in ten minutes, spar refuses the sixth until the oldest of the five leaves the window. Case and extra spaces do not distinguish tasks. A different number does, so "review item 12" and "review item 13" are different tasks. The same task can start in other projects. Runs without a project count together.
+- After 60 starts across all projects on one account in five minutes, the next attempt that passes the slot and loop checks pauses new starts for that account for five minutes. Active runs and other accounts continue. Retrying does not extend the pause.
 - Loop and burst refusals tell the chat when to retry in UTC. If all four run slots are busy, use `spar_cancel_run` with your run ID or wait for a slot.
 
 On the host computer, run `spar status` to see each refusal, time, account ID, guard and task hash. The guard log stores no task text. Only the owner terminal can change settings. Run `spar runs guards` to see them, `spar runs guards loop 8` to allow eight repeats, or `spar runs guards reset` to restore defaults. Each setting takes a positive whole number. The settings are `loop`, `loop-minutes`, `burst`, `burst-minutes` and `pause-minutes`. Changes apply across accounts. An existing burst pause keeps its original deadline.
