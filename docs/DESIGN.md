@@ -13,6 +13,20 @@
 - In test/remote-unavailable.js force all eight stages and check privacy and identity. In test/remote-reload.js require before_sign_in or sign_in for exceptions without identity and keep the client check after sign-in.
 - Change execution only with a reproducing test that proves the cause and counts one tool execution. No general retry. Existing audit lines need no migration.
 
+## 2026-12-22 SAVE-LOCKED
+
+- Terminal, PC, chat connector, phone and remote saves for every account and provider must keep the same release decisions without building import lists per message.
+- In quarantine.js check both IDs with indexed NOT EXISTS. A fresh insert cannot prove local provenance for its parent or rule out a pre-existing key.
+- In store.js install a nonunique (type, local_id) index before the v12 backfill and on existing writable v12 hubs. Use transactional, idempotent DDL with no version bump, payload change or read-only writes. Older clients can maintain the index. Rollback can leave it in place.
+- On writable open, read sqlite_schema first. An existing import_local needs no write lock. If missing, recheck the version under BEGIN IMMEDIATE before creating it. Only SQLITE_BUSY defers the optional install to the next writable open. Migration still requires the index.
+- Compare markRun and migration with the old SQL across provenance, JSON, native IDs, local-only and NULL cases. Check EXPLAIN QUERY PLAN on fresh and upgraded hubs. Measure reopen separately and audit related save and sync queries.
+
+### Save audit and measurements
+
+- lib/hub/matches.js:179 and lib/hub/artifacts.js:103 both call lib/hub/quarantine.js:31-32. These were the only per-message NOT IN lists in writes. The chat and code paths share the fix. Capture cleanup at lib/hub/capture-gemini.js:87-89 uses attachment IDs for one message and a direct key delete. Sync receive at lib/hub/sync-data.js:510 and lib/hub/sync-merge.js:82 uses bounded deletion or equality.
+- Other NOT IN subqueries remain unchanged. lib/hub/sync-files.js:11 counts attachments once for a read-only diagnostic, lib/hub/sync-data.js:196 filters an outgoing snapshot page against local_only_messages and lib/hub/continuity.js:151 reads a JSON argument.
+- lib/hub/store.js:314 and :546 gate the backfill on upgrade from before v12. On Node 25.3 with 295,435 synthetic short messages (two eligible) and 80,214 message keys, two markRun calls in a write transaction went from 69 ms to 0.16 to 0.75 ms. The index took 45 ms to build once. Before the fix a forced backfill took 58 to 59 ms, including the import lists. Two ordinary reopens took 4 to 5 ms and called it zero times. These are observations, not test thresholds.
+
 ## 2026-12-22 Windows CI regressions
 
 - For every provider and account on terminal, PC, chat connector, phone and remote, probe profiles first. Only ENOENT on the first profiles lstat means built-ins without a parent ACL check, warning or notice. Active matches, usage and local players retain their own checks.
