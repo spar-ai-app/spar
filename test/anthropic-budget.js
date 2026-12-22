@@ -139,6 +139,58 @@ module.exports = async ok => {
     };
     const make = model => anthropic.makePlayer(model, { keyReader, fetch });
 
+    {
+      const write = fs.writeSync;
+      const warnings = [];
+      console.error = message => warnings.push(message);
+      fs.writeSync = (fd, data, ...args) => {
+        if (String(data).includes('"cost_usd"')) throw new Error('spend log full');
+        return write(fd, data, ...args);
+      };
+      try {
+        const reply = await budget.charge('fake', 10, () => async (until, settle) => {
+          settle({ cost: 5 });
+          return 'answer';
+        }).catch(error => error.message);
+        assert.equal(readBudget().spent_usd, 5 / budget.scale);
+        assert.equal(reply, 'answer');
+        assert.equal(warnings.length, 1);
+        assert.match(warnings[0], /spend log.*missing/);
+        const result = await make('claude-haiku-5-5').play({ prompt: 'Question', connector: true });
+        assert.equal(result.text, 'Plain answer.');
+        assert.equal(result.warnings.length, 1);
+        assert.match(result.warnings[0], /spend log.*missing/);
+        assert.equal(warnings.length, 1);
+        assert.equal(nano(readBudget().spent_usd), 5 + nano(result.cost));
+      } finally {
+        fs.writeSync = write;
+        console.error = originalError;
+      }
+      fs.unlinkSync(file);
+      fs.unlinkSync(log);
+      configure(['--cap', '100', '--until', until()], () => {});
+      requests.length = 0;
+      ok('a missing spend log line preserves settled replies and warns once');
+    }
+
+    // Two fresh processes replay the same persistent log on every pass.
+    const run = require('util').promisify(require('child_process').execFile);
+    const replay = `require(process.argv[1]).configure(['--off'], () => {})`;
+    for (const count of [1, 50, 51, 200]) {
+      const lines = Array.from({ length: count }, () => JSON.stringify({ settle_failed: true,
+        reservation_id: require('crypto').randomUUID(), reservation: 1, cost: 2, exceeded_bound: true }));
+      fs.writeFileSync(log, lines.join('\n') + '\n', { mode: 0o600 });
+      const before = nano(readBudget().spent_usd);
+      for (let pass = 1; pass <= 3; pass++) {
+        const child = () => run(process.execPath, ['-e', replay, require.resolve('../lib/anthropic-budget')]);
+        await Promise.all([child(), child()]);
+        assert.equal(nano(readBudget().spent_usd), before + count, `${count} settlements, pass ${pass}`);
+      }
+      fs.unlinkSync(file);
+      fs.unlinkSync(log);
+      configure(['--cap', '100', '--until', until()], () => {});
+    }
+    ok('two processes replay 1, 50, 51 and 200 failed settlements three times without double counting');
     for (const model of anthropic.models) {
       const maxTokens = 128000;
       const thinking = model === 'claude-opus-5-5' || model === 'claude-sonnet-5-5';
