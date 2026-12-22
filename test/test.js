@@ -400,6 +400,7 @@ const modelsIn = call => call.args.flatMap((arg, i) => arg === '--model' ? [call
 
 require('./image')(ok, run, hasSqlite);
 require('./usage')(ok);
+require('./weekly')(ok, run);
 if (process.platform !== 'win32') {
   const launcher = spawnSync(process.execPath, [path.join(__dirname, 'gemini-launcher.js')], { encoding: 'utf8', timeout: 30000 });
   assert.equal(launcher.status, 0, launcher.stderr || launcher.error?.message);

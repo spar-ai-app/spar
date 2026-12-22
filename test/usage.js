@@ -23,6 +23,8 @@ module.exports = function testUsage(ok) {
   const reset = Math.floor(Date.now() / 1000) + 3600;
   const claude = structuredClone(fixture.claude);
   claude.rate_limit_info.resetsAt = claude.rate_limit_info.unifiedWindows.seven_day.resetsAt = reset;
+  // Exercise paid overage independently of the subscription cap.
+  claude.rate_limit_info.unifiedWindows.seven_day.utilization = 0.79;
   claude.prompt = 'private task';
   const codex = structuredClone(fixture.codex);
   codex.payload.rate_limits.primary.resets_at = codex.payload.rate_limits.secondary.resets_at = reset;
@@ -112,7 +114,9 @@ module.exports = function testUsage(ok) {
       }
       const cycle = createUsage({ home, memoryOnly: true, now: () => time });
       cycle.observe('claude', weekly(85, 0));
+      assert.match(cycle.weekly('claude'), /85%/);
       cycle.observe('claude', weekly(10, 604800));
+      assert.equal(cycle.weekly('claude'), undefined);
       assert.equal(cycle.applicable('claude').windows[0].used, 10);
       cycle.observe('claude', weekly(20));
       assert.deepEqual(cycle.applicable('claude').windows, [{ name: 'seven_day', used: 20, reset: null }]);
@@ -378,20 +382,23 @@ module.exports = function testUsage(ok) {
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, message);
     assert.doesNotMatch(result.stderr, /MATCH REPORT/);
-    assert.match(run(['players', 'list']).stderr, /seven_day 100% used, resets .+, on paid overage/);
-    assert.match(run(['doctor']).stderr, /claude usage: seven_day 100% used, resets .+, on paid overage/);
-    assert.match(run(['usage']).stderr, /seven_day 100% used, resets .+, on paid overage, read 0 min ago, Max/);
+    assert.match(run(['players', 'list']).stderr, /seven_day 79% used, resets .+, on paid overage/);
+    assert.match(run(['doctor']).stderr, /claude usage: seven_day 79% used, resets .+, on paid overage/);
+    assert.match(run(['usage']).stderr, /seven_day 79% used, resets .+, on paid overage, read 0 min ago, Max/);
     ok('saved private usage blocks later turns and appears in list and doctor');
 
     assert.equal(run(['players', 'overage', 'claude', 'on']).status, 0);
+    claude.rate_limit_info.unifiedWindows.five_hour = { utilization: 1, resetsAt: reset };
+    createUsage({ home }).observe('claude', claude);
     result = run(match, { FAKE_CLAUDE_USAGE: JSON.stringify(claude), FAKE_CODEX_USAGE: JSON.stringify(codex) });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stderr, /2 turns ·/);
     assert.doesNotMatch(result.stderr, message);
-    assert.equal((result.stderr.match(/claude usage: seven_day 100% used, resets /g) ?? []).length, 1);
+    assert.equal((result.stderr.match(/claude usage: five_hour 100% used, resets /g) ?? []).length, 1);
     assert.match(run(['players', 'list']).stderr, /primary \(300 min\) 90% used, resets .+, secondary \(10080 min\) 22% used, resets /);
     ok('Claude overage opt-in continues play, and Codex usage and near-limit notices are shown');
 
+    delete claude.rate_limit_info.unifiedWindows.five_hour;
     const saved = fs.readFileSync(file, 'utf8');
     result = run(['--no-history', ...match], { FAKE_HISTORY_ROLLOUT: '1' });
     assert.equal(result.status, 0, result.stderr);

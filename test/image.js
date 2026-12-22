@@ -234,6 +234,20 @@ module.exports = (ok, run, hasSqlite) => {
       ok('Ctrl-C stops an active maker, removes scratch and exits 130');
     }
 
+    {
+      const file = path.join(home, '.spar', 'usage.json');
+      const previous = fs.readFileSync(file);
+      const cases = [79, 80, 85].map(percent => {
+        require('./weekly').seed(home, percent);
+        return image([], 'yes', { env: { FAKE_SIGNED_OUT: '' } });
+      });
+      fs.writeFileSync(file, previous);
+      assert.deepEqual(cases.map(result => /^claude /m.test(result.log)), [true, false, false]);
+      for (const result of cases.slice(1)) {
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stderr, /Claude is at (80|85)%.*reset.*codex/i);
+      }
+    }
     const reviewed = image([], 'yes', { env: { FAKE_SIGNED_OUT: '' } });
     assert.equal(reviewed.status, 0, reviewed.stderr);
     assert.doesNotMatch(reviewed.stderr, /Checking signed-in players|is generating the image|is reviewing the image|\x1b|\r/);

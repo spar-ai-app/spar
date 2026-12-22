@@ -729,9 +729,14 @@ module.exports = async function testRuns(ok) {
     const reset = Math.floor(Date.now() / 1000) + 3600;
     usageEvent.rate_limit_info.resetsAt = usageEvent.rate_limit_info.unifiedWindows.seven_day.resetsAt = reset;
     require('../lib/usage').claudeAccount('claude', require('./fixtures/player-usage.json').signIn);
+    usageEvent.rate_limit_info.unifiedWindows.seven_day.utilization = 0.79;
+    usage.observe('claude', usageEvent);
+    const below = (await tool('list_players', { project })).items.find(item => item.id === 'claude');
+    assert.equal(below.available, canRunClaude, 'a paused listing cannot verify a cached overage');
+    usageEvent.rate_limit_info.unifiedWindows.seven_day.utilization = 1;
     usage.observe('claude', usageEvent);
     const paid = (await tool('list_players', { project })).items.find(item => item.id === 'claude');
-    assert.equal(paid.available, canRunClaude, 'a paused listing cannot verify a cached account');
+    assert.equal(paid.available, false, 'the weekly cap applies even when sign-in is inconclusive');
     assert.equal(paid.account, 'Max');
     assert.equal(paid.age_minutes, 0);
     assert.equal(paid.stale, false);
@@ -1217,6 +1222,7 @@ module.exports = async function testRuns(ok) {
       const before = launches().length;
       fs.writeFileSync(failVersion + '.pending', '');
       const searched = await other.tool('consult', { project, player: 'claude', question: 'Search question', web: true });
+      assert.ok(searched.run_id, JSON.stringify(searched));
       await until(other.tool, searched.run_id, 'completed');
       const match = readRecord(searched.run_id);
       assert.equal(match.turns[0].attempts[0].prompt, CODING_REQUIREMENTS + '\n\n' + ANSWER_GUIDANCE + '\n\nSearch question');
@@ -1593,6 +1599,71 @@ module.exports = async function testRuns(ok) {
         const remoteClient = startClient(remoteLabel);
         await remoteClient.request('initialize', init);
         const remote = remoteClient.tool;
+        {
+          const file = path.join(root, '.spar', 'usage.json');
+          const previous = fs.existsSync(file) && fs.readFileSync(file);
+          fs.rmSync(file, { force: true });
+          const failures = [];
+          const savedPlans = new Map();
+          for (const percent of [79, 80, 85]) {
+            require('./weekly').seed(root, percent, 'claude@alias');
+            for (const label of ['Caller', remoteLabel]) {
+              for (const mode of ['relay', 'fast', 'consult']) {
+                const client = startClient(label);
+                await client.request('initialize', init);
+                const before = launches().length;
+                const args = { project, task: 'Weekly check', players: ['claude', 'claude@second'] };
+                if (mode === 'relay') {
+                  if (percent === 79) {
+                    for (const level of [79, 80, 85]) {
+                      const preview = await client.tool('plan_run', { ...args, mode: 'relay' });
+                      assert.ok(preview.plan_id, JSON.stringify(preview));
+                      savedPlans.set(label + level, preview.plan_id);
+                    }
+                  }
+                  const start = await client.tool('start_run', { plan_id: savedPlans.get(label + percent) });
+                  if (start.run_id) await until(client.tool, start.run_id, 'completed');
+                  const count = launches().length - before;
+                  if (percent === 79 ? count !== 2 : count || !start.error?.includes('Claude is at ' + percent + '%')) {
+                    failures.push([percent, label, 'stored plan', count, start.error]);
+                  }
+                }
+                const runBefore = launches().length;
+                const reply = mode === 'consult'
+                  ? await client.tool('consult', { project, player: 'claude', question: 'Weekly check' })
+                  : await client.tool('run', { ...args, mode });
+                if (reply.run_id) await until(client.tool, reply.run_id, 'completed');
+                client.child.stdin.end();
+                await client.closed;
+                const played = launches().length - runBefore;
+                const expected = mode === 'fast' ? 3 : mode === 'relay' ? 2 : 1;
+                if (percent < 80 ? played !== expected || reply.error : played || !new RegExp('Claude is at ' + percent + '%.*reset.*right now', 'i').test(reply.error) ||
+                    /right now: .*claude@second/.test(reply.error)) {
+                  failures.push([percent, label, mode, played, reply.error]);
+                }
+              }
+            }
+          }
+          assert.deepEqual(failures, []);
+          fs.unlinkSync(file);
+          const event = require('./weekly').seed(root, 79);
+          event.rate_limit_info.unifiedWindows.seven_day.utilization = 0.85;
+          const client = startClient('Caller', { FAKE_CLAUDE_USAGE: JSON.stringify(event) });
+          await client.request('initialize', init);
+          const before = launches().length;
+          const { run_id } = await client.tool('run', { project, task: 'Retain answer', mode: 'relay', players: ['claude', 'claude@second'] });
+          await until(client.tool, run_id, 'error');
+          const retained = await client.tool('get_run_result', { run_id });
+          assert.equal(retained.error_code, 'weekly_cap');
+          assert.ok(retained.reply);
+          assert.match(retained.warnings.join(' '), /85%/);
+          assert.equal(launches().length, before + 1);
+          client.child.stdin.end();
+          await client.closed;
+          if (previous) fs.writeFileSync(file, previous);
+          else fs.unlinkSync(file);
+          ok('fresh connector and phone clients enforce the weekly limit on relay, fast and consult');
+        }
         const searchReply = await remoteClient.request('tools/call', {
           name: 'spar_search_history', arguments: { query: 'Marble Finch' }
         });
@@ -2203,6 +2274,25 @@ module.exports = async function testRuns(ok) {
       const replies = record.turns[3].attempts[0].prompt.split('\n\n')[0];
       assert.deepEqual(JSON.parse(replies).peer_answers, [1, 2].map(index =>
         ({ player: roster[index], answer: record.turns[index].attempts[0].reply })));
+      const usageFile = path.join(root, '.spar', 'usage.json');
+      const savedUsage = fs.existsSync(usageFile) && fs.readFileSync(usageFile);
+      const fourth = path.join(root, '.spar', 'profiles', 'claude-fourth');
+      fs.mkdirSync(fourth, { mode: 0o700 });
+      require('./weekly').seed(root, 85, 'claude@third');
+      const fifth = path.join(root, '.spar', 'profiles', 'claude-spare');
+      fs.mkdirSync(fifth, { mode: 0o700 });
+      const fresh = startClient('Caller', { FAKE_CLAUDE_ORG: '' });
+      await fresh.request('initialize', init);
+      const substituted = await fresh.tool('plan_run', { ...params, turns: 3 });
+      const fourthSeat = await fresh.tool('plan_run', { ...params, players: [...params.players, 'claude@fourth'], turns: 4 });
+      fresh.child.stdin.end();
+      await fresh.closed;
+      fs.rmSync(fourth, { recursive: true });
+      fs.rmSync(fifth, { recursive: true });
+      if (savedUsage) fs.writeFileSync(usageFile, savedUsage);
+      else fs.unlinkSync(usageFile);
+      assert.deepEqual(fourthSeat.turn_order, [...params.players, 'claude@fourth', 'claude@spare']);
+      assert.deepEqual(substituted.turn_order, ['claude', 'claude@second', 'claude@fourth'], JSON.stringify(substituted));
       const disabled = owner('runs', 'always-player', 'off');
       assert.equal(disabled.status, 0, disabled.stderr);
       assert.deepEqual((await replacement.tool('plan_run', params)).turn_order, roster.slice(0, 2));

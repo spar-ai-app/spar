@@ -124,6 +124,19 @@ module.exports = async function testRunEngine(ok) {
         promptFor: (agent, text) => text, recordedPrompt: (agent, prompt) => prompt, systemPrompt: () => undefined,
         deadlines: options.deadlines, running: options.running };
     };
+    {
+      const ctx = context([async () => {
+        await delay(20);
+        throw Object.assign(new Error('Weekly limit'), { code: 'weekly_cap', overage: true });
+      }, async ({ signal }) => {
+        await delay(80, undefined, { signal });
+        return { text: 'Already in progress' };
+      }]);
+      await assert.rejects(runFast(ctx), { code: 'weekly_cap' });
+      assert.equal(ctx.record.turns[1].attempts[0].reply, 'Already in progress');
+      assert.equal(ctx.record.turns[0].attempts[0].launched, false);
+      ok('a weekly refusal leaves a parallel turn running and keeps its answer');
+    }
     for (const seats of [3, 4]) {
       const ctx = context(Array.from({ length: seats }, (_, index) => async () => ({ text: `Reply ${index}` })));
       await runFast(ctx);

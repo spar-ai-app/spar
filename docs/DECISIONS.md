@@ -520,3 +520,7 @@ The maintainer chose sparse release records for the additive v11 to v12 upgrade,
 The maintainer requested that recipe 6 disable the code-mode host even with web on. This supersedes recipe 3's host exception. A search still needs independent evidence. Recipe 7 supersedes the round 2 refusal rule. The maintainer requires a session warning and at least one router refusal line per completed exec, without matching IDs.
 
 In round 3 the maintainer approved a web-off pass when the only failed check is missing web search and the locked-on turn confirms the host is disabled. Any breach still blocks both modes.
+
+## Claude weekly limit (Maintainer, 21 Dec 2026)
+
+Stop new subscription turns at 80% weekly usage by default. Let active turns finish. Use the applicable reading, including when sign-in is inconclusive. Only the owner terminal can change the percentage. API budgets remain separate.
