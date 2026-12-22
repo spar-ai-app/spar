@@ -10,6 +10,7 @@ const { brief } = require('../lib/hub/recall');
 const { createTools } = require('../lib/hub/mcp-tools');
 
 module.exports = function quarantine(ok) {
+  require('./save-locked')(ok);
   require('./quarantine-round')(ok);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-quarantine-'));
   let db = openHub(dir);
