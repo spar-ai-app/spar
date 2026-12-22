@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The hub now opens when another process removes SQLite helper files on macOS, Linux or Windows. Windows reuses recent permission checks for unchanged files.
+
 - `--quiet` now skips only the typo prompt and keeps match turns, player questions and scores visible.
 
 - Likely command typos now stop before a paid match. The prompt names the first word you typed. Press **y** to run a suggestion that only shows information. Like the command itself, it can create or update spar's own local data. Use `spar -- player list` to ask on purpose. Unattended calls exit with code 2.

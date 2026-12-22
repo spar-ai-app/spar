@@ -1,3 +1,18 @@
+
+
+## 2026-12-22 Windows files that disappear during permission checks
+
+- Terminal, connector, phone, remote, PC, sync and capture share the hub checks for every account and provider. Both opens recheck zero-link WAL and SHM paths immediately. Only ENOENT means gone. Check any single-link file in full. Refuse multiple links immediately or zero links on the third look. Windows shares its three rounds with replacement checks. Keep spar.db strict.
+- SQLite removes WAL and SHM on last close. Pending history can be renamed or replayed elsewhere. Sync key reads can race removal. Check each replacement from scratch up to three times. Only optional files may be missing.
+- Recall owns its temporary folder until cleanup. Sync writes a new device key before publishing its ID. API key writes use a new ID under the registry lock. Only failed setup removes its folder. Ledger folders persist. These checks stay strict.
+- Test both opens with simulated icacls and two real processes in test/hub-sidecars.js. No data changes. Revert the checks to roll back.
+
+## 2026-12-22 Lock trace retry reasons
+
+- The local diagnostic runs in a terminal on macOS, Linux and Windows, independent of provider or account. PC chat, connector, phone and remote have no replay entry point.
+- Let the trace opt into sync wait codes. Count actual pauses by site and fixed reason in JSON and the table. Keep the same retry limits and surface thrown faults immediately. No storage change.
+- Test temporary and persistent waits, unknown text and codes, peer and publish in test/lock-trace.js. Revert the trace and sync option together to roll back.
+
 ## 2026-12-22 Stop command typos before a paid match
 
 - Terminal on macOS, Linux and Windows, all players and accounts. Use one dispatch table in bin/spar.js for exact commands, help and suggestions. Keep existing aliases and doctor flag handling. Only `--` before the first word makes the rest a literal question. Flags may come first, as in `spar --web -- player list`. An exact command keeps its arguments unchanged. In `spar plan -- today`, `plan` rejects `--` as an unknown option.
