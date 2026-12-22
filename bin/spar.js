@@ -1354,7 +1354,10 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     if (a.api) {
       if (!process.env.OPENROUTER_API_KEY) { ui.say(c.red('  No OpenRouter key.') + c.dim(' Get one at https://openrouter.ai/settings/keys and set OPENROUTER_API_KEY.')); return refuse('openrouter_key_missing'); }
       if (o.code) { ui.say(c.red(`  ${a.name} can't edit files.`) + c.dim(' Code matches need Claude Code, Codex or Gemini on both sides.')); return refuse('unsupported_code_player'); }
-      if (!(await openrouter.knownModel(a.model))) { ui.say(c.red(`  OpenRouter has no model called ${a.model}.`) + c.dim(' See https://openrouter.ai/models')); return refuse('openrouter_model_unknown'); }
+      let known;
+      try { known = await openrouter.knownModel(a.model); }
+      catch (e) { ui.say(c.red(`  ${e.message}`)); return refuse('openrouter_preflight_failed'); }
+      if (!known) { ui.say(c.red(`  OpenRouter has no model called ${a.model}.`) + c.dim(' See https://openrouter.ai/models')); return refuse('openrouter_model_unknown'); }
     } else {
       if (!installed.has(a.bin)) {
         // On Windows a CLI spar can't start without cmd.exe is refused here, before anything runs.

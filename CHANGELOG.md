@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- OpenRouter now refuses unencrypted connections outside this computer and rejects addresses containing a username or password.
+
 - Starting the same task in different projects no longer triggers a false loop warning.
 
 - Paid API replies keep their settled cost and show a warning if the spend log entry fails. Replaying failed settlements counts each overrun once, even after 50 entries or a restart.
