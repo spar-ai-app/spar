@@ -9,11 +9,46 @@ const path = require('node:path');
 const dns = require('node:dns');
 const { EventEmitter } = require('node:events');
 
+// The bridge runs here, but each stdio connector owns its own health cache and clock.
+let originalNow;
+let now = 0;
+function clock(action) {
+  if (action === 'hold') {
+    originalNow = Object.getOwnPropertyDescriptor(performance, 'now');
+    // Start past any entry left by an earlier plan or bridge suite.
+    now = Math.max(now, performance.now()) + 30_000;
+    Object.defineProperty(performance, 'now', { configurable: true, value: () => now });
+  } else if (action === 'advance') {
+    now += 30_000;
+  } else if (originalNow) {
+    Object.defineProperty(performance, 'now', originalNow);
+  } else {
+    delete performance.now;
+  }
+}
+module.exports = clock;
+// The MCP front forwards the command to the worker that serves the listing.
+let worker;
+if (process.send) {
+  process.on('message', action => {
+    if (!['hold', 'advance', 'restore'].includes(action)) return;
+    if (worker) return worker.send(action);
+    clock(action);
+    process.send(action);
+  });
+  process.channel.unref();
+}
+
 // A run start posts a desktop notice on macOS. None is needed here.
 const spawn = child.spawn;
 child.spawn = (file, ...rest) => {
-  if (file !== '/usr/bin/osascript') return spawn(file, ...rest);
-  return Object.assign(new EventEmitter(), { unref() {} });
+  if (file === '/usr/bin/osascript') return Object.assign(new EventEmitter(), { unref() {} });
+  const proc = spawn(file, ...rest);
+  if (process.send && rest[1]?.env?.SPAR_MCP_WORKER === '1') {
+    worker = proc;
+    worker.on('message', reply => { if (typeof reply === 'string') process.send(reply); });
+  }
+  return proc;
 };
 
 // A tailnet name is never resolved: the lookup fails at once, as it does with the tailnet off.

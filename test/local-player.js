@@ -595,10 +595,33 @@ async function reachability(agent, state, run, ok) {
   await run(['keys', 'add', 'local', 'slow', '--url', address, '--model', 'slow', '--name', 'Slow', '--stdin'], 'fixture-slow-pond-key');
   try {
     assert.equal(local.makePlayer('slow').reachable(false), undefined);
-    const started = Date.now();
-    assert.equal(await local.makePlayer('slow').reachable().done, false);
-    const elapsed = Date.now() - started;
-    assert(elapsed >= 2900 && elapsed < 8000, String(elapsed));
+    const http = require('node:http');
+    const { request } = http;
+    const { setTimeout } = global;
+    let expire, signal;
+    try {
+      // Hold the deadline until the server has received the request, even on a busy host.
+      global.setTimeout = (callback, ms, ...args) => {
+        if (ms !== 3000) return setTimeout(callback, ms, ...args);
+        expire = callback;
+        return callback;
+      };
+      http.request = (url, options, done) => {
+        signal = options.signal;
+        return request(url, options, done);
+      };
+      const received = once(stalled.server, 'request');
+      const check = local.makePlayer('slow').reachable();
+      await Promise.race([received, check.done]);
+      assert.equal(typeof expire, 'function', 'expected a 3000 ms health deadline');
+      assert.equal(signal.aborted, false);
+      expire();
+      assert.equal(signal.aborted, true);
+      assert.equal(await check.done, false);
+    } finally {
+      global.setTimeout = setTimeout;
+      http.request = request;
+    }
     assert.equal(stalled.state.requests, 1);
     assert.equal(local.makePlayer('slow').reachable(false).ok, false);
   } finally {

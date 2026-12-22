@@ -25,7 +25,7 @@ if (process.platform !== 'win32') keyStore.newRef = () => 'file';
 require('./windows-dpapi');
 const stubs = require.resolve('./local-connector-stubs');
 require('./local-cli');
-require('./local-connector-stubs');
+const clock = require('./local-connector-stubs');
 
 let client;
 require('../../lib/remote/oauth').createOAuth = () => ({ authenticate: () => client, challenge: 'Bearer', handle() {}, sync() {} });
@@ -93,7 +93,7 @@ function remote(db, mode, account) {
     return JSON.parse(reply.body).result;
   };
   return {
-    name: 'remote ' + mode, remote: true, account,
+    name: 'remote ' + mode, remote: true, account, clock,
     async call(tool, args) {
       const result = await send('tools/call', { name: 'spar_' + tool, arguments: args });
       return result.isError ? { error: result.content[0].text } : JSON.parse(result.content[0].text);
@@ -108,7 +108,7 @@ async function stdio(machine, account) {
   const prefix = machine ? machine.toLowerCase().replace(/[^a-z0-9]+/g, '_') + '_' : '';
   const args = [...process.execArgv.filter(arg => arg === '--experimental-sqlite'), '-r', path.join(__dirname, 'local-cli.js'),
     '-r', stubs, path.join(__dirname, '..', '..', 'bin', 'spar.js'), 'mcp', '--as', 'Desktop', ...(machine ? ['--machine', machine] : [])];
-  const child = spawn(process.execPath, args, { env: { ...process.env, SPAR_MACHINE: undefined }, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, args, { env: { ...process.env, SPAR_MACHINE: undefined }, stdio: ['pipe', 'pipe', 'pipe', 'ipc'] });
   let stderr = '';
   child.stderr.on('data', chunk => { stderr += chunk; });
   const pending = new Map();
@@ -126,6 +126,11 @@ async function stdio(machine, account) {
   assert.ok(reply.result, JSON.stringify(reply));
   return {
     name: machine ? 'Claude Desktop with --machine' : 'Claude Desktop', remote: false, account,
+    async clock(action) {
+      const reply = once(child, 'message');
+      child.send(action);
+      assert.equal((await reply)[0], action);
+    },
     async call(tool, args) {
       const message = await send('tools/call', { name: prefix + 'spar_' + tool, arguments: args });
       assert.ok(message.result, JSON.stringify(message));
@@ -668,8 +673,21 @@ async function main() {
     assert.match(description, /local player the owner set up \(see spar_list_players\) is named by its alias or local:<alias>/);
 
     // 1. Listing: each local key is a player, with reachability from a health check and nothing about where.
-    const before = qwen.state.requests;
-    const listed = await call('list_players', { limit: 100 });
+    let listed;
+    try {
+      await surface.clock('hold');
+      const before = qwen.state.requests;
+      listed = await call('list_players', { limit: 100 });
+      const asked = qwen.state.requests;
+      assert.ok(asked <= before + 1, 'one health check at most');
+      await call('list_players', { limit: 100 });
+      assert.equal(qwen.state.requests, asked);
+      await surface.clock('advance');
+      await call('list_players', { limit: 100 });
+      assert.equal(qwen.state.requests, asked + 1);
+    } finally {
+      await surface.clock('restore');
+    }
     const item = id => listed.items.find(entry => entry.id === id);
     // The V1 descriptor: what a local chat model takes, how it is served, and how much it can read.
     const shown = { kind: 'local', max_minutes: 15, max_think_minutes: 6, billing: 'local', cost_usd: 0, provider: 'local', busy: false, signed_in: null,
@@ -682,11 +700,6 @@ async function main() {
     assert.deepEqual(item('local:lake'), { id: 'local:lake', name: 'Lake', ...shown, context_tokens: 8192, runs_on: 'your PC (tailnet-only)',
       available: false, reachable: false, reason: 'PC is off, asleep, or Lake is not reachable right now.', aliases: ['lake'] });
     assert.equal(item('local:reef').available, true);
-    // The health check is shared for 30 seconds, so a second listing asks the server nothing new.
-    const asked = qwen.state.requests;
-    assert.ok(asked <= before + 1, 'one health check at most');
-    await call('list_players', { limit: 100 });
-    assert.equal(qwen.state.requests, asked);
     // Never in a recommendation or the key inventory.
     assert.ok(!listed.suggested_players.some(id => id.startsWith('local:')), JSON.stringify(listed.suggested_players));
     assert.ok(!JSON.stringify(listed.key_inventory).includes('local'));

@@ -114,9 +114,10 @@ module.exports = async function testConnectorLeases(ok) {
   const released = id => until(() => !db.prepare('SELECT 1 FROM connector_run_leases WHERE run_id = ?').get(id),
     'Run did not release its leases: ' + id);
   const persisted = id => db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(id)?.raw_json;
+  const assertRunning = result => assert.equal(result.status, 'running', JSON.stringify(result));
   const enter = async (owner, task, player) => {
     const id = await owner.plan(task, [player]);
-    assert.equal((await owner.start(id)).status, 'running');
+    assertRunning(await owner.start(id));
     await until(() => started(task), task + ' did not reach the player');
     return id;
   };
@@ -280,7 +281,7 @@ module.exports = async function testConnectorLeases(ok) {
     assert.throws(() => db.prepare('UPDATE connector_runs SET started = ? WHERE id = ?').run(new Date().toISOString(), old),
       /Connector run lease required/);
     mark('old-slot');
-    assert.equal((await a.start(old)).status, 'running');
+    assertRunning(await a.start(old));
     await a.ended(old);
     assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'connector_run_slot'").get(), undefined);
     ok('dead legacy slots migrate and live legacy slots refuse starts');
@@ -373,23 +374,23 @@ module.exports = async function testConnectorLeases(ok) {
     ok('hub recovery finishes a running connector record that has no run lease');
 
     const playerFailure = await a.plan('broken-player', [ids[0]]);
-    assert.equal((await a.start(playerFailure)).status, 'running');
+    assertRunning(await a.start(playerFailure));
     assert.equal((await a.ended(playerFailure)).error_code, 'player_failed');
     const brokenPrompt = await a.plan('broken-prompt', [ids[0]]);
     mark('broken-prompt');
-    assert.equal((await a.start(brokenPrompt)).status, 'running');
+    assertRunning(await a.start(brokenPrompt));
     assert.equal((await a.ended(brokenPrompt)).error_code, 'internal_error');
     fs.unlinkSync(path.join(root, 'broken-prompt.finish'));
     const fast = await a.tool('plan_run', { task: 'broken-prompt', players: [ids[0], ids[3]] });
     assert.ok(fast.plan_id, JSON.stringify(fast));
     mark('broken-prompt');
-    assert.equal((await a.start(fast.plan_id)).status, 'running');
+    assertRunning(await a.start(fast.plan_id));
     assert.equal((await a.ended(fast.plan_id)).error_code, 'internal_error');
     ok('connector status distinguishes a failed player call from an internal prompt error');
 
     const noAnswers = await a.tool('plan_run', { task: 'broken-player', players: [ids[0], ids[3]] });
     assert.equal(noAnswers.mode, 'fast');
-    assert.equal((await a.start(noAnswers.plan_id)).status, 'running');
+    assertRunning(await a.start(noAnswers.plan_id));
     const unanswered = await a.ended(noAnswers.plan_id);
     assert.equal(unanswered.error_code, 'no_answers');
     assert.deepEqual(unanswered.turns.map(turn => turn.error_code), ['player_failed', 'player_failed']);
@@ -433,7 +434,7 @@ module.exports = async function testConnectorLeases(ok) {
     mark('race-b');
     await racers[winner].ended(plans[winner]);
     await released(plans[winner]);
-    assert.equal((await racers[loser].start(plans[loser])).status, 'running');
+    assertRunning(await racers[loser].start(plans[loser]));
     await racers[loser].ended(plans[loser]);
     await released(plans[loser]);
     ok('simultaneous starts take one profile lease and the refused plan can start later');
@@ -449,6 +450,7 @@ module.exports = async function testConnectorLeases(ok) {
     assert.match((await b.start(fifth)).error, /^4 connector runs are active/);
     mark('cap-cli');
     await a.ended(cap);
+    await released(cap);
     if (canUseBudget) {
       const budgetFile = () => JSON.parse(fs.readFileSync(path.join(root, '.spar', 'anthropic-budget.json'), 'utf8'));
       const held = budgetFile();
@@ -458,6 +460,10 @@ module.exports = async function testConnectorLeases(ok) {
       assert.ok(!started('budget-fourth'));
       assert.equal(budgetFile().spent_usd, held.spent_usd);
     }
+    // Hold the three releases after their final saves, without locking the hub.
+    db.exec(`CREATE TRIGGER hold_cap BEFORE DELETE ON connector_run_leases
+      WHEN OLD.resource = 'run'
+      BEGIN SELECT RAISE(ABORT, 'hold lease release'); END`);
     for (let i = 0; i < 3; i++) mark('cap-' + i);
     const replies = await Promise.all(budgetRuns.map(({ id, owner }) => owner.ended(id)));
     assert.deepEqual(replies.map(run => run.result.reply),
@@ -469,8 +475,13 @@ module.exports = async function testConnectorLeases(ok) {
     const used = await enter(a, 'used', ids[0]);
     const listed = await b.tool('list_players', {});
     assert.equal(listed.items.find(item => item.id === ids[0]).busy, true);
+    // A required CLI player is checked before the cap. Budget runs hold no named CLI players.
+    const probe = await b.plan('lease-probe', [ids[1], ids[3]]);
+    assert.match((await b.start(probe)).error, canUseBudget ? /^4 connector runs are active/ : /Player codex@juniper is busy in run/);
+    db.exec('DROP TRIGGER hold_cap');
+    await Promise.all(budgetRuns.map(({ id }) => released(id)));
     mark('optional');
-    assert.equal((await b.start(optional)).status, 'running');
+    assertRunning(await b.start(optional));
     assert.match((await b.ended(optional)).notices.join(' '), /was skipped.*is busy/);
     mark('picked');
     const picked = await b.tool('run', { task: 'picked', turns: 2, wait_seconds: 5, progress: false });
@@ -499,7 +510,7 @@ module.exports = async function testConnectorLeases(ok) {
     const starting = a.start(queued);
     await delay(800);
     await unlock();
-    assert.equal((await starting).status, 'running');
+    assertRunning(await starting);
     mark('start-locked');
     await a.ended(queued);
     ok('a start that meets a held write lock retries and starts once the lock clears');
@@ -580,14 +591,14 @@ module.exports = async function testConnectorLeases(ok) {
     {
       // A cancel that arrives after the final reply is saved leaves the run completed, in relay and fast.
       const relay = await a.plan('late-cancel', [ids[0]]);
-      assert.equal((await a.start(relay)).status, 'running');
+      assertRunning(await a.start(relay));
       const relayEnd = await a.ended(relay);
       assert.equal(relayEnd.status, 'completed');
       assert.equal(relayEnd.result.reply, `Reply from ${ids[0]}`);
       assert.equal(db.prepare('SELECT cancel FROM connector_runs WHERE id = ?').get(relay).cancel, 1);
       const fast = await a.tool('plan_run', { task: 'late-cancel-fast', players: [ids[0], ids[3]] });
       assert.equal(fast.mode, 'fast');
-      assert.equal((await a.start(fast.plan_id)).status, 'running');
+      assertRunning(await a.start(fast.plan_id));
       const fastEnd = await a.ended(fast.plan_id);
       assert.equal(fastEnd.status, 'completed');
       assert.equal(fastEnd.turns.length, 3);
@@ -694,7 +705,7 @@ module.exports = async function testConnectorLeases(ok) {
 
       const hanging = await client('Rowan', { ttl: 1600, lost: 1150 });
       const hung = await hanging.plan('hung', [ids[3], ids[4]]);
-      assert.equal((await hanging.start(hung)).status, 'running');
+      assertRunning(await hanging.start(hung));
       await until(() => started('hung'), 'Hung fixture did not start');
       hanging.child.kill('SIGSTOP');
       await delay(1700);
