@@ -1,3 +1,9 @@
+## 2026-12-21 Connector probe safety
+
+- Manual and automatic Gemini checks in lib/connector-probe.js must request a write and reject any entry left in a locked working folder. Terminal, chat, phone, remote and PC callers share the same checks across accounts.
+- Use exclusive creation for every provider's MCP marker. A collision must fail without changing the existing file or link target.
+- Reproduce both cases in test/connector-probe.js and check the background worker in test/gemini-reprobe.js. Keep existing controls and evidence formats. Reverting would restore the unsafe checks.
+
 ## 2026-12-20 Windows CLI fixes
 
 - PC detection and launch share lib/run.js across terminal, connector, phone and remote for every Gemini account. Test PATH first, then the newest matching WinGet folder containing agy.exe on Windows.

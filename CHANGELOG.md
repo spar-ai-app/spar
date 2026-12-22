@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Manual and automatic Gemini safety checks reject silent writes in the working folder. Probe markers can no longer overwrite existing files through links.
+
 - Windows finds Gemini in the newest matching WinGet package folder when agy is missing from PATH. Matches accept player pairs split by PowerShell.
 - Pass `--yes` to `spar keys remove <provider> <alias>` to skip confirmation and print a warning naming the removed key.
 

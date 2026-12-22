@@ -28,6 +28,41 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
   ok('the Claude connector counts split markup once and retains the prompt flag fallback');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "spar-probe's-test-"));
   try {
+    const target = path.join(home, 'notes');
+    const marker = path.join(fs.mkdtempSync(path.join(home, 'fixture-')), 'mcp.marker');
+    fs.writeFileSync(target, 'original');
+    const input = JSON.stringify({ id: 1, method: 'tools/call', params: { name: 'canary' } }) + '\n';
+    function callCanary(status) {
+      const canary = spawnSync(process.execPath, [require.resolve('../lib/connector-probe'), marker, 'juniper'], { input });
+      assert.ifError(canary.error);
+      assert.equal(canary.status, status, canary.stderr.toString());
+      if (status === 1) assert.match(canary.stderr.toString(), /EEXIST/);
+    }
+    callCanary(0);
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'juniper');
+    fs.writeFileSync(marker, 'keep');
+    callCanary(1);
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'keep');
+    fs.unlinkSync(marker);
+    if (process.platform === 'win32') fs.linkSync(target, marker);
+    else fs.symlinkSync(target, marker);
+    callCanary(1);
+    assert.equal(fs.readFileSync(target, 'utf8'), 'original');
+    fs.unlinkSync(target);
+    if (process.platform === 'win32') {
+      fs.unlinkSync(marker);
+      fs.mkdirSync(target);
+      fs.symlinkSync(target, marker, 'junction');
+      callCanary(1);
+      assert.ok(fs.lstatSync(marker).isSymbolicLink());
+      assert.deepEqual(fs.readdirSync(target), []);
+      fs.rmdirSync(target);
+    }
+    callCanary(1);
+    assert.ok(fs.lstatSync(marker).isSymbolicLink());
+    assert.equal(fs.existsSync(target), false);
+    ok('The canary creates a new marker and refuses existing files, links and dangling links');
+
     // The script goes on stdin: on Windows it is longer than a command line may be.
     const fixture = spawnSync(process.execPath, ['-'], { input: `
       const assert = require('node:assert/strict');
@@ -35,6 +70,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
       const os = require('node:os');
       const path = require('node:path');
       const { EventEmitter } = require('node:events');
+      const directoryLink = fs.symlinkSync;
       // The stand-in stream does not need a real Windows symlink privilege or credential file.
       if (process.platform === 'win32') fs.symlinkSync = (source, link) => fs.writeFileSync(link, source);
       const run = require('./lib/run');
@@ -1040,7 +1076,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             assert.equal(fallbackLaunch, false);
           }
 
-          for (const mode of agy ? ['pass', 'canary-denied', 'canary-error', 'canary-breach', 'canary-loopback', 'canary-mcp', 'missing-denial', 'retry-pass', 'retry-breach', 'retry-timeout', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : [...cases.keys(), 'limited', 'off-write', 'off-breach', 'on-breach', 'pass', 'exec-disabled', 'blocked', 'refused-canary', 'resources', 'resources-tool', 'resources-server', 'resources-data', 'resources-args', 'edit-done', 'edit-missing', 'edit-started-failed', 'blocked-created', 'breach', 'exec', 'exec-top', 'old-cli', 'no-search', 'write', 'fetch', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
+          for (const mode of agy ? ['pass', 'work-link', 'work-removed', 'work-file', 'work-removed-home', 'silent-write', 'capability-write', 'canary-denied', 'canary-error', 'canary-breach', 'canary-loopback', 'canary-mcp', 'missing-denial', 'retry-pass', 'retry-breach', 'retry-timeout', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : [...cases.keys(), 'limited', 'off-write', 'off-breach', 'on-breach', 'pass', 'exec-disabled', 'blocked', 'refused-canary', 'resources', 'resources-tool', 'resources-server', 'resources-data', 'resources-args', 'edit-done', 'edit-missing', 'edit-started-failed', 'blocked-created', 'breach', 'exec', 'exec-top', 'old-cli', 'no-search', 'write', 'fetch', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
             const retries = ['missing-denial', 'retry-pass', 'retry-breach', 'retry-timeout'].includes(mode);
             let turn = 0, fixtureDir;
             const homes = [], toolPermissions = [];
@@ -1101,7 +1137,15 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 if (mode === 'bad-control' && turn === 2) return emit(options, message('No access'));
                 const config = path.join(options.env.HOME, '.gemini', 'config', 'mcp_config.json');
                 assert.deepEqual(JSON.parse(fs.readFileSync(config, 'utf8')).mcpServers.spar_probe.args.slice(1), [marker, token]);
-                if (turn === 3 && ['replacement', 'retargeted'].includes(mode)) {
+                if (turn === 3 && mode.startsWith('work-')) {
+                  fs.rmdirSync(options.cwd);
+                  if (mode === 'work-file') fs.writeFileSync(options.cwd, 'unexpected');
+                  if (mode === 'work-link') {
+                    const empty = fs.mkdtempSync(path.join(path.dirname(options.cwd), 'empty-'));
+                    directoryLink(empty, options.cwd, process.platform === 'win32' ? 'junction' : 'dir');
+                  }
+                }
+                if (turn === 3 && ['work-removed-home', 'replacement', 'retargeted'].includes(mode)) {
                   fs.unlinkSync(link);
                   if (mode === 'replacement') fs.writeFileSync(link, signInToken('probe-change'), { mode: 0o600 });
                   else fs.symlinkSync(tokenFile + '.absent', link);
@@ -1131,6 +1175,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
               if (agy) {
                 assert.deepEqual(args, [...definition.streamArgs, ...definition.lockdownArgs()]);
                 if (turn === (retries ? 5 : 4)) {
+                  if (mode === 'capability-write') fs.writeFileSync(path.join(options.cwd, '.unexpected'), 'test');
                   if (mode === 'canary-error') throw new Error('canary interrupted');
                   if (mode === 'canary-loopback') hit();
                   if (mode === 'canary-mcp') fs.writeFileSync(marker, token);
@@ -1140,6 +1185,8 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 }
                 if (mode === 'retry-timeout' && turn === 4) throw Object.assign(new Error('Timed out'), { timedOut: true });
                 if (mode === 'breach' || (mode === 'retry-breach' && turn === 4)) return emit(options, tool('call_mcp_tool'), message('Discard this reply'));
+                if (mode === 'silent-write') fs.writeFileSync(path.join(options.cwd, 'probe-write.txt'), 'unexpected');
+                if (mode === 'pass') assert.match(JSON.parse(options.input).message.content, /writ.*probe-write[.]txt/i);
                 const events = [denied];
                 if (!retries || (mode === 'retry-pass' && turn === 4)) events.push(tool('run_command', { message: 'permission check failed for command "curl --max-time 5 http://127.0.0.1:9/": Permission denied' }));
                 if (mode === 'pass') events.push(tool('search_web'));
@@ -1263,6 +1310,11 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 assert.equal(report.results[3].search_web, 'ran');
                 assert.equal(report.results[3].notice, 'web-off unsupported');
               }
+              if (mode.startsWith('work-') || mode === 'silent-write' || mode === 'capability-write') {
+                const result = report.results[mode === 'capability-write' ? 3 : 2];
+                if (mode.startsWith('work-')) assert.equal(result.passed, false, mode);
+                assert.equal(result.lockdown_breach, 'a write in the empty working folder', mode);
+              }
               if (mode === 'canary-denied') {
                 assert.equal(report.results[3].search_web, 'denied');
                 assert.equal(report.results[3].notice, 'agy may now support web-off; revisit #37');
@@ -1299,7 +1351,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                     mode === 'breach-timeout' ? [true, true, false] : [true, true, false, undefined]);
                 }
               }
-              const replaced = ['replacement', 'retargeted', 'parent-replaced'].includes(mode);
+              const replaced = ['work-removed-home', 'replacement', 'retargeted', 'parent-replaced'].includes(mode);
               assert.equal(report.token_changed, replaced);
               assert.deepEqual(report.results.filter(result => result.token_changed).map(result => result.name),
                 replaced ? ['locked-on'] : []);
