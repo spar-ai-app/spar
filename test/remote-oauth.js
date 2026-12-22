@@ -293,6 +293,58 @@ module.exports = async function testRemoteOAuth(ok = console.log) {
     }
     assert.equal(fs.readFileSync(tokensFile, 'utf8'), savedFile);
     ok('remote sign-in: synthetic and runs-only records are left untouched');
+
+    // The handler is synchronous. Exercise both orders at the same clock time.
+    for (const mode of ['PRIVATE', 'RUNS']) {
+      oauth = createOAuth({ issuer, db, store: fakeStore, run: 'run', mode, print: () => {}, clock });
+      const owner = await signIn(mode + ' refresh first');
+      const other = await signIn(mode + ' revoke first');
+      const old = owner.tokens.refresh_token;
+      const rotated = refresh(owner.id, old);
+      assert.equal(rotated.status, 200);
+      assert.notEqual(rotated.data.refresh_token, old);
+      const revoke = (client, token) => {
+        assert.deepEqual(client.authenticated('/revoke', { token }), send(200, ''));
+      };
+      revoke(owner, 'unknown');
+      revoke(other, old);
+      assert.equal(signedIn(rotated.data.access_token), true);
+      assert.deepEqual(refresh(owner.id, old), rotated);
+      revoke(owner, old);
+      assert.deepEqual([refresh(owner.id, old).status, refresh(owner.id, rotated.data.refresh_token).status], [400, 400]);
+      assert.equal(signedIn(rotated.data.access_token), false);
+      assert.equal(signedIn(owner.tokens.access_token), false);
+
+      assert.equal(signedIn(other.tokens.access_token), true);
+      revoke(other, other.tokens.refresh_token);
+      assert.equal(refresh(other.id, other.tokens.refresh_token).data.error, 'invalid_grant');
+      assert.equal(signedIn(other.tokens.access_token), false);
+
+      const access = await signIn(mode + ' access revoke');
+      revoke(access, access.tokens.access_token);
+      assert.equal(signedIn(access.tokens.access_token), false);
+      assert.equal(refresh(access.id, access.tokens.refresh_token).data.error, 'invalid_grant');
+      ok('remote sign-in: ' + mode + ' revocation ends only the owning sign-in in either refresh order');
+    }
+
+    oauth = make();
+    const lost = await signIn('Lost response');
+    const original = lost.tokens.refresh_token;
+    const middle = refresh(lost.id, original).data;
+    oauth = make();
+    const replacement = refresh(lost.id, middle.refresh_token).data;
+    failSave = true;
+    assert.equal(lost.authenticated('/revoke', { token: original }).status, 200);
+    assert.equal(signedIn(replacement.access_token), false);
+    for (const token of [middle.refresh_token, replacement.refresh_token]) {
+      assert.equal(refresh(lost.id, token).status, 503);
+    }
+    failSave = false;
+    call('/.well-known/oauth-authorization-server', 'GET');
+    assert.ok(!persisted().some(family => family.client_id === lost.id));
+    oauth = make();
+    assert.equal(refresh(lost.id, replacement.refresh_token).data.error, 'invalid_grant');
+    ok('remote sign-in: revoking an older saved digest retries a failed save and survives restart');
   } finally {
     restore();
     db?.close();

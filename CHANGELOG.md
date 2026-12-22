@@ -3,6 +3,7 @@
 ## Unreleased
 
 - OpenRouter now refuses unencrypted connections outside this computer and rejects addresses containing a username or password.
+- Revoking a rotated refresh token now ends the whole remote sign-in, even if the app lost the refresh response.
 
 - Starting the same task in different projects no longer triggers a false loop warning.
 

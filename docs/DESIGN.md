@@ -1,3 +1,8 @@
+## 2026-12-21 OAuth 7
+
+- In `lib/remote/oauth.js`, resolve retained refresh digests through the existing reuse lookup before checking ownership and revoking the family. Keep the 200-digest limit, save retry and storage format.
+- In `test/remote-oauth.js`, check both request orders, grace, client isolation and identical replies on full and runs-only connectors shared by claude.ai web and phone, ChatGPT and Gemini on Mac and PC. Check private restart and save failure. Reverting restores the lost-response sign-out bug.
+
 ## 2026-12-21 Paid replies and settlement replay
 
 - For every shared ledger key on terminal, PC, connector, remote, phone and image requests, preserve the paid reply and settled balance if the spend log fails. Return one warning through the API players or stderr for direct ledger calls.
