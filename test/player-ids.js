@@ -140,6 +140,27 @@ for (const [storage, profiles, mark] of [
     }
     const env = { ...process.env, PATH: path.join(__dirname, 'fakes/bin') + path.delimiter + process.env.PATH,
       FAKE_STATE: home, NO_COLOR: '1', SPAR_MANAGED_PATHS: '' };
+    if (!windows && (storage === 'file' || (storage === 'private' && ['absent', 'account'].includes(profiles)))) {
+      const injected = spawnSync(process.execPath, ['-e', `
+        const fs = require('fs'), path = require('path');
+        const { lstatSync, realpathSync } = fs;
+        if (process.env.FAKE_FILE) {
+          fs.lstatSync = (file, ...args) => {
+            if (file === path.join(process.env.HOME, '.spar', 'profiles')) throw Object.assign(new Error(), { code: 'ENOENT' });
+            return lstatSync(file, ...args);
+          };
+        } else {
+          fs.realpathSync = (file, ...args) => {
+            if (file === process.env.HOME) throw new Error('unknown home error');
+            return realpathSync(file, ...args);
+          };
+        }
+        require(process.argv[1]);
+      `, path.join(__dirname, '../bin/spar.js'), 'doctor'], { env: { ...env, FAKE_FILE: storage === 'file' ? '1' : '' }, encoding: 'utf8' });
+      const blocked = storage === 'file' || profiles === 'account';
+      assert.equal(injected.status, Number(blocked), injected.stderr);
+      assert.match(injected.stderr, blocked ? /^  ✗ .*(?:[.]spar|named player folders)/m : /^  ! .*named player folders/m, injected.stderr);
+    }
     const doc = spawnSync(process.execPath, [path.join(__dirname, '../bin/spar.js'), 'doctor'], { env, encoding: 'utf8' });
     const diagnostic = doc.stderr.match(/^  ([!✗]) .*?(?:\.spar|Cannot check named player folders)/m);
     assert.deepStrictEqual([doc.status, diagnostic?.[1]], [mark === '✗' ? 1 : 0, mark], storage + '/' + profiles + '\n' + doc.stderr);
@@ -206,7 +227,9 @@ for (const step of ['home', 'profiles', 'listing']) {
       const label = args.join(' ') + '/' + step + '\n' + result.stderr;
       assert.match(result.stderr, /Cannot check named player folders/, label);
       assert.equal(result.status, Number(args[0] === 'doctor'), label);
-      assert.match(result.stderr, /"failed":true,"reads":\[\]/, label);
+      assert.match(result.stderr, /"failed":true/, label);
+      if (args[0] === 'doctor') assert.match(result.stderr, /codex usage:/, label);
+      else assert.match(result.stderr, /"failed":true,"reads":\[\]/, label);
     }
     // Force doctor to recheck a readable but insecure directory.
     fs.rmdirSync(dir);
@@ -214,7 +237,7 @@ for (const step of ['home', 'profiles', 'listing']) {
     const restore = require('./fakes/vanishing-profiles')(step, true);
     const warnings = [];
     try { players.listedPlayerIds(message => warnings.push(message), undefined, assert.fail); }
-    finally { assert.deepStrictEqual(restore(), { failed: true, reads: [] }); }
+    finally { assert.strictEqual(restore().failed, true); }
     assert.equal(warnings.length, 1);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 }

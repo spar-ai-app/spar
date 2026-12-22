@@ -1,7 +1,7 @@
 ## 2026-12-22 Windows CI regressions
 
 - For every provider and account on terminal, PC, chat connector, phone and remote, probe profiles first. Only ENOENT on the first profiles lstat means built-ins without a parent ACL check, warning or notice. Active matches, usage and local players retain their own checks.
-- On refusal, list built-ins with repair advice and stop reading storage. Doctor fails for unknown or blocked accounts and gives a notice for a readable empty registry with wrong permissions. Test disappearance at both permission checks and listing through terminal list, connector list and doctor, including doctor rechecks.
+- On refusal, only terminal `spar players list` stops reading storage. On PC, chat connector, phone and remote, `list_players` warns and keeps built-in availability, usage, sign-in, active matches, local players and key inventory. Test Codex agreement with `plan_run` on loose profiles. Doctor continues independent checks but fails for unknown or blocked accounts and gives a notice for a readable empty registry with wrong permissions. Test disappearance at both permission checks and listing through terminal list, connector list and doctor, including doctor rechecks.
 - Verify the inherited Windows grant on macOS and report writer readiness, exit and elapsed time on scoped stop failures.
 - Compare live image paths in the reviewer fixture. Use a private Windows fixture home and an explicit executable for console events. No data or permission changes.
 - Require active, player-ids, chat-lockdown and scoped-stop, including seven Windows stops on Node 18 and 20. Windows results depend on CI.

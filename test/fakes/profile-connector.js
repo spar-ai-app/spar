@@ -105,13 +105,52 @@ async function main() {
     assert.match(item.reason, pattern);
   }
   try {
+    if (!windows) {
+      require('../../lib/api-key-store').newRef = () => 'file';
+      require('../../lib/api-keys').add('local', 'pond', 'fixture-secret', {
+        url: 'http://127.0.0.1:1/v1', model: 'pond', displayName: 'Pond', contextTokens: 4096,
+      });
+      // Move the registry while Pond's first health probe is pending.
+      const pending = call('spar_list_players', { limit: 100 });
+      const probe = require('../../lib/players').player('local:pond').reachable(false);
+      assert.equal(probe.ok, undefined);
+      const moved = path.join(home, 'moved');
+      fs.renameSync(profiles, moved);
+      try {
+        const result = JSON.parse(await pending);
+        assert.ok(result.items.some(item => item.id === 'codex@work'));
+      } finally { fs.renameSync(moved, profiles); }
+    }
     for (const step of ['home', 'profiles', 'listing']) {
       const restore = require('./vanishing-profiles')(step);
       let result;
       try { result = JSON.parse(await call('spar_list_players', { limit: 100 })); }
-      finally { assert.deepEqual(restore(), { failed: true, reads: [] }, step); }
+      finally { assert.equal(restore().failed, true, step); }
       assert.match(result.warning, /Cannot check named player folders/);
-      assert.deepEqual(result.items.map(item => item.id), ['claude', 'gemini', 'codex']);
+      const ids = result.items.map(item => item.id);
+      for (const id of ['claude', 'gemini', 'codex']) assert.ok(ids.includes(id));
+      assert.ok(!ids.includes('codex@work'));
+    }
+    if (!windows) {
+      fs.chmodSync(profiles, 0o750);
+      let result, codex;
+      for (let attempt = 0; attempt < 50; attempt++) {
+        result = JSON.parse(await call('spar_list_players', { limit: 100 }));
+        codex = result.items.find(item => item.id === 'codex');
+        if (!codex.available || codex.signed_in !== null) break;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      const plan = JSON.parse(await call('spar_plan_run', { task: 'Check', players: ['codex'], turns: 1 }));
+      assert.deepEqual(plan.turn_order, ['codex']);
+      assert.equal(codex.available, true);
+      assert.equal(codex.signed_in, true);
+      assert.ok(codex.usage);
+      assert.equal(result.active_matches, 0);
+      assert.ok(result.key_inventory.anthropic);
+      assert.ok(result.items.some(item => item.id === 'local:pond'));
+      assert.match(result.warning, /0750.*chmod 700/);
+      assert.ok(!result.items.some(item => item.id === 'codex@work'));
+      fs.chmodSync(profiles, 0o700);
     }
     await check(/not set up on this computer/, 'codex@missing');
     const lstat = fs.lstatSync;
