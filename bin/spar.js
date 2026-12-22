@@ -53,6 +53,8 @@ const HELP = `
     spar remote setup [--tailscale] [--all-projects]
                                             guide private remote connector setup
     spar remote watch                       watch remote connector activity
+    spar status                             show connector run guard trips
+    spar runs guards                        view or change connector run guards
     spar runs always-player <id>|off   set a connector always-player (default off)
     spar hub sync init|join <shared-folder>  set up encrypted history sync
     spar hub sync pair <request-id>        approve a device in a terminal
@@ -811,6 +813,7 @@ async function main() {
     try { return require('../lib/websync-status').runSync(argv.slice(1)); }
     catch (e) { console.error(e.message); return 2; }
   }
+  if (argv.length === 1 && argv[0] === 'status') argv.unshift('runs');
   if (argv[0] === 'runs') {
     try { return await require('../lib/hub/run-owner').runOwner(argv.slice(1)); }
     catch (e) { console.error(e.message); return 2; }

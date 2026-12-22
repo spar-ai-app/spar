@@ -101,6 +101,8 @@ const fable = 'anthropic:claude-fable-5-2';
     const project = addProject(db, 'Relay project');
     const tools = new Map();
     addRunTools(db, { id: account }, tools, { stops: new Set() });
+    // This matrix repeats the same prompt across player combinations.
+    require('../../lib/hub/run-guards').configure(db, ['loop', '100']);
     db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, project, runScope);
     const call = async (name, args, list = tools) => {
       const result = await callTool(list, { name: 'spar_' + name, arguments: args }, 'masked');

@@ -376,3 +376,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 >>>>>>> origin/main
 - Check both top-level and nested Codex tool calls with web on and off. A disabled host alone does not prove a tool is absent.
 - A host-disabled diagnostic covers one exec call. Match refusals by call id or stream order and never count the same refusal twice across stdout and stderr.
+
+- Count committed starts per connector account. Commit guard events before throwing a refusal so the start transaction cannot roll back the audit record.
+- Check full slots and repeated tasks before recording a burst pause. Test the deadline with a controlled clock through each shared adapter.
+- A pseudo-terminal can have both TTY flags set inside an AI session. Check session markers for guard edits.

@@ -1,3 +1,12 @@
+## 2026-12-21 Connector run guards
+
+- Remove daily counts. Accept 150 distinct starts spread through a day on Mac and PC, for every provider. Keep concurrent leases and paid budgets.
+- Check normalized task repeats and account bursts in hub/runs.js once inside the serialized start. Replays keep their run ID. Connector players cannot start nested runs.
+- Local MCP, ChatGPT, Claude and remote bridge/phone callers receive the same refusal and retry time. The owner CLI shows trips with spar status and configures defaults through spar runs guards.
+- Index existing starts, store local trip times, account IDs, hashes, reasons and deadlines. Reuse owner settings. Older versions ignore these additions.
+- Check active slots and loops before creating a burst pause. Require the sync pairing terminal check for edits and resets. Verify deadlines through the CLI stdio server and shared remote bridge with separate clock-controlled daily and burst tests.
+- Test start six, start 61, expiry, account isolation, cancellation guidance and status. A retry during a pause must never extend it.
+
 ## 2026-12-20 Windows CLI fixes
 
 - PC detection and launch share lib/run.js across terminal, connector, phone and remote for every Gemini account. Test PATH first, then the newest matching WinGet folder containing agy.exe on Windows.
@@ -2585,7 +2594,7 @@ Use a private file-backed sign-in under the spar data directory and validate eve
 ## 2026-12-04 In-chat spar
 
 - Reuse the chat player adapters and match ledger. Restrict connector launches to chat, optional web, and the task and peer replies. Store immutable plans and enforce connection and project permissions at launch and retrieval.
-- Keep operational permissions and approvals in local hub tables. Concurrent run limits apply across transports. Interrupted runs remain in the ledger and are never replayed.
+- Keep operational permissions and approvals in local hub tables. Leased slots and per-account run guards apply across transports. Interrupted runs remain in the ledger and are never replayed.
 - Use the existing OAuth approval flow for a separate runs-only quick-tunnel mode. Give stdio its acting account through local configuration.
 - Store app conversations by connection and stable message identity. Local capture and file provenance use the owner hub. Preserve existing grants and private transport isolation.
 - Verify with fake players and transport fixtures covering grant checks, pause, limits, recovery, redaction, pagination and Funnel cleanup. Owner rollback is to pause runs and stop the connector.

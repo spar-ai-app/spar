@@ -562,6 +562,30 @@ async function privateSession(write, runsOnly) {
     const pending = JSON.parse((await tool('get_run', { run_id: plan, cursor: 0, wait_seconds: 1 })).content[0].text);
     assert.equal(pending.status, 'planned');
     assert.equal(pending.cursor, 0);
+    const history = openHub(store.realLocation());
+    try {
+      const seed = history.prepare(`INSERT INTO connector_runs (id, account_id, project_id, plan, created, started)
+        SELECT ?, account_id, project_id, plan, created, created FROM connector_runs WHERE id = ?`);
+      for (let i = 0; i < 5; i++) seed.run('repeat-' + i, plan);
+      const created = history.prepare('SELECT created FROM connector_runs WHERE id = ?').get(plan).created;
+      const expectLoop = async () => {
+        const result = await tool('start_run', { plan_id: plan });
+        assert.equal(result.isError, true);
+        assert.equal(result.content[0].text, 'Run loop detected. This task is paused until ' +
+          new Date(Date.parse(created) + 600000).toISOString() + '.');
+      };
+      await expectLoop();
+      for (let i = 5; i < 60; i++) seed.run('repeat-' + i, plan);
+      await expectLoop();
+      const other = await tool('plan_run', { project: 'chosen', task: 'Different question', players: ['openrouter:test/model'], turns: 1 });
+      const burst = await tool('start_run', { plan_id: JSON.parse(other.content[0].text).plan_id });
+      assert.equal(burst.isError, true);
+      const trip = history.prepare("SELECT clears FROM connector_guard_trips WHERE guard = 'burst' ORDER BY rowid DESC").get();
+      assert.equal(burst.content[0].text, 'Run burst detected. New starts for this account are paused until ' +
+        new Date(trip.clears).toISOString() + '.');
+      history.exec("DELETE FROM connector_runs WHERE id LIKE 'repeat-%'");
+      history.exec("UPDATE connector_guard_trips SET clears = clears - 300001 WHERE guard = 'burst'");
+    } finally { history.close(); }
     assert.equal(JSON.parse((await tool('start_run', { plan_id: plan, wait_seconds: 0 })).content[0].text).run_id, plan);
     let state;
     for (let attempt = 0; attempt < 20; attempt++) {
@@ -1044,6 +1068,7 @@ function testPrivate(ok = console.log) {
     assert.match(all, /All projects and global history selected/);
     const allSession = pass(command('', __filename, '--session'));
     assert.match(allSession, /Global history access granted/);
+    ok('ChatGPT, Claude and phone share the remote bridge /mcp response with plain loop and burst deadlines');
     ok('Private OAuth authenticates Basic and POST clients without persisting or logging their secrets');
     const funnelCalls = fs.readFileSync(path.join(home, 'tailscale-log'), 'utf8');
     assert.equal(funnelCalls.match(/^funnel --bg=false/gm).length, 4);

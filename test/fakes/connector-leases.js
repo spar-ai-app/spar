@@ -12,6 +12,18 @@ const anthropic = require('../../lib/anthropic');
 Object.assign(timings, { heartbeat: 120, finalRetry: 100, finalWindow: 15_000, cancel: 650,
   ...JSON.parse(process.env.FAKE_LEASE_TIMINGS ?? '{}') });
 
+if (process.env.FAKE_START_TIME) {
+  let time = Number(process.env.FAKE_START_TIME);
+  global.Date = class extends Date {
+    constructor(...args) { super(...(args.length ? args : [time])); }
+    static now() { return time; }
+  };
+  process.on('message', message => {
+    time = message.time;
+    process.send(time);
+  });
+}
+
 const root = process.env.FAKE_STATE;
 const ids = ['codex@fern', 'codex@juniper', 'codex@spruce', 'claude@mint', 'claude@basil'];
 players.playerIds = () => ids;

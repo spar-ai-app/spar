@@ -285,6 +285,77 @@ module.exports = async function testConnectorLeases(ok) {
     assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'connector_run_slot'").get(), undefined);
     ok('dead legacy slots migrate and live legacy slots refuse starts');
 
+    const guardAccount = addAccount(db, 'local', 'Guard tests');
+    const noon = Date.UTC(2026, 11, 21, 12);
+    const guards = await client('Guard tests', {}, { FAKE_START_TIME: String(noon) });
+    const advance = async time => {
+      const reply = once(guards.child, 'message');
+      guards.child.send({ time });
+      assert.equal((await reply)[0], time);
+    };
+    const launch = async task => {
+      mark(task);
+      const id = await guards.plan(task, [ids[0]]);
+      const result = await guards.start(id);
+      assert.equal(result.run_id, id, JSON.stringify(result));
+      await released(id);
+      return id;
+    };
+    const distinct = i => 'distinct-' + String.fromCharCode(97 + Math.floor(i / 26), 97 + i % 26);
+    const first = await launch(distinct(0));
+    assert.equal(db.prepare('SELECT started FROM connector_runs WHERE id = ?').get(first).started, new Date(noon).toISOString());
+    await advance(noon + 299999);
+    for (let i = 1; i < 55; i++) await launch(distinct(i));
+    for (let i = 0; i < 5; i++) await launch('same-task');
+    const sixth = await guards.plan('same-task', [ids[0]]);
+    const loop = 'Run loop detected. This task is paused until ' + new Date(noon + 899999).toISOString() + '.';
+    assert.deepEqual(await guards.start(sixth), { error: loop });
+    const status = require('node:child_process').spawnSync(process.execPath, [require.resolve('../bin/spar'), 'status'],
+      { env, encoding: 'utf8' });
+    assert.ok(status.stdout.includes(loop), status.stderr);
+    ok('CLI spar mcp and local MCP share stdio and return the loop deadline also shown by spar status');
+    const slots = await client('Rowan', {}, { FAKE_START_TIME: String(noon + 299999) });
+    const occupied = [];
+    const unavailable = await guards.plan('player-busy', [ids[1]]);
+    for (let i = 0; i < 4; i++) occupied.push(await enter(slots, 'occupied-' + i, ids[i]));
+    const different = await guards.plan('different-task', [ids[4]]);
+    assert.match((await guards.start(different)).error, /^4 connector runs are active.*spar_cancel_run/);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM connector_guard_trips WHERE account_id = ? AND guard = 'burst'").get(guardAccount).n, 0);
+    mark('occupied-0');
+    await released(occupied[0]);
+    assert.match((await guards.start(unavailable)).error, /Player codex@juniper is busy in run/);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM connector_guard_trips WHERE account_id = ? AND guard = 'burst'").get(guardAccount).n, 0);
+    ok('loop, full slots and a player taken after planning leave no burst pause at 60 starts');
+
+    const clears = noon + 299999 + 300000;
+    const paused = { error: 'Run burst detected. New starts for this account are paused until ' + new Date(clears).toISOString() + '.' };
+    assert.deepEqual(await guards.start(different), paused);
+    const trip = db.prepare("SELECT * FROM connector_guard_trips WHERE account_id = ? AND guard = 'burst'").get(guardAccount);
+    assert.equal(trip.clears - trip.time, 300000);
+    for (let i = 1; i < 4; i++) mark('occupied-' + i);
+    await Promise.all(occupied.map(released));
+    ok('with a free slot and the clock unchanged, eligible start 61 reports the burst deadline');
+
+    await advance(clears - 1);
+    assert.deepEqual(await guards.start(different), paused);
+    await advance(clears);
+    await launch('burst-recovery');
+    ok('a different task starts exactly five minutes after the burst refusal');
+    mark('same-task');
+    const otherAccount = await slots.plan('same-task', [ids[0]]);
+    assert.equal((await slots.start(otherAccount)).run_id, otherAccount);
+    await released(otherAccount);
+    await advance(noon + 899999);
+    assert.equal((await guards.start(sixth)).run_id, sixth);
+    await released(sixth);
+    ok('a loop stops only the sixth matching start on the same account until the window clears');
+
+    const nextDay = noon + 86400000;
+    for (let i = 0; i < 150; i++) {
+      await advance(nextDay + i * 60000);
+      await launch('daily-' + distinct(i));
+    }
+    ok('150 distinct starts a minute apart on one day all succeed');
     // A connector record left running with no run lease (its lease was released, then its final save
     // never landed) is finished as interrupted the next time a hub opens.
     const orphan = startMatch({ players: [ids[0]], files: [], models: {}, efforts: {} }, 'Orphan fixture', false);

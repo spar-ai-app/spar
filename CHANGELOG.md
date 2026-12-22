@@ -4,6 +4,7 @@
 
 - Windows finds Gemini in the newest matching WinGet package folder when agy is missing from PATH. Matches accept player pairs split by PowerShell.
 - Pass `--yes` to `spar keys remove <provider> <alias>` to skip confirmation and print a warning naming the removed key.
+- Connector runs have no daily quota. Repeated tasks and bursts pause only the affected task or account. Loop and full-slot refusals cannot trigger a burst pause. Check refusals with `spar status` and adjust settings from an interactive owner terminal with `spar runs guards`.
 
 - Codex 0.179 turns and probes require a completed disabled-host error and one router refusal line per completed exec. Exec turns reject unreadable or unfinished stdout and nested command outcomes. The probe checks for file writes with web on and off. Run the Codex connector probe again for recipe 7.
 
