@@ -6,6 +6,10 @@
 
 - If a folder sync fails before a paid API request, spar restores the previous budget so a manual retry counts once. If the previous budget cannot be put back in place, spar warns that one unsent call may be counted.
 - Codex image reviews now use the same shell and code mode restrictions as text chat, with web on or off. Chat discards replies if Codex reports a command or exec attempt, even when the host refused it.
+- When Claude reaches its weekly cap, spar checks named players before filling open seats, including swapped defaults. A signed-out player gets a login instruction and a list of available alternatives. Code matches list funded API players without starting them. With `--keep-keys`, the cap follows Claude's reported sign-in method. Code matches still strip shell keys.
+
+- Claude subscription turns stop at 80% weekly usage until the provider resets the window. Spar replaces a capped Claude in seats it filled, or runs a chat with one player. Code matches still need a separate reviewer. Refusals list working alternatives. Change the percentage from the terminal with `spar players weekly-cap 90`. API players keep their dollar budgets.
+
 - Claude usage keeps the highest percentage per window across partial and out-of-order updates. Profiles on the same subscription share verified readings and keep their own history for inconclusive sign-ins.
 
 - Windows finds Gemini in the newest matching WinGet package folder when agy is missing from PATH. Matches accept player pairs split by PowerShell.

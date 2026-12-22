@@ -528,3 +528,6 @@ The maintainer scoped DAYWALKER-CODE to npm test scripts at the base commit. Oth
 ## Local proposal review (maintainer, 21 Dec 2026)
 
 Only spar runs proposed tests under confinement. Review requires an offline connector turn with no tools in an empty folder. Refuse before generation if unavailable. Chat and phone code requests move to DAYWALKER-CODE-CONNECTOR on normal run records.
+## Claude weekly limit (Maintainer, 21 Dec 2026)
+
+Stop new subscription turns at 80% weekly usage by default. Let active turns finish. Use the applicable reading, including when sign-in is inconclusive. Only the owner terminal can change the percentage. API budgets remain separate.

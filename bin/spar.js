@@ -5,7 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { AGENTS, agyContention, waitForGemini, geminiCodeRefusal, geminiCodePreflight, geminiCodeExtraDeny, GEMINI_AGENTAPI, ensureAgentapi, sweepGeminiTurns } = require('../lib/agents');
-const { profileAccount, keyAccount, checkProfiles, subscriptionChoice, validPlayer, isNamedPlayer, player, playerIds, skippedPlayer, playerUsageFallback, runPlayers } = require('../lib/players');
+const { otherWorkingPlayers, profileAccount, keyAccount, checkProfiles, subscriptionChoice, validPlayer, isNamedPlayer, player, playerIds, skippedPlayer, playerUsageFallback, runPlayers } = require('../lib/players');
 const openrouter = require('../lib/openrouter');
 const anthropicBudget = require('../lib/anthropic-budget');
 const apiKeys = require('../lib/api-keys');
@@ -44,6 +44,7 @@ const HELP = `
     spar keys auto <provider>@<alias> on|off   (local: let spar pick it, e.g. spar keys auto local@qwen on)
     spar keys remove <provider> <alias> [--yes]
     spar keys budget <provider>[@alias] [--amount <usd> --expires <date>]
+    spar players weekly-cap <1-100>         set the Claude subscription stop percentage
     spar players overage <claude player> on|off   control paid extra usage
     spar usage                             show player usage and reading ages
     spar players list                       show player IDs, sign-in status and usage
@@ -98,6 +99,7 @@ const HELP = `
         --no-history           skip recording this match
         --no-anim              static status line without motion
         --allow-dirty          code match with uncommitted changes
+        --keep-keys            keep CLI authentication (code still strips shell keys)
         --use-api-keys         let chat matches use API keys from your shell
         --allow-managed-claude code match even though your organisation manages Claude Code
     -v, --version
@@ -117,7 +119,7 @@ const HELP = `
 const codexAlias = id => ['openai', 'chatgpt', 'gpt'].includes(id) ? 'codex' : id;
 
 function parseArgs(argv) {
-  const o = { files: [], left: null, right: null, web: null, webExplicit: false, code: false, auto: false, turns: 0, save: false, models: {}, efforts: {}, rest: [] };
+  const o = { named: {}, files: [], left: null, right: null, web: null, webExplicit: false, code: false, auto: false, turns: 0, save: false, models: {}, efforts: {}, rest: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const val = () => { const v = argv[++i]; if (v === undefined) throw new Error(`${a} needs a value`); return v; };
@@ -137,11 +139,12 @@ function parseArgs(argv) {
           throw new Error('--players needs two players separated by a comma. Try --players "a,b".');
         }
         [o.left, o.right] = ids;
+        o.named = { left: true, right: true };
         break;
       }
-      case '-l': case '--left': o.left = val(); break;
-      case '-r': case '--right': o.right = val(); break;
-      case '--swap': o.left = 'codex'; o.right = 'claude'; break;
+      case '-l': case '--left': o.left = val(); o.named.left = true; break;
+      case '-r': case '--right': o.right = val(); o.named.right = true; break;
+      case '--swap': o.left = 'codex'; o.right = 'claude'; o.named = {}; break;
       case '--wait-for-busy': o.waitForBusy = true; break;
       case '--no-wait-for-busy': o.waitForBusy = false; break;
       case '--code': o.code = true; break;
@@ -172,6 +175,7 @@ function parseArgs(argv) {
         o.keyOverrides.set(provider, alias);
         break;
       }
+      case '--keep-keys': o.keepCliKeys = true; break;
       case '--use-api-keys': o.keepKeys = true; break;
       case '--allow-managed-claude': o.allowManagedClaude = true; break;
       default:
@@ -183,6 +187,7 @@ function parseArgs(argv) {
     if (!o.code) throw new Error('--write-scope requires --code.');
     require('../lib/write-scope').writeScope(o.writeScope);
   }
+  if (o.keepCliKeys && !o.code) o.keepKeys = true;
   if (o.web === null) o.web = !o.code;   // web is off by default in code matches
   for (const side of ['left', 'right']) {
     const { id, model } = subscriptionChoice(codexAlias(o[side]));
@@ -484,7 +489,12 @@ async function runPlan(args) {
   if (planner) {
     const { problem } = available.some(p => p.id === planner) ? {} : await check(planner);
     const why = problem || (usage[planner]?.blocked && `out of usage (${usage[planner].blocked})`);
-    if (why) { ui.say(c.red(`  ${planner} couldn't plan this task: ${why}.`)); return 1; }
+    if (why) {
+      const alternatives = usage[planner]?.blocked && store.weekly(planner)
+        ? await workingPlayers(store) : '';
+      ui.say(c.red(`  ${planner} couldn't plan this task: ${why}.${alternatives}`));
+      return 1;
+    }
   } else {
     // The planner drops API keys, but overage and managed policies can still charge for the turn.
     const avoided = id => directives.some(d => d.type === 'avoid' && plan.matchesPattern(d.player, id));
@@ -506,9 +516,9 @@ async function runPlan(args) {
   });
   if (privacy) ui.say('  ' + privacy);
   for (const [id, model] of choices) {
-    if (id !== planner && !available.some(p => p.id === id)) continue;
+    if (id !== planner && (!available.some(p => p.id === id) || usage[id]?.blocked)) continue;
     ui.say(c.dim(`  ${id} model ${model}. The model check uses your plan and may cost more.`));
-    await require('../lib/connector-recipes').checkModel(player(id), model);
+    await require('../lib/connector-recipes').checkModel(player(id), model, { usage: store });
   }
   let pieces = null, problem = null;
   if (localOnly) pieces = plan.fallbackPieces(task, o.code);
@@ -575,6 +585,10 @@ async function runPlan(args) {
     pieces = plan.fallbackPieces(task, o.code);
   }
   const web = !localOnly && !o.noWeb;
+  // A model check or the planner itself may have used the remaining headroom.
+  for (const { id } of available) {
+    if (/^claude(?:@|$)/.test(id)) usage[id] = plan.usageFor(store, id);
+  }
   const planned = plan.assign(pieces, available, usage, { directives, code: o.code, web, local: policy });
   for (const p of planned) {
     for (const r of p.refused) ui.say(c.yellow(`  Piece ${p.id}: ${r.from} asked for ${r.player}, refused: ${r.reason}.`));
@@ -585,11 +599,15 @@ async function runPlan(args) {
   const picked = available.filter(p => p.kind === 'local' && !p.optIn && assigned.has(p.id));
   const disclosed = [...locals, ...picked];
   for (const p of picked) ui.say('  ' + p.id + ' via local_openai | local | $0 | ' + p.runs_on);
+  const otherPlayers = available.some(p => usage[p.id].blocked && store.weekly(p.id)) ? await workingPlayers(store) : '';
   const notices = available.filter(p => !assigned.has(p.id)).map(p => {
     const avoided = directives.some(d => d.type === 'avoid' && plan.matchesPattern(d.player, p.id));
     const skip = reason => skippedPlayer(p.id, reason, p.kind === 'local' ? p.name : undefined);
     if (avoided) return skip('avoided by a directive');
-    if (usage[p.id].blocked) return skip('usage limit reached');
+    if (usage[p.id].blocked) {
+      const reason = store.weekly(p.id);
+      return skip(reason ? reason + otherPlayers : 'usage limit reached');
+    }
     const matching = planned.filter(piece => plan.eligible(p, piece.type, { code, web }));
     if (!matching.length && p.kind === 'local' && web && planned.some(piece => piece.type === 'research')) return skip(rules.reasons.web);
     if (!matching.length && p.kind === 'local' && planned.some(piece => piece.type === 'image')) return skip(rules.reasons.images);
@@ -869,6 +887,10 @@ async function main() {
   const automatic = o.auto && !named.left && !named.right;
   o.rosterNotices = [];
   const skipped = automatic && !o.code ? await autoSeats(o, task, piped) : undefined;
+  if (!o.solo && !(o.code && o.keepKeys)) {
+    const refusal = await replaceCappedClaude(o, o.named, task, piped);
+    if (refusal) { ui.say(c.red('  ' + refusal)); return 1; }
+  }
   // Every seated player counts, so one cloud player anywhere keeps the match from being local-only.
   const seated = (o.players ?? ['left', 'right', 'p3', 'p4'].map(side => o[side])).filter(id => typeof id === 'string');
   if (automatic) {
@@ -877,6 +899,13 @@ async function main() {
     try { ids = playerIds(); } catch { ids = Object.keys(AGENTS); }
     for (const id of ids) {
       if (seated.includes(id)) continue;
+      const weekly = usage.weekly(id);
+      if (weekly) {
+        if (!o.rosterNotices.some(line => line.startsWith(weekly))) {
+          o.rosterNotices.push(weekly + ' Playing: ' + seated.join(', ') + '.');
+        }
+        continue;
+      }
       const reason = usage.refusal(id) ? 'usage limit reached' : o.omitted?.get(id) ?? `roster limit ${seated.length}`;
       o.rosterNotices.push(skippedPlayer(id, reason));
     }
@@ -910,12 +939,102 @@ async function main() {
   return matchWithHistory(o, task, piped);
 }
 
+async function signedPlayers(usage, top, keepKeys = false) {
+  const available = [], automatic = [], signedOut = new Map();
+  let known;
+  try { known = playerIds(); } catch { known = Object.keys(AGENTS); }
+  for (const id of known) {
+    if (id === 'gemini' && (agyContention() || (top && probeStatus('gemini-code', null) === 'no_pass'))) continue;
+    try {
+      const agent = player(id);
+      if (!pinCli(agent.bin)) continue;
+      if (top && (pinnedFiles(agent.bin).some(file => inWritable(file, top)) ||
+          (agent.configDir && inWritable(fs.realpathSync(agent.configDir), top)))) continue;
+      let method;
+      const signed = await agent.signedIn(keepKeys, top ? '/' : os.homedir(), top, value => { method = value; });
+      if (signed === false) signedOut.set(id, agent);
+      if (signed !== true || usage.refusal(id)) continue;
+      available.push(id);
+      if (method === 'api_key' || usage.overage(id) || (keepKeys && isNamedPlayer(id))) continue;
+      if (keepKeys && agent.bin === 'codex' && (process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY)) continue;
+      automatic.push(id);
+    } catch { /* A missing profile cannot play. */ }
+  }
+  return { available, automatic, signedOut };
+}
+
+async function workingPlayers(usage, top, available, keepKeys = false) {
+  const ids = available ?? (await signedPlayers(usage, top, keepKeys)).available;
+  const all = [...ids, ...await otherWorkingPlayers()];
+  return all.length ? ' Available now: ' + all.join(', ') + '.' : ' No other player is available.';
+}
+
+async function replaceCappedClaude(o, named, task, piped) {
+  const sides = ['left', 'right'];
+  if (!sides.some(side => !named[side] && o[side] === 'claude')) return;
+  const usage = require('../lib/usage').createUsage();
+  if (!usage.hasWeeklyCap()) return;
+  let top;
+  if (o.code) {
+    if (!CODE_PLATFORMS.includes(process.platform)) return;
+    try { top = findRepoTop(process.cwd()); } catch { return; }
+    if (!top || writableConfigDirs(top).length || inWritable(path.join(os.homedir(), '.spar', 'usage.json'), top)) return;
+  }
+  const { available, automatic: ready, signedOut } = await signedPlayers(usage, top, o.keepKeys);
+  const reason = usage.weekly('claude');
+  if (!reason) return;
+  const alternatives = () => workingPlayers(usage, top, available);
+  const kept = [];
+  for (const side of sides) {
+    const id = o[side];
+    if (!named[side]) {
+      if (ready.includes(id)) kept.push(side);
+      continue;
+    }
+    if (usage.weekly(id)) return usage.weekly(id) + await alternatives();
+    const roster = require('../lib/hub/run-players');
+    const usable = roster.isBudgetPlayer(id) ? !o.code && roster.budgetStatus(id).ok
+      : id.startsWith('openrouter:') ? !o.code && process.env.OPENROUTER_API_KEY?.trim() : available.includes(id);
+    if (!usable) {
+      const agent = signedOut.get(id);
+      const problem = agent ? `${agent.name} isn't signed in. Run: ${agent.login}.` : usage.refusal(id) || id + ' is unavailable.';
+      return reason + ' ' + problem + await alternatives();
+    }
+    kept.push(side);
+  }
+  const seated = kept.map(side => o[side]);
+  for (const side of sides.filter(side => !kept.includes(side))) {
+    const next = ready.find(id => !seated.includes(id) && !checkProfiles([...seated, id]).error);
+    if (!next) continue;
+    o[side] = next;
+    kept.push(side);
+    seated.push(next);
+  }
+  if (!o.code && kept.length < 2 && !o.omitted) {
+    await autoSeats(o, task, piped, seated);
+    if (o.autoLocal) seated.push(o.autoLocal);
+  }
+  if (!seated.length) return reason + await alternatives();
+  if (seated.length === 1 && !o.solo) {
+    if (o.code) return reason + ' Code needs a writer and a different reviewer.' + await alternatives();
+    for (const settings of [o.models, o.efforts]) {
+      settings.left = settings[kept[0]];
+      delete settings.right;
+    }
+    o.solo = true;
+    o.players = seated;
+    o.left = o.right = seated[0];
+    o.turns = 1;
+  }
+  o.rosterNotices.push(reason + ' Playing: ' + seated.join(', ') + '.');
+}
+
 // Roster rules for a terminal match with no player named (lib/roster.js). The default pair is Claude and
 // Codex. A local player whose key has auto-pick on takes a seat only for a private, local or offline
 // request, when one of the two is capped, unavailable or signed out, or when the request asks for a free
 // player. It never replaces both healthy players. Every local player that was considered and not seated gets
 // a plain "skipped:" line, and a private request that goes to cloud players says so.
-async function autoSeats(o, task, piped) {
+async function autoSeats(o, task, piped, remaining) {
   const rules = require('../lib/roster');
   let inventory = [];
   try { inventory = apiKeys.inventory('local'); } catch { return; }
@@ -925,7 +1044,7 @@ async function autoSeats(o, task, piped) {
   for (const file of o.files) {
     try { texts.push(fs.readFileSync(file, 'utf8')); } catch { /* reported when the match starts */ }
   }
-  if (piped) texts.push(o.stdinText = await readStdin());
+  if (piped) texts.push(o.stdinText ??= await readStdin());
   const bytes = rules.promptBytes(...texts);
   const entries = (await Promise.all(inventory.map(async ({ alias, default: primary }) => {
     let agent;
@@ -939,30 +1058,39 @@ async function autoSeats(o, task, piped) {
   if (!open) return rules.leftOut(entries);
   const usage = require('../lib/usage').createUsage();
   const down = async id => {
-    if (usage.refusal(id)) return 'usage limit reached';
     try {
       const cloud = player(id);
       if (!pinCli(cloud.bin)) return 'not installed';
-      return await cloud.signedIn(false, os.homedir()) === false ? 'not signed in' : null;
+      if (await cloud.signedIn(o.keepKeys, os.homedir()) === false) return 'not signed in';
+      return usage.refusal(id) ? 'usage limit reached' : null;
     } catch { return 'unavailable'; }
   };
   const pair = [o.left, o.right];
-  const outs = await Promise.all(pair.map(down));
-  o.omitted = new Map(pair.map((id, index) => [id, outs[index]]));
-  const healthy = pair.filter((_, index) => !outs[index]);
+  const outs = remaining ? [] : await Promise.all(pair.map(down));
+  if (!remaining) o.omitted = new Map(pair.map((id, index) => [id, outs[index]]));
+  const healthy = remaining ?? pair.filter((_, index) => !outs[index]);
   const shortfall = healthy.length < 2;
   // A free request seats the local player beside the first healthy player, as a gap does. A match has two seats.
   const free = rules.freeRequest(task);
   const prefer = rules.privateRequest(task) || (!free && o.web === false && shortfall);
   const reason = !prefer && !shortfall && !free ? rules.reasons.available
-    : !healthy.length ? 'no other player is available'
+    : !healthy.length && !remaining && !usage.weekly('claude') ? 'no other player is available'
       : healthy.length > 1 && open.agent.busy() ? rules.reasons.busy : null;
   if (reason) {
     say(open, reason);
     return { ...open, reason };
   }
   o.autoLocal = open.agent.id;
-  [o.left, o.right] = prefer ? [open.agent.id, healthy[0]] : [healthy[0], open.agent.id];
+  if (!healthy.length) {
+    o.solo = true;
+    o.players = [open.agent.id];
+    o.left = o.right = open.agent.id;
+    o.turns = 1;
+  } else if (remaining) {
+    o[o.left === healthy[0] ? 'right' : 'left'] = open.agent.id;
+  } else {
+    [o.left, o.right] = prefer ? [open.agent.id, healthy[0]] : [healthy[0], open.agent.id];
+  }
   o.rosterNotices.push(rules.pickNotice(open.agent.name, rules.pickKind({ prefer, free })));
 }
 
@@ -1217,7 +1345,8 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   }
 
   const installed = new Map();
-  for (const a of [L, R]) {
+  const seats = o.solo ? [L] : [L, R];
+  for (const a of seats) {
     if (a.kind === 'local' || (a.api && apiKeys.getProvider(a.id))) continue;
     if (a.api) {
       if (!process.env.OPENROUTER_API_KEY) { ui.say(c.red('  No OpenRouter key.') + c.dim(' Get one at https://openrouter.ai/settings/keys and set OPENROUTER_API_KEY.')); return refuse('openrouter_key_missing'); }
@@ -1298,7 +1427,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     }
   }
   if (history) {
-    await Promise.all([L, R].map(async (agent, i) => {
+    await Promise.all(seats.map(async (agent, i) => {
       if (agent.api) return;
       const side = history.players[i];
       if (o.keepKeys && agent.id !== 'gemini' && (agent.bin === 'claude'
@@ -1315,18 +1444,26 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   // Signed out is the most common first-run problem: catch it before the match, not halfway through.
   // In code mode the checks run from "/", so nothing starts in the checkout or a temp folder.
   {
-    const cli = [L, R].filter((a, i, all) => a.signedIn && (!o.keepKeys || a.id === 'gemini') && all.findIndex(b => b.id === a.id) === i);
+    const checkBilling = o.keepKeys && require('../lib/usage').createUsage().hasWeeklyCap();
+    const cli = [L, R].filter((a, i, all) => a.signedIn && (!o.keepKeys || a.id === 'gemini' || (checkBilling && a.bin === 'claude')) && all.findIndex(b => b.id === a.id) === i);
     const signed = await Promise.all(cli.map(a => a.signedIn(o.keepKeys, o.code ? '/' : undefined, top, method => {
       for (const side of history?.players || []) if (side.id === a.id) side.sign_in = method;
     })));
-    const out = cli.filter((a, i) => signed[i] === false);
+    const out = cli.filter((a, i) => signed[i] === false && (!o.keepKeys || a.id === 'gemini'));
     if (out.length) { for (const a of out) ui.say(c.red(`  ${a.name} isn't signed in.`) + c.dim(` Run: ${a.login}  (uses your ${a.bin === 'claude' ? 'Claude' : a.id === 'gemini' ? 'Google AI' : 'ChatGPT'} plan)`)); return refuse(`signed_out:${out.map(agent => agent.id).join(',')}`); }
+  }
+  const meters = require('../lib/usage').createUsage();
+  for (const agent of [L, R]) {
+    const limit = meters.limit(agent.id);
+    if (!limit) continue;
+    ui.say(c.red('  ' + limit.message + (limit.code === 'weekly_cap' ? await workingPlayers(meters, top, undefined, o.keepKeys) : '')));
+    return refuse(limit.code);
   }
   for (const [side, agent] of [['left', L], ['right', R]]) {
     const model = o.models[side];
     if (!model || agent.api || agent.kind === 'local' || o.kind === 'plan') continue;
     ui.say(c.dim(`  ${agent.id} model ${model}. The check and match use your ${o.keepKeys && agent.bin !== 'agy' ? 'API key' : 'plan'} and may cost more.`));
-    try { await require('../lib/connector-recipes').checkModel(agent, model, { top: o.code ? top : null, keepKeys: o.keepKeys }); }
+    try { await require('../lib/connector-recipes').checkModel(agent, model, { top: o.code ? top : null, keepKeys: o.keepKeys, usage: meters }); }
     catch (error) { ui.say(c.red(`  ${error.message}`)); return refuse('model_unavailable'); }
   }
   if (!o.solo && L.name === R.name) R.name += ' 2';
@@ -1351,14 +1488,14 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     interactive: !o.auto && !piped && ui.TTY && !!process.stdin.isTTY,
     models: o.models, efforts: o.efforts, keepKeys: o.keepKeys, allowDirty: o.allowDirty, writeScope: o.writeScope, allowManagedClaude: o.allowManagedClaude,
     user: USER, cwd: process.cwd(), spar: SPAR, history, persistHistory, noHistory: o.noHistory,
-    rosterNotices: o.rosterNotices,
+    rosterNotices: o.rosterNotices, alternatives: usage => workingPlayers(usage, top, undefined, o.keepKeys),
     solo: o.solo, clean: o.clean, recall: live, quiet: Boolean(o.quiet), noAnim: Boolean(o.noAnim),
     codeTurn: o.codeTurn, onStep: o.onStep, onText: o.onText, onTurnStart: o.onTurnStart, onTurnEnd: o.onTurnEnd,
   };
   if (history) history.turn_limit = opts.turns || (opts.interactive ? null : 6);
   let res, registration;
   try {
-    registration = registerMatch([o.left, o.right], o.code ? top : null, { noHistory: o.noHistory });
+    registration = registerMatch(o.players ?? [o.left, o.right], o.code ? top : null, { noHistory: o.noHistory });
     if (registration.warning) ui.say(registration.warning);
     res = await play(opts);
   } catch (e) {

@@ -20,6 +20,16 @@
 - On terminal, connector, phone and remote, including PC and named accounts, Codex chat must disable shell, unified exec and code mode with either web setting. In lib/agents.js an image adds input only. Generation and code turns stay separate.
 - In lib/connector-recipes.js reject command and exec events even with refusal evidence. The recipe 7 refusal exception below now applies only to diagnostic probes. Discard failed replies and history text. No data migration.
 - Test fake image review, flags, late commands, refused exec, Claude's empty tool list and Gemini's command restrictions. If a CLI cannot review under these restrictions, fail the review and keep the generated image.
+## 2026-12-21 Claude weekly gate
+
+Round 1 covers terminal defaults and partially named seats, connector third and fourth seats, and stored plans on PC, phone and remote. Check launches in fresh processes. Keep explicit selections, fill vacancies from distinct subscriptions, allow one chat answer and require two code players. List eligible alternatives separately from automatic picks. Store the percentage in ~/.spar/weekly-cap, a plain file, because Node 18 and 20 have no node:sqlite with an 80% fallback.
+
+Keep subscription work below the owner's weekly limit. Use only applicable(id) in lib/usage.js and a terminal-only percentage. Leave identity, storage and API dollar budgets intact.
+
+- Check the roster and each launch in spar, match, run, image and hub. Finish active turns and retain replies.
+- Accept 79 and refuse 80 and 85 in fresh processes for terminal chat, code, automatic picks, plans, both explicit selectors, images, relay, fast and consult through the shared PC, connector, phone and remote service.
+- Test account uncertainty, API sign-in, missing readings, reset and owner changes. Revert the checks to roll back without migrating readings.
+
 ## 2026-12-21 Claude usage readings
 
 - In lib/usage.js keep verified and unverified windows per profile and index verified readings by hashed subscription ID. Keep latest for existing overage behavior and backward compatibility.
