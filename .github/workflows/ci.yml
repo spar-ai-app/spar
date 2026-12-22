@@ -10,9 +10,12 @@ jobs:
   test:
     # macOS arm64 runners are scarce: jobs that GitHub never starts are cancelled after about
     # 15 minutes with no log, which looked like a hanging test (rerun those). One failing job no
-    # longer cancels the others (fail-fast off), and a real hang stops at 30 minutes with its log
-    # kept (the slowest normal job takes about 15). Every job name here is a required check.
-    timeout-minutes: 30
+    # longer cancels the others (fail-fast off), and a real hang stops at the limit with its log
+    # kept. The limit is 45 minutes for now: on Windows with Node 22 and 24 the weekly gate test
+    # alone takes over 9 minutes, because it starts spar about 45 times in a row, so the whole job
+    # takes 28 to 31. It goes back to 30 once those cases run at the same time and the suite is split.
+    # Every job name here is a required check.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
