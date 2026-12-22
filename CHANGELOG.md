@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Likely command typos now stop before a paid match. The prompt names the first word you typed. Confirm a read-only suggestion in the terminal or use `spar -- player list` to ask on purpose. Unattended calls exit with code 2.
+
 - Without a profiles folder, player discovery skips the ~/.spar permission check silently. Active matches, usage and local players keep their own checks. If spar refuses an existing account registry, `spar players list` shows built-ins and repair advice without reading those files. If the folder disappears during checks or listing, terminal and connector lists warn and doctor fails. Only `spar players list` stops reading ~/.spar. Doctor continues its other checks. Chat, phone and remote keep built-in availability, sign-in, usage, local players, active matches and key inventory alongside the warning.
 
 - Closing the terminal during a chat or code match now ends spar by SIGHUP after it saves history and finishes cleanup on macOS and Linux.

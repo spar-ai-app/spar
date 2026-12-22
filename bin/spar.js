@@ -17,10 +17,48 @@ const ui = require('../lib/ui');
 const { c } = ui;
 const pkg = require('../package.json');
 
+function listPlayers(args) {
+  if (!args[0] || args[0] === 'list') ui.say(stopSwitch.message(stopSwitch.state()));
+  return runPlayers(args, ui.say);
+}
+
+function hubCommand(args, name) {
+  return require('../lib/hub/cli').runHub([name, ...args]);
+}
+
+const runs = args => require('../lib/hub/run-owner').runOwner(args);
+// Only fixed read-only arguments may run on confirmation. Omit read to print a hint only.
+const commands = new Map(Object.entries({
+  stop: { run: args => stopSwitch.command(args), error: 1 },
+  demo: { run: runDemo, match: true },
+  image: { run: args => require('../lib/image').runImage(args), match: true, error: 1 },
+  plan: { run: runPlan, match: true },
+  budget: { run: args => require('../lib/ledger-cli').runBudget(args, line => console.log(line)) },
+  usage: { run: () => listPlayers(['list']), alone: true, read: [] },
+  players: { run: listPlayers, read: ['list'] },
+  keys: { run: args => runPlayers(args[0] === 'budget' ? args : ['keys', ...args], ui.say), read: ['list'] },
+  remote: { run: args => require('../lib/remote/cli').runRemote(args), plain: true },
+  sync: { run: args => require('../lib/websync-status').runSync(args), plain: true, read: ['help'] },
+  status: { run: () => runs(['status']), alone: true, plain: true, read: [] },
+  runs: { run: runs, plain: true, read: ['status'] },
+  mcp: { run: args => require('../lib/hub/mcp-front').runFront(args), plain: true },
+  hub: { run: hubCommand, read: ['status'] },
+  account: { run: hubCommand, read: ['list'] },
+  project: { run: hubCommand },
+  grant: { run: hubCommand },
+  history: { run: hubCommand, read: ['matches'] },
+  memory: { run: hubCommand },
+  alias: { run: hubCommand, read: ['list'] },
+  checkpoint: { run: hubCommand },
+  resume: { run: hubCommand },
+  doctor: { run: doctor, parsed: true },
+}));
+
 const HELP = `
   ${c.bold('spar')} · have AI models check each other's work
 
   ${c.bold('Usage')}
+    spar -- player list                     ask about words that look like a command
     spar "your question or task"            ask anything; they rally, you steer
     spar --code "fix the failing test"      they take turns editing this repo
     cat notes.md | spar "tighten this"      pipe in material
@@ -71,7 +109,19 @@ const HELP = `
     spar account remove <label>             remove an unused hub account
     spar account list                       list hub account metadata as JSON
 
+  Short questions that look like command typos need confirmation.
+  Without a prompt, spar stops with exit code 2.
+  To ask a question, put -- before the first word, after any flags.
+  For example, spar --web -- player list asks about "player list".
+  An exact command handles everything after it. In spar plan -- today,
+  plan rejects -- as an unknown option.
+
+  ${c.bold('Commands')}
+    ${Array.from(commands.keys()).join(' ').match(/.{1,68}(?= |$)/g).map(line => line.trim()).join('\n    ')}
+
   ${c.bold('Options')}
+        --                     before the first word, take the rest literally
+        --quiet                skip prompts for possible command typos
     -f, --file <path>          give them a file to work with (repeatable)
         --players a,b          choose both sides, e.g. claude:<model>,codex:<model>
                                use codex@work:<model> for a profile
@@ -126,6 +176,7 @@ function parseArgs(argv) {
     const a = argv[i];
     const val = () => { const v = argv[++i]; if (v === undefined) throw new Error(`${a} needs a value`); return v; };
     switch (a) {
+      case '--quiet': o.quiet = true; break;
       case '-h': case '--help': o.help = true; break;
       case '-v': case '--version': o.version = true; break;
       case '-f': case '--file': o.files.push(val()); break;
@@ -181,6 +232,12 @@ function parseArgs(argv) {
       case '--use-api-keys': o.keepKeys = true; break;
       case '--allow-managed-claude': o.allowManagedClaude = true; break;
       default:
+        if (a === '--' && !o.rest.length) {
+          o.literal = true;
+          o.rest.push(...argv.slice(i + 1));
+          i = argv.length;
+          break;
+        }
         if (a.startsWith('-') && a.length > 1) throw new Error(`Unknown option ${a}. See ${SPAR} --help`);
         o.rest.push(a);
     }
@@ -792,67 +849,97 @@ function prepareGeminiLauncher() {
   }
 }
 
+// Adjacent swapped letters count as one edit. Inputs are bounded before this runs.
+function distance(a, b) {
+  const rows = [Array.from({ length: b.length + 1 }, (_, i) => i)];
+  for (let i = 1; i <= a.length; i++) {
+    const row = rows[i] = [i];
+    const prev = rows[i - 1];
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + Number(a[i - 1] !== b[j - 1]));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        row[j] = Math.min(row[j], rows[i - 2][j - 2] + 1);
+      }
+    }
+  }
+  return rows[a.length][b.length];
+}
+
+const features = new Map([['websync', 'sync'], ['connector', 'status'], ['daywalker', 'status']]);
+
+function suggestion(words) {
+  if (!words.length || words.length > 3 || !words.every(word => /^[a-zA-Z0-9-]{1,32}$/.test(word))) return;
+  const first = words[0].toLowerCase();
+  if (features.has(first)) return features.get(first);
+  const limit = first.length <= 5 ? 1 : 2;
+  let best = limit + 1;
+  let nearest;
+  for (const name of commands.keys()) {
+    const edits = distance(first, name);
+    if (edits < best) {
+      nearest = name;
+      best = edits;
+    }
+  }
+  return nearest;
+}
+
+async function confirmCommand(name, o) {
+  // Never copy arbitrary trailing arguments into a hint or a corrected command.
+  const { read } = commands.get(name);
+  const command = [name, ...(read || [])];
+  const first = o.rest[0];
+  const hint = `${first} is not a spar command. Did you mean \`spar ${command.join(' ')}\`?`;
+  if (!process.stdin.isTTY || !process.stderr.isTTY || o.auto || o.quiet) {
+    const example = read?.length && o.rest[1] === read[0] ? first + ' ' + read[0] : first;
+    ui.say(`${hint} To ask instead, start with spar -- ${example}`);
+    return 2;
+  }
+  const yes = read ? '[y] run it, ' : '';
+  const answer = await ui.ask(`${hint} ${yes}[q] ask the players this as a question, [n] stop `);
+  if (answer === 'q') return;
+  if (answer === 'y' && read) return runCommand(name, read);
+  return 2;
+}
+
+async function runCommand(name, args) {
+  const command = commands.get(name);
+  try { return (await command.run(args, name)) ?? 0; }
+  catch (e) {
+    if (command.plain || command.error) console.error(e.message);
+    else ui.say(c.red(`  ${e.message}`));
+    return command.error || 2;
+  }
+}
+
 async function main() {
   const argv = process.argv.slice(2);
-  if (argv[0] === 'stop') {
-    try { await stopSwitch.command(argv.slice(1)); return 0; }
-    catch (error) { console.error(error.message); return 1; }
-  }
-  const capture = argv[0] === 'history' && (argv[1] === 'capture' ||
-    (argv[1] === 'autocapture' && ['tick', 'on'].includes(argv[2])));
-  if (capture || ['demo', 'image', 'plan'].includes(argv[0])) stopSwitch.check();
+  const [name, ...args] = argv;
+  if (name === 'stop') return runCommand(name, args);
+  const command = commands.get(name);
+  const capture = name === 'history' && (args[0] === 'capture' ||
+    (args[0] === 'autocapture' && ['tick', 'on'].includes(args[1])));
+  if (capture || command?.match) stopSwitch.check();
   if (!stopSwitch.state()) prepareGeminiLauncher();
-  if (argv[0] === 'demo') {
-    try { return await runDemo(argv.slice(1)); }
-    catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
-  }
-  if (argv[0] === 'image') {
-    try { return await require('../lib/image').runImage(argv.slice(1)); }
-    catch (e) { console.error(e.message); return 1; }
-  }
-  if (argv[0] === 'plan') {
-    try { return await runPlan(argv.slice(1)); }
-    catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
-  }
-  if (argv[0] === 'budget') {
-    try { return await require('../lib/ledger-cli').runBudget(argv.slice(1), line => console.log(line)); }
-    catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
-  }
-  if (argv.length === 1 && argv[0] === 'usage') argv.splice(0, 1, 'players', 'list');
-  if (argv[0] === 'players' || argv[0] === 'keys') {
-    if (argv[0] === 'players' && (!argv[1] || argv[1] === 'list')) ui.say(stopSwitch.message(stopSwitch.state()));
-    try { return await runPlayers(argv[0] === 'keys' && argv[1] !== 'budget' ? argv : argv.slice(1), ui.say); }
-    catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
-  }
-  if (argv[0] === 'remote') {
-    try { return await require('../lib/remote/cli').runRemote(argv.slice(1)); }
-    catch (e) { console.error(e.message); return 2; }
-  }
-  if (argv[0] === 'sync') {
-    try { return require('../lib/websync-status').runSync(argv.slice(1)); }
-    catch (e) { console.error(e.message); return 2; }
-  }
-  if (argv.length === 1 && argv[0] === 'status') argv.unshift('runs');
-  if (argv[0] === 'runs') {
-    try { return await require('../lib/hub/run-owner').runOwner(argv.slice(1)); }
-    catch (e) { console.error(e.message); return 2; }
-  }
-  if (argv[0] === 'mcp') {
-    try { return (await require('../lib/hub/mcp-front').runFront(argv.slice(1))) ?? 0; }
-    catch (e) { console.error(e.message); return 2; }
-  }
-  if (['hub', 'account', 'project', 'grant', 'history', 'memory', 'alias', 'checkpoint', 'resume'].includes(argv[0])) {
-    try { return await require('../lib/hub/cli').runHub(argv); }
-    catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
+  if (command && !command.parsed && (!command.alone || !args.length)) {
+    return runCommand(name, args);
   }
   let o;
   try { o = parseArgs(argv); } catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
   if (o.help) { ui.say(HELP); return 0; }
   if (o.version) { console.log(pkg.version); return 0; }
-  if (o.rest[0] === 'doctor') {
-    if (o.code) { ui.say(c.red('  doctor checks your setup; run it without --code.')); return 2; }
-    ui.say(stopSwitch.message(stopSwitch.state()));
-    return doctor();
+  if (!o.literal) {
+    const parsed = commands.get(o.rest[0]);
+    if (parsed?.parsed) {
+      if (o.code) { ui.say(c.red('  doctor checks your setup; run it without --code.')); return 2; }
+      ui.say(stopSwitch.message(stopSwitch.state()));
+      return parsed.run();
+    }
+    const near = suggestion(o.rest);
+    if (near) {
+      const result = await confirmCommand(near, o);
+      if (result !== undefined) return result;
+    }
   }
   stopSwitch.check();
   const named = { left: o.left !== null, right: o.right !== null };

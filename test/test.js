@@ -3474,6 +3474,93 @@ if (CODE_OK && process.platform === 'darwin') check('gemini-code', () => {
   }
 });
 
+check('command-typos', () => {
+  const tty = path.join(TEST_TEMP, 'terminal.cjs');
+  fs.writeFileSync(tty, `
+    process.stdin.isTTY = process.env.INPUT !== 'pipe';
+    process.stderr.isTTY = process.env.INPUT !== 'redirect';
+    if (process.env.INPUT !== 'eof') require(${JSON.stringify(require.resolve('../lib/ui'))}).ask = async prompt => {
+      console.error(prompt);
+      return process.env.ANSWER;
+    };
+  `);
+  const terminal = (answer, input) => ({ NODE_OPTIONS: '--require ' + JSON.stringify(tty), ANSWER: answer, INPUT: input });
+  for (const args of [['plan', '--', 'today'], ['player', '--', 'list']]) {
+    const r = run(args, { history: true });
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /Unknown option --\./);
+    if (args[0] === 'plan') assert.match(r.stderr, /spar plan/);
+    assert.equal(r.log, '');
+  }
+  const eof = run(['player', 'hidden123'], { env: terminal('', 'eof'), input: '' });
+  assert.equal(eof.status, 2, eof.stderr);
+  assert.equal(eof.log, '');
+  assert.match(eof.stderr, /player is not a spar command\. Did you mean `spar players list`\?/);
+  assert.doesNotMatch(eof.stderr, /hidden123/);
+  for (const [args, suggestion, options] of [
+    [['player', 'list'], 'players list'],
+    [['--web', 'player', 'list'], 'players list'],
+    [['player', 'list', '--web'], 'players list'],
+    [['websync', 'status'], 'sync help', { input: 'private material' }],
+    [['connector'], 'status'],
+    [['daywalker'], 'status'],
+    [['statsu'], 'status'],
+    [['hstoru', '--code'], 'history matches'],
+    [['play', 'music'], 'plan'],
+    [['plna', 'hidden123'], 'plan'],
+    [['-f', 'missing.png', 'player', 'hidden123', 'a-b'], 'players list'],
+    [['player', '-f', 'missing.txt'], 'players list'],
+    [['player', '--quiet'], 'players list', { env: terminal('q') }],
+    [['--auto', 'player'], 'players list', { env: terminal('q') }],
+    [['player'], 'players list', { env: terminal('q', 'pipe') }],
+    [['player'], 'players list', { env: terminal('q', 'redirect') }],
+    [['--left-model', 'hidden123', 'player', 'list'], 'players list'],
+    [['player', 'x'.repeat(32)], 'players list'],
+    [['plauer', 'list'], 'players list'],
+  ]) {
+    const r = run(args, options);
+    assert.equal(r.log, '', args.join(' '));
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(/Did you mean `(.*?)`\?/.exec(r.stderr)?.[1], 'spar ' + suggestion, r.stderr);
+    assert.match(r.stderr, /is not a spar command\. Did you mean /);
+    if (args.includes('player')) assert.match(r.stderr, /player is not a spar command\./);
+    assert.ok(r.stderr.includes('spar -- '), r.stderr);
+    if (args.includes('player') && args.includes('list')) assert.match(r.stderr, /spar -- player list/);
+    assert.doesNotMatch(r.stderr + r.stdout, /hidden123|private material|\[y\]/);
+  }
+  for (const args of [['what', 'is', 'dns'], ['why', 'is', 'sky', 'blue'], ['player list'],
+    ['player', 'list?'], ['player', 'a', 'b', 'c'], ['player', 'x'.repeat(33)], ['plzz'],
+    ['--web', '--', 'player', 'list'], ['--', 'plan', 'today'], ['--', 'doctor'], ['--', 'player', 'list'], ['--', '--help']]) {
+    const r = run(['--auto', '-t', '1', ...args]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.log);
+    assert.ok(r.prompt(1).includes(args.slice(args.indexOf('--') + 1).join(' ')));
+  }
+  for (const answer of ['', 'n', 'other', 'y', 'q']) {
+    const r = run(['player', 'list', '-t', '1'], { env: terminal(answer) });
+    assert.match(r.stderr, /player is not a spar command\. Did you mean `spar players list`\?.*\[y\].*\[q\].*\[n\]/);
+    assert.equal(r.status, ['q', 'y'].includes(answer) ? 0 : 2, r.stderr);
+    assert.equal(Boolean(r.log), answer === 'q');
+    if (answer === 'q') assert.ok(r.prompt(1).includes('player list'));
+    if (answer === 'y') assert.match(r.stderr, /Claude/i);
+  }
+  const unsafe = run(['plna', 'hidden123'], { env: terminal('y') });
+  assert.equal(unsafe.status, 2);
+  assert.equal(unsafe.log, '');
+  assert.match(unsafe.stderr, /plna is not a spar command\. Did you mean `spar plan`\?/);
+  assert.doesNotMatch(unsafe.stderr, /hidden123|run it/);
+  const help = run(['--help']).stderr;
+  assert.match(help, /spar -- player list/);
+  assert.match(help, /spar --web -- player list/);
+  assert.match(help, /spar plan -- today/);
+  assert.match(help, /Commands[\s\S]*\bcheckpoint\b[\s\S]*\bdoctor\b/);
+  const exact = run(['sync', 'help'], { history: true });
+  assert.equal(exact.status, 0, exact.stderr);
+  assert.match(exact.stdout, /spar sync signin/);
+  assert.equal(exact.log, '');
+  ok('command typos stop before player launch and only explicit questions reach players');
+});
+
 check('doctor', () => {
 let r = run(['--turns', 'abc', 'x']);
 assert.equal(r.status, 2); assert.match(r.stderr, /--turns needs a whole number/);
