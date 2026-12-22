@@ -124,6 +124,8 @@ spar --right openrouter:google/gemini-2.5-pro "..."  # Claude (your plan) vs Gem
 spar --left openrouter:deepseek/deepseek-chat --right openrouter:x-ai/grok-4 "..."
 ```
 
+If you set `OPENROUTER_BASE_URL`, use HTTPS without a username or password. HTTP is allowed only for local proxies on `localhost`, `127.0.0.1` or `[::1]`. Connector runs always use the official OpenRouter address.
+
 OpenRouter models can play either side when their [model listing](https://openrouter.ai/models) includes prices and a maximum output length. Set a positive credit limit for your key at [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys). spar checks the key before each OpenRouter turn and stops if the remaining credit cannot cover the estimated maximum for that turn.
 
 Before play, spar shows likely and maximum estimated costs at 4,000 input tokens. The likely estimate assumes up to 1,500 output tokens. The maximum uses OpenRouter's advertised model output limit. The per-turn check includes the prompt and conversation so far. You pay OpenRouter directly. spar shows the reported cost at the end. Web search is off unless you pass `--web` and can add provider charges.

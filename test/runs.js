@@ -2438,13 +2438,15 @@ module.exports = async function testRuns(ok) {
 
     const { checkConnectorKey, makePlayer } = require('../lib/openrouter');
     const originalFetch = global.fetch;
+    const originalBase = process.env.OPENROUTER_BASE_URL;
+    process.env.OPENROUTER_BASE_URL = 'http://example.org';
     const keyVar = 'SPAR_CONNECTOR_OPENROUTER_API_KEY';
     const originalKey = process.env[keyVar];
     process.env[keyVar] = secret;
     let limit = null, credit = 1;
     try {
       global.fetch = async (url, options) => {
-        if (url.endsWith('/models')) return Response.json({ data: [{ id: 'test/model',
+        if (url === 'https://openrouter.ai/api/v1/models') return Response.json({ data: [{ id: 'test/model',
           pricing: { prompt: '0.000002', completion: '0.00001' }, top_provider: { max_completion_tokens: 32000 } }] });
         assert.equal(options.redirect, 'error');
         assert.equal(options.headers.authorization, 'Bearer ' + secret);
@@ -2478,6 +2480,8 @@ module.exports = async function testRuns(ok) {
       };
       await makePlayer('test/model').play({ ...turn, web: true });
     } finally {
+      if (originalBase === undefined) delete process.env.OPENROUTER_BASE_URL;
+      else process.env.OPENROUTER_BASE_URL = originalBase;
       global.fetch = originalFetch;
       if (originalKey === undefined) delete process.env[keyVar];
       else process.env[keyVar] = originalKey;
