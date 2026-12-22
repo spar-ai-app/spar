@@ -149,6 +149,102 @@ module.exports = function testSync(ok) {
     const changes = sync.unseal(keys.get(device), coordinates, 1, first).changes;
     const wire = JSON.stringify(changes);
     const data = require('../lib/hub/sync-data');
+    const db = openHub(path.join(temp, 'indexed'));
+    try {
+      seed(db);
+      const oldIdentity = data.hash(db.prepare('SELECT identity FROM sync_identity_messages').get().identity);
+      db.exec(`INSERT INTO conversations SELECT 'other', project_id, title, created_at, updated_at FROM conversations;
+        UPDATE conversation_segments SET conversation_id = 'other';
+        UPDATE provider_accounts SET label = 'Renamed';
+        WITH RECURSIVE n(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM n WHERE i < 100000)
+        INSERT INTO messages SELECT 'm'||i, s.id, CASE WHEN i != 3 THEN 'n'||i END, 0,
+          'user', 'local', NULL, 'date', NULL, NULL FROM n CROSS JOIN conversation_segments s`);
+      data.markLocalMessage(db, 'm4');
+      const device = 'a'.repeat(32);
+      const change = id => data.outgoing(db, { entity: 'messages', id, clock: 1 }, device);
+      const native = change('m2');
+      const positional = change('m3');
+      const fresh = { ...native, identity: data.hash(JSON.stringify(['message', 'codex', 'Renamed', 'session-1', 'new', null])),
+        row: { ...native.row, native_id: 'new' } };
+      const privateRow = { ...native, identity: data.hash(db.prepare("SELECT identity FROM sync_identity_messages WHERE id='m4'").get().identity),
+        row: { ...native.row, native_id: 'n4' } };
+      const prepare = db.prepare.bind(db);
+      const scans = [];
+      let reads = 0;
+      db.prepare = sql => {
+        const statement = prepare(sql);
+        if (/FROM (sync_identity_)?messages\b/i.test(sql)) {
+          const plan = prepare('EXPLAIN QUERY PLAN ' + sql).all().map(r => r.detail);
+          const get = statement.get.bind(statement);
+          const iterate = statement.iterate.bind(statement);
+          statement.get = (...args) => {
+            const row = get(...args);
+            if (row) reads++;
+            return row;
+          };
+          statement.iterate = function* (...args) {
+            for (const row of iterate(...args)) {
+              reads++;
+              yield row;
+            }
+          };
+          if (plan.some(line => /^SCAN (messages|r)\b/.test(line))) scans.push({ sql, plan });
+        }
+        return statement;
+      };
+      const apply = changes => {
+        const natural = new Map();
+        data.indexChanges(db, changes, natural);
+        assert.equal(data.apply(db, device, changes, natural, () => {}, null, 100), true);
+      };
+      const version = change => prepare("SELECT id FROM sync_versions WHERE entity='messages' AND identity=?").get(change.identity)?.id;
+      const segment = data.outgoing(db, { entity: 'conversation_segments', clock: 1,
+        id: prepare('SELECT id FROM conversation_segments').get().id }, device);
+      const parent = { ...segment, identity: data.hash(JSON.stringify(['segment', 'codex', 'Renamed', 'second'])),
+        row: { ...segment.row, native_id: 'second' } };
+      const child = { ...native, identity: data.hash(JSON.stringify(['message', 'codex', 'Renamed', 'second', 'n2', null])),
+        row: { ...native.row, segment_id: parent.identity } };
+      apply([parent, child, native, positional, privateRow, fresh]);
+      assert.equal(data.hash(prepare('SELECT identity FROM sync_identity_messages WHERE id=?').get(version(child)).identity), child.identity);
+      // An old account identity must not adopt a row just because its coordinates still match.
+      const stale = { ...native, identity: oldIdentity, row: { ...native.row, native_id: 'message-1' } };
+      assert.throws(() => apply([stale]), /UNIQUE constraint failed/);
+      assert.equal(version(stale), undefined);
+      assert.equal(version(native), 'm2');
+      assert.equal(version(positional), 'm3');
+      assert.equal(version(privateRow), undefined);
+      assert.ok(version(fresh));
+      assert.deepEqual(scans, []);
+      assert.ok(reads > 0 && reads < 10, `${reads} message rows read`);
+      db.exec('DELETE FROM sync_versions');
+      const tombstones = [native, positional, privateRow, { identity: 'f'.repeat(64), entity: 'messages' }]
+        .map(change => ({ ...change, device, origin: device, clock: 2, row: null }));
+      apply(tombstones);
+      assert.equal(version(native), 'm2');
+      assert.equal(version(positional), 'm3');
+      assert.equal(version(privateRow), undefined);
+      assert.deepEqual(prepare("SELECT id FROM messages WHERE id IN ('m2','m3','m4')").all().map(r => r.id), ['m4']);
+      assert.equal(scans.length, 2);
+      assert.match(scans[0].plan.join(), /USING COVERING INDEX sqlite_autoindex_messages_2/);
+      assert.match(scans[1].plan.join(), /USING (COVERING )?INDEX message_position/);
+      // SQLite can omit "COVERING" for a partial index. Check the actual cursor reads too.
+      const root = prepare("SELECT rootpage FROM sqlite_schema WHERE name='messages'").get().rootpage;
+      for (const { sql } of scans) {
+        const ops = prepare('EXPLAIN ' + sql).all();
+        const table = ops.find(op => op.opcode === 'OpenRead' && op.p2 === root);
+        assert.ok(!table || !ops.some(op => op.opcode === 'Column' && op.p1 === table.p1));
+      }
+      scans.length = 0;
+      apply(tombstones.slice(0, 2));
+      assert.deepEqual(scans, []);
+      const early = change('m10');
+      reads = 0;
+      apply([{ ...early, row: null }]);
+      assert.equal(version(early), 'm10');
+      assert.ok(reads < 10, 'stop at the first matching index entry');
+      assert.equal(scans.length, 1);
+      ok('100,000 messages use point lookups and only unresolved deletions walk the two indexes');
+    } finally { db.close(); }
     const runChange = changes.find(change => change.entity === 'matches');
     transaction(b, () => {
       const index = new Map();
