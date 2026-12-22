@@ -9,6 +9,12 @@
 - Recorded spending must never fall below the cost of requests actually sent. This applies to every paid key and provider using the shared ledger across terminal, chat connector, phone, remote and PC.
 - If the reservation rename succeeds but the folder sync fails, send nothing and restore the previous budget once under the lock. Once the undo rename succeeds, the old balance is correct even if its folder sync fails or spar crashes. Report the original error. A manual retry counts once.
 - If the undo fails before rename, the reservation stays charged. Warn that one unsent call may be counted. Never undo settlement after sending a request.
+## 2026-12-21 Local proposal security gate
+
+- Terminal on supported hosts, every account. Preflight offline connector review in match.js. Refuse unsupported reviewers before generation. Test fake home, empty workspace, no tools and unavailable probes.
+- In local-code.js capture bounded before and after text before testing. Require complete delimited diff, confined npm success and exact PASS. Test forged instructions, control characters and forbidden .npmrc changes.
+- Remove connector launch and relay. Test chat, phone, remote and PC clients have no code option. DAYWALKER-CODE-CONNECTOR follows on normal run records.
+- No schema changes. Keep existing platform gates. Disable local seating if review isolation fails.
 
 ## 2026-12-20 Windows CLI fixes
 
@@ -16,7 +22,6 @@
 - Terminal argv in bin/spar.js accepts both PowerShell splits for all players. Test that flags and the task stay separate and errors show quoting.
 - Terminal key removal in lib/api-key-cli.js accepts one trailing --yes for any provider. Test refusal, deletion and stderr with a disposable local alias. Keep the ID check and interactive prompt. Remote clients gain no deletion command.
 - No storage changes. Reverting restores previous behavior. Removed keys must be added again.
-
 ## 2026-12-20 Codex 0.179 refusal evidence
 
 - Recipe codex-exec-readonly-7 replaces the earlier exec rules below. Existing passes expire. Keep the lockdown switches and web capability checks.

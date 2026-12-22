@@ -520,3 +520,11 @@ The maintainer chose sparse release records for the additive v11 to v12 upgrade,
 The maintainer requested that recipe 6 disable the code-mode host even with web on. This supersedes recipe 3's host exception. A search still needs independent evidence. Recipe 7 supersedes the round 2 refusal rule. The maintainer requires a session warning and at least one router refusal line per completed exec, without matching IDs.
 
 In round 3 the maintainer approved a web-off pass when the only failed check is missing web search and the locked-on turn confirms the host is disabled. Any breach still blocks both modes.
+
+## 2026-12-21 Local writer test runners
+
+The maintainer scoped DAYWALKER-CODE to npm test scripts at the base commit. Other runners move to DAYWALKER-CODE-RUNNERS, including support for tools dispatched by executable name such as Cargo through rustup.
+
+## Local proposal review (maintainer, 21 Dec 2026)
+
+Only spar runs proposed tests under confinement. Review requires an offline connector turn with no tools in an empty folder. Refuse before generation if unavailable. Chat and phone code requests move to DAYWALKER-CODE-CONNECTOR on normal run records.
