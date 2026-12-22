@@ -548,7 +548,12 @@ module.exports = async function testRuns(ok) {
       Object.defineProperty(process, 'platform', { value: 'win32' });
       const { AGENTS } = require('./lib/agents');
       // Supply the registry result without launching Windows ACL helpers.
-      require('./lib/players').playerIds = () => [...Object.keys(AGENTS), 'claude@second'];
+      const registry = require('./lib/players');
+      registry.listedPlayerIds = registry.playerIds = () => [...Object.keys(AGENTS), 'claude@second'];
+      const lookup = registry.player;
+      registry.player = id => id === 'claude@second'
+        ? { ...AGENTS.claude, id, configDir: path.join(process.env.HOME, '.spar', 'profiles', 'claude-second') }
+        : lookup(id);
       require('./lib/active').activeMatches = () => [];
       const { addRunTools } = require('./lib/hub/runs');
       const { callTool } = require('./lib/hub/mcp');
@@ -631,7 +636,7 @@ module.exports = async function testRuns(ok) {
       const active = require('./lib/active');
       active.activeMatches = () => { throw new Error('registry unreadable'); };
       active.activeSummary = () => { throw new Error('registry unreadable'); };
-      require('./lib/players').playerIds = () => ['claude', 'codex', 'gemini'];
+      require('./lib/players').listedPlayerIds = require('./lib/players').playerIds = () => ['claude', 'codex', 'gemini'];
       const { addRunTools } = require('./lib/hub/runs');
       const { callTool } = require('./lib/hub/mcp');
       const tools = new Map();

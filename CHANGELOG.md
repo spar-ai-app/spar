@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A Codex retry shows a repeated web warning once and keeps the warning on each attempt in history.
+- History now includes the file instructions sent to Claude and Gemini in terminal chat and the image instructions sent to Claude for review.
+
 - OpenRouter now refuses unencrypted connections outside this computer and rejects addresses containing a username or password.
 - Revoking a rotated refresh token now ends the whole remote sign-in, even if the app lost the refresh response.
 - Hub history masks more API keys, bearer credentials, PowerShell assignments, private keys and password options. Spar omits created file copies containing recognized secrets in byte-order-marked UTF-16 text.

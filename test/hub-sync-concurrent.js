@@ -23,7 +23,7 @@ async function run(folder) {
     const saved = record.turns.flatMap(turn => turn.attempts.map(attempt => attempt.reply).filter(Boolean));
     assert.deepEqual(saved, replies);
   };
-  players.playerIds = () => ['codex', 'codex@two'];
+  players.listedPlayerIds = players.playerIds = () => ['codex', 'codex@two'];
   players.validPlayer = () => true;
   players.player = id => ({ id, bin: 'codex', signedIn: async (_a, _b, _c, report) => { report('subscription'); return true; }, play: async () => {
     if (!fs.existsSync(path.join(folder, 'playing'))) fs.writeFileSync(path.join(folder, 'playing'), '');

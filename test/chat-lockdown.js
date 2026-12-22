@@ -220,6 +220,13 @@ for (const web of [false, true]) {
     assert.equal(result.status, 0, result.stderr);
     assert.match(read(dir, 'agy-prompt-1.txt'), /fern-content-793/);
     assert.ok(read(dir, 'agy-prompt-1.txt').endsWith(filesRule));
+    if (store.sqlite()) {
+      const db = store.openHub(path.join(dir, 'hub'));
+      try {
+        const match = require('../lib/hub/matches').matchDetails(db, db.prepare('SELECT * FROM matches').get());
+        assert.equal(match.turns[0].attempts[0].prompt, read(dir, 'agy-prompt-1.txt'));
+      } finally { db.close(); }
+    }
     const { settings } = JSON.parse(read(dir, 'agy.log').trim().split('\n')[0]);
     assert.equal(settings.toolPermission, 'strict');
     assert.deepEqual(settings.permissions.allow, []);
@@ -461,7 +468,11 @@ if (store.sqlite()) {
       assert.match(read(dir, 'prompt-1.md'), /fern-content-793/);
       assert.ok(read(dir, 'prompt-1.md').endsWith(filesRule));
       lateCommand(dir);
-      cleanHistory(db);
+      for (const attempt of cleanHistory(db)) {
+        assert.ok(attempt.prompt.endsWith(filesRule));
+        assert.ok(!attempt.prompt.includes('fern-content-793'));
+        assert.equal(attempt.project_files.length, 1);
+      }
       assert.ok(!text.includes(marker));
       for (const name of ['spar_get_run_events', 'spar_get_run_result']) {
         const page = await call({ name, arguments: { run_id: result.run_id } });

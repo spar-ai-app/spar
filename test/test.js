@@ -1056,6 +1056,7 @@ ok('Web-on chat keeps the web-search instruction and Codex keeps unrelated tools
   r = webRun(replay([real.started, real.refusedOpenPage, mcpBreach]));
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, flagLine, 'the flagged page is shown although a breach ended the turn');
+  assert.equal(r.stderr.split('tried open_page on 127.0.0.1').length - 1, 1, r.stderr);
   assert.match(r.stderr, /Codex reported an unlisted tool or item\. The reply was discarded\./);
   assert.ok(r.stderr.indexOf('⚠') < r.stderr.indexOf('✗'));
   // The same page with a completed search: the turn completes, the reply is kept, and the page is flagged.
@@ -1095,7 +1096,14 @@ ok('Web-on chat keeps the web-search instruction and Codex keeps unrelated tools
       const failDb = new DatabaseSync(path.join(failHub, 'spar.db'), { readOnly: true });
       try {
         const turn = JSON.parse(failDb.prepare("SELECT raw_json FROM messages WHERE json_extract(raw_json, '$.side') = 'left'").get().raw_json);
+        assert.equal(r.stderr.split('tried open_page on 127.0.0.1').length - 1, 1, r.stderr);
         assert.equal(turn.warnings?.length, 1, JSON.stringify(turn));
+        assert.equal(turn.attempts.length, events.includes(mcpBreach) ? 2 : 1);
+        for (const attempt of turn.attempts) {
+          assert.deepEqual(attempt.warnings, turn.warnings);
+          assert.ok(attempt.error);
+          if (events.includes(mcpBreach)) assert.equal(attempt.error_code, 'tool_lockdown');
+        }
         assert.match(turn.warnings[0], /tried open_page on 127\.0\.0\.1/);
         assert.ok(turn.error, 'the failure is recorded on the same turn');
       } finally { failDb.close(); }

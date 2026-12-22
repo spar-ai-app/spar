@@ -60,7 +60,7 @@ const stand = id => ({
   }
 });
 const players = require('../../lib/players');
-players.playerIds = () => ['codex', 'codex@two', 'codex@three', 'codex@four', 'gemini', 'claude'];
+players.listedPlayerIds = players.playerIds = () => ['codex', 'codex@two', 'codex@three', 'codex@four', 'gemini', 'claude'];
 players.validPlayer = () => true;
 players.player = id => id.startsWith('openrouter:') ? require('../../lib/openrouter').makePlayer(id.slice('openrouter:'.length)) :
   { ...stand(id), bin: id === 'gemini' ? 'agy' : id === 'claude' ? 'claude' : 'codex', configDir: path.join(process.env.SPAR_HUB_DIR, id) };
@@ -141,7 +141,13 @@ const fable = 'anthropic:claude-fable-5-2';
     };
     const shown = id => hub(['history', 'match', id]);
     const listed = id => hub(['history', 'matches']).find(match => match.id === id);
-    const peers = turn => JSON.parse(turn.attempts[0].prompt).peer_answers;
+    const relayBody = turn => {
+      const { prompt, web } = turn.attempts[0];
+      const body = prompt.split('\n\n')[0];
+      assert.equal(prompt, require('../../lib/connector-recipes').recipePrompt('codex', body, web));
+      return JSON.parse(body);
+    };
+    const peers = turn => relayBody(turn).peer_answers;
     const reply = (record, n) => record.turns[n - 1].attempts[0].reply;
 
     // Three players: the opener gets the plain task, then each turn gets every other player's latest reply.
@@ -154,7 +160,7 @@ const fable = 'anthropic:claude-fable-5-2';
     assert.deepEqual(trioStatus.turns.map(turn => turn.player), [...three, 'codex']);
     const trioRecord = shown(trio.plan_id);
     assert.equal(trioRecord.turns[0].attempts[0].prompt, trio.disclosures[0].first_prompt);
-    assert.match(JSON.parse(trioRecord.turns[3].attempts[0].prompt).relay_position,
+    assert.match(relayBody(trioRecord.turns[3]).relay_position,
       /^You are codex\. Turn 4 of 4.*Spoke before you: Codex \(you\), Codex@two, Codex@three\./);
     assert.deepEqual(trioRecord.turns.map(turn => turn.round), [1, 1, 1, 2]);
     assert.deepEqual(peers(trioRecord.turns[1]), [{ player: 'codex', answer: reply(trioRecord, 1) }]);
