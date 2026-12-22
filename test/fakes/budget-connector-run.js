@@ -476,6 +476,33 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     const remoteResult = remoteList().content[0].text;
     assert.ok(safe(remoteResult));
     assert.deepEqual(JSON.parse(remoteResult).key_inventory, list);
+    if (process.platform !== 'win32') {
+      const profiles = path.join(os.homedir(), '.spar', 'profiles');
+      const profile = path.join(profiles, 'codex-fixture');
+      fs.mkdirSync(profile, { recursive: true, mode: 0o700 });
+      try {
+        fs.chmodSync(profiles, 0o750);
+        for (const surface of [tools, remote]) {
+          const partial = await callAsync('list_players', { project }, surface);
+          assert.match(partial.warning, /0750.*chmod 700 ~\/\.spar\/profiles/);
+          assert.ok(partial.items.some(item => item.id === 'codex'));
+          assert.ok(!JSON.stringify(partial).includes(os.homedir()));
+        }
+        fs.chmodSync(profiles, 0o700);
+        fs.chmodSync(profile, 0o720);
+        const blocked = await callAsync('list_players', { project }, remote);
+        const item = blocked.items.find(entry => entry.id === 'codex@fixture');
+        assert.equal(item.available, false);
+        assert.match(item.reason, /0720.*chmod 700 ~\/\.spar\/profiles\/codex-fixture/);
+        assert.ok(!item.reason.includes(os.homedir()));
+        const plan = await callAsync('plan_run', { project, task: 'Check the plan', players: ['codex@fixture'] }, remote);
+        assert.match(plan.error, /0720.*chmod 700 ~\/\.spar\/profiles\/codex-fixture/);
+        assert.ok(!plan.error.includes(os.homedir()));
+      } finally {
+        fs.rmdirSync(profile);
+        fs.rmdirSync(profiles);
+      }
+    }
     const deletion = await preview(fable + '@birch');
     keys.edit('remove', provider, 'birch', undefined, keys.removalTarget(provider, 'birch'));
     assert.match((await start(deletion)).error, /new plan/i);

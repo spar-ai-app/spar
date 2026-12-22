@@ -5,7 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { AGENTS, agyContention, waitForGemini, geminiCodeRefusal, geminiCodePreflight, geminiCodeExtraDeny, GEMINI_AGENTAPI, ensureAgentapi, sweepGeminiTurns } = require('../lib/agents');
-const { otherWorkingPlayers, profileAccount, keyAccount, checkProfiles, subscriptionChoice, validPlayer, isNamedPlayer, player, playerIds, skippedPlayer, playerUsageFallback, runPlayers } = require('../lib/players');
+const { otherWorkingPlayers, profileAccount, keyAccount, checkProfiles, subscriptionChoice, validPlayer, isNamedPlayer, player, playerIds, listedPlayerIds, skippedPlayer, playerUsageFallback, runPlayers } = require('../lib/players');
 const openrouter = require('../lib/openrouter');
 const anthropicBudget = require('../lib/anthropic-budget');
 const apiKeys = require('../lib/api-keys');
@@ -261,11 +261,12 @@ async function doctor() {
     else ui.say(`  ${c.green('✓')} ${a.name}: ${ver}${signed ? c.dim(' · signed in') : c.dim(` · sign-in unknown (sign in: ${a.login})`)}`);
   }
   const usage = require('../lib/usage').createUsage();
-  let ids;
-  try { ids = playerIds(); } catch { ids = Object.keys(AGENTS); }
+  const warn = message => { ok = false; ui.say(`  ${c.red('✗')} ${message}`); };
+  const ids = listedPlayerIds(warn, undefined, message => ui.say(`  ${c.yellow('!')} ${message}`));
   for (const id of ids) {
     let fallback;
-    try { fallback = await playerUsageFallback(player(id)); } catch { /* Profile unavailable. */ }
+    try { fallback = await playerUsageFallback(player(id)); }
+    catch (error) { warn(error.profileMessage || `Cannot check ${id} on this computer.`); continue; }
     try { ui.say(`  · ${id} usage: ${usage.describe(id, fallback)}`); }
     catch (error) { ui.say(`  · ${id} usage unavailable: ${error.message}`); }
   }
@@ -898,8 +899,7 @@ async function main() {
   const seated = (o.players ?? ['left', 'right', 'p3', 'p4'].map(side => o[side])).filter(id => typeof id === 'string');
   if (automatic) {
     const usage = require('../lib/usage').createUsage();
-    let ids;
-    try { ids = playerIds(); } catch { ids = Object.keys(AGENTS); }
+    const ids = listedPlayerIds(message => o.rosterNotices.push(message));
     for (const id of ids) {
       if (seated.includes(id)) continue;
       const weekly = usage.weekly(id);

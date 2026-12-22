@@ -220,12 +220,17 @@ module.exports = function windowsLaunchTests({ ok, run }) {
     const siblingNode = path.join(probe, 'node.exe');
     fs.writeFileSync(siblingNode, '');
     fs.copyFileSync(path.join(probe, 'claude-exe.cmd'), path.join(probe, 'codex.cmd'));
-    const doctorLines = (platform, execPath = process.execPath) => {
-      const doc = spawnSync(process.execPath, ['-e', `
+    const doctor = (platform, execPath, acl = '') => {
+      return spawnSync(process.execPath, ['-e', `
         Object.defineProperty(process, 'platform', { value: process.argv[2] });
         Object.defineProperty(process, 'execPath', { value: process.argv[3] });
         process.env.PATH = process.argv[1]; process.env.PATHEXT = '.EXE;.CMD';
         const path = require('path');
+        if (process.argv[4]) {
+          const root = path.join(process.env.HOME, '.spar');
+          const fixture = require('./test/fakes/profile-connector')();
+          if (process.argv[4] === 'extra') fixture.setAcl(root, ' Everyone:(RX)');
+        }
         const { AGENTS } = require('./lib/agents');
         for (const agent of Object.values(AGENTS)) agent.signedIn = async () => true;
         const run = require('./lib/run');
@@ -234,10 +239,31 @@ module.exports = function windowsLaunchTests({ ok, run }) {
         require('./lib/hub/autocapture').autocapture = () => ({ missing_paths: [] });
         process.argv = [process.execPath, path.resolve('bin/spar.js'), 'doctor'];
         require('./bin/spar.js');
-      `, probe, platform, execPath], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+      `, probe, platform, execPath, acl], { cwd: ROOT, encoding: 'utf8', env: {
+        ...process.env, NO_COLOR: '1', ...(acl && { HOME: probe, USERPROFILE: 'C:/fixture', SystemRoot: 'C:/Windows' }),
+      } });
+    };
+    const doctorLines = (platform, execPath = process.execPath) => {
+      const doc = doctor(platform, execPath);
       assert.equal(doc.status, 0, doc.stderr);
       return doc.stderr.split(/\r?\n/).filter(line => /Node for npm shims|npm shim would use/.test(line));
     };
+    const profiles = path.join(probe, '.spar', 'profiles');
+    fs.mkdirSync(path.dirname(profiles));
+    for (const state of ['absent', 'empty', 'named']) {
+      if (state === 'empty') fs.mkdirSync(profiles);
+      if (state === 'named') fs.mkdirSync(path.join(profiles, 'codex-work'));
+      for (const acl of ['unreadable', 'extra']) {
+        const doc = doctor('win32', process.execPath, acl);
+        const blocked = state === 'named';
+        assert.equal(doc.status, blocked ? 1 : 0, doc.stderr);
+        const line = doc.stderr.split(/\r?\n/).find(text => text.includes('%USERPROFILE%\\.spar'));
+        assert.ok(line?.startsWith(blocked ? '  ✗ ' : '  ! '), doc.stderr);
+        assert.match(line, acl === 'extra' ? /Everyone has read and execute.*icacls.*remove:g/
+          : /access list.*Security.*SYSTEM.*Administrators/i);
+      }
+    }
+    ok('Windows doctor warns about .spar permissions and fails only for a blocked named player');
     const nodeLine = execPath => `  Node for npm shims: ${process.version} (${execPath})`;
     assert.deepEqual(doctorLines('win32'), [
       nodeLine(process.execPath),
