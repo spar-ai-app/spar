@@ -8,6 +8,9 @@ const state = process.env.FAKE_STATE;
 if (process.env.FAKE_CHECK_IMAGE && who === 'codex' && args.includes('--image')) {
   const file = args[args.indexOf('--image') + 1];
   require('node:assert/strict').deepEqual(fs.readFileSync(file), fs.readFileSync(path.join(state, 'maker.png')));
+  // The scratch tree is gone by the time the terminal test gets control.
+  const maker = JSON.parse(fs.readFileSync(path.join(state, 'image-cwd.json'), 'utf8'));
+  require('node:assert/strict').equal(fs.realpathSync.native(file), fs.realpathSync.native(path.join(maker.cwd, 'image.png')));
   fs.writeFileSync(path.join(state, 'verified-image'), file);
 }
 const failVersion = process.env.FAKE_FAIL_VERSION_ONCE;

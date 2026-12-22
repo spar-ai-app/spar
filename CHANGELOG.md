@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Without a profiles folder, player discovery skips the ~/.spar permission check silently. Active matches, usage and local players keep their own checks. If spar refuses an existing account registry, `spar players list` shows built-ins and repair advice without reading those files. If the folder disappears during checks or listing, terminal and connector lists warn and doctor fails. All three stop reading ~/.spar.
+
 - Closing the terminal during a chat or code match now ends spar by SIGHUP after it saves history and finishes cleanup on macOS and Linux.
 
 - A Codex retry shows a repeated web warning once and keeps the warning on each attempt in history.
@@ -13,7 +15,7 @@
 
 - Starting the same task in different projects no longer triggers a false loop warning.
 - Players receive only their own provider's sign-in variables. Spar drops custom Git config file paths and all numbered settings except safe.directory, core.longpaths and init.defaultBranch before resetting credential helpers.
-- `spar doctor` explains how to repair ~/.spar permissions and warns with ! unless the problem blocks an existing named player.
+- `spar doctor` gives a permission notice for a readable empty profiles folder and fails if accounts are blocked or the folder cannot be checked.
 
 - Image requests and plans can use built-in players when ~/.spar is writable by others and there is no profiles folder. Profile refusals in image requests hide the home path.
 - Named players now explain folder permission problems and show a command you can run. Player lists keep the accounts they can check.

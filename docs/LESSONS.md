@@ -2,10 +2,12 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Compare Windows image paths with native realpath while the reviewer still has the file. Scratch cleanup removes it before the terminal test resumes.
+
 - Give player fixtures the same roster for playerIds and listedPlayerIds. Check saved prompts against the final CLI input after attachment instructions are added.
 - Resetting Git helpers leaves earlier environment values readable. Test what each child inherits as well as what Git uses.
 - Test doctor exit status with missing, empty and populated profile folders when ~/.spar permissions fail.
-- Keep listing warnings separate from player discovery. Check for the profiles folder before enforcing storage permissions in playerIds().
+- Probe profiles first in every caller. Only ENOENT from the initial profiles lstat is silent. A failed doctor recheck cannot prove absence. On refusal, keep active, usage and local reads off. Doctor alone can downgrade a readable empty registry to a notice.
 - Check for a stop before looking up a finished commit, including on failed turns. Check the clock after synchronous probes because they block timers.
 - Wait for the player group before checking scoped edits. A closed output pipe alone does not mean all writers have stopped.
 - Keep staged tests inside the host test profile. A reviewer with file or command tools can expose private data even when it only runs tests.

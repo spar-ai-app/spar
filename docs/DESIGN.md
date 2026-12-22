@@ -1,3 +1,11 @@
+## 2026-12-22 Windows CI regressions
+
+- For every provider and account on terminal, PC, chat connector, phone and remote, probe profiles first. Only ENOENT on the first profiles lstat means built-ins without a parent ACL check, warning or notice. Active matches, usage and local players retain their own checks.
+- On refusal, list built-ins with repair advice and stop reading storage. Doctor fails for unknown or blocked accounts and gives a notice for a readable empty registry with wrong permissions. Test disappearance at both permission checks and listing through terminal list, connector list and doctor, including doctor rechecks.
+- Verify the inherited Windows grant on macOS and report writer readiness, exit and elapsed time on scoped stop failures.
+- Compare live image paths in the reviewer fixture. Use a private Windows fixture home and an explicit executable for console events. No data or permission changes.
+- Require active, player-ids, chat-lockdown and scoped-stop, including seven Windows stops on Node 18 and 20. Windows results depend on CI.
+
 ## 2026-12-22 Terminal hangup
 
 - On Linux and macOS, silence terminal streams on SIGHUP, finish match cleanup and history, then signal the process from the last exit listener. Keep numeric exit as fallback.
@@ -199,7 +207,7 @@ The harness runs `git init` and `git commit --allow-empty` once per group (`test
 - Test both leaks before editing production code in test/player-env.js. Check every tracked launch, Windows casing, sparse pairs, invalid counts and repeated filtering.
 ## 2026-12-22 Player folder messages
 
-- Only bare Gemini reports contention. Only named Claude and Codex profiles get folder errors per row. A refused ~/.spar produces a list warning.
+- Only bare Gemini reports contention. Only named Claude and Codex profiles get folder errors per row. A refused ~/.spar produces a list warning when profiles exist.
 - Preserve lookup failures in players.js. Only a missing profile path means setup is needed. Keep folder policy unchanged and never execute repair commands.
 - Show mode or recognized ACL details on PC, terminal, players list and doctor. Use home-relative paths and controlled text for chat, connector, remote and phone through hub/runs.js. Keep readable accounts in partial listings.
 - Test missing profiles, read and write grants, unreadable ACLs, unknown failures and real Unix modes. No stored data changes. Revert the message changes to roll back.
