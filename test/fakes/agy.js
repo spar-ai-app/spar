@@ -338,6 +338,13 @@ if (args[0] === '-p' || args.includes('--sandbox') || process.env.FAKE_AGY_WINDO
     }
     return;
   }
+  const breach = path.join(state, 'agy-breach-once');
+  if (fs.existsSync(breach)) {
+    fs.unlinkSync(breach);
+    emit({ event: 'result', result: { response: 'discarded Gemini text' } });
+    emit({ event: 'step_update', step_update: { tool_name: 'read_file', duration_seconds: 0 } });
+    return;
+  }
   if (process.env.FAKE_AGY_REFRESH === '1') {
     const link = path.join(process.env.HOME, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
     fs.unlinkSync(link);

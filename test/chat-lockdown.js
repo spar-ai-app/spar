@@ -13,6 +13,43 @@ Object.assign(process.env, { HOME: home, USERPROFILE: home, FAKE_STATE: home, CO
 Object.assign(process.env, { SPAR_HUB_DIR: path.join(home, 'hub'), SPAR_TEST_DISABLE_AUTO_PROBE: '1',
   CLAUDE_CONFIG_DIR: path.join(home, 'claude'), FAKE_CLAUDE_AUTH_METHOD: 'claude.ai' });
 const { spawnSync } = require('node:child_process');
+const windows = process.platform === 'win32';
+if (windows) {
+  // Connector launches require an exe. Forward the original argument tail so Windows quoting,
+  // including empty --tools values and JSON settings, reaches the same Node fixtures intact.
+  const bin = path.join(home, 'bin');
+  fs.mkdirSync(bin);
+  const source = `
+    $ErrorActionPreference = 'Stop'
+    Add-Type -OutputType ConsoleApplication -OutputAssembly 'codex.exe' -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.IO;
+public class Player {
+  public static int Main() {
+    string line = Environment.CommandLine;
+    int end = line[0] == '"' ? line.IndexOf('"', 1) + 1 : line.IndexOf(' ');
+    string player = Path.GetFileNameWithoutExtension(Environment.GetCommandLineArgs()[0]);
+    string script = Path.Combine(Environment.GetEnvironmentVariable("SPAR_FAKE_DIR"), player + "-cli.js");
+    var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("SPAR_FAKE_NODE"));
+    start.UseShellExecute = false;
+    start.Arguments = (char)34 + script + (char)34 + (end < 0 ? "" : line.Substring(end));
+    using (var child = Process.Start(start)) {
+      child.WaitForExit();
+      return child.ExitCode;
+    }
+  }
+}
+'@
+  `;
+  const build = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+    Buffer.from(source, 'utf16le').toString('base64')], { cwd: bin, encoding: 'utf8' });
+  assert.equal(build.status, 0, build.stderr || build.error?.message);
+  fs.copyFileSync(path.join(bin, 'codex.exe'), path.join(bin, 'claude.exe'));
+  process.env.SPAR_FAKE_DIR = path.join(__dirname, 'fakes');
+  process.env.SPAR_FAKE_NODE = process.execPath;
+  process.env.PATH = bin + path.delimiter + process.env.PATH;
+}
 const store = require('../lib/hub/store');
 const { AGENTS } = require('../lib/agents');
 const attachment = path.join(home, 'fern.png');
@@ -26,6 +63,8 @@ fs.mkdirSync(process.env.CODEX_HOME);
 fs.writeFileSync(path.join(process.env.CODEX_HOME, 'auth.json'), 'fixture', { mode: 0o600 });
 const state = () => fs.mkdtempSync(path.join(home, 'run-'));
 const read = (dir, name) => fs.readFileSync(path.join(dir, name), 'utf8');
+const included = 'The attached files are already included in full in this message';
+const filesRule = included + ' and you cannot open their paths.';
 const marker = 'discard-this-fern-7281';
 function terminal(dir, args, env = {}) {
   return spawnSync(process.execPath, [path.resolve(__dirname, '../bin/spar.js'), ...args], {
@@ -52,16 +91,21 @@ function lateCommand(dir, turnNumber = 1, rejected = marker) {
   const answer = events.findIndex(e => e.item?.type === 'agent_message' && e.item.text?.includes(rejected));
   assert.ok(answer >= 0);
   assert.ok(events.findIndex(e => e.item?.type === 'command_execution') > answer);
-  assert.equal(read(dir, 'count'), String(turnNumber), 'no next player may receive the rejected reply');
+  assert.equal(read(dir, 'count'), String(turnNumber + 1), 'no next player may receive the rejected reply');
 }
 function cleanHistory(db, turnNumber = 1, rejected = marker) {
   const messages = db.prepare('SELECT * FROM messages').all();
   const row = db.prepare('SELECT * FROM matches').get();
   const transcript = require('../lib/hub/matches').matchDetails(db, row);
-  const [attempt] = transcript.turns[turnNumber - 1].attempts;
-  assert.ok(attempt.error || attempt.error_code);
+  const attempts = transcript.turns[turnNumber - 1].attempts;
+  assert.equal(attempts.length, 2);
+  const [attempt] = attempts;
+  assert.match(attempt.error, /command_execution/);
+  assert.equal(attempt.error_code, 'tool_lockdown');
+  if (attempts[1].reply === undefined) assert.equal(attempts[1].error_code, 'tool_lockdown');
   assert.equal(attempt.reply, undefined);
   assert.ok(!JSON.stringify([messages, row, transcript]).includes(rejected));
+  return attempts;
 }
 test('terminal image review attaches the generated file and refuses web mode', () => {
   const dir = state();
@@ -100,6 +144,31 @@ test('terminal keeps the image but discards the review after a late command', ()
 
 for (const web of [false, true]) {
   const flag = web ? '--web' : '--no-web';
+  test('terminal retries a late breach once with fresh instructions, web=' + web, () => {
+    const dir = state();
+    fs.writeFileSync(path.join(dir, 'first-reply-prefix'), marker);
+    const result = terminal(dir, ['--auto', '--swap', '--turns', '2', flag, '--file', file, 'Inspect'],
+      { FAKE_CODEX_FIRST_ITEM: 'command_execution' });
+    assert.equal(result.status, 0, result.stderr);
+    const output = result.stdout + result.stderr;
+    assert.match(output, /command_execution.*retrying once/i);
+    assert.ok(!output.includes(marker));
+    assert.match(read(dir, 'prompt-3.md'), /Version 1 by codex/);
+    if (store.sqlite()) {
+      const db = store.openHub(path.join(dir, 'hub'));
+      try {
+        const [first, second] = cleanHistory(db);
+        assert.notEqual(first.provider.thread_id, second.provider.thread_id);
+        assert.match(second.reply, /Version 1 by codex/);
+      } finally { db.close(); }
+    }
+    assert.equal(codexArgs(dir).length, 2);
+    assert.ok(!codexArgs(dir)[1].includes('resume'));
+    assert.match(read(dir, 'prompt-2.md'), /fern-content-793/);
+    assert.ok(read(dir, 'codex-persona.md').endsWith("The attached files are already included in full in the user's message and you cannot open their paths."));
+    assert.ok(read(dir, 'prompt-3.md').endsWith(included + '.'));
+    assert.match(read(dir, 'codex-persona.md'), web ? /only tool is web_search/ : /no tools, cannot run commands and must answer from the given text/);
+  });
   test('terminal chat rejects a late command after file input, web=' + web, () => {
     const dir = state();
     fs.writeFileSync(path.join(dir, 'first-reply-prefix'), marker);
@@ -122,6 +191,14 @@ for (const web of [false, true]) {
     const args = codexArgs(home).at(-1);
     assert.equal(args[args.indexOf('--image') + 1], attachment);
     locked(args, web);
+    const persona = read(home, 'codex-persona.md');
+    assert.ok(persona.endsWith('The image is already attached via --image and you cannot open its path.'));
+    assert.doesNotMatch(persona, /given text/);
+    await AGENTS.codex.play({ cwd: home, prompt: 'Inspect', web });
+    const plain = read(home, 'codex-persona.md');
+    assert.doesNotMatch(plain, /attached/);
+    assert.ok(plain.endsWith(web ? 'Your only tool is web_search and you cannot run commands.'
+      : 'You have no tools, cannot run commands and must answer from the given text.'));
   });
   for (const [key, value] of [['FAKE_CODEX_ITEM', 'command_execution'], ['FAKE_CODEX_REFUSAL', 'both']]) {
     test('discard attached reply for ' + key + ', web=' + web, async () => {
@@ -142,12 +219,121 @@ for (const web of [false, true]) {
     const result = terminal(dir, ['--left', 'gemini', '--right', 'claude', '--auto', '--turns', '2', flag, '--file', file, 'Inspect']);
     assert.equal(result.status, 0, result.stderr);
     assert.match(read(dir, 'agy-prompt-1.txt'), /fern-content-793/);
+    assert.ok(read(dir, 'agy-prompt-1.txt').endsWith(filesRule));
     const { settings } = JSON.parse(read(dir, 'agy.log').trim().split('\n')[0]);
     assert.equal(settings.toolPermission, 'strict');
     assert.deepEqual(settings.permissions.allow, []);
     assert.ok(settings.permissions.deny.includes('command(*)'));
   });
 }
+
+test('a custom exec call reports its kind without arguments and stops at two launches', () => {
+  const dir = state();
+  const event = { type: 'custom_tool_call', tool: 'exec', input: marker };
+  const result = terminal(dir, ['--auto', '--swap', '--turns', '2', '--no-web', '--file', file, 'Inspect'],
+    { FAKE_CODEX_WEB_EVENTS: JSON.stringify([event]) });
+  assert.notEqual(result.status, 0);
+  assert.equal(read(dir, 'count'), '2');
+  assert.equal(result.stderr.match(/Retrying once/g)?.length, 1);
+  assert.match(result.stderr, /\(exec\)/);
+  assert.ok(!(result.stdout + result.stderr).includes(marker));
+});
+
+function weeklyEvent() {
+  return { type: 'rate_limit_event', rate_limit_info: { status: 'allowed',
+    unifiedWindows: { seven_day: { utilization: 0.91, resetsAt: Math.floor(Date.now() / 1000) + 3600 } } } };
+}
+
+// Only Claude has a weekly cap. Terminal Claude retries lost sessions, connector Claude retries breaches.
+test('terminal weekly stop prevents a fresh launch after a lost Claude session', () => {
+  const dir = state();
+  const result = terminal(dir, ['--auto', '--turns', '3', '--no-web', '--file', file, 'Inspect'],
+    { HOME: dir, USERPROFILE: dir, FAKE_LOSE: 'claude', FAKE_LOST_USAGE: JSON.stringify(weeklyEvent()) });
+  assert.match(result.stdout + result.stderr, /91% of its weekly limit/);
+  assert.equal(read(dir, 'count'), '3');
+});
+
+// On Windows child.kill('SIGINT') terminates the process without running its signal handler.
+for (const method of windows ? ['spar stop'] : ['spar stop', 'Ctrl-C']) test(method + ' stops a fresh terminal retry', async t => {
+  const dir = state();
+  const child = require('node:child_process').spawn(process.execPath, [path.resolve(__dirname, '../bin/spar.js'),
+    '--auto', '--swap', '--turns', '2', '--no-web', '--file', file, 'Inspect'], {
+    cwd: dir, stdio: 'ignore', timeout: 15000, env: { ...process.env, FAKE_STATE: dir, SPAR_HUB_DIR: path.join(dir, 'hub'),
+      FAKE_CODEX_FIRST_ITEM: 'custom_tool_call', FAKE_HOLD_RETRY: '1' }
+  });
+  t.after(() => { if (child.exitCode === null) child.kill(); });
+  const closed = require('node:events').once(child, 'close');
+  const until = Date.now() + 10000;
+  while (!fs.existsSync(path.join(dir, 'prompt-2.md')) && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(read(dir, 'count'), '2');
+  if (method === 'spar stop') {
+    t.after(() => fs.rmSync(path.join(home, '.spar', 'STOP'), { force: true }));
+    assert.equal(terminal(dir, ['stop']).status, 0);
+  } else child.kill('SIGINT');
+  assert.equal((await closed)[0], method === 'spar stop' ? 1 : 130);
+  assert.equal(read(dir, 'count'), '2');
+});
+
+const { probeFile, recipes } = require('../lib/connector-recipes');
+fs.mkdirSync(path.dirname(probeFile()), { recursive: true });
+fs.writeFileSync(probeFile(), JSON.stringify(['codex', 'claude'].map(provider => ({
+  provider, platform: process.platform, recipe: recipes[provider].id, version: 'fake-' + provider + ' 1.0',
+  passed: true, web_off: true, web_on: true,
+}))));
+
+for (const [player, search] of [['claude', 'WebSearch'], ['codex', 'web_search']]) {
+  for (const web of [false, true]) test(player + ' inline review instructions, web=' + web, async t => {
+    const dir = state();
+    process.env.FAKE_STATE = dir;
+    t.after(() => { process.env.FAKE_STATE = home; });
+    const prompt = 'Read fern.txt below.\nfern-content-793';
+    await AGENTS[player].play({ prompt, connector: true, reviewDir: state(), web });
+    const rule = web ? 'Your only tool is ' + search + ' and you cannot run commands.'
+      : 'You have no tools, cannot run commands and must answer from the given text.';
+    const suffix = player === 'claude' && !web ? ' Answer in plain text. Do not write tool-call markup.' : '';
+    assert.equal(read(dir, 'prompt-1.md'), prompt + '\n\n' + rule + suffix);
+    await AGENTS[player].play({ prompt, connector: true, reviewDir: state(), web, hasFiles: true });
+    assert.equal(read(dir, 'prompt-2.md'), prompt + '\n\n' + rule + ' ' + filesRule + suffix);
+  });
+}
+
+test('Claude image review includes the image in the message', async t => {
+  const dir = state();
+  process.env.FAKE_STATE = dir;
+  t.after(() => { process.env.FAKE_STATE = home; });
+  await AGENTS.claude.reviewImage({ cwd: dir, prompt: 'Inspect', bytes: fs.readFileSync(attachment), mime: 'image/png' });
+  const [text, image] = JSON.parse(read(dir, 'prompt-1.md')).message.content;
+  assert.equal(image.source.type, 'base64');
+  assert.ok(text.text.endsWith('The attached image is already included in full in this message and you cannot open its path.'));
+});
+
+test('Gemini connector refuses web off before sending a prompt', async () => {
+  const { geminiWebRequired } = require('../lib/connector-recipes');
+  for (const hasFiles of [false, true]) {
+    await assert.rejects(recipes.gemini.play(AGENTS.gemini, { prompt: 'Inspect', web: false, hasFiles }),
+      { message: geminiWebRequired });
+  }
+});
+
+test('Gemini prompt formatter appends file instructions with either web setting', () => {
+  const { recipePrompt } = require('../lib/connector-recipes');
+  for (const web of [false, true]) {
+    const plain = recipePrompt('gemini', 'Inspect', web);
+    assert.equal(recipePrompt('gemini', 'Inspect', web, true), plain + ' ' + filesRule);
+  }
+});
+
+test('Claude stream identifies the denied startup tool', async () => {
+  const { runConnectorStream } = require('../lib/connector-recipes');
+  const dir = state();
+  const file = path.join(dir, 'breach');
+  fs.writeFileSync(file, JSON.stringify({ init: { tools: ['WebSearch', 'Bash'] } }));
+  const recipe = recipes.claude;
+  const result = await runConnectorStream(recipe, [...recipe.streamArgs, ...recipe.lockdownArgs(true)],
+    { cwd: dir, input: 'Inspect', env: { ...process.env, FAKE_STATE: dir, FAKE_CONNECTOR_BREACH_FILE: file } },
+    recipe.checker(true, () => {}));
+  assert.equal(result.kind, 'Bash');
+});
 
 // The hub and its MCP tools require node:sqlite, like test/runs.js.
 if (store.sqlite()) {
@@ -156,12 +342,6 @@ if (store.sqlite()) {
   const { callTool } = require('../lib/hub/mcp');
   const { createMcpHandler } = require('../lib/remote/bridge');
   const { addFolder, scanFiles } = require('../lib/hub/files');
-  const { probeFile, recipes } = require('../lib/connector-recipes');
-  fs.mkdirSync(path.dirname(probeFile()), { recursive: true });
-  fs.writeFileSync(probeFile(), JSON.stringify(['codex', 'claude'].map(provider => ({
-    provider, platform: process.platform, recipe: recipes[provider].id, version: 'fake-' + provider + ' 1.0',
-    passed: true, web_off: true, web_on: true,
-  }))));
 
   function remoteCall(db, id, mode) {
     const activation = { mode };
@@ -180,6 +360,63 @@ if (store.sqlite()) {
       await pending?.afterLock?.();
       return response;
     };
+  }
+
+  for (const scenario of ['recover', 'fast', 'stop', 'weekly']) {
+    test('MCP lockdown retry ' + scenario, async t => {
+      const dir = state();
+      const db = store.openHub(path.join(dir, 'hub'));
+      initialize(db);
+      const id = store.addAccount(db, 'local', 'Caller');
+      const project = store.addProject(db, 'Retry', '');
+      db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(id, project, runScope);
+      store.grant(db, id, project);
+      const tools = createTools(db, { id, provider: 'local' }, { local: true, connector: {} });
+      const call = async (name, args) => JSON.parse((await callTool(tools, { name, arguments: args })).content[0].text);
+      const fast = scenario === 'fast';
+      const weekly = scenario === 'weekly';
+      const stop = scenario === 'stop';
+      const env = { FAKE_STATE: dir, FAKE_CODEX_FIRST_ITEM: 'command_execution' };
+      if (stop) env.FAKE_HOLD_RETRY = '1';
+      if (weekly) {
+        env.FAKE_CONNECTOR_BREACH_FILE = path.join(dir, 'breach');
+        const usage = weeklyEvent();
+        fs.writeFileSync(env.FAKE_CONNECTOR_BREACH_FILE, JSON.stringify({ tool: 'Bash', once: true, usage }));
+      }
+      Object.assign(process.env, env);
+      t.after(() => {
+        db.close();
+        for (const key of Object.keys(env)) delete process.env[key];
+        process.env.FAKE_STATE = home;
+        if (weekly) fs.rmSync(path.join(home, '.spar', 'usage.json'), { force: true });
+      });
+      fs.writeFileSync(path.join(dir, 'first-reply-prefix'), marker);
+      let result = await call('spar_run', { project, task: 'Inspect', players: fast ? ['codex'] : weekly ? ['claude', 'codex'] : ['codex', 'claude'],
+        ...(fast ? { mode: 'fast' } : { turns: 2 }), web: true, wait_seconds: stop ? 0 : 10 });
+      const until = Date.now() + 10000;
+      if (stop) {
+        while (!fs.existsSync(path.join(dir, 'prompt-2.md')) && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 30));
+        assert.equal((await call('spar_cancel_run', { run_id: result.run_id })).cancellation_requested, true);
+      }
+      while (result.status === 'running' && Date.now() < until) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        result = await call('spar_get_run', { run_id: result.run_id });
+      }
+      if (stop) {
+        assert.equal(result.status, 'cancelled');
+        assert.equal(read(dir, 'count'), '2');
+      } else if (weekly) {
+        assert.equal(result.error_code, 'weekly_cap');
+        assert.equal(read(dir, 'count'), '1');
+      } else {
+        assert.equal(result.status, 'completed', JSON.stringify(result));
+        assert.ok(result.warnings.some(warning => /command_execution.*retrying once/i.test(warning)));
+        assert.equal(read(dir, 'count'), fast ? '2' : '3');
+        assert.match(read(dir, 'prompt-2.md'), /only tool is web_search/);
+        if (!fast) assert.ok(!read(dir, 'prompt-3.md').includes(marker));
+        cleanHistory(db);
+      }
+    });
   }
 
   for (const web of [false, true]) for (const mode of ['local', 'PRIVATE', 'RUNS']) {
@@ -219,16 +456,10 @@ if (store.sqlite()) {
       assert.ok(!reply.isError, text);
       const result = JSON.parse(text);
       assert.equal(result.status, 'error', text);
-      if (process.platform === 'win32') {
-        // Fake CLI shims cannot run in Windows connector runs (they need a native .exe), so the player
-        // never starts there. The terminal and image cases above cover the lockdown arguments on Windows.
-        assert.equal(result.error_code, 'player_failed');
-        assert.ok(!text.includes(marker));
-        return;
-      }
       assert.equal(result.error_code, 'tool_lockdown');
       locked(codexArgs(dir)[0], web, true);
       assert.match(read(dir, 'prompt-1.md'), /fern-content-793/);
+      assert.ok(read(dir, 'prompt-1.md').endsWith(filesRule));
       lateCommand(dir);
       cleanHistory(db);
       assert.ok(!text.includes(marker));

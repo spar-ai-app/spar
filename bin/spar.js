@@ -1554,7 +1554,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   // An interrupted match still drains the lookups of the turn that was running.
   if (live) recall.lookups = live.lookups;
   const opts = {
-    task, materials, left: o.left, right: o.right, leftAgent: L, rightAgent: R, code: o.code, web: o.web, webExplicit: o.webExplicit, turns: o.turns,
+    task, materials, hasFiles: o.files.length > 0, left: o.left, right: o.right, leftAgent: L, rightAgent: R, code: o.code, web: o.web, webExplicit: o.webExplicit, turns: o.turns,
     interactive,
     models: o.models, efforts: o.efforts, keepKeys: o.keepKeys, allowDirty: o.allowDirty, writeScope: o.writeScope, allowManagedClaude: o.allowManagedClaude,
     user: USER, cwd: process.cwd(), spar: SPAR, history, persistHistory, noHistory: o.noHistory,

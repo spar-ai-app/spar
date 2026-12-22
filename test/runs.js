@@ -285,7 +285,7 @@ module.exports = async function testRuns(ok) {
   fs.chmodSync(path.join(root, '.spar', 'profiles'), 0o700);
   fs.chmodSync(path.join(root, '.spar', 'profiles', 'claude-second'), 0o700);
   const { PERSONA } = require('../lib/agents');
-  const noTools = '\n\nYou have no tools in this run. Answer in plain text. Do not write tool-call markup.';
+  const noTools = '\n\nYou have no tools, cannot run commands and must answer from the given text. Answer in plain text. Do not write tool-call markup.';
   const offlinePersona = PERSONA.claude.replace(', search the web when current facts matter and cite what you used.',
     '. You have no web access in this match, so say when an answer may be out of date.');
   const connectorArgs = web => ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-prompts', 'none',
@@ -1148,6 +1148,17 @@ module.exports = async function testRuns(ok) {
       const offlineConsult = await tool('consult', { ...consultArgs, web: false, wait_seconds: 0 });
       assert.ok(offlineConsult.show_now.includes(offlineNotice));
       await until(tool, offlineConsult.run_id, 'completed');
+      const { matchDetails } = require('../lib/hub/matches');
+      fs.writeFileSync(path.join(root, 'agy-breach-once'), '');
+      const retried = await tool('consult', { ...consultArgs, wait_seconds: 0 });
+      await until(tool, retried.run_id, 'completed');
+      const recovered = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(retried.run_id));
+      const [discarded, fresh] = recovered.turns[0].attempts;
+      assert.equal(discarded.error_code, 'tool_lockdown');
+      assert.match(discarded.error, /read_file/);
+      assert.equal(discarded.reply, undefined);
+      assert.equal(fresh.reply, 'Gemini connector answer');
+      assert.ok(!JSON.stringify(recovered).includes('discarded Gemini text'));
       const refreshClient = startClient('Caller', { FAKE_AGY_REFRESH: '1', FAKE_CONNECTOR_TOOL_ERRORS: '1' });
       await refreshClient.request('initialize', init);
       const refreshTool = refreshClient.tool;
@@ -1169,7 +1180,6 @@ module.exports = async function testRuns(ok) {
       assert.ok(longGemini.run_id, JSON.stringify(longGemini));
       assert.ok(longGemini.show_now.includes(offlineNotice));
       await until(refreshTool, longGemini.run_id, 'completed');
-      const { matchDetails } = require('../lib/hub/matches');
       const offlineResult = await refreshTool('get_run_result', { run_id: longGemini.run_id });
       assert.ok(offlineResult.notices.includes(offlineNotice));
       const geminiRecord = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(longGemini.run_id));
@@ -1285,7 +1295,7 @@ module.exports = async function testRuns(ok) {
       assert.ok(searched.run_id, JSON.stringify(searched));
       await until(other.tool, searched.run_id, 'completed');
       const match = readRecord(searched.run_id);
-      assert.equal(match.turns[0].attempts[0].prompt, CODING_REQUIREMENTS + '\n\n' + ANSWER_GUIDANCE + '\n\nSearch question');
+      assert.equal(match.turns[0].attempts[0].prompt, CODING_REQUIREMENTS + '\n\n' + ANSWER_GUIDANCE + '\n\nSearch question\n\nYour only tool is WebSearch and you cannot run commands.');
       assert.equal(match.turns[0].attempts[0].system_prompt, PERSONA.claude);
       assert.equal(match.players[0].cli_version, null);
       assert.equal(fs.existsSync(failVersion), false);
@@ -1294,7 +1304,7 @@ module.exports = async function testRuns(ok) {
       const webPlan = await tool('plan_run', { ...params, web: true });
       assert.deepEqual(webPlan.web_access, params.players.map(player => ({ player, web: 'search only, no URL fetching' })));
       assert.equal(webPlan.disclosures[0].system_prompt, PERSONA.claude);
-      assert.ok(webPlan.disclosures[0].first_prompt.endsWith('Web search is available to you. Roster: Claude (you), Claude@second.\n\n' + CODING_REQUIREMENTS + '\n\n' + ANSWER_GUIDANCE + '\n\nAnswer this [redacted]'));
+      assert.ok(webPlan.disclosures[0].first_prompt.endsWith('Web search is available to you. Roster: Claude (you), Claude@second.\n\n' + CODING_REQUIREMENTS + '\n\n' + ANSWER_GUIDANCE + '\n\nAnswer this [redacted]\n\nYour only tool is WebSearch and you cannot run commands.'));
       assert.equal(match.turns[0].attempts[0].prompt, fs.readFileSync(path.join(root, `prompt-${before + 1}.md`), 'utf8'));
       const searchedAgain = await other.tool('consult', { project, player: 'claude', question: 'Another search question', web: true });
       await until(other.tool, searchedAgain.run_id, 'completed');
