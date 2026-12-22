@@ -1,3 +1,11 @@
+## 2026-12-22 Stop command typos before a paid match
+
+- Terminal on macOS, Linux and Windows, all players and accounts. Use one dispatch table in bin/spar.js for exact commands, help and suggestions. Keep existing aliases and doctor flag handling. Only `--` before the first word makes the rest a literal question. Flags may come first, as in `spar --web -- player list`. An exact command keeps its arguments unchanged. In `spar plan -- today`, `plan` rejects `--` as an unknown option.
+- After flags, before reading pipes, files or images or starting code mode, check one to three arguments of 1 to 32 ASCII letters, digits or dashes each. Use the nearest command within one edit for up to five typed characters, two otherwise. Count adjacent swaps as one. Also catch websync, connector and daywalker. `play music` is close to plan. Quoted phrases, punctuation and longer questions pass through.
+- With stdin and stderr terminals, ask unless auto or quiet. Only q sends the question. Only y can run a fixed read-only suggestion. Print other commands for manual use. Empty input, EOF and unattended calls stop with exit 2. Show only the first word and public command text, including a safe example of the question override.
+- PC chat connector, phone and remote pass a task field through lib/hub/runs.js:1052,1131. The remote bridge forwards tool parameters at lib/remote/bridge.js:478. These calls never parse terminal words. No storage change. Revert the CLI change to roll back.
+- Test command-typos with fake player logs, flag order, input sources, distance boundaries, normal questions, literal tasks, privacy and terminal choices.
+
 ## 2026-12-22 Windows CI regressions
 
 - For every provider and account on terminal, PC, chat connector, phone and remote, probe profiles first. Only ENOENT on the first profiles lstat means built-ins without a parent ACL check, warning or notice. Active matches, usage and local players retain their own checks.

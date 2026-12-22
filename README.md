@@ -68,6 +68,12 @@ Terminal matches work on Windows. Code matches are macOS only for now, and some 
 
 ## Play
 
+If you type `spar player list`, spar suggests `spar players list` before starting a match. Press **y** to run a read-only suggestion, **q** to ask the players, or Enter to stop. For commands that could change something or spend money, spar only prints the suggestion.
+
+This check covers up to three short words, even with files, piped input or `--code`. For example, `spar play music` looks like `plan` with one letter changed. With `--auto`, `--quiet` or no interactive terminal, spar stops with exit code 2. To ask on purpose, use `spar -- player list` or `spar "player list"`.
+
+Put `--` before the first word, after any flags. For example, `spar --web -- player list` asks about “player list” and `spar -- plan today` asks about “plan today”. An exact command handles everything after it. In `spar plan -- today`, `plan` rejects `--` as an unknown option.
+
 ```bash
 spar "what should I name my dog?"                  # you steer between turns
 spar --auto "explain mortgages like I'm 12"        # no pauses, play to the end
