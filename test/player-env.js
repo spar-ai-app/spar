@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 
 const blocked = [
   'GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN',
@@ -14,7 +14,10 @@ const blocked = [
 ];
 const fixture = {
   ...Object.fromEntries(blocked.map(key => [key, 'fixture'])),
-  FAKE_CHECK_ENV: '1', GIT_TERMINAL_PROMPT: '1', GIT_CONFIG_COUNT: '1',
+  FAKE_CHECK_ENV: '1', GIT_TERMINAL_PROMPT: '1', GIT_CONFIG_COUNT: '3',
+  CLAUDE_CODE_OAUTH_TOKEN: 'fixture', CLAUDE_CODE_OAUTH_REFRESH_TOKEN: 'fixture', CODEX_ACCESS_TOKEN: 'fixture',
+  GIT_CONFIG_KEY_1: 'http.https://example.invalid.extraHeader', GIT_CONFIG_VALUE_1: 'fixture',
+  GIT_CONFIG_KEY_2: 'remote.origin.url', GIT_CONFIG_VALUE_2: 'fixture',
   GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: 'fixture',
   GIT_CONFIG_PARAMETERS: "'credential.helper=other'",
 };
@@ -28,10 +31,17 @@ function launched(argv) {
   if (process.env.FAKE_CHECK_ENV) check(argv);
 }
 
-function check(argv) {
+function check(argv, bin = argv?.[0]) {
   const names = new Set(blocked.map(key => key.toUpperCase()));
   assert.deepEqual(Object.keys(process.env).filter(key => names.has(key.toUpperCase())), []);
   assert.equal(process.env.GIT_TERMINAL_PROMPT, '0');
+  assert.ok(process.env.GIT_CONFIG_COUNT === '1' && process.env.GIT_CONFIG_KEY_0 === 'credential.helper' &&
+    process.env.GIT_CONFIG_VALUE_0 === '' && !('GIT_CONFIG_VALUE_1' in process.env));
+  const { CLAUDE_PROFILE_VARS, CODEX_PROFILE_VARS } = require('../lib/run');
+  for (const key of Object.keys(process.env)) {
+    if (bin !== 'claude') assert.ok(!CLAUDE_PROFILE_VARS.includes(key.toUpperCase()));
+    if (bin !== 'codex') assert.ok(!CODEX_PROFILE_VARS.includes(key.toUpperCase()));
+  }
   const helper = execFileSync('git', ['config', 'credential.helper'], { encoding: 'utf8' });
   assert.match(helper, /^\r?\n$/);
   if (argv) fs.appendFileSync(path.join(process.env.FAKE_STATE, 'env-checked'), JSON.stringify(argv) + '\n');
@@ -49,17 +59,183 @@ function verified(state, start = 0) {
   return launches.map(line => JSON.parse(line));
 }
 
+function profiles() {
+  const { spawnPlan, agentEnv, CLAUDE_PROFILE_VARS, CODEX_PROFILE_VARS } = require('../lib/run');
+  for (const win of [false, true]) for (const lower of win ? [false, true] : [false]) {
+    const spell = key => lower ? key.toLowerCase() : key;
+    const source = Object.fromEntries([...CLAUDE_PROFILE_VARS, ...CODEX_PROFILE_VARS].map(key => [spell(key), 'fixture']));
+    for (const bin of ['claude', 'codex', 'agy', 'grok', 'git', 'npm', 'unknown', undefined]) {
+      for (const keep of [false, true]) {
+        const env = agentEnv(keep, null, {}, false, { source, win });
+        const plan = spawnPlan({ command: bin, prefix: [] }, [], { bin, env, win });
+        const result = plan.options.env;
+        if (bin === 'claude') assert.ok(result[spell('CLAUDE_CODE_OAUTH_TOKEN')] === 'fixture');
+        if (bin === 'codex') assert.ok(result[spell('CODEX_ACCESS_TOKEN')] === 'fixture');
+        for (const key of Object.keys(source)) {
+          if (bin === 'claude' && CLAUDE_PROFILE_VARS.includes(key.toUpperCase())) continue;
+          if (bin === 'codex' && CODEX_PROFILE_VARS.includes(key.toUpperCase())) continue;
+          assert.ok(!Object.hasOwn(result, key), 'foreign sign-in variable');
+        }
+      }
+    }
+  }
+}
+
+// In 2b6aaa0b code strips shell credentials, named accounts isolate their profile,
+// and connector runs, probes, remote runs and image review all use connector filtering.
+const claudeOAuth = {
+  chat: true, code: false, named: false, connector: false, probe: false, remote: false, image: false,
+};
+
+function claudeKeys(state) {
+  const file = path.join(state, 'keys-claude');
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse) : [];
+}
+
+function checkClaude(state, route, start = 0) {
+  const calls = claudeKeys(state).slice(start);
+  assert.ok(calls.length > 0, route + ' must launch Claude');
+  for (const names of calls) assert.equal(names.includes('CLAUDE_CODE_OAUTH_TOKEN'), claudeOAuth[route], route);
+}
+
+function probeClaude(run) {
+  const home = fs.mkdtempSync(path.join(__dirname, '.home-probe-'));
+  try {
+    const result = run(['runs', 'probe', 'claude'], { env: { ...fixture, HOME: home, USERPROFILE: home } });
+    // The fake answers but cannot complete the probe's control tasks.
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stdout, /Lockdown probe failed/, result.stderr);
+    assert.equal(verified(result.state).filter(([bin, flag]) => bin === 'claude' && flag === '-p').length, 4);
+    checkClaude(result.state, 'probe');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+}
+
+async function claudeChatControl() {
+  const { runCli } = require('../lib/run');
+  const state = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'spar-chat-env-'));
+  const env = { ...process.env, ...fixture, FAKE_STATE: state };
+  const launch = { command: process.execPath, prefix: [path.join(__dirname, 'fakes', 'fake.js'), 'claude'] };
+  try {
+    const control = await runCli('claude', ['auth', 'status'], { env, launch });
+    assert.equal(control.code, 0, control.stderr);
+    checkClaude(state, 'chat');
+  } finally { fs.rmSync(state, { recursive: true, force: true }); }
+}
+
+const sandboxProfile = '(version 1) (allow default)';
+const printNames = ['-e', 'console.log(JSON.stringify(Object.keys(process.env)))'];
+
+// Two allowed pairs put the empty reset at 2. Keep all three sensitive pairs above it.
+const sandboxFixture = {
+  ...fixture, GIT_CONFIG_COUNT: '6',
+  GIT_CONFIG_KEY_0: 'init.defaultBranch', GIT_CONFIG_VALUE_0: 'main',
+  GIT_CONFIG_KEY_1: 'core.longPaths', GIT_CONFIG_VALUE_1: 'true',
+  GIT_CONFIG_KEY_2: 'core.hooksPath', GIT_CONFIG_VALUE_2: 'disabled',
+  GIT_CONFIG_KEY_3: fixture.GIT_CONFIG_KEY_0, GIT_CONFIG_VALUE_3: fixture.GIT_CONFIG_VALUE_0,
+  GIT_CONFIG_KEY_4: fixture.GIT_CONFIG_KEY_1, GIT_CONFIG_VALUE_4: fixture.GIT_CONFIG_VALUE_1,
+  GIT_CONFIG_KEY_5: fixture.GIT_CONFIG_KEY_2, GIT_CONFIG_VALUE_5: fixture.GIT_CONFIG_VALUE_2,
+};
+
+function checkSandbox(result) {
+  assert.equal(result.code, 0, result.stderr || result.error || 'sandbox-exec failed');
+  const names = JSON.parse(result.stdout);
+  assert.ok(names.includes('FAKE_CHECK_ENV'), 'expected the fixture in the sandbox child');
+  // In 2b6aaa0b the raw Claude and Codex sign-ins reached the child on this path.
+  const forbidden = [...blocked, 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_OAUTH_REFRESH_TOKEN',
+    'CODEX_ACCESS_TOKEN', 'GIT_CONFIG_KEY_3', 'GIT_CONFIG_VALUE_3', 'GIT_CONFIG_KEY_4', 'GIT_CONFIG_VALUE_4',
+    'GIT_CONFIG_KEY_5', 'GIT_CONFIG_VALUE_5'];
+  assert.deepEqual(names.filter(name => forbidden.includes(name)), []);
+}
+
+async function sandboxGemini() {
+  const { runCli } = require('../lib/run');
+  const launch = { command: process.execPath, prefix: [] };
+  for (const guarded of [false, true]) {
+    const child = runCli('agy', printNames, { env: { ...sandboxFixture }, launch, guarded, sandboxProfile });
+    if (process.platform === 'darwin') checkSandbox(await child);
+    else await assert.rejects(child, /only supported on macOS/);
+  }
+}
+
+function gitValues() {
+  const { playerEnv } = require('../lib/run');
+  const secret = 'https://user:fixture-secret@example.invalid';
+  for (const [key, valid, invalid] of [
+    ['core.longpaths', ['true', 'FALSE', 'On', 'off', 'yes', 'NO', '0', '1'], ['2', 'yes ', '']],
+    ['init.defaultBranch', ['release/v1+hotfix', 'release/v1.2', '+patch', '版本/α', 'a./b', 'a/-b',
+      'x!#$%&()=,;]{}', 'a'.repeat(100), '😀'.repeat(100)], ['', 'a'.repeat(101), '@', 'a@b', 'x://host', '/a',
+      'a\x01', 'a\x7f', 'a\n', 'a\tb', 'x.lock', '.hidden', 'a b', 'a@{1}', '-start',
+      'a..b', 'a/.hidden', 'a.lock/b', 'a//b', 'end.', 'a/', 'a:b', 'a?', 'a\\b', 'a*', 'a[', 'a^', 'a~', 'HEAD']],
+    ['safe.directory', ['*', '/my repo', 'C:\\repo'], ['relative', '/token=fixture-secret', 'x://host', '/a\nb', '/a\x7f', '/user:pass@host/repo', '/' + secret]],
+  ]) {
+    for (const value of [...valid, ...invalid, secret]) {
+      const expected = valid.includes(value);
+      if (key === 'init.defaultBranch') {
+        const git = spawnSync('git', ['check-ref-format', '--branch', value]);
+        if (git.error?.code !== 'ENOENT') {
+          assert.ifError(git.error);
+          const ordinary = !value.includes('@') && [...value].length <= 100;
+          assert.equal(git.status === 0 && ordinary, expected, JSON.stringify(value));
+        }
+      }
+      const env = playerEnv({ GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: key, GIT_CONFIG_VALUE_0: value,
+        GIT_CONFIG_KEY_1: 'init.defaultBranch', GIT_CONFIG_VALUE_1: 'main' }, undefined, true);
+      const index = Number(expected);
+      assert.ok(env.GIT_CONFIG_COUNT === String(index + 2) && env['GIT_CONFIG_VALUE_' + index] === 'main' &&
+        env['GIT_CONFIG_KEY_' + (index + 1)] === 'credential.helper', key + ' ' + JSON.stringify(value));
+      assert.ok(expected ? env.GIT_CONFIG_VALUE_0 === value : !Object.values(env).includes(secret), key);
+    }
+  }
+}
+
 function regressions() {
+  gitValues();
   const { playerEnv } = require('../lib/run');
   const paths = { GIT_CONFIG_SYSTEM: 'system', GIT_CONFIG_GLOBAL: 'global', GIT_CONFIG_NOSYSTEM: '1' };
-  const env = playerEnv({ ...fixture, ...paths, GIT_CONFIG_COUNT: '2',
-    GIT_CONFIG_KEY_1: 'core.hooksPath', GIT_CONFIG_VALUE_1: 'disabled' });
-  assert.deepEqual(env, { ...paths, FAKE_CHECK_ENV: '1', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '3',
-    GIT_CONFIG_KEY_0: 'credential.helper', GIT_CONFIG_VALUE_0: 'fixture',
-    GIT_CONFIG_KEY_1: 'core.hooksPath', GIT_CONFIG_VALUE_1: 'disabled',
-    GIT_CONFIG_KEY_2: 'credential.helper', GIT_CONFIG_VALUE_2: '' });
-  for (const count of ['-1', '1x', ' 1', '1.5', '9999999999999999999']) {
-    assert.deepEqual(playerEnv({ GIT_CONFIG_COUNT: count }), playerEnv({}));
+  const source = { ...fixture, ...paths, GIT_CONFIG_COUNT: '2147483646',
+    GIT_CONFIG_KEY_3: 'core.hooksPath', GIT_CONFIG_VALUE_3: 'disabled',
+    GIT_CONFIG_KEY_4: 'safe.directory', GIT_CONFIG_VALUE_4: '/repo',
+    GIT_CONFIG_KEY_6: 'init.defaultBranch', GIT_CONFIG_VALUE_6: 'main',
+    GIT_CONFIG_VALUE_7: 'orphan', GIT_CONFIG_KEY_8: 'safe.directory',
+    GIT_CONFIG_KEY_9: 'Core.LongPaths', GIT_CONFIG_VALUE_9: 'true' };
+  for (const win of [false, true]) {
+    const input = win ? Object.fromEntries(Object.entries(source).map(([k, v]) => [k.toLowerCase(), v])) : source;
+    const env = playerEnv(input, undefined, win);
+    assert.ok(env.GIT_CONFIG_COUNT === '4', 'only safe Git pairs and the reset survive');
+    assert.deepEqual(env, { [win ? 'fake_check_env' : 'FAKE_CHECK_ENV']: '1', GIT_CONFIG_NOSYSTEM: '1',
+      GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '4',
+      GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: '/repo',
+      GIT_CONFIG_KEY_1: 'init.defaultBranch', GIT_CONFIG_VALUE_1: 'main',
+      GIT_CONFIG_KEY_2: 'Core.LongPaths', GIT_CONFIG_VALUE_2: 'true',
+      GIT_CONFIG_KEY_3: 'credential.helper', GIT_CONFIG_VALUE_3: '' });
+    assert.deepEqual(playerEnv(env, undefined, win), env);
+    for (const value of ['', '/dev/null', ...(win ? ['NuL', '\\\\.\\nul'] : [])]) {
+      const files = { GIT_CONFIG_SYSTEM: value, GIT_CONFIG_GLOBAL: value };
+      assert.deepEqual(playerEnv(files, undefined, win), { ...playerEnv({}), ...files });
+    }
+  }
+  for (const count of ['-1', '1x', ' 1', '1.5', '9999999999999999999', '0']) {
+    assert.deepEqual(playerEnv({ GIT_CONFIG_COUNT: count, GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: '/' }), playerEnv({}));
+  }
+  profiles();
+  restrictedStarts();
+}
+
+function restrictedStarts() {
+  const { spawnPlan, agentEnv, playerEnv } = require('../lib/run');
+  const source = { CLAUDE_CODE_OAUTH_TOKEN: 'claude', CODEX_ACCESS_TOKEN: 'codex',
+    ANTHROPIC_API_KEY: 'key', ANTHROPIC_AUTH_TOKEN: 'key', OPENAI_API_KEY: 'key', CODEX_API_KEY: 'key' };
+  const env = agentEnv(true, null, {}, false, { source });
+  for (const bin of ['claude', 'codex', 'agy']) {
+    const launch = { command: bin, prefix: [] };
+    const plan = options => spawnPlan(launch, [], { bin, env, ...options }).options.env;
+    assert.deepEqual(plan({ guarded: true }), playerEnv({}));
+    if (process.platform === 'darwin') {
+      const sandboxProfile = '(version 1)';
+      const own = bin === 'claude' ? { CLAUDE_CODE_OAUTH_TOKEN: 'claude' } : bin === 'codex' ? { CODEX_ACCESS_TOKEN: 'codex' } : {};
+      assert.deepEqual(plan({ sandboxProfile }), { ...playerEnv({}), ...own });
+      assert.deepEqual(plan({ sandboxProfile, guarded: true }), playerEnv({}));
+    }
   }
 }
 
@@ -68,12 +244,17 @@ function directProbe() {
     Object.defineProperty(process, 'platform', { value: 'darwin' });
     require('child_process').spawnSync = (file, args, { env }) => {
       require('node:assert/strict').equal(env.GH_TOKEN, undefined);
+      require('node:assert/strict').ok(!('CLAUDE_CODE_OAUTH_TOKEN' in env) && !('CODEX_ACCESS_TOKEN' in env));
+      require('node:assert/strict').ok(env.GIT_CONFIG_COUNT === '1' && env.GIT_CONFIG_VALUE_0 === '');
       require('node:assert/strict').equal(env.GIT_TERMINAL_PROMPT, '0');
       return { status: 0 };
     };
-    const result = require('./lib/run').runUnderProfile('profile', 'node', ['probe.js'], { env: { GH_TOKEN: 'fixture' } });
+    const result = require('./lib/run').runUnderProfile('profile', 'node', ['probe.js'], { env: require('./test/player-env').fixture });
     require('node:assert/strict').equal(result.code, 0);
   `], { cwd: path.join(__dirname, '..') });
+  const probe = () => require('../lib/run').runUnderProfile(sandboxProfile, process.execPath, printNames, { env: { ...sandboxFixture } });
+  if (process.platform === 'darwin') checkSandbox(probe());
+  else assert.throws(probe, /only supported on macOS/);
 }
 
 function inventory(transform = source => source) {
@@ -167,4 +348,12 @@ function inventory(transform = source => source) {
   for (const [key, remaining] of expected) assert.equal(remaining.length, 0, 'missing spawn ' + key);
 }
 
-module.exports = { launched, fixture, check, inventory, track, verified, regressions, directProbe };
+module.exports = { checkClaude, claudeKeys, probeClaude, claudeChatControl, sandboxGemini, launched, fixture, check, inventory, track, verified, regressions, directProbe };
+
+if (require.main === module) {
+  directProbe();
+  sandboxGemini().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

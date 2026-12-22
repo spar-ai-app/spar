@@ -2,6 +2,7 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Resetting Git helpers leaves earlier environment values readable. Test what each child inherits as well as what Git uses.
 - Keep staged tests inside the host test profile. A reviewer with file or command tools can expose private data even when it only runs tests.
 - Test Windows CLI lookup through the shared launcher and pass PowerShell split arguments separately in CLI tests.
 - Verify rollback against both snapshots, including absent targets.

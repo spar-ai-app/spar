@@ -531,3 +531,9 @@ Only spar runs proposed tests under confinement. Review requires an offline conn
 ## Claude weekly limit (Maintainer, 21 Dec 2026)
 
 Stop new subscription turns at 80% weekly usage by default. Let active turns finish. Use the applicable reading, including when sign-in is inconclusive. Only the owner terminal can change the percentage. API budgets remain separate.
+
+## Player environments (maintainer, 22 Dec 2026)
+
+Only the matching CLI can inherit its provider's sign-in variables, including inside a sandbox. Guarded starts drop those variables even for the matching CLI. Both sandboxed and guarded starts drop API keys. Existing restrictions for named accounts, code, connectors and API keys still apply. This controls what spar launches directly. A CLI can pass its own environment to its children.
+
+Player Git keeps only complete safe.directory, core.longpaths and init.defaultBranch pairs in order, followed by an empty credential.helper. GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM survive only when empty or pointing to the null device. GIT_CONFIG_NOSYSTEM still works. If you selected a custom file, players lose settings from that file, including custom ignore rules, aliases and identity. Git may read its usual global or system file again. Use the null device to keep that file disabled. Spar's own code match Git still disables both files.
