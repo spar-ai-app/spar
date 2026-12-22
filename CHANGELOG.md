@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- If a folder sync fails before a paid API request, spar restores the previous budget so a manual retry counts once. If the previous budget cannot be put back in place, spar warns that one unsent call may be counted.
+
 - Windows finds Gemini in the newest matching WinGet package folder when agy is missing from PATH. Matches accept player pairs split by PowerShell.
 - Pass `--yes` to `spar keys remove <provider> <alias>` to skip confirmation and print a warning naming the removed key.
 

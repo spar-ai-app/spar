@@ -1,3 +1,9 @@
+## 2026-12-21 Paid API ledger
+
+- Recorded spending must never fall below the cost of requests actually sent. This applies to every paid key and provider using the shared ledger across terminal, chat connector, phone, remote and PC.
+- If the reservation rename succeeds but the folder sync fails, send nothing and restore the previous budget once under the lock. Once the undo rename succeeds, the old balance is correct even if its folder sync fails or spar crashes. Report the original error. A manual retry counts once.
+- If the undo fails before rename, the reservation stays charged. Warn that one unsent call may be counted. Never undo settlement after sending a request.
+
 ## 2026-12-20 Windows CLI fixes
 
 - PC detection and launch share lib/run.js across terminal, connector, phone and remote for every Gemini account. Test PATH first, then the newest matching WinGet folder containing agy.exe on Windows.

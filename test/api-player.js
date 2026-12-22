@@ -115,6 +115,78 @@ module.exports = async ok => {
     } }, { paths, keyReader: () => secret, fetch: async () => json({ cost: 5 }) });
     await expectCharge(5, () => assert.rejects(run(complete, { signal: drained.signal }),
       { message: 'Fixture API request cancelled.' }));
+    // Windows does not sync directories. Inject failures after the first budget rename.
+    if (process.platform !== 'win32') {
+      let sent = 0;
+      const request = () => run(make(async () => { sent++; return json({ cost: 37 }); }));
+      const failSync = async (failures, onFirst, diskFull = false) => {
+        const sync = fs.fsyncSync;
+        let count = 0;
+        fs.fsyncSync = fd => {
+          const directory = fs.fstatSync(fd).isDirectory();
+          if (diskFull && count === 1 && !directory) {
+            throw Object.assign(new Error('no space left'), { code: 'ENOSPC' });
+          }
+          if (directory && failures.includes(++count)) {
+            if (count === 1) onFirst?.();
+            throw Object.assign(new Error('folder sync ' + count), { code: 'EIO' });
+          }
+          return sync(fd);
+        };
+        try { return await request(); }
+        finally { fs.fsyncSync = sync; }
+      };
+      const before = state();
+      assert.ok(before.spent_usd > 0);
+      const waiting = path.join(root, 'waiting');
+      let reader;
+      await assert.rejects(failSync([1], () => {
+        const execFile = require('util').promisify(require('child_process').execFile);
+        reader = execFile(process.execPath, ['-e', `
+          const fs = require('fs');
+          const budget = require(process.argv[1]);
+          const paths = JSON.parse(process.argv[2]);
+          require('assert').throws(() => budget.lockSync(paths, 0), /budget is locked/);
+          fs.writeFileSync(process.argv[3], 'waiting');
+          const lock = budget.lockSync(paths);
+          try { process.stdout.write(fs.readFileSync(paths.file)); }
+          finally { budget.unlock(lock); }
+        `, require.resolve('../lib/anthropic-budget'), JSON.stringify(paths), waiting]);
+        const deadline = Date.now() + 5000;
+        const sleep = new Int32Array(new SharedArrayBuffer(4));
+        while (!fs.existsSync(waiting) && Date.now() < deadline) Atomics.wait(sleep, 0, 0, 10);
+        assert.ok(fs.existsSync(waiting));
+      }), /folder sync 1/);
+      assert.equal(sent, 0);
+      assert.deepEqual(JSON.parse((await reader).stdout), before);
+      assert.deepEqual(state(), before);
+      await expectCharge(37, request);
+      assert.equal(sent, 1);
+      ok('a waiting process sees prior spend after a failed reservation and a manual retry counts once');
+
+      const prior = state();
+      await assert.rejects(failSync([1, 2]), { message: 'folder sync 1' });
+      assert.equal(sent, 1);
+      assert.deepEqual(state(), prior);
+      await expectCharge(37, request);
+      assert.equal(sent, 2);
+      ok('two failed folder syncs restore the prior balance and a manual retry counts once');
+
+      const previous = state();
+      await assert.rejects(failSync([1], undefined, true), /one unsent call may be counted/i);
+      assert.equal(sent, 2);
+      const charged = state();
+      assert.equal(charged.calls, previous.calls + 1);
+      assert.equal(spent(), Math.round(previous.spent_usd * budget.scale) + 100);
+      const lock = budget.lockSync(paths);
+      try { assert.deepEqual(state(), charged); }
+      finally { budget.unlock(lock); }
+      ok('a full disk before the undo rename leaves the unsent reservation charged and warns the caller');
+
+      await expectCharge(37, () => failSync([2]));
+      assert.equal(sent, 3);
+      ok('a failed settlement folder sync keeps the actual spend');
+    }
     process.env[hook] = 'http://localhost.example.invalid';
     const calls = state().calls;
     const local = make(async url => {
