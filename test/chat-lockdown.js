@@ -219,6 +219,13 @@ if (store.sqlite()) {
       assert.ok(!reply.isError, text);
       const result = JSON.parse(text);
       assert.equal(result.status, 'error', text);
+      if (process.platform === 'win32') {
+        // Fake CLI shims cannot run in Windows connector runs (they need a native .exe), so the player
+        // never starts there. The terminal and image cases above cover the lockdown arguments on Windows.
+        assert.equal(result.error_code, 'player_failed');
+        assert.ok(!text.includes(marker));
+        return;
+      }
       assert.equal(result.error_code, 'tool_lockdown');
       locked(codexArgs(dir)[0], web, true);
       assert.match(read(dir, 'prompt-1.md'), /fern-content-793/);
