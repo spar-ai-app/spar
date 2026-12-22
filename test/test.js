@@ -328,6 +328,12 @@ if (hasSqlite) {
     assert.equal(result.status, 0, result.stderr || String(result.error));
     ok(result.stdout.trim());
   });
+  check('lock-trace', () => {
+    const trace = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
+      path.join(__dirname, 'lock-trace.js')], { encoding: 'utf8', timeout: 60000 });
+    assert.equal(trace.status, 0, trace.stderr || String(trace.error));
+    ok(trace.stdout.trim());
+  });
   check('hub-sync-fixes', () => require('./hub-sync-fixes')(ok));
   check('hub-sync-files', () => require('./hub-sync-files')(ok));
   check('hub-sync-stage', () => require('./hub-sync-stage')(ok));

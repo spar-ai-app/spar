@@ -2,6 +2,8 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Set HOME on the existing process.env object and verify os.homedir() before starting isolated hub work. Replacing the object can leave native home lookup unchanged.
+
 - Compare Windows image paths with native realpath while the reviewer still has the file. Scratch cleanup removes it before the terminal test resumes.
 
 - Give player fixtures the same roster for playerIds and listedPlayerIds. Check saved prompts against the final CLI input after attachment instructions are added.

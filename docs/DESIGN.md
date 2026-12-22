@@ -1,5 +1,3 @@
-
-
 ## 2026-12-22 Windows files that disappear during permission checks
 
 - Terminal, connector, phone, remote, PC, sync and capture share the hub checks for every account and provider. Both opens recheck zero-link WAL and SHM paths immediately. Only ENOENT means gone. Check any single-link file in full. Refuse multiple links immediately or zero links on the third look. Windows shares its three rounds with replacement checks. Keep spar.db strict.
@@ -41,6 +39,23 @@
 - lib/hub/matches.js:179 and lib/hub/artifacts.js:103 both call lib/hub/quarantine.js:31-32. These were the only per-message NOT IN lists in writes. The chat and code paths share the fix. Capture cleanup at lib/hub/capture-gemini.js:87-89 uses attachment IDs for one message and a direct key delete. Sync receive at lib/hub/sync-data.js:510 and lib/hub/sync-merge.js:82 uses bounded deletion or equality.
 - Other NOT IN subqueries remain unchanged. lib/hub/sync-files.js:11 counts attachments once for a read-only diagnostic, lib/hub/sync-data.js:196 filters an outgoing snapshot page against local_only_messages and lib/hub/continuity.js:151 reads a JSON argument.
 - lib/hub/store.js:314 and :546 gate the backfill on upgrade from before v12. On Node 25.3 with 295,435 synthetic short messages (two eligible) and 80,214 message keys, two markRun calls in a write transaction went from 69 ms to 0.16 to 0.75 ms. The index took 45 ms to build once. Before the fix a forced backfill took 58 to 59 ms, including the import lists. Two ordinary reopens took 4 to 5 ms and called it zero times. These are observations, not test thresholds.
+
+## 2026-12-22 Repeated lock measurements
+
+- Acceptance covers the local PC terminal replay and shared connector save path for chat, phone and remote across accounts and providers. No client changes or lock fix.
+- Test unconfigured copies, missing writers, concurrent imports, unchanged and growing message counts, busy recovery and private output in test/lock-trace.js.
+- In scripts/lock-trace.js schedule saves across seven imports per process. Measure fixed steps in replay workers only. Report waits, timeouts and missing acquisitions in one summary plus a stderr table.
+- Use a private peer and advance the private snapshot cursor after one page to exercise incremental publish without exporting the whole hub. Discard scratch state even on failure. No schema change.
+
+## 2026-12-22 SAVE-LOCKED measurement
+
+- Run scripts/lock-trace.js locally on a PC or terminal with hub-capable Node. Exercise the shared chat connector save tool used by phone and remote clients. No client, provider or account changes.
+- Round 2 checks resolved .spar and hub directories and database identities including WAL and SHM. Label transactions at their callers and report missing labels as unlabelled. Verify the two second holder by PID against the save interval.
+- Reject live paths and links before copying a stopped local hub into private scratch storage. Default to synthetic messages. Replace sync state there and use a temporary journal, disposable key and peer. Run real capture, match, save and sync writers in separate processes. Stage sync directions because they share a lease.
+- Replay workers wrap explicit BEGIN IMMEDIATE, COMMIT and ROLLBACK. Match workers also time artifact storage and count direct message statement changes. Rows include synchronous search triggers. Changed counts come from appended prompt and reply pairs. Buffer fixed events on the system monotonic clock. Leave SQLite settings and transaction boundaries alone. Implicit writes and internal SQLite waits are opaque.
+- Run `node scripts/lock-trace.js --size 100` or pass `--hub <stopped-copy>` instead. Use `--matches 7 --saves 10` for seven processes and ten saves. Both default to one. Up to twelve processes each import seven times, including unchanged running and finished records, appended turns and fresh finished matches. Schedule the first save at launch and the others in proportion to completed imports. Add `--hold-ms 2000` to pause the first match writer after acquisition. The replay calls the save tool directly and mirrors MCP backoff and its 15 second retry window. It imports a Codex rollout, and measures both sync directions.
+- Standard output is JSONL. Standard error includes one JSON summary in milliseconds followed by a table. The scratch directory and sync warnings also appear on standard error. Missing writers report `no_attempt` or `not_acquired`. Save percentiles use nearest rank over cumulative lock waits per call. Backoff is reported separately. Site and save lock waits count only BEGIN calls, including busy returns. Each site reports the sum of sync retry pauses from waiting to resumed in milliseconds as `retryPause` in JSON and beside the retry reasons in the table. Hold percentiles cover successful acquisition through commit or rollback return. A slow save lists all overlapping holds including its own. Subtract their union from elapsed time to get “not explained”. Overlap does not prove causation.
+- Test fake home refusals, a two second hold across retries, separate wait and hold times and marker exclusion. Report observed overlaps only. No schema change, root cause claim or fix.
 
 ## 2026-12-22 Windows CI regressions
 
@@ -3454,3 +3469,8 @@ Each PR is independently shippable and passes `node scripts/lint.js` and `npm te
   5. Run and save the live proof: a debate between `local:qwen` and one cloud player started from the phone (verifying live streaming progress and hub save), plus the local-only privacy check and PC-off/asleep check.
 
 **Rollback:** All changes are additive and require no destructive SQLite schema migration (only an idempotent refresh of the `sync_matches_*` triggers to skip `local_only` rows). Reverting PRs 1 to 4 leaves existing players, paid key ledgers, hub tables and sync journals intact; any `local` entries in `~/.spar/api-keys/registry.json` and `~/.spar/api-keys/local-slots/` can be removed via `spar keys remove local <alias>` (or deleted cleanly) and `tailscale serve --https=8443 off` stops tailnet exposure on the PC.
+
+## 2026-12-22 Lock trace and staged conflict checks
+
+- The SQLite suite part must propagate a failed assertion and finish under 30 seconds on this Mac. Keep the real 15 second recovery window. Test writer refusal with controlled descriptor reports and replay when detection is unavailable.
+- Terminal and PC commits must reject either conflict boundary in staged files and ignore unstaged edits. Preserve both BUGS lists. Chat connector, phone and remote have no separate hook or trace entry point. No provider or account differences.

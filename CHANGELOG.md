@@ -12,6 +12,10 @@
 
 - Match and artifact saves now check imported history by ID, reducing the time other chat saves wait for large hubs. Existing hubs build the index once on writable open. If another writer holds the lock, spar opens without the index and tries again on the next writable open. Quarantine rules stay the same.
 
+- Lock replay accepts `--matches` and `--saves`, measures first and incremental publish plus receive, and reports missing writers, save timeouts, step timings and message write counts. A short table follows the JSON summary on stderr.
+
+- Added `node scripts/lock-trace.js` to measure hub writer waits and holds using synthetic messages or a stopped local copy. It rejects linked live hubs and reports locks without caller labels as `unlabelled`.
+
 - Without a profiles folder, player discovery skips the ~/.spar permission check silently. Active matches, usage and local players keep their own checks. If spar refuses an existing account registry, `spar players list` shows built-ins and repair advice without reading those files. If the folder disappears during checks or listing, terminal and connector lists warn and doctor fails. Only `spar players list` stops reading ~/.spar. Doctor continues its other checks. Chat, phone and remote keep built-in availability, sign-in, usage, local players, active matches and key inventory alongside the warning.
 
 - Closing the terminal during a chat or code match now ends spar by SIGHUP after it saves history and finishes cleanup on macOS and Linux.
