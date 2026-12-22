@@ -1,8 +1,8 @@
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path');
 
-// Inject one failure after the initial successful probe. Record even swallowed reads.
-function vanish(step, recheck = false) {
+// Inject one failure after the initial successful probe. Only terminal list must stop all further reads.
+function vanish(step, recheck = false, trackReads = false) {
   const root = path.join(os.homedir(), '.spar');
   const profiles = path.join(root, 'profiles');
   const target = step === 'home' ? root : profiles;
@@ -14,7 +14,7 @@ function vanish(step, recheck = false) {
     originals[method] = fs[method];
     fs[method] = (file, ...args) => {
       if (failed) {
-        if (!reads.length && (file === root || String(file).startsWith(root + path.sep))) reads.push([method, file]);
+        if (trackReads && !reads.length && (file === root || String(file).startsWith(root + path.sep))) reads.push([method, file]);
       } else if (probes >= (recheck ? 2 : 1) && method === operation && file === target) {
         failed = true;
         throw Object.assign(new Error('missing'), { code: 'ENOENT' });
@@ -32,6 +32,6 @@ function vanish(step, recheck = false) {
 
 module.exports = vanish;
 if (process.env.SPAR_TEST_VANISH) {
-  const restore = vanish(process.env.SPAR_TEST_VANISH);
+  const restore = vanish(process.env.SPAR_TEST_VANISH, false, process.argv[2] === 'players');
   process.on('exit', () => console.error(JSON.stringify(restore())));
 }

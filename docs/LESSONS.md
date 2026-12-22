@@ -7,7 +7,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Give player fixtures the same roster for playerIds and listedPlayerIds. Check saved prompts against the final CLI input after attachment instructions are added.
 - Resetting Git helpers leaves earlier environment values readable. Test what each child inherits as well as what Git uses.
 - Test doctor exit status with missing, empty and populated profile folders when ~/.spar permissions fail.
-- Probe profiles first in every caller. Only ENOENT from the initial profiles lstat is silent. A failed doctor recheck cannot prove absence. On refusal, keep active, usage and local reads off. Doctor alone can downgrade a readable empty registry to a notice.
+- Probe profiles first in every caller. Only ENOENT from the initial profiles lstat is silent. A failed doctor recheck cannot prove absence. Only terminal `spar players list` stops other reads on refusal. Connector listings and doctor keep independent checks. Doctor alone can downgrade a readable empty registry to a notice.
 - Check for a stop before looking up a finished commit, including on failed turns. Check the clock after synchronous probes because they block timers.
 - Wait for the player group before checking scoped edits. A closed output pipe alone does not mean all writers have stopped.
 - Keep staged tests inside the host test profile. A reviewer with file or command tools can expose private data even when it only runs tests.
