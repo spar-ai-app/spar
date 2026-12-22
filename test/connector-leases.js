@@ -10,7 +10,7 @@ const { fork } = require('node:child_process');
 const { once } = require('node:events');
 const { createInterface } = require('node:readline');
 const { setTimeout: delay } = require('node:timers/promises');
-const { openHub, addAccount } = require('../lib/hub/store');
+const { openHub, addAccount, addProject } = require('../lib/hub/store');
 const { initialize, chatsProject } = require('../lib/hub/runs');
 const { startMatch, saveMatch, matchDetails } = require('../lib/hub/matches');
 const { interrupted, playerKey } = require('../lib/hub/run-leases');
@@ -93,8 +93,8 @@ module.exports = async function testConnectorLeases(ok) {
       return result.isError ? { error: result.content[0].text } : JSON.parse(result.content[0].text);
     };
     await request('initialize', { protocolVersion: '2025-11-25' });
-    const plan = async (task, players) => {
-      const result = await tool('plan_run', { task, players, turns: players.length === 1 ? 1 : 3 });
+    const plan = async (task, players, project) => {
+      const result = await tool('plan_run', { task, players, project, turns: players.length === 1 ? 1 : 3 });
       assert.ok(result.plan_id, JSON.stringify(result));
       return result.plan_id;
     };
@@ -293,9 +293,9 @@ module.exports = async function testConnectorLeases(ok) {
       guards.child.send({ time });
       assert.equal((await reply)[0], time);
     };
-    const launch = async task => {
+    const launch = async (task, project) => {
       mark(task);
-      const id = await guards.plan(task, [ids[0]]);
+      const id = await guards.plan(task, [ids[0]], project);
       const result = await guards.start(id);
       assert.equal(result.run_id, id, JSON.stringify(result));
       await released(id);
@@ -306,7 +306,12 @@ module.exports = async function testConnectorLeases(ok) {
     const first = await launch(distinct(0));
     assert.equal(db.prepare('SELECT started FROM connector_runs WHERE id = ?').get(first).started, new Date(noon).toISOString());
     await advance(noon + 299999);
-    for (let i = 1; i < 55; i++) await launch(distinct(i));
+    for (let i = 1; i < 49; i++) await launch(distinct(i));
+    for (const project of ['Luma', 'Nori', 'Pavo', 'Rilo', 'Sola', 'Tavi']) {
+      addProject(db, project);
+      await launch('check-index', project);
+    }
+    ok('the same task starts in six different projects');
     for (let i = 0; i < 5; i++) await launch('same-task');
     const sixth = await guards.plan('same-task', [ids[0]]);
     const loop = 'Run loop detected. This task is paused until ' + new Date(noon + 899999).toISOString() + '.';
@@ -335,7 +340,7 @@ module.exports = async function testConnectorLeases(ok) {
     assert.equal(trip.clears - trip.time, 300000);
     for (let i = 1; i < 4; i++) mark('occupied-' + i);
     await Promise.all(occupied.map(released));
-    ok('with a free slot and the clock unchanged, eligible start 61 reports the burst deadline');
+    ok('start 61 reports the burst deadline across projects with a free slot and the clock unchanged');
 
     await advance(clears - 1);
     assert.deepEqual(await guards.start(different), paused);
