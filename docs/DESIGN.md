@@ -6,6 +6,13 @@
 - PC chat connector, phone and remote pass a task field through lib/hub/runs.js:1052,1131. The remote bridge forwards tool parameters at lib/remote/bridge.js:478. These calls never parse terminal words. No storage change. Revert the CLI change to roll back.
 - Test command-typos with fake player logs, flag order, input sources, distance boundaries, normal questions, literal tasks, privacy and terminal choices.
 
+## 2026-12-22 Remote reload 503 diagnosis
+
+- Cover every account and provider through spar remote on macOS, Linux and Windows, including web and phone chats. Use only isolated reload fixtures for seeded stress runs.
+- In lib/remote/bridge.js track the stage per request. Only bridge_exception adds a fixed stage to the audit. Keep error details out of storage and leave status, limits and responses unchanged.
+- In test/remote-unavailable.js force all eight stages and check privacy and identity. In test/remote-reload.js require before_sign_in or sign_in for exceptions without identity and keep the client check after sign-in.
+- Change execution only with a reproducing test that proves the cause and counts one tool execution. No general retry. Existing audit lines need no migration.
+
 ## 2026-12-22 Windows CI regressions
 
 - For every provider and account on terminal, PC, chat connector, phone and remote, probe profiles first. Only ENOENT on the first profiles lstat means built-ins without a parent ACL check, warning or notice. Active matches, usage and local players retain their own checks.

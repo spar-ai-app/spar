@@ -23,13 +23,17 @@ const okReply = () => ({
 });
 const rpc = (method, params = {}) => ({ jsonrpc: '2.0', id: 1, method, params });
 
-function fakeResponse() {
+function fakeResponse(failStatus) {
   const res = new EventEmitter();
   const out = { status: 0, headers: {}, chunks: [] };
   out.done = new Promise(resolve => { out.finish = resolve; });
   res.destroyed = false;
   res.writableEnded = false;
-  res.writeHead = (status, headers = {}) => { out.status = status; out.headers = headers; };
+  res.writeHead = (status, headers = {}) => {
+    if (status === failStatus) throw Object.assign(new Error(secretMessage), { code: 'EPIPE' });
+    out.status = status;
+    out.headers = headers;
+  };
   res.write = chunk => { out.chunks.push(String(chunk)); return true; };
   res.end = body => {
     if (body) out.chunks.push(String(body));
@@ -45,7 +49,7 @@ function makeRig({ ready = () => true, switchedMsAgo = 1500 } = {}) {
   const { attachBridge } = require('../lib/remote/bridge');
   const activation = { mode: 'RUNS', run: 'run-one', pid: 4242, dir: '/tmp/unavailable-rig', port: 8787 };
   const rig = {
-    audits: [], notes: [], clock: 1_000_000, state: { ...activation }, config: () => ({ clients: [] }),
+    audits: [], notes: [], lock: work => work(), clock: 1_000_000, state: { ...activation }, config: () => ({ clients: [] }),
     front: {
       generation: 3, lastSwitchMsAgo: switchedMsAgo, onSwap() {}, async prepare() {},
       oauth: {
@@ -62,12 +66,12 @@ function makeRig({ ready = () => true, switchedMsAgo = 1500 } = {}) {
     print: () => {}, clock: () => rig.clock, checkRuns: () => {}, ready, remoteFront: rig.front,
     onUnavailable: summary => rig.notes.push(summary),
     store: {
-      state: () => ({ ...rig.state }), lock: work => work(), config: () => rig.config(),
+      state: () => ({ ...rig.state }), lock: work => rig.lock(work), config: () => rig.config(),
       audit: entry => rig.audits.push(entry)
     }
   });
   // Starts one request and returns its response record without waiting for the answer.
-  rig.start = ({ method = 'POST', url = '/mcp', headers = {}, body, auth = true } = {}) => {
+  rig.start = ({ method = 'POST', url = '/mcp', headers = {}, body, bodyError, failStatus, auth = true } = {}) => {
     const text = body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body);
     const req = Readable.from(text === undefined ? [] : [Buffer.from(text)]);
     Object.assign(req, {
@@ -79,8 +83,9 @@ function makeRig({ ready = () => true, switchedMsAgo = 1500 } = {}) {
         ...headers
       }
     });
-    const { res, out } = fakeResponse();
+    const { res, out } = fakeResponse(failStatus);
     rig.server.emit('request', req, res);
+    if (bodyError) req.destroy(bodyError);
     return out;
   };
   rig.send = async options => {
@@ -105,26 +110,63 @@ async function testBridgeSites() {
   assert.equal(errorClassName('plain ' + secretMessage), 'String');
   assert.equal(errorClassName(null), 'Error');
 
-  // A failure while the answer is prepared: the exception answers 503 and only its class name is kept.
+  const publicRoutes = makeRig();
+  publicRoutes.front.oauth.handle = () => { throw new Error(secretMessage); };
+  assert.equal((await publicRoutes.send({ url: '/register', auth: false, body: {} })).status, 503);
+  assert.equal((await publicRoutes.send({ url: '/.well-known/oauth-authorization-server', method: 'GET', auth: false })).status, 503);
+  assert.deepEqual(unavailableEntries(publicRoutes).map(entry => [entry.stage, entry.client_id]),
+    [['public', null], ['public', null]]);
+  publicRoutes.close();
+
+  const early = makeRig();
+  for (const failStatus of [401, 429]) {
+    if (failStatus === 429) {
+      for (let i = 1; i < 120; i++) assert.equal((await early.send({ auth: false })).status, 401);
+    }
+    assert.equal((await early.send({ auth: false, failStatus })).status, 503);
+  }
+  assert.deepEqual(unavailableEntries(early).map(entry => [entry.stage, entry.client_id, entry.error_code]),
+    [['sign_in', null, 'EPIPE'], ['sign_in', null, 'EPIPE']]);
+
+  // Only listed codes and numeric SQLite results can accompany the exception class.
   let rig = makeRig();
-  rig.config = () => { throw new RangeError(secretMessage); };
+  rig.config = () => { throw Object.assign(new RangeError(secretMessage), { code: 'ERR_SQLITE_ERROR', errcode: 517 }); };
   let out = await rig.send({ body: rpc('ping') });
   assert.equal(out.status, 503);
   assert.equal(out.chunks.join(''), unavailableText);
   // The body is not read yet at this point, so the method is not known.
   assert.deepEqual(unavailableEntries(rig), [{
     client_id: null, event: 'unavailable', site: 'bridge_exception', generation: 3, switched_ms_ago: 1500,
-    method: 'unknown', error_class: 'RangeError'
+    stage: 'before_sign_in', method: 'unknown', error_class: 'RangeError', error_code: 'ERR_SQLITE_ERROR', sqlite_code: 517
   }]);
   rig = makeRig({ switchedMsAgo: null });
-  rig.front.prepare = async () => { throw new TypeError(secretMessage); };
+  rig.front.prepare = async () => { throw Object.assign(new TypeError(secretMessage), { code: token }); };
   out = await rig.send({ body: rpc('tools/call', { name: 'spar_list_projects', arguments: { note: privateNote } }) });
   assert.equal(out.status, 503);
   assert.deepEqual(unavailableEntries(rig), [{
     client_id: clientId, event: 'unavailable', site: 'bridge_exception', generation: 3, switched_ms_ago: null,
-    method: 'tools/call', error_class: 'TypeError'
+    stage: 'prepare', method: 'tools/call', error_class: 'TypeError', error_code: 'other'
   }]);
   assert.doesNotMatch(JSON.stringify(rig.audits), /Blue Lake|ENOENT|private-clients|spar_access_/);
+
+  const fail = () => { throw new Error(secretMessage); };
+  for (const stage of ['sign_in', 'body', 'lock', 'sync', 'dispatch', 'reply']) {
+    rig = makeRig();
+    if (stage === 'sign_in') rig.front.oauth.authenticate = fail;
+    if (stage === 'lock') rig.lock = fail;
+    if (stage === 'sync') rig.front.oauth.sync = fail;
+    if (stage === 'dispatch') rig.front.dispatch = fail;
+    if (stage === 'reply') rig.front.dispatch = async () => ({ get status() { return fail(); } });
+    out = await rig.send({
+      body: rpc('tools/call'), bodyError: stage === 'body' ? new Error(secretMessage) : undefined
+    });
+    assert.equal(out.status, 503, stage);
+    assert.deepEqual(unavailableEntries(rig), [{
+      client_id: stage === 'sign_in' ? null : clientId, event: 'unavailable', site: 'bridge_exception',
+      generation: 3, switched_ms_ago: 1500, stage, error_class: 'Error', error_code: 'other',
+      method: ['sign_in', 'body'].includes(stage) ? 'unknown' : 'tools/call'
+    }]);
+  }
 
   // The bridge is not verified yet.
   let verified = false;
