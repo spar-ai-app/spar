@@ -6,6 +6,7 @@
 
 - If a folder sync fails before a paid API request, spar restores the previous budget so a manual retry counts once. If the previous budget cannot be put back in place, spar warns that one unsent call may be counted.
 - Codex image reviews now use the same shell and code mode restrictions as text chat, with web on or off. Chat discards replies if Codex reports a command or exec attempt, even when the host refused it.
+- Claude usage keeps the highest percentage per window across partial and out-of-order updates. Profiles on the same subscription share verified readings and keep their own history for inconclusive sign-ins.
 
 - Windows finds Gemini in the newest matching WinGet package folder when agy is missing from PATH. Matches accept player pairs split by PowerShell.
 - Pass `--yes` to `spar keys remove <provider> <alias>` to skip confirmation and print a warning naming the removed key.
