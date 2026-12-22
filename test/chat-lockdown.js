@@ -485,3 +485,24 @@ if (store.sqlite()) {
     });
   }
 }
+
+for (const partialText of ['Draft', '']) {
+  test('Codex deadline retains warnings ' + (partialText ? 'with text' : 'without text'), async t => {
+    const ui = require('../lib/ui'), say = ui.say, lines = [];
+    ui.say = line => { lines.push(line); say(line); };
+    t.after(() => { ui.say = say; });
+    const warnings = ['Codex step warning', 'Codex step warning'], warningKeys = ['step-1', 'step-1'];
+    const agent = { id: 'codex', bin: 'codex', name: 'Codex', play: ({ signal }) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(Object.assign(new Error('stopped'), { partialText, warnings, warningKeys })));
+    }) };
+    const history = { turns: [], players: [{}, {}] };
+    await require('../lib/match').play({ task: 'Check', leftAgent: agent, rightAgent: agent, turns: 1, quiet: true,
+      cwd: home, models: {}, efforts: {}, turnDeadlineMs: 50, history, persistHistory: () => {}, noHistory: true });
+    const [turn] = history.turns, [attempt] = turn.attempts;
+    assert.deepEqual(attempt.warnings, warnings);
+    assert.deepEqual(attempt.warningKeys, warningKeys);
+    assert.equal(lines.filter(line => line.includes(warnings[0])).length, 1);
+    assert.equal(lines.filter(line => line.includes('deadline')).length, 1);
+    assert.match(partialText ? attempt.reply : attempt.error, partialText ? /Draft/ : /without returning text/);
+  });
+}

@@ -1420,6 +1420,7 @@ for (const id of ['claude', 'codex', 'gemini']) test('private fixture and forged
   const boundary = prompt.match(/BEGIN_UNTRUSTED_DATA_(\w+)/)[1];
   assert(prompt.split('BEGIN_UNTRUSTED_DATA_' + boundary)[1].split('END_UNTRUSTED_DATA_' + boundary)[0].includes(diff));
   assert.match(prompt, /attachment requirement/);
+  assert.deepEqual(history.turns.map(turn => turn.attempts.map(attempt => attempt.prompt)), [['test'], ['test']]);
   assert(!lines.some(line => /[\r\u009b]/.test(line)));
   assert(!JSON.stringify([history, result, lines, launch]).includes(secret));
   assert(!prompt.includes('12 tests'));
