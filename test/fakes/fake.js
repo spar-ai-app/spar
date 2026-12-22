@@ -135,6 +135,14 @@ process.stdin.on('end', async () => {
   else if (/You serve first|You go first/.test(prompt)) {
     if (code) {
       fs.appendFileSync('notes.txt', `${who} ${n}\n`);
+      if (process.env.FAKE_SCOPE_WRITER) {
+        if (process.env.FAKE_OVERWRITE) fs.writeFileSync('edit', 'changed by player');
+        require('child_process').spawn(process.execPath, ['-e', `
+          const fs = require('fs');
+          setInterval(() => fs.appendFileSync('notes.txt', 'writing\\n'), 5);
+          fs.writeFileSync(process.env.FAKE_SCOPE_WRITER, String(process.pid));
+        `], { stdio: 'ignore' });
+      }
       if (process.env.FAKE_EXISTING_BUG) {
         const branch = require('child_process').execFileSync('git', ['branch', '--show-current'], { encoding: 'utf8' }).trim();
         fs.writeFileSync('BUGS.md', `${process.env.FAKE_EXISTING_BUG} | ${branch}\n`);

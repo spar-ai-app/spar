@@ -1504,3 +1504,362 @@ test('sandbox-exec denies staged reads of fake home and writes outside scratch',
   assert.equal(attempted, 1);
   checkSandbox(lines, report, secret, outside);
 });
+
+// Only fixture players run beyond the release gate. Real matches remain macOS only.
+function fixtureArgs(bin, root) {
+  if (process.platform === 'darwin') return [bin];
+  const preload = path.join(root, 'fixture-platform.cjs');
+  fs.writeFileSync(preload, 'require(' + JSON.stringify(require.resolve('../lib/run')) +
+    ').CODE_PLATFORMS.push(process.platform);');
+  return ['--require', preload, bin];
+}
+
+const windows = process.platform === 'win32';
+if (windows) for (const event of ['Ctrl-Break', 'Ctrl-C']) {
+  test('scoped stop Windows console receives ' + event, { timeout: 60000 }, t => {
+    const { main, root } = fixture(t);
+    const ready = path.join(root, 'writer');
+    const args = [...fixtureArgs(path.resolve(__dirname, '../bin/spar.js'), root),
+      '--code', '--auto', '--no-history', '--turns', '2', '--write-scope', 'BUGS.md', 'edit'];
+    // Ctrl-C cannot target a process group. Use a private console for the broadcast,
+    // with the default group since CREATE_NEW_PROCESS_GROUP disables Ctrl-C.
+    const script = `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public class ConsoleEvent {
+  [DllImport("kernel32")] public static extern bool FreeConsole();
+  [DllImport("kernel32")] public static extern bool AllocConsole();
+  [DllImport("kernel32")] public static extern bool SetConsoleCtrlHandler(IntPtr handler, bool ignore);
+  [DllImport("kernel32")] public static extern bool GetExitCodeProcess(IntPtr handle, out uint code);
+  [DllImport("kernel32")] public static extern bool GenerateConsoleCtrlEvent(uint kind, uint group);
+  [StructLayout(LayoutKind.Sequential)] public struct ProcessInfo {
+    public IntPtr process, thread;
+    public uint pid, tid;
+  }
+  [DllImport("kernel32", CharSet=CharSet.Unicode)]
+  public static extern bool CreateProcess(string app, System.Text.StringBuilder cmd, IntPtr pa, IntPtr ta,
+    bool inherit, uint flags, IntPtr env, string cwd, byte[] startup, out ProcessInfo info);
+}
+'@
+[void][ConsoleEvent]::FreeConsole()
+if (![ConsoleEvent]::AllocConsole()) { throw 'Cannot allocate private console' }
+$size = if ([IntPtr]::Size -eq 8) { 104 } else { 68 }
+$startup = New-Object byte[] $size
+$startup[0] = $size
+$info = New-Object ConsoleEvent+ProcessInfo
+$cmd = [Text.StringBuilder]::new($env:SPAR_TEST_CMD)
+if (![ConsoleEvent]::CreateProcess($null,$cmd,0,0,$false,${event === 'Ctrl-Break' ? 512 : 0},0,$env:SPAR_TEST_CWD,$startup,[ref]$info)) { throw 'CreateProcess failed' }
+$child = Get-Process -Id $info.pid
+try {
+  for ($i=0; $i -lt 500 -and !(Test-Path $env:FAKE_SCOPE_WRITER); $i++) {
+    if ($child.HasExited) { throw 'Match exited before the writer started' }
+    Start-Sleep -Milliseconds 50
+  }
+  if (!(Test-Path $env:FAKE_SCOPE_WRITER)) { throw 'Writer did not start' }
+  if (![ConsoleEvent]::SetConsoleCtrlHandler([IntPtr]::Zero,$true)) { throw 'Cannot isolate sender' }
+  if (![ConsoleEvent]::GenerateConsoleCtrlEvent(${event === 'Ctrl-Break' ? '1,$info.pid' : '0,0'})) { throw 'Console event failed' }
+  if (!$child.WaitForExit(15000)) { throw 'Stop timed out' }
+  [uint32]$code = 0
+  if (![ConsoleEvent]::GetExitCodeProcess($info.process,[ref]$code)) { throw 'Cannot read exit code' }
+  exit $code
+} finally {
+  if (!$child.HasExited) { taskkill /T /F /PID $info.pid }
+}`;
+    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      cwd: main, encoding: 'utf8', timeout: 50000, env: { ...process.env,
+        PATH: path.join(__dirname, 'fakes/bin') + path.delimiter + process.env.PATH,
+        SPAR_TEST_CMD: [process.execPath, ...args].map(a => '"' + a + '"').join(' '), SPAR_TEST_CWD: main,
+        FAKE_STATE: root, FAKE_STREAM_THEN_HANG: 'claude', FAKE_SCOPE_WRITER: ready },
+    });
+    // Node handles both events and explicitly exits 130. An unhandled Ctrl-C is 0xC000013A.
+    assert.equal(result.status, 130, result.stderr);
+    assert.ok(fs.existsSync(ready));
+    assert.throws(() => process.kill(Number(fs.readFileSync(ready)), 0), { code: 'ESRCH' });
+    assert.ok(!fs.existsSync(path.join(main, 'notes.txt')));
+  });
+}
+
+if (!windows) for (const failed of [false, true]) test('scoped stop during successful commit after ' +
+  (failed ? 'failed' : 'normal') + ' turn (POSIX only because it sends SIGTERM)', t => {
+  const { main, root } = fixture(t);
+  if (failed) fs.writeFileSync(path.join(root, 'count'), '1');
+  t.after(() => fs.rmSync(path.join(home, 'git'), { force: true }));
+  fs.writeFileSync(path.join(home, 'git'), `#!/bin/sh
+case " $* " in
+  *" commit --no-verify "*) touch "$FAKE_STATE/committing"; kill -TERM "$PPID"; sleep 0.3 ;;
+  *" rev-parse --verify refs/heads/"*) if test -f "$FAKE_STATE/committing"; then sleep 12; fi ;;
+esac
+exec "$REAL_GIT" "$@"
+`, { mode: 0o755 });
+  const bin = path.resolve(__dirname, '../bin/spar.js');
+  const run = spawnSync(process.execPath, [...fixtureArgs(bin, root), '--code', '--auto',
+    '--turns', '2', '--write-scope', '*.txt', 'edit'], {
+    cwd: main, encoding: 'utf8', timeout: 20000,
+    env: { ...process.env, FAKE_STATE: root, FAKE_FAIL_AFTER_WRITE: failed ? 'claude' : '',
+      SPAR_HUB_DIR: path.join(root, 'hub'), REAL_GIT: require('../lib/run').which('git'),
+      PATH: [home, path.join(__dirname, 'fakes/bin'), process.env.PATH].join(path.delimiter) },
+  });
+  assert.equal(run.status, 143, run.stderr);
+  assert.match(run.stderr, /putting back/);
+  assert.doesNotMatch(run.stderr, /timed out/i);
+  assert.match(git(main, 'show', 'HEAD:notes.txt'), /claude/);
+});
+
+if (!windows) test('scoped stop group refuses an expired probe (POSIX only because it checks process groups)', () => {
+  const { groupHasWriter } = require('../lib/run');
+  assert.throws(() => groupHasWriter(process.pid, Date.now() - 1), /timed out/i);
+});
+
+// Put an executable ahead of Git on PATH. Windows spawn needs a native .exe.
+function slowGit(root, env, waitForClose = false) {
+  env.REAL_GIT = require('../lib/run').which('git');
+  env.SLOW_MARK = path.join(root, 'slow-clean');
+  env.PATH = home + path.delimiter + env.PATH;
+  if (!windows) {
+    fs.writeFileSync(path.join(home, 'git'), `#!/bin/sh
+case " $* " in
+  *" clean -f "*) echo $$ > "$SLOW_MARK"; ${waitForClose ? 'while test -e "$SLOW_MARK"; do sleep 0.02; done' : 'sleep 30'} ;;
+esac
+exec "$REAL_GIT" "$@"
+`, { mode: 0o755 });
+    return;
+  }
+  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+Add-Type -OutputAssembly git.exe -OutputType ConsoleApplication -TypeDefinition @'
+using System;
+using System.Diagnostics;
+class SlowGit {
+  static int Main(string[] args) {
+    if (Array.IndexOf(args, "clean") >= 0 && Array.IndexOf(args, "-f") >= 0) {
+      System.IO.File.WriteAllText(Environment.GetEnvironmentVariable("SLOW_MARK"), "clean");
+      System.Threading.Thread.Sleep(30000);
+    }
+    string cmd = Environment.CommandLine;
+    int end = cmd[0] == '"' ? cmd.IndexOf('"', 1) + 1 : cmd.IndexOf(' ');
+    var info = new ProcessStartInfo(Environment.GetEnvironmentVariable("REAL_GIT"), cmd.Substring(end));
+    info.UseShellExecute = false;
+    using (var git = Process.Start(info)) { git.WaitForExit(); return git.ExitCode; }
+  }
+}
+'@`], { cwd: home });
+}
+
+if (!windows) for (const phase of ['play', 'rollback']) {
+  test('scoped stop closes the terminal during ' + phase, t => {
+    const { main, root } = fixture(t);
+    const env = { ...process.env, PATH: path.join(__dirname, 'fakes/bin') + path.delimiter + process.env.PATH,
+      // A violation restores the whole current turn. Keep the first turn's allowed edit.
+      FAKE_STATE: root, FAKE_STREAM_THEN_HANG: 'codex', FAKE_BIN_BY: 'codex' };
+    if (phase === 'rollback') slowGit(root, env, true);
+    const args = fixtureArgs(path.resolve(__dirname, '../bin/spar.js'), root);
+    // The UI uses stderr. Exercise the other terminal stream after the stop handler too.
+    const output = path.join(root, 'output.cjs');
+    fs.writeFileSync(output, `
+      const cp = require('child_process'), fs = require('fs'), spawn = cp.spawn;
+      cp.spawn = function (file, args, options) {
+        const child = spawn(file, args, options);
+        if (options?.detached && child.pid) {
+          const marker = __dirname + '/group-' + child.pid;
+          fs.writeFileSync(marker, '');
+          child.once('close', () => fs.rmSync(marker, { force: true }));
+        }
+        return child;
+      };
+      const unopened = new Set(['stdout', 'stderr']);
+      for (const name of unopened) {
+        const descriptor = Object.getOwnPropertyDescriptor(process, name);
+        Object.defineProperty(process, name, { ...descriptor, get() {
+          unopened.delete(name);
+          return descriptor.get.call(process);
+        } });
+      }
+      process.on('SIGHUP', () => {
+        if (unopened.size) fs.writeFileSync(__dirname + '/late', [...unopened].join(','));
+        setImmediate(() => process.stdout.write('stopping'));
+      });
+    `);
+    const result = spawnSync('python3', ['-c', `
+import os, pty, select, signal, sys, time
+from pathlib import Path
+
+pid, master = pty.fork()
+if not pid:
+    os.execv(sys.argv[1], sys.argv[1:])
+
+def wait_for(marker):
+    deadline = time.monotonic() + 12
+    while not marker.exists():
+        if time.monotonic() >= deadline:
+            raise TimeoutError(str(marker))
+        if select.select([master], [], [], .02)[0]:
+            data = os.read(master, 8192)
+            if not data:
+                raise RuntimeError("terminal closed before " + str(marker))
+            sys.stderr.buffer.write(data)
+            sys.stderr.flush()
+
+def timeout(*args):
+    raise TimeoutError("spar did not exit")
+
+signal.signal(signal.SIGALRM, timeout)
+signal.alarm(25)
+try:
+    wait_for(Path('data.bin'))
+    assert Path('notes.txt').read_text().splitlines() == ['claude 1', 'codex 2']
+    if 'SLOW_MARK' in os.environ:
+        os.kill(pid, signal.SIGHUP)
+        mark = Path(os.environ['SLOW_MARK'])
+        wait_for(mark)
+    os.close(master)
+    if 'SLOW_MARK' in os.environ:
+        mark.unlink()
+    status = os.waitpid(pid, 0)[1]
+    pid = None
+finally:
+    signal.alarm(0)
+    try:
+        if pid is not None:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+    except ProcessLookupError:
+        pass
+    for marker in Path(os.environ['FAKE_STATE']).glob('group-*'):
+        try:
+            os.killpg(int(marker.name[6:]), signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+assert os.WIFEXITED(status), status
+sys.exit(os.WEXITSTATUS(status))
+`, process.execPath, '--require', output, ...args, '--code', '--auto', '--no-history', '--turns', '2', '--write-scope', 'notes.txt', 'edit'],
+    { cwd: main, env, encoding: 'utf8', timeout: 30000 });
+    if (result.error?.code === 'ENOENT') assert.fail('Terminal hangup tests require python3 with the pty module.');
+    assert.ifError(result.error);
+    assert.equal(result.status, 129, result.stderr);
+    assert.ok(!fs.existsSync(path.join(root, 'late')), 'output still unopened at SIGHUP');
+    assert.equal(fs.existsSync(path.join(main, 'data.bin')), false);
+    assert.equal(fs.readFileSync(path.join(main, 'notes.txt'), 'utf8'), 'claude 1\n');
+  });
+}
+
+function stopMatch(t) {
+  const stop = require('../lib/stop');
+  t.after(() => fs.rmSync(stop.paths().files[0], { force: true }));
+  return stop.command([]);
+}
+
+for (const [signal, code, scenario = 'outside'] of [
+  ...(windows ? [] : [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]].flatMap(([signal, code]) =>
+    [[signal, code], [signal, code, 'allowed']])),
+  ...(windows ? [] : [['SIGTERM', 143, 'write error'], ['SIGTERM', 1, 'guards'], ['SIGTERM', 1, 'filters']]),
+  ...['outside', 'allowed', 'guards', 'timeout'].map(name => ['stop', 1, name]),
+]) {
+  const reason = signal === 'stop' ? '' : ' (POSIX only because Windows child.kill terminates the process)';
+  test('scoped stop turn receives ' + signal + ' ' + scenario + reason, { timeout: 30000 }, async t => {
+    const { main, root } = fixture(t);
+    const bin = path.resolve(__dirname, '../bin/spar.js');
+    const ready = path.join(root, 'writer');
+    const env = { ...process.env, PATH: path.join(__dirname, 'fakes/bin') + path.delimiter + process.env.PATH,
+      FAKE_STATE: root, FAKE_STREAM_THEN_HANG: 'claude', FAKE_SCOPE_WRITER: ready };
+    const delay = require('node:timers/promises').setTimeout;
+    fs.writeFileSync(path.join(main, 'edit'), 'mine');
+    const args = [...fixtureArgs(bin, root), '--code', '--auto', '--no-history', '--allow-dirty', '--turns', '2'];
+    if (scenario === 'write error') {
+      const preload = path.join(root, 'write-error.cjs');
+      fs.writeFileSync(preload, `
+        const active = require(${JSON.stringify(require.resolve('../lib/active'))});
+        const register = active.registerMatch;
+        active.registerMatch = (...args) => {
+          const entry = register(...args);
+          return { ...entry, release() { entry.release(); process.stdout.write('last line'); } };
+        };
+        process.stdout.write = () => { throw new Error('unexpected output failure'); };
+      `);
+      args.unshift('--require', preload);
+    }
+    if (scenario === 'timeout') slowGit(root, env);
+    if (scenario === 'outside' || scenario === 'guards') env.FAKE_OVERWRITE = '1';
+    const scope = scenario === 'allowed' ? 'notes.txt' : 'BUGS.md';
+    const child = spawn(process.execPath, [...args, '--write-scope', scope, 'edit'],
+      { cwd: main, env, stdio: ['ignore', 'ignore', 'pipe'] });
+    let output = '';
+    child.stderr.on('data', data => { output += data; });
+    const exited = require('node:events').once(child, 'close');
+    try {
+      for (let i = 0; i < 200 && !fs.existsSync(ready) && child.exitCode === null; i++) await delay(50);
+      assert.ok(fs.existsSync(ready), output);
+      const writer = Number(fs.readFileSync(ready));
+      const notes = () => fs.readFileSync(path.join(main, 'notes.txt'), 'utf8');
+      if (scenario === 'allowed') {
+        for (let i = 0; i < 200 && !notes().includes('writing\n') && child.exitCode === null; i++) await delay(50);
+        assert.match(notes(), /writing\n/, output);
+      } else await delay(30);
+      const config = path.join(main, '.git/config');
+      if (scenario === 'guards') fs.appendFileSync(config, '[include]\npath = bad\n');
+      if (scenario === 'filters') fs.writeFileSync(path.join(main, '.gitattributes'), '* filter=bad\n');
+      const start = Date.now();
+      if (signal === 'stop') await stopMatch(t);
+      else child.kill(signal);
+      if (signal === 'SIGINT') {
+        for (let i = 0; i < 100 && !output.includes('putting back') && child.exitCode === null; i++) await delay(5);
+        child.kill(signal);
+      }
+      assert.deepEqual(await exited, [code, null], output);
+      if (['guards', 'filters', 'timeout'].includes(scenario)) {
+        assert.match(output, /files outside the allowed paths may have been left/i);
+        assert.doesNotMatch(output, /git status/i);
+        if (scenario === 'guards') assert.match(output, /include.path/i);
+        else if (scenario === 'filters') assert.match(output, /git filter "bad"/);
+        else {
+          assert.match(output, /timed out/i);
+          assert.ok(fs.existsSync(env.SLOW_MARK));
+          assert.ok(Date.now() - start >= 9900 && Date.now() - start < 15000, output);
+        }
+      } else if (scenario === 'allowed') assert.match(notes(), /writing\n/, output);
+      else {
+        assert.equal(fs.existsSync(path.join(main, 'notes.txt')), false, output);
+        assert.match(output, /outside --write-scope: .*notes.txt/);
+      }
+      if (scenario === 'write error') assert.match(output, /unexpected output failure/);
+      if (signal === 'SIGINT') assert.match(output, /Please wait/);
+      if (process.platform === 'linux' && fs.existsSync('/proc/' + writer + '/stat')) {
+        assert.match(fs.readFileSync('/proc/' + writer + '/stat', 'utf8'), /\) Z /);
+      } else assert.throws(() => process.kill(writer, 0), { code: 'ESRCH' });
+      assert.match(output, /putting back files outside the allowed paths/);
+      assert.equal(fs.readFileSync(path.join(main, 'edit'), 'utf8'), scenario === 'guards' ? 'changed by player' : 'mine');
+    } finally {
+      if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
+      if (fs.existsSync(ready)) {
+        try { process.kill(Number(fs.readFileSync(ready)), 'SIGKILL'); } catch { /* gone */ }
+      }
+    }
+  });
+}
+
+test('scoped stop group ignores zombies but waits for writers', () => {
+  const { liveMember } = require('../lib/run');
+  assert.equal(liveMember('11 (a ) b) Z 1 42 0', 42), false);
+  assert.equal(liveMember('12 (writer) S 1 42 0', 42), true);
+  assert.equal(liveMember('13 (writer) R 1 43 0', 42), false);
+});
+
+if (process.platform === 'linux') test('scoped stop group after SIGKILL has no writer (Linux only because it checks /proc zombie state)', async () => {
+  const { groupHasWriter } = require('../lib/run');
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true });
+  const exited = require('node:events').once(child, 'exit');
+  try {
+    assert.ok(groupHasWriter(child.pid));
+    child.kill('SIGKILL');
+    // Keep libuv from reaping the child until after the check.
+    const wait = new Int32Array(new SharedArrayBuffer(4));
+    const stat = '/proc/' + child.pid + '/stat';
+    for (let i = 0; i < 200 && !/\) Z /.test(fs.readFileSync(stat, 'utf8')); i++) Atomics.wait(wait, 0, 0, 5);
+    assert.match(fs.readFileSync(stat, 'utf8'), /\) Z /);
+    process.kill(-child.pid, 0);
+    assert.equal(groupHasWriter(child.pid), false);
+  } finally {
+    child.kill('SIGKILL');
+    await exited;
+  }
+});

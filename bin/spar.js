@@ -1205,27 +1205,82 @@ async function matchWithHistory(o, task, piped) {
     process.exit(code);
   };
   if (o.code) o.codeTurn = {};
-  const unwatch = stopSwitch.watch(error => {
+  const cleanupFailed = reason => interrupt(1, new Error(reason + "\nFiles outside the allowed paths may have been left."));
+  // A scoped stop keeps the CLI alive until rollback finishes. The terminal
+  // can disappear at any point, including while the spinner is winding down.
+  // Node opens TTYs lazily. Opening a hung-up terminal can block even the cleanup timer.
+  const stopOutputs = o.writeScope ? [process.stdout, process.stderr] : [];
+  function guardStopOutput() {
+    const onError = error => {
+      if (!['EIO', 'EPIPE', 'ENXIO', 'ERR_STREAM_DESTROYED'].includes(error?.code)) throw error;
+    };
+    for (const stream of stopOutputs) {
+      stream.on('error', onError);
+      const write = stream.write;
+      stream.write = function (...args) {
+        try { return write.apply(this, args); }
+        catch (error) { onError(error); return false; }
+      };
+    }
+  }
+  const requestStop = (code, error) => {
+    const turn = o.codeTurn;
+    if (turn?.stopped && o.writeScope) {
+      console.error('spar is putting back files outside the allowed paths. Please wait.');
+      return;
+    }
+    if (turn?.active && o.writeScope) {
+      guardStopOutput();
+      turn.exitCode = code;
+      turn.stopped = error || Object.assign(new Error('Interrupted'), { code: 'SPAR_STOPPED' });
+      console.error('spar is putting back files outside the allowed paths.');
+      turn.cleanupUntil = Date.now() + 10000;
+      turn.timer = setTimeout(() => {
+        require('../lib/run').killTree(turn.git, true);
+        cleanupFailed('Cleanup timed out after 10 seconds.');
+      }, 10000);
+      turn.deadline?.abort();
+      return;
+    }
+    if (!error) return interrupt(code);
     if (!o.codeTurn?.active) return interrupt(1, error);
     // Let play await the player's close and finish guarded Git cleanup before exiting.
     o.codeTurn.stopped = error;
     require('../lib/run').killRunning();
-  });
-  const sigint = () => interrupt(130);
-  const sigterm = () => interrupt(143);
-  const sighup = () => interrupt(129); // the terminal was closed
+  };
+  if (o.writeScope) o.codeTurn.requestStop = error => requestStop(1, error);
+  const finishStop = () => {
+    if (o.codeTurn?.exitCode) {
+      const turn = o.codeTurn;
+      clearTimeout(turn.timer);
+      if (turn.cleanupError) cleanupFailed(turn.cleanupError.message);
+      interrupt(turn.exitCode, turn.exitCode === 1 ? turn.stopped : null);
+    }
+  };
+  const unwatch = stopSwitch.watch(error => requestStop(1, error));
+  const sigint = () => requestStop(130);
+  const sigterm = () => requestStop(143);
+  const sighup = () => requestStop(129); // the terminal was closed
   const sigquit = () => interrupt(131); // Ctrl-\
   // Also with history off: the agent CLIs run in their own process group, so a signal from the
   // terminal never reaches them, and only this exit stops them.
   process.on('SIGINT', sigint);
   process.on('SIGTERM', sigterm);
   process.on('SIGHUP', sighup);
+  if (o.writeScope && process.platform === 'win32') process.on('SIGBREAK', sigint);
   if (process.platform !== 'win32') process.on('SIGQUIT', sigquit);
   try {
     exitCode = await runMatch(o, task, piped, history, persistHistory, recall);
+    finishStop();
     stopSwitch.check();
     return exitCode;
   } catch (error) {
+    if (o.codeTurn?.exitCode && error !== o.codeTurn.stopped) {
+      if (history) (history.outcome ||= {}).error = error.message;
+      // The stream's write method may itself be what failed.
+      try { fs.writeSync(2, error.message + '\n'); } catch { /* Terminal gone. */ }
+    }
+    finishStop();
     if (error.code === 'SPAR_STOPPED') interrupt(1, error);
     if (history) Object.assign(history.outcome ||= {}, { ended_reason: 'error', error: error.message });
     throw error;
@@ -1234,6 +1289,7 @@ async function matchWithHistory(o, task, piped) {
     process.off('SIGINT', sigint);
     process.off('SIGTERM', sigterm);
     process.off('SIGHUP', sighup);
+    process.off('SIGBREAK', sigint);
     process.off('SIGQUIT', sigquit);
     finish();
     if (o.save && o.noHistory) ui.say(c.dim('  Match history skipped for this match.'));
@@ -1511,7 +1567,9 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   try {
     registration = registerMatch(o.players ?? [o.left, o.right], o.code ? top : null, { noHistory: o.noHistory });
     if (registration.warning) ui.say(registration.warning);
-    res = await play(opts);
+    if (o.writeScope) {
+      res = await require('../lib/run').scopedTurn.run(o.codeTurn, () => play(opts));
+    } else res = await play(opts);
   } catch (e) {
     if (e.code === 'SPAR_STOPPED') throw e;
     if (history) Object.assign(history.outcome ||= {}, {

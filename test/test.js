@@ -1324,6 +1324,13 @@ if (CODE_OK) {
   const trees = spawnSync(process.execPath, [path.join(__dirname, 'code-worktrees.js')], { encoding: 'utf8', timeout: 300000 });
   assert.equal(trees.status, 0, trees.stdout + trees.stderr);
   ok('linked worktrees, sandbox boundaries and write scope');
+} else if (['linux', 'win32'].includes(process.platform)) {
+  const stops = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=^scoped stop ',
+    path.join(__dirname, 'code-worktrees.js')], { encoding: 'utf8', timeout: 300000 });
+  assert.equal(stops.status, 0, stops.stdout + stops.stderr);
+  const expected = process.platform === 'linux' ? 20 : 7;
+  assert.equal(Number(stops.stdout.match(/^# pass (\d+)$/m)?.[1]), expected, stops.stdout);
+  ok('scoped stop with fixture players');
 }
 if (hasSqlite) require('./recall')({ run, ok, parseCall, claudeCodeArgs, codexCodeArgs, CODE_OK });
 if (hasSqlite) require('./quarantine')(ok);
