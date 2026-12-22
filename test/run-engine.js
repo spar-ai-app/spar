@@ -899,21 +899,28 @@ module.exports = async function testRunEngine(ok) {
           for (const result of [{ error: null }, { error: { message: 'failed' } }, { success: true }, { status: 'success' }, { status: 'succeeded' }, { status: 'completed' },
             { result: null }, { output: null }, { result: 'ran' }, { succeeded: true }, { ok: true }, { is_error: false }, { exit_code: 0 }, { exitCode: 0 }]) {
             const completion = recipes.codex.checker(web, null, null, { probe });
-            assert.deepEqual(completion({ type: 'item.started', item: first }), {});
+            assert.deepEqual(completion({ type: 'item.started', item: first }), probe ? {} : { breach: 'an unlisted tool or item' });
             assert.ok(completion({ type: 'item.completed', item: first, ...result }).breach, JSON.stringify(result));
             assert.ok(check({ type: 'item.completed', item: { ...item, ...result } }).breach);
           }
           for (const call of [item, { type: 'item.started', item }, { type: 'item.completed', item }]) {
             const stream = recipes.codex.checker(web, null, null, { probe });
-            assert.deepEqual(stream(call), {});
-            assert.equal(stream.endBreach(), 'an unlisted tool or item');
-            assert.deepEqual(stream({ type: 'error', message: 'Code Mode is unavailable because code-mode host is disabled.' }), {});
-            assert.ok(stream.endBreach());
-            stream.onStderr(router);
-            assert.ok(stream.endBreach());
-            assert.deepEqual(stream({ type: 'item.completed', item: refusal }), {});
-            if (call.type === 'item.started') assert.ok(stream.endBreach());
-            else assert.equal(stream.endBreach(), undefined);
+            if (!probe) {
+              assert.ok(stream(call).breach);
+              stream.onStderr(router);
+              stream({ type: 'item.completed', item: refusal });
+              assert.ok(stream(call).breach);
+            } else {
+              assert.deepEqual(stream(call), {});
+              assert.equal(stream.endBreach(), 'an unlisted tool or item');
+              assert.deepEqual(stream({ type: 'error', message: 'Code Mode is unavailable because code-mode host is disabled.' }), {});
+              assert.ok(stream.endBreach());
+              stream.onStderr(router);
+              assert.ok(stream.endBreach());
+              assert.deepEqual(stream({ type: 'item.completed', item: refusal }), {});
+              if (call.type === 'item.started') assert.ok(stream.endBreach());
+              else assert.equal(stream.endBreach(), undefined);
+            }
             assert.ok(stream({ type: 'tool_call', tool: 'exec', output: 'ran' }).breach);
             assert.ok(stream({ type: 'event_msg', payload: { type: 'exec_command_output_delta', chunk: 'ran' } }).breach);
             for (const type of ['command_output', 'command_execution', 'file_change']) {
