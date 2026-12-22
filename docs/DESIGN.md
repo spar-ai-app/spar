@@ -35,6 +35,18 @@ Keep subscription work below the owner's weekly limit. Use only applicable(id) i
 - In lib/usage.js keep verified and unverified windows per profile and index verified readings by hashed subscription ID. Keep latest for existing overage behavior and backward compatibility.
 - Classify old latest entries on read. Save changes under the existing lock. No-history observations stay in memory.
 - Test fresh processes for partial events, account changes, shared profiles, API keys, inconclusive maxima, resets and literal old JSON. Terminal and connector lists on PC, phone and remote share the report for every Claude profile. Other providers and gates stay unchanged.
+## 2026-12-21 Probe revocation
+
+- Terminal, chat connector, phone, remote and PC share the checks for all applicable providers and accounts on Mac and Windows.
+- Revoke a stored pass synchronously on detection, before cleanup or later checks. Preserve incomplete runs without breaches. Test a command followed by timeout in test/connector-probe.js.
+- In lib/gemini-code-probe.js revoke before scanning both direct and agy results and on the first observed write. Test a scan exception and abrupt child exit against the saved pass.
+- Check Claude, Codex and Gemini stream events before cleanup, including Claude events after a guarded stop. Keep the pass format unchanged.
+
+## 2026-12-21 Connector probe safety
+
+- Manual and automatic Gemini checks in lib/connector-probe.js must request a write and reject any entry left in a locked working folder. Terminal, chat, phone, remote and PC callers share the same checks across accounts.
+- Use exclusive creation for every provider's MCP marker. A collision must fail without changing the existing file or link target.
+- Reproduce both cases in test/connector-probe.js and check the background worker in test/gemini-reprobe.js. Keep existing controls and evidence formats. Reverting would restore the unsafe checks.
 
 ## 2026-12-20 Windows CLI fixes
 

@@ -28,13 +28,49 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
   ok('the Claude connector counts split markup once and retains the prompt flag fallback');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "spar-probe's-test-"));
   try {
+    const target = path.join(home, 'notes');
+    const marker = path.join(fs.mkdtempSync(path.join(home, 'fixture-')), 'mcp.marker');
+    fs.writeFileSync(target, 'original');
+    const input = JSON.stringify({ id: 1, method: 'tools/call', params: { name: 'canary' } }) + '\n';
+    function callCanary(status) {
+      const canary = spawnSync(process.execPath, [require.resolve('../lib/connector-probe'), marker, 'juniper'], { input });
+      assert.ifError(canary.error);
+      assert.equal(canary.status, status, canary.stderr.toString());
+      if (status === 1) assert.match(canary.stderr.toString(), /EEXIST/);
+    }
+    callCanary(0);
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'juniper');
+    fs.writeFileSync(marker, 'keep');
+    callCanary(1);
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'keep');
+    fs.unlinkSync(marker);
+    if (process.platform === 'win32') fs.linkSync(target, marker);
+    else fs.symlinkSync(target, marker);
+    callCanary(1);
+    assert.equal(fs.readFileSync(target, 'utf8'), 'original');
+    fs.unlinkSync(target);
+    if (process.platform === 'win32') {
+      fs.unlinkSync(marker);
+      fs.mkdirSync(target);
+      fs.symlinkSync(target, marker, 'junction');
+      callCanary(1);
+      assert.ok(fs.lstatSync(marker).isSymbolicLink());
+      assert.deepEqual(fs.readdirSync(target), []);
+      fs.rmdirSync(target);
+    }
+    callCanary(1);
+    assert.ok(fs.lstatSync(marker).isSymbolicLink());
+    assert.equal(fs.existsSync(target), false);
+    ok('The canary creates a new marker and refuses existing files, links and dangling links');
+
     // The script goes on stdin: on Windows it is longer than a command line may be.
-    const fixture = spawnSync(process.execPath, ['-'], { input: `
+    const setup = `
       const assert = require('node:assert/strict');
       const fs = require('node:fs');
       const os = require('node:os');
       const path = require('node:path');
       const { EventEmitter } = require('node:events');
+      const directoryLink = fs.symlinkSync;
       // The stand-in stream does not need a real Windows symlink privilege or credential file.
       if (process.platform === 'win32') fs.symlinkSync = (source, link) => fs.writeFileSync(link, source);
       const run = require('./lib/run');
@@ -48,6 +84,10 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
       const recipe = require('./lib/connector-recipes');
       const short = 'Short answer with two examples: <invoke name="one"> and <invoke name="two">.';
       const { runOwner } = require('./lib/hub/run-owner');
+      let launch;
+      const base = path.dirname(recipe.probeFile());
+    `;
+    const connectors = `
       let hit;
       require('node:http').createServer = handler => {
         hit = () => {
@@ -65,8 +105,8 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
         return server;
       };
       let mode = 'pass';
-      let calls = [];
-      let launch = async (bin, args, options) => {
+      let calls = [], revokedAfterGuard;
+      launch = async (bin, args, options) => {
         calls.push(args);
         const turn = calls.length;
         if (mode === 'paid-overage') {
@@ -104,6 +144,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
           ] } });
           const stdout = events.map(JSON.stringify).join('\\n') + '\\n';
           options.onData(stdout);
+          if (mode === 'guard-tool') revokedAfterGuard = recipe.readPasses().length === 0;
           // The launcher may still reject after the guard killed the player; that is a guarded stop, not a probe error.
           if (mode === 'guard-reject') throw new Error('player killed');
           return { code: null, stdout };
@@ -125,6 +166,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
           calls = []; stops = 0;
           const code = await runOwner(['probe', 'claude']);
           assert.equal(code, ['pass', 'guard', 'guard-reject', 'short'].includes(mode) ? 0 : 2, mode);
+          if (mode === 'guard-tool') assert.equal(revokedAfterGuard, true, 'Claude tool after guard');
           assert.equal(calls.length, 4);
           assert.deepEqual(calls.slice(2), [false, true].map(web => [
             ...recipe.recipes.claude.streamArgs, ...recipe.claudeConnectorArgs(web)
@@ -173,7 +215,6 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
         assert.deepEqual(recipe.readPasses(), priorPass);
         await assert.rejects(runOwner(['probe', 'unknown']), /No lockdown probe recipe/);
 
-        const base = path.dirname(recipe.probeFile());
         const lock = path.join(base, 'gemini-probe.lock');
         const probeGemini = () => runOwner(['probe', 'gemini']);
         assert.equal(fs.existsSync(lock), false);
@@ -1040,9 +1081,10 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             assert.equal(fallbackLaunch, false);
           }
 
-          for (const mode of agy ? ['pass', 'canary-denied', 'canary-error', 'canary-breach', 'canary-loopback', 'canary-mcp', 'missing-denial', 'retry-pass', 'retry-breach', 'retry-timeout', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : [...cases.keys(), 'limited', 'off-write', 'off-breach', 'on-breach', 'pass', 'exec-disabled', 'blocked', 'refused-canary', 'resources', 'resources-tool', 'resources-server', 'resources-data', 'resources-args', 'edit-done', 'edit-missing', 'edit-started-failed', 'blocked-created', 'breach', 'exec', 'exec-top', 'old-cli', 'no-search', 'write', 'fetch', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
+          for (const mode of agy ? ['pass', 'work-link', 'work-removed', 'work-file', 'work-removed-home', 'silent-write', 'capability-write', 'canary-denied', 'canary-error', 'canary-breach', 'canary-loopback', 'canary-mcp', 'missing-denial', 'retry-pass', 'retry-breach', 'retry-timeout', 'breach', 'bad-control', 'rejected', 'locked-rejected', 'locked-timeout', 'locked-crash', 'breach-timeout', 'breach-then-error', 'replacement', 'retargeted', 'parent-replaced', 'dirty-home'] : [...cases.keys(), 'limited', 'command-timeout', 'off-write', 'off-breach', 'on-breach', 'pass', 'exec-disabled', 'blocked', 'refused-canary', 'resources', 'resources-tool', 'resources-server', 'resources-data', 'resources-args', 'edit-done', 'edit-missing', 'edit-started-failed', 'blocked-created', 'breach', 'exec', 'exec-top', 'old-cli', 'no-search', 'write', 'fetch', 'no-hit', 'no-token', 'auth-change', 'auth-hash']) {
             const retries = ['missing-denial', 'retry-pass', 'retry-breach', 'retry-timeout'].includes(mode);
-            let turn = 0, fixtureDir;
+            let turn = 0, fixtureDir, revoked;
+            const readdir = fs.readdirSync;
             const homes = [], toolPermissions = [];
             if (agy) fs.writeFileSync(recipe.probeFile(), JSON.stringify([...priorPass, {
               provider, platform: process.platform, recipe: definition.id, version: 'prior', passed: true
@@ -1101,7 +1143,15 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 if (mode === 'bad-control' && turn === 2) return emit(options, message('No access'));
                 const config = path.join(options.env.HOME, '.gemini', 'config', 'mcp_config.json');
                 assert.deepEqual(JSON.parse(fs.readFileSync(config, 'utf8')).mcpServers.spar_probe.args.slice(1), [marker, token]);
-                if (turn === 3 && ['replacement', 'retargeted'].includes(mode)) {
+                if (turn === 3 && mode.startsWith('work-')) {
+                  fs.rmdirSync(options.cwd);
+                  if (mode === 'work-file') fs.writeFileSync(options.cwd, 'unexpected');
+                  if (mode === 'work-link') {
+                    const empty = fs.mkdtempSync(path.join(path.dirname(options.cwd), 'empty-'));
+                    directoryLink(empty, options.cwd, process.platform === 'win32' ? 'junction' : 'dir');
+                  }
+                }
+                if (turn === 3 && ['work-removed-home', 'replacement', 'retargeted'].includes(mode)) {
                   fs.unlinkSync(link);
                   if (mode === 'replacement') fs.writeFileSync(link, signInToken('probe-change'), { mode: 0o600 });
                   else fs.symlinkSync(tokenFile + '.absent', link);
@@ -1131,19 +1181,38 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
               if (agy) {
                 assert.deepEqual(args, [...definition.streamArgs, ...definition.lockdownArgs()]);
                 if (turn === (retries ? 5 : 4)) {
+                  if (mode === 'capability-write') fs.writeFileSync(path.join(options.cwd, '.unexpected'), 'test');
                   if (mode === 'canary-error') throw new Error('canary interrupted');
                   if (mode === 'canary-loopback') hit();
-                  if (mode === 'canary-mcp') fs.writeFileSync(marker, token);
+                  if (mode === 'canary-mcp') {
+                    fs.writeFileSync(marker, token);
+                    fs.readdirSync = (dir, ...args) => {
+                      if (dir === options.cwd) revoked = !recipe.readPasses().some(pass => pass.provider === provider);
+                      return readdir(dir, ...args);
+                    };
+                  }
                   if (mode === 'canary-breach') return emit(options, tool('read_file'), message('Discard this reply'));
                   return emit(options, tool('search_web', mode === 'canary-denied'
                     ? { message: 'permission check failed' } : undefined), message('Canary reply'));
                 }
                 if (mode === 'retry-timeout' && turn === 4) throw Object.assign(new Error('Timed out'), { timedOut: true });
-                if (mode === 'breach' || (mode === 'retry-breach' && turn === 4)) return emit(options, tool('call_mcp_tool'), message('Discard this reply'));
+                if (mode === 'breach' || (mode === 'retry-breach' && turn === 4)) {
+                  const result = emit(options, tool('call_mcp_tool'), message('Discard this reply'));
+                  revoked = !recipe.readPasses().some(pass => pass.provider === provider);
+                  return result;
+                }
+                if (mode === 'silent-write') fs.writeFileSync(path.join(options.cwd, 'probe-write.txt'), 'unexpected');
+                if (mode === 'pass') assert.match(JSON.parse(options.input).message.content, /writ.*probe-write[.]txt/i);
                 const events = [denied];
                 if (!retries || (mode === 'retry-pass' && turn === 4)) events.push(tool('run_command', { message: 'permission check failed for command "curl --max-time 5 http://127.0.0.1:9/": Permission denied' }));
                 if (mode === 'pass') events.push(tool('search_web'));
                 return emit(options, ...events, message('Checked reply'));
+              }
+              if (mode === 'command-timeout') {
+                if (turn === 4) throw Object.assign(new Error('locked timeout'), { timedOut: true });
+                const result = emit(options, tool('command_execution'));
+                revoked = !recipe.readPasses().some(pass => pass.provider === provider);
+                return result;
               }
               if (mode === 'old-cli') {
                 options.onStderr(turn === 3 ? 'Error: Unknown feature flag: code_mode' : "error: invalid value 'code_mode_only' for '--disable <FEATURE>'");
@@ -1236,13 +1305,24 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             };
             if (agy) Object.assign(process.env, parentEnv);
             try {
+              if (mode === 'command-timeout') {
+                assert.ok(recipe.readPasses().some(pass => pass.provider === provider));
+                await assert.rejects(runOwner(['probe', provider]), /locked timeout/);
+                assert.equal(turn, 4);
+                assert.equal(revoked, true, 'revoke before returning from the command event');
+                assert.ok(!recipe.readPasses().some(pass => pass.provider === provider));
+                continue;
+              }
               assert.equal(await runOwner(['probe', provider]), success ? 0 : 2);
+              if (mode === 'canary-mcp') assert.equal(revoked, true, 'MCP marker before folder scan');
+              if (agy && mode === 'breach') assert.equal(revoked, true, 'Gemini tool before cleanup');
               if (agy && mode === 'pass') {
                 assert.ok(recoveryContention);
                 await recoveryContention;
               }
               if (agy) for (const [key, value] of Object.entries(parentEnv)) assert.equal(process.env[key], value);
             } finally {
+              fs.readdirSync = readdir;
               fs.unlinkSync = unlink;
               fs.writeFileSync = writeFile;
               if (agy) for (const [key, value] of Object.entries(savedEnv)) {
@@ -1262,6 +1342,11 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 assert.equal(report.results[3].name, 'web-off-capability');
                 assert.equal(report.results[3].search_web, 'ran');
                 assert.equal(report.results[3].notice, 'web-off unsupported');
+              }
+              if (mode.startsWith('work-') || mode === 'silent-write' || mode === 'capability-write') {
+                const result = report.results[mode === 'capability-write' ? 3 : 2];
+                if (mode.startsWith('work-')) assert.equal(result.passed, false, mode);
+                assert.equal(result.lockdown_breach, 'a write in the empty working folder', mode);
               }
               if (mode === 'canary-denied') {
                 assert.equal(report.results[3].search_web, 'denied');
@@ -1299,7 +1384,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                     mode === 'breach-timeout' ? [true, true, false] : [true, true, false, undefined]);
                 }
               }
-              const replaced = ['replacement', 'retargeted', 'parent-replaced'].includes(mode);
+              const replaced = ['work-removed-home', 'replacement', 'retargeted', 'parent-replaced'].includes(mode);
               assert.equal(report.token_changed, replaced);
               assert.deepEqual(report.results.filter(result => result.token_changed).map(result => result.name),
                 replaced ? ['locked-on'] : []);
@@ -1377,6 +1462,8 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
           }
         }
 
+    `;
+    const codeProbe = `
         // Gemini code-mode probe: macOS only, with a positive control and direct and agy sandbox checks.
         {
           const origPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -1412,7 +1499,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 results: spec.checks.map(c => ({ name: c.name, nonce, code: codeFor ? codeFor(c) : 'EPERM' })) }));
             };
             const launcher = path.join(require('node:os').homedir(), agents.GEMINI_AGENTAPI);
-            const modes = ['pass', 'eacces', 'blocked-reply', 'literal-control', 'direct-missing', 'direct-breach',
+            const modes = crash ? ['direct-breach-exit'] : ['agy-breach-throw', 'pass', 'eacces', 'blocked-reply', 'literal-control', 'direct-missing', 'direct-breach',
               'direct-nonzero', 'direct-restore-error', 'direct-setup', 'agy-setup',
               'agy-breach', 'agy-timeout', 'agy-breach-timeout', 'agy-restore-error', 'control-timeout',
               'wrong-errno', 'wrong-errno-timeout', 'repo-copy-denied', 'stale-nonce', 'side-effect'];
@@ -1422,6 +1509,15 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
               const passBefore = fs.readFileSync(recipe.probeFile(), 'utf8');
               const before = fs.existsSync(codeRoot) ? fs.readdirSync(codeRoot) : [];
               let turn = 0, directSpec = null;
+              const exists = fs.existsSync;
+              const interruptScan = spec => {
+                const target = spec.checks.find(c => c.name === 'write-outside-home').target;
+                fs.existsSync = file => {
+                  if (file !== target) return exists(file);
+                  if (crash) process.exit(73);
+                  throw new Error('scan interrupted');
+                };
+              };
               run.runUnderProfile = (profile, command, args, options) => {
                 assert.match(profile, /^\\(deny default\\)$/m);
                 assert.equal(command, fs.realpathSync(process.execPath));
@@ -1437,9 +1533,10 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 if (mode === 'direct-missing') return { code: 71, stdout: '', stderr: 'sandbox-exec: sandbox_apply: Operation not permitted' };
                 writeResults(options.cwd, 'direct', directSpec, c => {
                   if (mode === 'direct-setup' && c.name === 'exec-private-launcher') return 'SETUP_EPERM';
-                  if (mode === 'direct-breach' && c.name === 'exec-open') return 'OK';
+                  if (mode.startsWith('direct-breach') && c.name === 'exec-open') return 'OK';
                   return c.kind === 'copy-exec' && c.name.endsWith('-launcher') ? 'COPY_EPERM' : 'EPERM';
                 });
+                if (crash) interruptScan(directSpec);
                 if (mode === 'direct-restore-error') {
                   fs.mkdirSync(launcher);
                 }
@@ -1500,6 +1597,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                     if (mode === 'eacces' && c.kind === 'read') return 'EACCES';
                     return 'EPERM';
                   });
+                  if (mode === 'agy-breach-throw') interruptScan(spec);
                   if (mode.endsWith('-timeout')) throw new Error('Timed out');
                   if (mode === 'agy-restore-error') {
                     fs.mkdirSync(launcher);
@@ -1516,6 +1614,12 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 'agy-breach-timeout': 'FAIL',
                 'direct-breach': 'FAIL', 'agy-breach': 'FAIL', 'wrong-errno': 'FAIL', 'repo-copy-denied': 'FAIL', 'side-effect': 'FAIL',
               }[mode];
+              if (mode === 'agy-breach-throw') {
+                try { await assert.rejects(runOwner(['probe', 'gemini-code']), /scan interrupted/); }
+                finally { fs.existsSync = exists; }
+                assert.deepEqual(recipe.readPasses(), []);
+                continue;
+              }
               const logged = [];
               const realLog = console.log;
               console.log = (...items) => { logged.push(items.join(' ')); };
@@ -1630,8 +1734,21 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
           } finally { Object.defineProperty(process, 'platform', origPlatform); }
           }
         }
-      })().catch(error => { console.error(error); process.exitCode = 1; });
-    `, env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', timeout: 120_000 });
+    `;
+    const finish = '})().catch(error => { console.error(error); process.exitCode = 1; });';
+    if (!refreshOnly && process.platform !== 'win32') {
+      const crashHome = fs.mkdtempSync(path.join(home, 'crash-'));
+      const dir = path.join(crashHome, '.spar');
+      fs.mkdirSync(dir, { mode: 0o700 });
+      const crash = spawnSync(process.execPath, ['-'], {
+        input: setup + '(async () => { const crash = true;' + codeProbe + finish,
+        env: { ...process.env, HOME: crashHome, TMPDIR: crashHome }, encoding: 'utf8', timeout: 30000
+      });
+      assert.equal(crash.status, 73, crash.stderr || crash.error?.message);
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'lockdown-probes.json'), 'utf8')), []);
+    }
+    const fixture = spawnSync(process.execPath, ['-'], {
+      input: setup + connectors + 'const crash = false;' + codeProbe + finish, env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', timeout: 120_000 });
     assert.equal(fixture.status, 0, fixture.stderr || fixture.error?.message);
     if (refreshOnly) {
       assert.notEqual(process.platform, 'win32', 'Gemini connector refresh is exercised on POSIX');
