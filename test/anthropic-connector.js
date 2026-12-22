@@ -26,7 +26,7 @@ module.exports = (ok, selection = false) => {
     const lines = result.stdout.trim().split(/\r?\n/);
     assert.equal(lines.length, selection ? 1 : 7, result.stdout);
     if (selection) {
-      ok(`Connector key selection fixture took ${Date.now() - started} ms`);
+      ok('Connector key selection fixture', ` took ${Date.now() - started} ms`);
       const aclHome = path.join(root, 'acl-counts');
       fs.mkdirSync(aclHome);
       const checks = run({ HOME: aclHome, USERPROFILE: aclHome, SPAR_HUB_DIR: path.join(aclHome, 'hub'),

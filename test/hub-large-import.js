@@ -337,5 +337,5 @@ module.exports = function testLargeImport(ok, dir, records) {
   }
   ok('connector and capture sources have no canonical importer references');
 
-  ok(`canonical import streams 300 MiB of base64, verifies its digest, and rolls back bad input (RSS growth ${peakKiB} KiB, ${textRun.peakKiB} KiB for redacted text)`);
+  ok('canonical import streams 300 MiB of base64, verifies its digest, and rolls back bad input', ` (RSS growth ${peakKiB} KiB, ${textRun.peakKiB} KiB for redacted text)`);
 };
