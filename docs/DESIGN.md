@@ -67,6 +67,14 @@ For the same successful 79% terminal start on Windows (`spar --no-history --turn
 | `node.exe codex-cli.js exec` | `lib/agents.js:1840` | The check passes and Codex takes turn two. |
 
 The harness runs `git init` and `git commit --allow-empty` once per group (`test/weekly.js:48-49`) and starts spar with Node once per case (`test/test.js:324`).
+## 2026-12-22 Player credentials
+
+- In spawnPlan, test sandboxed Claude, Codex and Gemini with API keys enabled. Keep only matching sign-ins, remove all keys and keep guarded starts free of both. Verify CT-6a with the same shell launch for Claude and Codex.
+- Review follow-up. Validate each Git value before numbering, verify the Codex image command in the fake log and compare Claude OAuth routes with 2b6aaa0b in test/player-env.js.
+
+- Terminal chat, code, PC, connector, remote, phone, image, capture and probes must give each CLI only its own sign-in on macOS, Linux and Windows. Keep existing named account and key restrictions.
+- In lib/run.js filter the final environment and rebuild Git pairs from present indices only. Preserve empty and null file overrides. Custom paths lose their settings. No stored data changes.
+- Test both leaks before editing production code in test/player-env.js. Check every tracked launch, Windows casing, sparse pairs, invalid counts and repeated filtering.
 
 ## 2026-12-21 Paid replies and settlement replay
 

@@ -337,7 +337,7 @@ async function runAsync(args, options) {
   const { spawnPlan } = require('../lib/run');
   const launch = { command: process.execPath, prefix: [] };
   const source = { ...process.env, ...fixture, OPENAI_API_KEY: 'fixture', CODEX_HOME: TEST_HOME };
-  const plan = spawnPlan(launch, ['-e', "require('./test/player-env').check()"], { env: source, bin: 'codex' });
+  const plan = spawnPlan(launch, ['-e', "require('./test/player-env').check(undefined, 'codex')"], { env: source, bin: 'codex' });
   const child = spawnSync(plan.command, plan.args, { ...plan.options, cwd: path.dirname(__dirname), encoding: 'utf8' });
   assert.equal(child.status, 0, child.stderr);
   assert.equal(plan.options.env.OPENAI_API_KEY, undefined);
@@ -348,7 +348,9 @@ async function runAsync(args, options) {
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.log, /claude /);
     assert.match(result.log, /codex /);
+    require('./player-env').checkClaude(result.state, 'chat');
   }
+  require('./player-env').probeClaude(run);
   require('./player-env').track(TEST_TEMP);
   const capture = spawnSync(process.execPath, ['-e', `
     const result = require('./lib/hub/capture-gemini').readSessions({});
@@ -1563,6 +1565,7 @@ if (hasSqlite) require('./recall-hardening')({ run, ok, parseCall });
     const calls = configs(r);
     assert.deepStrictEqual(calls.filter(row => row[1] === 'status').map(row => row[2]).sort(), [business, personal].sort());
     assert.deepStrictEqual(calls.filter(row => row[1] === 'play').map(row => row[2]), [business, personal, business]);
+    require('./player-env').checkClaude(r.state, 'named');
     assert.equal(recordedKeys(r, 'claude').length, calls.length);
     assert.ok(recordedKeys(r, 'claude').every(keys => CLAUDE_PROFILE_VARS.every(name => !keys.includes(name))));
     r = run(['--auto', '--left', 'claude@business', '--right', 'claude@personal', 'x'], { env, fail: 'claude' });
@@ -1794,6 +1797,7 @@ assert.match(r.prompt(2), /<peer_output from="Claude">\nAnswer:\nPeer code answe
 assert.doesNotMatch(r.prompt(3), /Peer code answer/, 'the previous peer answer is cleared on the next turn');
 { const [c1, c2] = r.log.trim().split('\n').map(parseCall); const root = fs.realpathSync(repo);
   assert.deepStrictEqual(c1, claudeCodeArgs(root, null), 'Claude code-mode arguments'); assert.deepStrictEqual(c2, codexCodeArgs(null), 'Codex code-mode arguments'); }
+require('./player-env').checkClaude(r.state, 'code');
 ok('code match: own branch, one commit per turn, reviewer gets the diff');
 for (const who of ['claude', 'codex']) {
   const calls = recordedKeys(r, who);
@@ -3513,6 +3517,8 @@ if (!process.env.CI && process.env.SPAR_REAL_CLI === '1') {
   let srv;
   (async () => {
     await require('./weekly')(ok, runAsync, TEST_CLAUDE_CONFIG);
+    await require('./player-env').claudeChatControl();
+    await require('./player-env').sandboxGemini();
     await require('./openrouter-budget')(ok);
     if (hasSqlite) await require('./ledger')(ok);
     await require('./gemini-reprobe')(ok);

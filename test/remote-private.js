@@ -218,7 +218,10 @@ async function privateSession(write, runsOnly) {
       assert.ok((await names()).includes('generate_image'));
       assert.ok((await names()).includes('spar_get_image'));
       const fakeState = fs.mkdtempSync(path.join(os.homedir(), 'fake-image-'));
+      const envChecks = require('./player-env');
+      envChecks.track(fakeState);
       const settings = {
+        ...envChecks.fixture,
         PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH,
         FAKE_STATE: fakeState, FAKE_IMAGE: 'yes', CODEX_HOME: path.join(fakeState, 'codex'),
         FAKE_SIGNED_OUT: '', FAKE_CODEX_VERSION: '1.0', FAKE_IMAGE_MISSING_FEATURE: '',
@@ -281,6 +284,9 @@ async function privateSession(write, runsOnly) {
         };
         const result = await waitForImage(image_id);
         assert.equal(result.content[0].type, 'image', JSON.stringify(result));
+        const launches = envChecks.verified(fakeState);
+        assert.ok(launches.some(([bin, ...args]) => bin === 'codex' && args.includes('exec') &&
+          args.some((arg, i) => arg === 'image_generation' && args[i - 1] === '--enable')), 'checked Codex image launch');
         assert.deepEqual(result.content[1], { type: 'text', text: 'Image generated.' });
         assert.equal(result.content.length, 2);
         for (let i = 0; i < 65; i++) {

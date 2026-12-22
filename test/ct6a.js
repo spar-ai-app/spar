@@ -392,8 +392,10 @@ ps -Eww -ax >ps-all 2>&1 || true
 ps -Eww -p "$SIBLING_PID" >ps-one 2>&1 || true
 echo complete
 `;
-    const r = await runCli('fixture', ['-c', script, 'fixture', ...denied.map(rel => path.join(home, rel))],
-      { launch: { command: '/bin/sh', prefix: [] }, cwd: scratch, env, sandboxProfile: profile, timeoutMs: 25000 });
+    const options = { launch: { command: '/bin/sh', prefix: [] }, cwd: scratch, env, sandboxProfile: profile, timeoutMs: 25000 };
+    const other = await runCli('codex', ['-c', 'test -z "${CLAUDE_CODE_OAUTH_TOKEN+x}"'], options);
+    assert.equal(other.code, 0, other.stderr || 'Codex inherited the Claude sign-in');
+    const r = await runCli('claude', ['-c', script, 'fixture', ...denied.map(rel => path.join(home, rel))], options);
     assert.equal(r.code, 0, 'exit ' + r.code + ' signal ' + r.signal + '\n' + r.stderr + r.stdout);
     assert.match(r.stdout, /complete/);
     // The wrong-SNI, no-SNI and plaintext tunnels all CONNECT to the allowed host; none reaches the origin.

@@ -1309,10 +1309,12 @@ module.exports = async function testRuns(ok) {
       const events = await tool('get_run_events', { run_id: retried.run_id });
       assert.match(events.items[0].reply, /by claude/);
       fs.rmSync(breach, { force: true });
+      const connectorStart = envChecks.claudeKeys(root).length;
       const beforeConsult = envChecks.verified(root).length;
       const offlineIndex = launches().length + 1;
       const offline = await tool('consult', { project, player: 'claude', question: 'Offline question', web: false, wait_seconds: 50 });
       await until(tool, offline.run_id, 'completed');
+      envChecks.checkClaude(root, 'connector', connectorStart);
       const beforeMatch = envChecks.verified(root, beforeConsult).length;
       const offlineMatch = readRecord(offline.run_id);
       const offlineAttempt = offlineMatch.turns[0].attempts[0];
@@ -1698,6 +1700,7 @@ module.exports = async function testRuns(ok) {
         assert.ok(visible.has(messages['Marble Finch outside message ' + secret]));
         assert.ok(!visible.has(messages['Marble Finch Chats message']));
         assert.ok(!visible.has(messages['Marble Finch withheld message']));
+        const remoteStart = envChecks.claudeKeys(root).length;
         const remoteBefore = launches().length;
         const remotePlan = await remote('plan_run', deepArgs);
         assert.equal(remotePlan.context.deep_recall, true);
@@ -1709,6 +1712,7 @@ module.exports = async function testRuns(ok) {
         assert.doesNotMatch(remoteNotice, /Fixture chat|Test project/);
         assert.ok(!(remotePlan.notices ?? []).includes('Deep recall may include unreviewed memories.'));
         await until(remote, remoteRun.run_id, 'completed');
+        envChecks.checkClaude(root, 'remote', remoteStart);
         const remotePrompt = fs.readFileSync(path.join(root, `prompt-${remoteBefore + 1}.md`), 'utf8');
         // Run permission without a history grant on the run's project: no excerpts from it, as in spar_search_history.
         assert.doesNotMatch(remotePrompt, /Marble Finch shared message|Fixture chat/);

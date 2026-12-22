@@ -251,7 +251,8 @@ module.exports = (ok, run, hasSqlite) => {
         assert.match(result.stderr, /Claude is at (80|85)%.*reset.*codex/i);
       }
     }
-    const reviewed = image([], 'yes', { env: { FAKE_SIGNED_OUT: '' } });
+    const reviewed = image([], 'yes', { env: { ...require('./player-env').fixture, FAKE_SIGNED_OUT: '' } });
+    require('./player-env').checkClaude(reviewed.state, 'image');
     assert.equal(reviewed.status, 0, reviewed.stderr);
     assert.doesNotMatch(reviewed.stderr, /Checking signed-in players|is generating the image|is reviewing the image|\x1b|\r/);
     const attached = JSON.parse(reviewed.prompt(2));

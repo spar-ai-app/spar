@@ -7,6 +7,7 @@
 - Hub history masks more API keys, bearer credentials, PowerShell assignments, private keys and password options. Spar omits created file copies containing recognized secrets in byte-order-marked UTF-16 text.
 
 - Starting the same task in different projects no longer triggers a false loop warning.
+- Players receive only their own provider's sign-in variables. Spar drops custom Git config file paths and all numbered settings except safe.directory, core.longpaths and init.defaultBranch before resetting credential helpers.
 
 - Paid API replies keep their settled cost and show a warning if the spend log entry fails. Replaying failed settlements counts each overrun once, even after 50 entries or a restart.
 
