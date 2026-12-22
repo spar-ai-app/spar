@@ -390,3 +390,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Keep owner settings separate from usage readings. Check which players can be suggested separately from which can start automatically.
 - Check named seats for sign-in and usage limits before counting workers. Keep the list of available players separate from the players spar may start automatically.
 - Test swapped defaults and both Claude authentication methods in fresh processes. Code matches strip shell keys even when chat can keep them.
+- Revoke a probe pass at detection, before scanning for other effects, cleaning up or awaiting another check.

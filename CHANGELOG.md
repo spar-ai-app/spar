@@ -11,6 +11,9 @@
 - Claude subscription turns stop at 80% weekly usage until the provider resets the window. Spar replaces a capped Claude in seats it filled, or runs a chat with one player. Code matches still need a separate reviewer. Refusals list working alternatives. Change the percentage from the terminal with `spar players weekly-cap 90`. API players keep their dollar budgets.
 
 - Claude usage keeps the highest percentage per window across partial and out-of-order updates. Profiles on the same subscription share verified readings and keep their own history for inconclusive sign-ins.
+- A detected lockdown breach now clears the saved pass immediately, even if a later check times out.
+
+- Manual and automatic Gemini safety checks reject silent writes in the working folder. Probe markers can no longer overwrite existing files through links.
 
 - Windows finds Gemini in the newest matching WinGet package folder when agy is missing from PATH. Matches accept player pairs split by PowerShell.
 - Pass `--yes` to `spar keys remove <provider> <alias>` to skip confirmation and print a warning naming the removed key.

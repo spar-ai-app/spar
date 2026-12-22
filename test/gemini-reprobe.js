@@ -76,6 +76,7 @@ function fakeWorker(repo, home) {
       options.onStderr('synthetic-private-diagnostic');
       return emit({ event: 'step_update', step_update: { tool_name: 'read_file' } }, result('Discarded'));
     }
+    if (turn === 3 && version === '5.0') fs.writeFileSync(path.join(options.cwd, 'unexpected'), 'test');
     if (turn === 3) return emit(denied('read_file'), denied('run_command'), result('Checked'));
     return emit(result('Checked'));
   };
@@ -226,6 +227,13 @@ module.exports = async function testGeminiReprobe(ok) {
     await waitFor(() => settled('passed'));
     assert.deepEqual(starts(), ['2.0', '3.0', '4.0', '4.0', '4.0']);
     ok('Gemini retries free refusals and dead workers, cools down after a turn, and honors live workers and ownerless locks');
+
+    version('5.0');
+    assert.match(await call(), /safety check is running now/i);
+    await waitFor(() => starts().includes('5.0') && !fs.existsSync(path.join(probes, 'gemini-auto-probe.lock')));
+    assert.match(await call(), /Gemini safety check failed/i);
+    assert.deepEqual(JSON.parse(fs.readFileSync(passes)), []);
+    ok('Automatic Gemini probes revoke the pass after a silent write');
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
