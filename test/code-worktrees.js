@@ -1516,8 +1516,12 @@ function fixtureArgs(bin, root) {
 }
 
 const windows = process.platform === 'win32';
+// The job guard needs a private data directory. Its first launch compiles
+// the Windows helper, which can take longer than the stop itself.
+if (windows) require('../lib/players').privateWindowsStorage(path.join(home, '.spar'));
+const writerPolls = windows ? 1200 : 200;
 if (windows) for (const event of ['Ctrl-Break', 'Ctrl-C']) {
-  test('scoped stop Windows console receives ' + event, { timeout: 60000 }, t => {
+  test('scoped stop Windows console receives ' + event, { timeout: 110000 }, t => {
     const { main, root } = fixture(t);
     const ready = path.join(root, 'writer');
     const args = [...fixtureArgs(path.resolve(__dirname, '../bin/spar.js'), root),
@@ -1539,22 +1543,28 @@ public class ConsoleEvent {
     public IntPtr process, thread;
     public uint pid, tid;
   }
-  [DllImport("kernel32", CharSet=CharSet.Unicode)]
-  public static extern bool CreateProcess(string app, System.Text.StringBuilder cmd, IntPtr pa, IntPtr ta,
+  [DllImport("kernel32", CharSet=CharSet.Unicode, SetLastError=true)]
+  static extern bool CreateProcess(string app, System.Text.StringBuilder cmd, IntPtr pa, IntPtr ta,
     bool inherit, uint flags, IntPtr env, string cwd, byte[] startup, out ProcessInfo info);
+  public static ProcessInfo Start(string app, string command, string cwd, uint flags) {
+    byte[] startup = new byte[IntPtr.Size == 8 ? 104 : 68];
+    startup[0] = (byte)startup.Length;
+    ProcessInfo info;
+    if (!CreateProcess(app, new System.Text.StringBuilder(command), IntPtr.Zero, IntPtr.Zero,
+        false, flags, IntPtr.Zero, cwd, startup, out info)) {
+      int code = Marshal.GetLastWin32Error();
+      throw new System.ComponentModel.Win32Exception(code, "CreateProcess failed with Windows error " + code);
+    }
+    return info;
+  }
 }
 '@
 [void][ConsoleEvent]::FreeConsole()
 if (![ConsoleEvent]::AllocConsole()) { throw 'Cannot allocate private console' }
-$size = if ([IntPtr]::Size -eq 8) { 104 } else { 68 }
-$startup = New-Object byte[] $size
-$startup[0] = $size
-$info = New-Object ConsoleEvent+ProcessInfo
-$cmd = [Text.StringBuilder]::new($env:SPAR_TEST_CMD)
-if (![ConsoleEvent]::CreateProcess($null,$cmd,0,0,$false,${event === 'Ctrl-Break' ? 512 : 0},0,$env:SPAR_TEST_CWD,$startup,[ref]$info)) { throw 'CreateProcess failed' }
+$info = [ConsoleEvent]::Start($env:SPAR_TEST_NODE,$env:SPAR_TEST_CMD,$env:SPAR_TEST_CWD,${event === 'Ctrl-Break' ? 512 : 0})
 $child = Get-Process -Id $info.pid
 try {
-  for ($i=0; $i -lt 500 -and !(Test-Path $env:FAKE_SCOPE_WRITER); $i++) {
+  for ($i=0; $i -lt ${writerPolls} -and !(Test-Path $env:FAKE_SCOPE_WRITER); $i++) {
     if ($child.HasExited) { throw 'Match exited before the writer started' }
     Start-Sleep -Milliseconds 50
   }
@@ -1569,7 +1579,8 @@ try {
   if (!$child.HasExited) { taskkill /T /F /PID $info.pid }
 }`;
     const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-      cwd: main, encoding: 'utf8', timeout: 50000, env: { ...process.env,
+      cwd: main, encoding: 'utf8', timeout: 100000, env: { ...process.env,
+        SPAR_TEST_NODE: process.execPath,
         PATH: path.join(__dirname, 'fakes/bin') + path.delimiter + process.env.PATH,
         SPAR_TEST_CMD: [process.execPath, ...args].map(a => '"' + a + '"').join(' '), SPAR_TEST_CWD: main,
         FAKE_STATE: root, FAKE_STREAM_THEN_HANG: 'claude', FAKE_SCOPE_WRITER: ready },
@@ -1777,7 +1788,7 @@ for (const [signal, code, scenario = 'outside'] of [
   ...['outside', 'allowed', 'guards', 'timeout'].map(name => ['stop', 1, name]),
 ]) {
   const reason = signal === 'stop' ? '' : ' (POSIX only because Windows child.kill terminates the process)';
-  test('scoped stop turn receives ' + signal + ' ' + scenario + reason, { timeout: 30000 }, async t => {
+  test('scoped stop turn receives ' + signal + ' ' + scenario + reason, { timeout: windows ? 90000 : 30000 }, async t => {
     const { main, root } = fixture(t);
     const bin = path.resolve(__dirname, '../bin/spar.js');
     const ready = path.join(root, 'writer');
@@ -1802,13 +1813,16 @@ for (const [signal, code, scenario = 'outside'] of [
     if (scenario === 'timeout') slowGit(root, env);
     if (scenario === 'outside' || scenario === 'guards') env.FAKE_OVERWRITE = '1';
     const scope = scenario === 'allowed' ? 'notes.txt' : 'BUGS.md';
+    const launched = Date.now();
     const child = spawn(process.execPath, [...args, '--write-scope', scope, 'edit'],
       { cwd: main, env, stdio: ['ignore', 'ignore', 'pipe'] });
     let output = '';
     child.stderr.on('data', data => { output += data; });
     const exited = require('node:events').once(child, 'close');
+    const reportState = () => t.diagnostic(`writer started=${fs.existsSync(ready)}, exit code=${child.exitCode}, signal=${child.signalCode}, elapsed=${Date.now() - launched}ms\n${output}`);
+    t.signal.addEventListener('abort', reportState, { once: true });
     try {
-      for (let i = 0; i < 200 && !fs.existsSync(ready) && child.exitCode === null; i++) await delay(50);
+      for (let i = 0; i < writerPolls && !fs.existsSync(ready) && child.exitCode === null; i++) await delay(50);
       assert.ok(fs.existsSync(ready), output);
       const writer = Number(fs.readFileSync(ready));
       const notes = () => fs.readFileSync(path.join(main, 'notes.txt'), 'utf8');
@@ -1849,7 +1863,11 @@ for (const [signal, code, scenario = 'outside'] of [
       } else assert.throws(() => process.kill(writer, 0), { code: 'ESRCH' });
       assert.match(output, /putting back files outside the allowed paths/);
       assert.equal(fs.readFileSync(path.join(main, 'edit'), 'utf8'), scenario === 'guards' ? 'changed by player' : 'mine');
+    } catch (error) {
+      reportState();
+      throw error;
     } finally {
+      t.signal.removeEventListener('abort', reportState);
       if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
       if (fs.existsSync(ready)) {
         try { process.kill(Number(fs.readFileSync(ready)), 'SIGKILL'); } catch { /* gone */ }

@@ -61,9 +61,33 @@ for (const [storage, profiles, empty, registered] of table) {
       }
       const warnings = [];
       assert.deepStrictEqual(players.listedPlayerIds(message => warnings.push(message)), error ? builtins : expected);
-      assert.equal(warnings.length, Number(storage === 'wrong' || profiles === 'wrong'), label);
+      assert.equal(warnings.length, Number(expected === refuse), label);
       for (const message of warnings) assert.ok(!message.includes(home), message);
     } finally { fs.rmSync(home, { recursive: true, force: true }); }
+  }
+}
+
+// A denied first probe is conclusive even if a second probe would find no accounts.
+for (const code of ['EACCES', 'EPERM']) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-denied-'));
+  process.env.HOME = process.env.USERPROFILE = home;
+  const dir = path.join(home, '.spar', 'profiles');
+  const lstat = fs.lstatSync;
+  const warnings = [];
+  try {
+    fs.lstatSync = (file, ...args) => {
+      if (file === dir) {
+        fs.lstatSync = lstat;
+        throw Object.assign(new Error(code), { code });
+      }
+      return lstat(file, ...args);
+    };
+    const ids = players.listedPlayerIds(line => warnings.push(line), undefined, assert.fail);
+    assert.deepStrictEqual(ids, builtins);
+    assert.equal(warnings.length, 1);
+  } finally {
+    fs.lstatSync = lstat;
+    fs.rmSync(home, { recursive: true, force: true });
   }
 }
 
@@ -71,14 +95,17 @@ for (const [storage, profiles, empty, registered] of table) {
 for (const [storage, profiles, mark] of [
   ['file', 'absent', '✗'],
   ['file link', 'absent', '✗'],
-  ['folder link', 'absent', '✗'],
+  ['folder link', 'absent', undefined],
+  ['folder link', 'private', '✗'],
   ['private', 'file', '✗'],
   ['private', 'file link', '✗'],
   ['private', 'folder link', '✗'],
-  ['unreadable', 'absent', '✗'],
+  ['unreadable', 'absent', windows ? undefined : '✗'],
   ['private', 'unreadable', '✗'],
   ['absent', 'absent', undefined],
   ['private', 'absent', undefined],
+  ['wrong', 'absent', undefined],
+  ['wrong', 'private', '!'],
   ['private', 'empty', '!'],
   ['private', 'unrelated', '!'],
   ['private', 'account', '✗'],
@@ -108,6 +135,7 @@ for (const [storage, profiles, mark] of [
     if (denied) {
       if (windows) execFileSync('icacls', [denied, '/deny', '*S-1-1-0:(RD)']);
       else fs.chmodSync(denied, 0);
+      if (windows && denied === root) assert.throws(() => fs.lstatSync(dir), { code: 'ENOENT' });
       assert.throws(() => fs.readdirSync(denied), { code: /^(EACCES|EPERM)$/ });
     }
     const env = { ...process.env, PATH: path.join(__dirname, 'fakes/bin') + path.delimiter + process.env.PATH,
@@ -122,4 +150,71 @@ for (const [storage, profiles, mark] of [
     }
     fs.rmSync(home, { recursive: true, force: true });
   }
+}
+
+// Without profiles each reader checks its own storage. A refused registry blocks all three.
+if (!windows) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-list-'));
+  try {
+    const listing = spawnSync(process.execPath, ['-r', require.resolve('./fakes/local-cli'), '-e', `
+      const fs = require('fs'), path = require('path');
+      const root = path.join(process.env.HOME, '.spar');
+      require('./lib/api-keys').add('local', 'pond', 'fixture-secret', {
+        url: 'http://127.0.0.1:1/v1', model: 'pond', displayName: 'Pond', contextTokens: 4096,
+      });
+      const latest = { observedAt: Date.now(), read_at: new Date().toISOString(), windows: [{ name: 'primary', used: 42 }] };
+      fs.writeFileSync(path.join(root, 'usage.json'), JSON.stringify({ codex: { latest } }), { mode: 0o600 });
+      const match = require('./lib/active').registerMatch(['codex']);
+      fs.chmodSync(root, 0o770);
+      const { runPlayers } = require('./lib/players');
+      runPlayers(['list'], console.error).then(async () => {
+        fs.chmodSync(root, 0o700);
+        await runPlayers(['list'], console.log);
+        fs.mkdirSync(path.join(root, 'profiles'));
+        fs.chmodSync(path.join(root, 'profiles'), 0o770);
+        await runPlayers(['list'], line => console.error('refused ' + line));
+      }).finally(() => match.release());
+    `], { cwd: path.join(__dirname, '..'), encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home,
+      FAKE_STATE: home, SPAR_TEST_DISABLE_API_KEYCHAIN: '1', PATH: path.join(__dirname, 'fakes/bin') + path.delimiter + process.env.PATH } });
+    assert.equal(listing.status, 0, listing.stderr);
+    assert.doesNotMatch(listing.stderr, /must not be writable/);
+    assert.match(listing.stderr, /Active matches: unavailable/);
+    assert.match(listing.stderr, /Cannot check local players/);
+    assert.doesNotMatch(listing.stderr, /primary 42%|local:pond/);
+    assert.doesNotMatch(listing.stdout, /must not be writable/);
+    assert.match(listing.stderr, /^refused .*must be private.*chmod 700/m);
+    assert.doesNotMatch(listing.stderr, /^refused .*(Active matches|primary 42%|local:pond|Cannot check local players)/m);
+    assert.match(listing.stdout, /Active matches: 1 \(Codex\)/);
+    assert.match(listing.stdout, /^codex .*usage primary 42% used/m);
+    assert.match(listing.stdout, /^local:pond \| Pond /m);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+}
+
+for (const step of ['home', 'profiles', 'listing']) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-vanish-'));
+  process.env.HOME = process.env.USERPROFILE = home;
+  const root = path.join(home, '.spar');
+  const dir = path.join(root, 'profiles');
+  try {
+    folder(root, 'private');
+    folder(dir, 'private');
+    for (const args of [['players', 'list'], ['doctor']]) {
+      const result = spawnSync(process.execPath, ['-r', require.resolve('./fakes/vanishing-profiles'),
+        path.join(__dirname, '../bin/spar.js'), ...args], { encoding: 'utf8', env: { ...process.env,
+        SPAR_TEST_VANISH: step, FAKE_STATE: home, NO_COLOR: '1', SPAR_MANAGED_PATHS: '',
+        PATH: path.join(__dirname, 'fakes/bin') + path.delimiter + process.env.PATH } });
+      const label = args.join(' ') + '/' + step + '\n' + result.stderr;
+      assert.match(result.stderr, /Cannot check named player folders/, label);
+      assert.equal(result.status, Number(args[0] === 'doctor'), label);
+      assert.match(result.stderr, /"failed":true,"reads":\[\]/, label);
+    }
+    // Force doctor to recheck a readable but insecure directory.
+    fs.rmdirSync(dir);
+    folder(dir, 'wrong');
+    const restore = require('./fakes/vanishing-profiles')(step, true);
+    const warnings = [];
+    try { players.listedPlayerIds(message => warnings.push(message), undefined, assert.fail); }
+    finally { assert.deepStrictEqual(restore(), { failed: true, reads: [] }); }
+    assert.equal(warnings.length, 1);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 }

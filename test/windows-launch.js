@@ -258,12 +258,16 @@ module.exports = function windowsLaunchTests({ ok, run }) {
         const blocked = state === 'named';
         assert.equal(doc.status, blocked ? 1 : 0, doc.stderr);
         const line = doc.stderr.split(/\r?\n/).find(text => text.includes('%USERPROFILE%\\.spar'));
+        if (state === 'absent') {
+          assert.equal(line, undefined, doc.stderr);
+          continue;
+        }
         assert.ok(line?.startsWith(blocked ? '  ✗ ' : '  ! '), doc.stderr);
         assert.match(line, acl === 'extra' ? /Everyone has read and execute.*icacls.*remove:g/
           : /access list.*Security.*SYSTEM.*Administrators/i);
       }
     }
-    ok('Windows doctor warns about .spar permissions and fails only for a blocked named player');
+    ok('Windows doctor ignores absent profiles, warns for an empty registry and fails for blocked accounts');
     const nodeLine = execPath => `  Node for npm shims: ${process.version} (${execPath})`;
     assert.deepEqual(doctorLines('win32'), [
       nodeLine(process.execPath),

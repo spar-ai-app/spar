@@ -20,7 +20,7 @@ module.exports = function fakeWindows() {
       require('../../lib/players').clearWindowsAclCacheForTest();
     }
   };
-  const state = { account, acls, setAcl };
+  const state = { account, acls, setAcl, checks: [] };
   const summary = '\r\n\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n';
   const { spawnSync } = require('child_process');
   require('child_process').spawnSync = (file, args, options) => {
@@ -29,6 +29,7 @@ module.exports = function fakeWindows() {
     if (file.endsWith('whoami.exe')) return { status: 0, stdout: account + '\r\n', stderr: '' };
     assert.ok(file.endsWith('icacls.exe'));
     const [dir, ...flags] = args;
+    if (!flags.length) state.checks.push(dir);
     if (flags.length && state.failGrant) return { status: 5, stdout: '', stderr: 'Access is denied.' };
     if (flags.length) {
       assert.deepEqual(flags, ['/inheritance:r', '/grant:r', account + ':(OI)(CI)F',
@@ -57,6 +58,16 @@ async function main() {
     fake = module.exports();
   }
   const { runPlayers } = require('../../lib/players');
+  if (fake) {
+    fs.mkdirSync(spar, { mode: 0o700 });
+    fake.setAcl(spar, ' ' + fake.account + ':(F)\r\n    NT AUTHORITY\\Authenticated Users:(I)(RX)');
+    const lines = [];
+    await runPlayers(['list'], line => lines.push(line));
+    assert.match(lines.join('\n'), /^Active matches: 0$/m);
+    assert.ok(!fake.checks.includes(spar), fake.checks.join('\n'));
+    fake.acls.delete(spar);
+    fs.rmSync(spar, { recursive: true });
+  }
   await runPlayers(['add', 'codex', 'work'], () => {});
   const { openHub, addAccount, addProject, grant } = require('../../lib/hub/store');
   const { initialize, runScope } = require('../../lib/hub/runs');
@@ -94,6 +105,14 @@ async function main() {
     assert.match(item.reason, pattern);
   }
   try {
+    for (const step of ['home', 'profiles', 'listing']) {
+      const restore = require('./vanishing-profiles')(step);
+      let result;
+      try { result = JSON.parse(await call('spar_list_players', { limit: 100 })); }
+      finally { assert.deepEqual(restore(), { failed: true, reads: [] }, step); }
+      assert.match(result.warning, /Cannot check named player folders/);
+      assert.deepEqual(result.items.map(item => item.id), ['claude', 'gemini', 'codex']);
+    }
     await check(/not set up on this computer/, 'codex@missing');
     const lstat = fs.lstatSync;
     fs.lstatSync = (file, ...args) => {
@@ -142,7 +161,7 @@ async function main() {
         assert.equal(output.filter(line => line.includes('/remove:g')).length, 1);
         for (const id of ['claude', 'codex', 'gemini']) assert.ok(output.some(line => line.startsWith(id + ' |')));
         assert.ok(!output.some(line => line.includes('@work')));
-        assert.deepEqual(reads, []);
+        assert.deepEqual(reads, [profiles]);
       }
       if (fake) {
         fake.setAcl(spar, undefined);

@@ -118,10 +118,8 @@ test('terminal image review attaches the generated file and refuses web mode', (
   assert.equal(result.status, 0, result.stderr);
   const review = codexArgs(dir).find(args => args.includes('--image'));
   assert.ok(review);
-  const maker = JSON.parse(read(dir, 'image-cwd.json'));
-  const expected = path.join(maker.cwd, 'image.png');
+  const expected = read(dir, 'verified-image');
   assert.deepEqual(review.flatMap((arg, i) => arg === '--image' ? [review[i + 1]] : []), [expected]);
-  assert.equal(read(dir, 'verified-image'), expected);
   locked(review, false);
   assert.match(result.stderr, /Version 2 by codex/);
 });

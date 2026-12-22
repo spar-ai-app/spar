@@ -260,9 +260,11 @@ async function doctor() {
     if (signed === false) { if (!a.optional) ok = false; ui.say(`  ${a.optional ? c.dim('·') : c.red('✗')} ${a.name}: ${ver}, but not signed in. ${c.dim(`Run: ${a.login}`)}`); }
     else ui.say(`  ${c.green('✓')} ${a.name}: ${ver}${signed ? c.dim(' · signed in') : c.dim(` · sign-in unknown (sign in: ${a.login})`)}`);
   }
-  const usage = require('../lib/usage').createUsage();
   const warn = message => { ok = false; ui.say(`  ${c.red('✗')} ${message}`); };
-  const ids = listedPlayerIds(warn, undefined, message => ui.say(`  ${c.yellow('!')} ${message}`));
+  let blocked = false;
+  const ids = listedPlayerIds(message => { blocked = true; warn(message); }, undefined, message => ui.say(`  ${c.yellow('!')} ${message}`));
+  if (blocked) return 1;
+  const usage = require('../lib/usage').createUsage();
   for (const id of ids) {
     let fallback;
     try { fallback = await playerUsageFallback(player(id)); }
