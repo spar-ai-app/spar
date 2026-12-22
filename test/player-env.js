@@ -296,6 +296,7 @@ function inventory(transform = source => source) {
   other('remote/funnel', 'exec:file exec:file', 'Tailscale');
   other('remote/tunnel', "exec:'cloudflared' spawn:'cloudflared' spawn:file", 'Cloudflare tunnel');
   other('run', "spawn:'taskkill' spawnSync:'taskkill'", 'Windows process cleanup');
+  other('run', "spawnSync:'/bin/ps'", 'group and state of running processes, with fixed arguments');
   player('run', 'spawnSync:nodeOnPath', 'Node launcher check',
     "nodeOnPath, ['-p', 'process.execPath'], { cwd: '/', env: stripLoaders(playerEnv()), encoding: 'utf8', timeout: 20000 })");
   player('run', "spawnSync:'/usr/bin/sandbox-exec'", 'direct Gemini probe',

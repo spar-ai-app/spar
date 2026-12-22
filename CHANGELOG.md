@@ -15,6 +15,9 @@
 - Local code matches check settings once, before checking replacement players or Gemini passes. They report missing write scope, a missing reviewer or too few turns.
 
 - A one-turn code match can start with an unused Gemini seat even after an update. The report explains why spar left the code pass unchecked. If Gemini could play, run `spar runs probe gemini-code` on the Mac after updating.
+- Closing a macOS terminal during a scoped turn no longer hangs spar while it opens the terminal for cleanup.
+
+- Stopping a --write-scope turn waits for the player and its children, checks the edits and warns if cleanup fails or exceeds ten seconds plus at most one process group check. A stop during a successful commit keeps that commit and the stop exit code.
 
 - Paid API replies keep their settled cost and show a warning if the spend log entry fails. Replaying failed settlements counts each overrun once, even after 50 entries or a restart.
 

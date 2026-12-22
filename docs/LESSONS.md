@@ -5,6 +5,8 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Resetting Git helpers leaves earlier environment values readable. Test what each child inherits as well as what Git uses.
 - Test doctor exit status with missing, empty and populated profile folders when ~/.spar permissions fail.
 - Keep listing warnings separate from player discovery. Check for the profiles folder before enforcing storage permissions in playerIds().
+- Check for a stop before looking up a finished commit, including on failed turns. Check the clock after synchronous probes because they block timers.
+- Wait for the player group before checking scoped edits. A closed output pipe alone does not mean all writers have stopped.
 - Keep staged tests inside the host test profile. A reviewer with file or command tools can expose private data even when it only runs tests.
 - Test Windows CLI lookup through the shared launcher and pass PowerShell split arguments separately in CLI tests.
 - Verify rollback against both snapshots, including absent targets.
@@ -399,3 +401,4 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - A pseudo-terminal can have both TTY flags set inside an AI session. Check session markers for guard edits.
 - Check SQLite query plans on large histories. Selecting only IDs from a view can still scan every message body page.
 - Preserve the reason for a player lookup failure. A folder privacy refusal does not tell you whether the account exists.
+- Open scoped output streams before registering stop handlers. On macOS a first access after terminal hangup can block even the cleanup timer.
