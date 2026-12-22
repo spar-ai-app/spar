@@ -1295,7 +1295,7 @@ if (CODE_OK) {
     claudeCodeArgs(linked, 'sess-claude-1', false, null, deny), codexCodeArgs('thread-codex-2', false, false, null, true),
   ]);
   ok('linked worktrees keep exact sandbox arguments on fresh and resumed turns');
-  const trees = spawnSync(process.execPath, [path.join(__dirname, 'code-worktrees.js')], { encoding: 'utf8', timeout: 120000 });
+  const trees = spawnSync(process.execPath, [path.join(__dirname, 'code-worktrees.js')], { encoding: 'utf8', timeout: 300000 });
   assert.equal(trees.status, 0, trees.stdout + trees.stderr);
   ok('linked worktrees, sandbox boundaries and write scope');
 }

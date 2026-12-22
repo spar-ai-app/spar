@@ -2,7 +2,11 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Keep staged tests inside the host test profile. A reviewer with file or command tools can expose private data even when it only runs tests.
 - Test Windows CLI lookup through the shared launcher and pass PowerShell split arguments separately in CLI tests.
+- Verify rollback against both snapshots, including absent targets.
+- Pin npm project and user settings alongside lifecycle scripts.
+- Distinguish sandbox denial from test assertions before offering a repair.
 - Codex 0.179 reports host disablement once per session in an item.completed error. Require one stderr router line per completed exec, even across chunks.
 - For exec turns, retain unreadable and unterminated stdout through final validation and check nested objects and arrays for outcomes.
 - Check the empty working folder after both locked Codex probe turns, including web off.
@@ -376,3 +380,5 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 >>>>>>> origin/main
 - Check both top-level and nested Codex tool calls with web on and off. A disabled host alone does not prove a tool is absent.
 - A host-disabled diagnostic covers one exec call. Match refusals by call id or stream order and never count the same refusal twice across stdout and stderr.
+
+- Git stores only the executable distinction for regular files. Check filesystem special bits separately and use `git ls-files -v -s` for assume-unchanged and skip-worktree flags.

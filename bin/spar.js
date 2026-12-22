@@ -884,7 +884,9 @@ async function main() {
   }
   if (seated.some(id => id.startsWith('local:'))) {
     try {
-      if (o.code) throw new Error(require('../lib/local-player').codeRefusal);
+      if (o.code && (!o.writeScope || missing || o.turns === 1 || seated.every(id => id.startsWith('local:')))) {
+        throw new Error('Local players can only play chat without --write-scope and an explicit non-local reviewer for at least two turns.');
+      }
       o.clean = apiKeys.localRedactor();
       task = o.clean(task);
       o.localAgents = {};
@@ -1152,7 +1154,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   if (o.code) {
     const { error } = checkProfiles([o.left, o.right], { keepKeys: o.keepKeys });
     if (error) { ui.say(c.red('  ' + error)); return refuse('same_account'); }
-    const config = apiKeys.selectorProvider(o.left) ?? apiKeys.selectorProvider(o.right);
+    const config = [o.left, o.right].map(apiKeys.selectorProvider).find(provider => provider && provider.billing !== 'local');
     if (config) {
       ui.say(c.red(`  ${config.player.codeRefusal}`));
       return refuse('unsupported_code_player');
