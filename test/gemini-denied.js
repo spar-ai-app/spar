@@ -10,7 +10,7 @@ const { spawn } = require('node:child_process');
 Object.defineProperty(process, 'platform', { value: 'darwin' });
 const run = require('../lib/run');
 run.pinCli('agy');
-run.pinnedScript = () => false;   // the fake agy is a script
+require('./fakes/agy-program');
 // Replaced before lib/agents loads, since it keeps its own reference to runCli.
 run.runCli = (bin, args, options) => new Promise((resolve, reject) => {
   if (bin !== 'agy') { reject(new Error(`unexpected launch of ${bin}`)); return; }

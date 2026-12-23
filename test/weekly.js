@@ -114,7 +114,9 @@ async function weekly(ok, run, claudeConfig, concurrency = 4) {
   }
   if (mac) {
     group('Gemini with no turn', 85, async ({ cwd, launch }) => {
-      const replaced = await launch(['--code', '--auto', '--right', 'gemini', '--turns', '1', 'Write'], { cwd });
+      // spar checks the agy file even when Gemini gets no turn.
+      const env = { NODE_OPTIONS: '--require ' + JSON.stringify(require.resolve('./fakes/agy-program')) };
+      const replaced = await launch(['--code', '--auto', '--right', 'gemini', '--turns', '1', 'Write'], { cwd, env });
       assert.equal(replaced.status, 0, replaced.stderr);
       assert.match(replaced.log, /^codex /);
       assert.match(replaced.stderr, /Gemini gets no turn/);

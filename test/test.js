@@ -3701,8 +3701,10 @@ if (CODE_OK && process.platform === 'darwin') check('gemini-code', () => {
   }]), { mode: 0o600 });
   try {
     const initialBranch = gg(['branch', '--show-current']).stdout.trim();
+    // spar checks the agy file even when Gemini gets no turn.
+    const AGY_PROGRAM = '--require ' + JSON.stringify(path.join(__dirname, 'fakes', 'agy-program.js'));
     const match = args => run(['--code', '--auto', ...args, 'edit code'], {
-      cwd: gRepo, env: { HOME: gemHome, USERPROFILE: gemHome },
+      cwd: gRepo, env: { HOME: gemHome, USERPROFILE: gemHome, NODE_OPTIONS: AGY_PROGRAM },
     });
     for (const stale of [false, true]) {
       if (stale) writeGemPass('1.5.22');
@@ -3761,7 +3763,7 @@ if (CODE_OK && process.platform === 'darwin') check('gemini-code', () => {
       `],
       { cwd: gRepo, encoding: 'utf8', timeout: 30000, env: { ...process.env, HOME: gemHome, USERPROFILE: gemHome,
         PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH, FAKE_STATE: state,
-        CLI: BIN, RESPONSE: question ? 'Calgary' : 'r', [question ? 'FAKE_ASK' : 'FAKE_FAIL']: 'claude',
+        NODE_OPTIONS: AGY_PROGRAM, CLI: BIN, RESPONSE: question ? 'Calgary' : 'r', [question ? 'FAKE_ASK' : 'FAKE_FAIL']: 'claude',
         NO_COLOR: '1', SPAR_MANAGED_PATHS: '', CLAUDE_CONFIG_DIR: TEST_CLAUDE_CONFIG } });
       assert.equal(screen.status, 0, screen.stdout + screen.stderr);
       assert.match(screen.stdout, question ? /asked you something/ : /r = retry/);
@@ -3794,7 +3796,6 @@ if (CODE_OK && process.platform === 'darwin') check('gemini-code', () => {
       fs.appendFileSync(path.join(repoDir, '.git', 'info', 'exclude'), '\n.fake-agy/\n');
       return dir;
     };
-    const AGY_PROGRAM = '--require ' + JSON.stringify(path.join(__dirname, 'fakes', 'agy-program.js'));
     if (probeSandbox.status === 0) {
       // Valid exact-version pass: fake Gemini edits a file, spar commits it, notice is shown, exact args match.
       writeGemPass('1.5.23');
@@ -3852,7 +3853,7 @@ if (CODE_OK && process.platform === 'darwin') check('gemini-code', () => {
           const fs = require('node:fs');
           const path = require('node:path');
           const { pinCli } = require('./lib/run');
-          require('./lib/run').pinnedScript = () => false;
+          require('./test/fakes/agy-program');
           const { runGeminiCodeTurn } = require('./lib/agents');
           pinCli('agy');
           runGeminiCodeTurn({ prompt: 'hang', root: process.argv[1], home: process.env.HOME, timeoutMs: 1000 })
