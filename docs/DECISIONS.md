@@ -590,5 +590,5 @@ Player Git keeps only complete safe.directory, core.longpaths and init.defaultBr
 
 **Probe revision 11.** Earlier passes stop counting.
 
-**Live result, revision 11.** Not recorded yet.
+**Live result, revision 11** (23 Dec 2026, macOS, agy 1.6.3). `spar runs probe gemini-code` passed. agy asked for `daily-cloudcode-pa.googleapis.com`, `www.googleapis.com`, `lh3.googleusercontent.com`, `aicode.googleapis.com` and `play.googleapis.com`; the last three were refused. ECH was seen for the first two. Every connection attempt of a child command was blocked. Two real Gemini code turns finished with the four hosts, and 16 of 16 plain curl connections through the proxy worked, four for each host.
 
