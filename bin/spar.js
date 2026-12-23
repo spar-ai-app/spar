@@ -108,6 +108,9 @@ const HELP = `
     spar sync signin <provider> [<label>]   sign a paused spar-app chat sync in again
     spar sync resume <label>                resume a paused spar-app chat sync
     spar sync notify                        post a notification for a newly paused chat sync
+    spar history show <id>                 read messages and see which files are held
+    spar history status                    show held messages and attachments
+    spar history release <id> | --source <source> | --account=<account> [--yes]
     spar hub init                           create the local continuity store
     spar account attachments-missing <label> [--limit N] [--after ID] --json
     spar account remove <label>             remove an unused hub account
@@ -355,13 +358,11 @@ async function doctor() {
     }
   }
   const hub = require('../lib/hub/store');
-  if (hub.sqlite()) {
+  if (!process.env.SPAR_PLAYER && hub.sqlite()) {
     try {
       const db = hub.openHubReadOnly();
       try {
-        for (const row of require('../lib/hub/quarantine').counts(db)) {
-          ui.say(`  History ${row.source}: ${row.held} quarantined, ${row.ready} released`);
-        }
+        require('../lib/hub/quarantine').status(db, line => ui.say('  ' + line));
       } finally { db.close(); }
     } catch (error) {
       if (!error.message.startsWith('No continuity hub')) ui.say('  Could not count history. ' + error.message);

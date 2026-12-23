@@ -973,7 +973,7 @@ module.exports = async function testRuns(ok) {
       {
         // A finished relay record with CLI players, with times, IDs and local paths stripped.
         const { matchDetails } = require('../lib/hub/matches');
-        const record = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id));
+        const record = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id), -1, 0, false);
         const strip = JSON.stringify(record, (key, value) => {
           if (['host', 'spar_version', 'revision', 'updated_at', 'writer', 'last_output_at'].includes(key)) return undefined;
           if (typeof value !== 'string') return value;
@@ -1176,7 +1176,7 @@ module.exports = async function testRuns(ok) {
       fs.writeFileSync(path.join(root, 'agy-breach-once'), '');
       const retried = await tool('consult', { ...consultArgs, wait_seconds: 0 });
       await until(tool, retried.run_id, 'completed');
-      const recovered = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(retried.run_id));
+      const recovered = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(retried.run_id), -1, 0, false);
       const [discarded, fresh] = recovered.turns[0].attempts;
       assert.equal(discarded.error_code, 'tool_lockdown');
       assert.match(discarded.error, /read_file/);
@@ -1206,7 +1206,7 @@ module.exports = async function testRuns(ok) {
       await until(refreshTool, longGemini.run_id, 'completed');
       const offlineResult = await refreshTool('get_run_result', { run_id: longGemini.run_id });
       assert.ok(offlineResult.notices.includes(offlineNotice));
-      const geminiRecord = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(longGemini.run_id));
+      const geminiRecord = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(longGemini.run_id), -1, 0, false);
       const fullPrompt = fs.readFileSync(path.join(root, 'agy-connector-prompt.txt'), 'utf8');
       assert.match(fullPrompt, /^Answer as Gemini in a chat\./);
       assert.ok(fullPrompt.includes('梟'.repeat(32_000)));
@@ -1268,7 +1268,7 @@ module.exports = async function testRuns(ok) {
         const retry = await until(authClient.tool, started.run_id, 'completed');
         assert.equal(retry.turns[0].tool_errors, undefined);
         const row = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(retry.run_id);
-        const attempts = matchDetails(db, row).turns[0].attempts;
+        const attempts = matchDetails(db, row, -1, 0, false).turns[0].attempts;
         assert.deepEqual(attempts.map(attempt => [attempt.error_code, attempt.tool_errors]),
           [['lockdown_unverified', { web_search: 1 }], [undefined, undefined]]);
       } finally {
@@ -1293,7 +1293,7 @@ module.exports = async function testRuns(ok) {
       assert.equal((await tool('start_run', { plan_id: plan.plan_id, wait_seconds: 0 })).status, 'running');
       await until(tool, plan.plan_id, 'completed');
       const record = require('../lib/hub/matches').matchDetails(db,
-        db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id));
+        db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id), -1, 0, false);
       assert.deepEqual(record.notices, [notice, recallWeb, standardNotice]);
       assert.equal(record.warnings, undefined);
       assert.equal((await tool('get_run_result', { run_id: plan.plan_id })).warnings, undefined);
@@ -1311,7 +1311,7 @@ module.exports = async function testRuns(ok) {
     };
     if (canRunClaude) {
       const readRecord = id => require('../lib/hub/matches').matchDetails(db,
-        db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(id));
+        db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(id), -1, 0, false);
       // Web runs get search only. WebFetch is never offered, so a caller cannot aim the player at a loopback or LAN address.
       const before = launches().length;
       fs.writeFileSync(failVersion + '.pending', '');
@@ -1342,7 +1342,7 @@ module.exports = async function testRuns(ok) {
         const outcome = await settle(run_id);
         assert.deepEqual([outcome.status, outcome.message, outcome.reply], ['guarded_stop', 'player produced no answer', undefined]);
         const [{ attempts }] = require('../lib/hub/matches').matchDetails(db,
-          db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(run_id)).turns;
+          db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(run_id), -1, 0, false).turns;
         assert.equal(attempts.length, 1);
         assert.equal(attempts[0].error_code, 'guarded_stop');
         assert.equal(launches().length, launchesBefore + 1);
@@ -2208,7 +2208,7 @@ module.exports = async function testRuns(ok) {
         assert.equal(savedModel.turns[0].model, 'Finch.2');
         assert.equal(launches().at(-1)[1][launches().at(-1)[1].indexOf('-m') + 1], 'Finch.2');
         const { matchDetails } = require('../lib/hub/matches');
-        const storedModel = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(modelRun.run_id));
+        const storedModel = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(modelRun.run_id), -1, 0, false);
         assert.equal(storedModel.players[0].requested_model, 'Finch.2');
         const fastModel = await oneCall.tool('run', { task: 'Check', players: ['claude:River-X', 'codex:Finch.2'], wait_seconds: 15, progress: false });
         assert.equal(fastModel.status, 'completed', JSON.stringify(fastModel));
@@ -2240,7 +2240,7 @@ module.exports = async function testRuns(ok) {
         await until(oneCall.tool, empty.run_id, 'error');
         fs.unlinkSync(missing);
         const saved = require('../lib/hub/matches').matchDetails(db,
-          db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(empty.run_id));
+          db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(empty.run_id), -1, 0, false);
         assert.equal(saved.outcome.error_code, 'codex_search_missing');
         assert.match(saved.warnings.join(' '), /Codex reported no web_search items/);
         assert.equal(saved.turns[0].attempts[0].reply, undefined);
@@ -2423,12 +2423,12 @@ module.exports = async function testRuns(ok) {
       record.artifacts = [made, fileArtifact(path.join(root, 'src.js'), Buffer.from('const key = "' + secret + '";'), true)];
       saveMatch(db, record);
       const row = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(record.id);
-      assert.equal(matchDetails(db, row).artifacts.length, 2);
+      assert.equal(matchDetails(db, row, -1, 0, false).artifacts.length, 2);
       // Once stored, the match record lets go of the copied bytes and text. Saving again changes nothing.
       assert.ok(record.artifacts.every(artifact => !('bytes' in artifact) && !('text' in artifact)));
       assert.ok(made.bytes && made.text);
       saveMatch(db, record);
-      assert.equal(matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(record.id)).artifacts.length, 2);
+      assert.equal(matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(record.id), -1, 0, false).artifacts.length, 2);
       artifactMatch = record.id;
     }
     {
@@ -2477,11 +2477,11 @@ module.exports = async function testRuns(ok) {
         const statement = db.prepare(sql);
         return /count\(\*\) AS total/.test(sql) ? { get: (...values) => ({ total: statement.get(...values).total + by }) } : statement;
       } });
-      assert.equal(matchDetails(db, row, 1, 0).turns.length, 1);
-      assert.equal(matchDetails(db, row, 1, 0).has_more, true);
-      const late = matchDetails(skewed(1), row, 2, 0);
+      assert.equal(matchDetails(db, row, 1, 0, false).turns.length, 1);
+      assert.equal(matchDetails(db, row, 1, 0, false).has_more, true);
+      const late = matchDetails(skewed(1), row, 2, 0, false);
       assert.deepEqual([late.turns.length, late.has_more, late.next_offset], [2, false, null]);
-      const early = matchDetails(skewed(-1), row, 1, 0);
+      const early = matchDetails(skewed(-1), row, 1, 0, false);
       assert.deepEqual([early.turns.length, early.has_more, early.next_offset], [1, true, 1]);
     }
     ok('match pages stay exact when the turn count changes between the two queries');
@@ -2514,7 +2514,7 @@ module.exports = async function testRuns(ok) {
       // A page of no rows can never advance, so it is refused. A save inside a transaction that then rolls
       // back keeps the file copies in memory, because the hub does not hold them.
       const row = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(artifactMatch);
-      await guard('a zero-row page never advances', () => assert.throws(() => matchDetails(db, row, 0, 0), /page size/));
+      await guard('a zero-row page never advances', () => assert.throws(() => matchDetails(db, row, 0, 0, false), /page size/));
       const undone = startMatch({ left: 'claude', right: 'codex', files: [], turns: 1, models: {}, efforts: {} }, 'Rolled back', false);
       undone.artifacts = [fileArtifact(path.join(root, 'undone.md'), Buffer.from('# Rolled back copy'), true)];
       assert.throws(() => transaction(db, () => { saveMatch(db, undone, true); throw new Error('undo'); }), /undo/);
@@ -2522,7 +2522,7 @@ module.exports = async function testRuns(ok) {
       await guard('a rolled-back save drops its file copies', () => {
         assert.ok(undone.artifacts[0].bytes && undone.artifacts[0].text);
         saveMatch(db, undone);
-        assert.equal(matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(undone.id)).artifacts?.length, 1);
+        assert.equal(matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(undone.id), -1, 0, false).artifacts?.length, 1);
       });
     }
     assert.deepEqual(gaps, [], 'Each name is a gap that is still open.');

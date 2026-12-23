@@ -213,7 +213,7 @@ async function testSyncReview(ok) {
         const listed = await runsOnly('spar_list_runs', {});
         assert.ok(listed.isError || JSON.parse(listed.content[0].text).items.length === 0);
         const desktop = require('../lib/hub/mcp-tools').createTools(mac, { id: local }, { local: true, connector: {} });
-        assert.equal((await desktop.get('spar_get_run').run(args)).ran_on, 'other device');
+        await assert.rejects(desktop.get('spar_get_run').run(args), /held/);
         const value = async (name, args) => {
           const result = await call(name, args);
           assert.equal(result.isError, undefined, result.content[0].text);
@@ -221,16 +221,27 @@ async function testSyncReview(ok) {
         };
         const received = findMatch(mac, run.id).id;
         assert.equal(require('../lib/hub/quarantine').marker(pc, run.id).trust, 'released');
-        assert.equal((await value('spar_get_conversation', { conversation: received })).trust, 'quarantined');
-        assert.equal((await value('spar_search_history', { query: 'Fixture reply' })).items[0].trust, 'quarantined');
-        assert.equal((await value('spar_resume_context', { conversation: received })).trust, 'quarantined');
+        assert.equal(require('../lib/hub/quarantine').marker(mac, received).trust, 'quarantined');
+        for (const tool of ['spar_get_conversation', 'spar_resume_context']) {
+          const hidden = await call(tool, { conversation: received });
+          assert.equal(hidden.isError, true);
+          assert.deepEqual(hidden, await call(tool, { conversation: 'absent' }));
+        }
+        assert.deepEqual((await value('spar_search_history', { query: 'Fixture reply' })).items, []);
         assert.equal((await call('spar_history_release', { conversation: received })).isError, true);
+        assert.equal((await call('spar_get_run_result', args)).isError, true);
+        require('../lib/hub/quarantine').release(mac, received);
+        for (const tool of ['spar_get_conversation', 'spar_resume_context']) {
+          assert.equal((await value(tool, { conversation: received })).trust, 'released');
+        }
+        assert.equal((await desktop.get('spar_get_run').run(args)).ran_on, 'other device');
         assert.equal((await value('spar_list_runs', {})).items[0].run_id, run.id);
         assert.equal((await value('spar_get_run', args)).ran_on, 'other device');
         const result = await value('spar_get_run_result', args);
         assert.equal(result.ran_on, 'other device');
         assert.equal(result.reply, 'Fixture reply');
 
+        const storedTask = run.task;
         run.task = 'Revised PC fixture';
         run.revision++;
         pc.prepare('UPDATE matches SET raw_json = ? WHERE id = ?').run(JSON.stringify(run), run.id);
@@ -243,7 +254,7 @@ async function testSyncReview(ok) {
         } });
         assert.equal(readDuringSync.length, 2);
         for (const read of await Promise.all(readDuringSync)) assert.equal(read.ran_on, 'other device');
-        assert.deepEqual(column(mac, "SELECT json_extract(raw_json, '$.task') FROM matches"), [run.task]);
+        assert.deepEqual(column(mac, "SELECT json_extract(raw_json, '$.task') FROM matches"), [storedTask]);
         assert.deepEqual(column(mac, "SELECT json_extract(raw_json, '$.revision') FROM matches"), [run.revision]);
 
         const reverse = startMatch({ code: true, files: [], models: {}, efforts: {} }, 'Mac fixture', false);

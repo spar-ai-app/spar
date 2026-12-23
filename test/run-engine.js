@@ -848,7 +848,7 @@ module.exports = async function testRunEngine(ok) {
       ctx.save = () => saveMatch(db, ctx.record);
       await runFast(ctx);
       const row = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(ctx.record.id);
-      const details = matchDetails(db, row);
+      const details = matchDetails(db, row, -1, 0, false);
       assert.deepEqual(details.turns.map(turn => turn.round), [1, 1, 2]);
       for (const turn of details.turns) {
         assert.ok(!Number.isNaN(Date.parse(turn.started_at)) && !Number.isNaN(Date.parse(turn.ended_at)));

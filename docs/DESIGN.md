@@ -55,6 +55,221 @@ Not changed: `geminiConnectorHome` refuses a home that already exists. Both call
 **Tests.** `test/gemini-network.js` (part `gemini-network`): the proxy refuses requests without the token, other hosts, other ports, addresses and names that resolve to a private address. Under the real sandbox a stand-in agy reaches only the proxy and its command gets EPERM for every target. The proxy ends with the turn, and its loss fails the turn even when agy still exits normally. A command cannot start agy or a second `sandbox-exec`, and a name lookup gets no answer. All of it runs again with the owner's proxy variables set to a listener that must stay silent. `test/connector-probe.js`: the probe fails when either rule set leaks and is not tested when the proxy is out of reach.
 
 **Next piece.** The same allowlist for Gemini, Claude and Codex chat turns needs the confined player users (CT-6a-2) and their live gate.
+## 2026-12-22 History upgrades and release records
+
+- Use the shared source in quarantine and search for all accounts and providers on PC, terminal, chat connectors, phone and remote. Check legacy labels, indexed lookups and exact release membership without changing grants.
+- Let terminal owners select a checkpoint during both preview and confirmation. Check colliding IDs in both orders and keep player references filtered.
+- Store file and checkpoint totals by release row in the same transaction. Test old four-value inserts and mixed audit output. Older writers can ignore the new table.
+
+## 2026-12-22 History privacy audit
+
+Acceptance covers the terminal, PC, local chat connector, remote and phone, and pinned recall across accounts and providers. Owners retain stored selection dates. Tests in title-access.js and history-files.js cover mixed match headers, reversed dates, held checkpoints, cancellation, confirmation and concurrent changes. The two-process index test is in save-locked.js.
+
+The final pass checks four shared rules across these surfaces. Rule A uses the earliest readable message date and segment ID for segment order. Rule B takes models only from assistant messages. Rule C builds filtered headers from approved fields and readable dates, including on sync. Rule D binds approval to every file ID and revision. Test held first messages, unlabeled synced prompts, mixed and full headers, moved and deleted files, and returned branch edits in title-access, history-files and hub-sync. Preserve stored tasks and restrict original updates to validated branch decisions and higher revisions. No schema change.
+
+### A. Separate trust decisions from displayed rows
+
+| Place | Table or condition | Result |
+| --- | --- | --- |
+| recall.pinRecall | main.messages and main.conversations supply filtered views | Right |
+| quarantine.historyQuery, counts, status, marker | main.messages for all trust rows, reader predicate for source | Fixed |
+| quarantine.localSelect, migrate, install, markRun, markArtifact | main.messages for local grants and revocation | Fixed |
+| quarantine.held, titleMessages, emptyLocalMatch, visibleTitle, heldTitles | main.messages and main.conversations for totals and original existence | Right |
+| quarantine.visibleRun, titleVisible, pendingCheckpoints | main.conversations for archive and checkpoint identity | Fixed |
+| quarantine.preview, release | main.messages for parents and moved items | Fixed |
+| quarantine.firstDate, latestDate, ownChat, displayTitle | reader messages for displayed dates and app evidence, main.messages for original first and title grants | Right |
+| continuity.resumeContext | main.messages for held count, reader messages for candidates, memories and files | Fixed |
+| continuity.showHistory | main.conversations for checkpoint ID collision, reader messages for output | Fixed |
+| continuity.getConversation, filterCheckpointSources, readCheckpoints, selectResume | reader conversations and messages for access, links and selection | Right |
+| continuity.visibleLink, messageView | filtered leaf, parent, branch checks, path walk and message rows | Right |
+| matches.findMatch, listMatches, summary, matchDetails | reader conversations, matchReader checks the full cache against the reader before using raw turns | Fixed |
+| matches.archiveHeader, archivedTurns | filtered messages for models, totals, replies and linked prompts | Right |
+| search.searchMessages, provenance, memoryLinks, searchMemory | reader rows for hits, sources and evidence, main.messages for held attachment count | Fixed |
+| runs.visibleRun caller, archivedDetails, details, list_runs | archive visibility via main identity, reader summaries and matchDetails | Right |
+| run-status | consumes filtered run records, no history table lookup | Right |
+| mcp-tools.findConversation, list_conversations, get_conversation, get_messages | reader views for fields, segment access, selectors and paging, marker and held totals exclude local-only messages remotely | Right |
+| mcp-tools.search_history, get_memory, search_memory, get_checkpoint, get_working_state, resume_context | search and continuity reader paths above | Right |
+
+### B. Activity and selection
+
+| Place | Date or choice | Result |
+| --- | --- | --- |
+| quarantine.firstDate, recall.pinRecall | original first compared with first readable, shared latest without artifacts | Right |
+| quarantine.latestDate | maximum of indexed newest readable rows per segment, creation only for empty local match | Fixed |
+| mcp-tools.findConversation, list_conversations | same projected latestDate, descending then ID before limit | Fixed |
+| continuity.selectResume, resumeContext candidates | latestDate then ID for project and title choices, remote omits private rows and artifacts, owner keeps updated_at and rowid | Fixed |
+| continuity.resumeContext held notices | unfiltered maximum for owner only | Right |
+| matches.listMatches | player latestDate then ID, owner created_at then ID | Fixed |
+| runs.list_runs | latest released activity then ID before limit, remote restrictions applied | Fixed |
+| continuity.readCheckpoints, readCheckpoint, latestCheckpoint, checkpointHistory | readable created_at then rowid descending, anonymous held notices last before paging, owner resume retains stored order | Fixed |
+| mcp-tools.get_checkpoint, get_working_state, recall.brief | shared checkpoint selection | Fixed |
+| continuity.resumeContext project fallback | a held chat checkpoint permits a readable project checkpoint for readers. Owner selection and notices retain stored order | Fixed |
+| matches.archiveHeader, matchDetails, archivedTurns | readable model by position, sequence for full records, readable prompt or reply time for mixed turns | Right |
+| continuity.messageView, showHistory, mcp-tools.get_conversation, get_messages | segment and message sequence within readable history | Right |
+| continuity.resumeContext reference messages, files, memories | readable message time, verified memory update time | Right |
+| search.filters, match, searchMessages, searchMemory | since and until on hit creation, score and rank then hit date and ID before paging | Right |
+| recall.brief history and memory hits | readable message creation or verified memory update after ranking | Right |
+| cli.account list, attachments-missing | maximum latestDate for players, stored dates for owner | Right |
+| runs.details, run-status | live timers and since cursors describe run events, no chat date choice | Right |
+| mcp-tools.save_conversation, list_projects, runs permission queries, continuity.selectResume project lookup | append position and quota, project name or ID, permission existence only | Right |
+
+On Node 25.3.0, a local connector listed 20 rows and resumed one project on 20,000 chats with 15 messages each, newest held. First calls took 104 and 91 ms before, 103 and 83 ms after. Reopening took 100 and 84 ms after. The optional history_activity index covers segment, date and message ID. Writable hubs install it alongside import_local. On Node 25.3.0 the first writable open of a synthetic hub with 20,000 chats and 300,000 messages took 181 ms including the history_activity build. Reopening took 5.7 ms. A second writer with zero busy timeout can open during the build and use the old schema until commit. No grant migration. Roll back the query changes together and drop history_activity if needed.
+
+### C. Effective file visibility
+
+| Place | Condition | Result |
+| --- | --- | --- |
+| quarantine.held, status | heldAttachment checks file and parent grants | Right |
+| quarantine.visibleText, searchable | one exact file match and no effective hold | Fixed |
+| quarantine.preview, cli.confirmRelease | heldAttachment with parent trust, quote each name before confirmation | Fixed |
+| quarantine.release | recheck preview fingerprints, keep a held parent and its files held if any file arrives or changes, heldAttachment for moves | Fixed |
+| continuity.showHistory, resumeContext | heldAttachment for labels, selection and file payloads | Fixed |
+| matches.matchDetails | heldAttachment for artifact notes and player filter | Fixed |
+| search.searchMessages | heldAttachment for labels, file results and hidden counts | Fixed |
+| owner.exportCanonical | heldAttachment with exported parent trust | Fixed |
+| history-files.install, quarantine.markArtifact, store schema check | initialize or reset grants, grant proven local file, check installation only | Right |
+
+### D. Reader checks
+
+Check that file copies stay hidden without suppressing live progress or raw turns. Verify on two hubs that a fully private timeline uses the conversation creation date and a returned outcome preserves the original models, dates and count. Exercise the owner prompt during a project move and refuse account removal before a player can learn whether data exists.
+
+Acceptance covers terminal and PC, chat connectors, remote, phone, web and pinned recall for every account and provider. Test released and mixed matches, raw and synced turns, links, paging and release races in test/title-access.js. No migration. Revert the reader and preview changes together to roll back.
+
+R1 excludes held material. R2 keeps local-only messages on this computer for remote, phone, web and remote recall readers, except for direct replies and progress on the starting account. History and recall stay filtered even for that app. R3 protects another account's private app saves. R4 covers existence, title, dates, order, counts and models. R5 removes machine and path metadata remotely. Project instructions, independently approved memory and quoted user text are separate inputs. The local terminal columns refer to players. Owners retain inspection and release notices. Tool names include the wire prefix. Remote dispatch runs through buildRemoteTools and createMcpHandler. Existing anonymous hold notices describe pending approvals. heldTitles, held and resumeContext exclude local-only rows from remote notices.
+
+| Output | R1 | R2 | R3 | R4 | R5 |
+| --- | --- | --- | --- | --- | --- |
+| spar_list_conversations | readerTitle | readerMessage | ownMessage | firstDate, latestDate, summary, B readerModel, C archiveHeader | withoutSourceFolders, summary |
+| spar_get_conversation | findConversation, matchDetails | readerMessage, matchReader | ownMessage, segmentAccess | firstDate, latestDate, archivedTurns, pagedRows, A segmentDate, B readerModel, C archiveHeader | withoutLocalDetails, withoutSourceFolders |
+| spar_get_messages | messageView, visibleText | readerMessage, visibleLink | ownMessage | segmentAccess, messageView, pagedRows, A segmentDate, B readerModel | withoutSourceFolders |
+| spar_search_history | searchMessages, visibleText | sharedMessage | readableMessage | match, searchPage, B readerModel | withoutSourceFolders, searchMessages excludes attachments |
+| spar_search_memory | memoryLinks | memoryLinks | searchMemory, released | match, searchPage, readerTitle | withoutSourceFolders |
+| spar_get_memory | memoryLinks | memoryLinks | buildTools checks owner_account_id, released | memoryLinks, readerTitle | buildTools selects IDs and text |
+| spar_get_checkpoint | readCheckpoints | readerTitle, filterCheckpointSources | readableMessage | checkpointHistory, readCheckpoints | readCheckpoints |
+| spar_get_working_state | latestCheckpoint | readerTitle, filterCheckpointSources | readableMessage | readCheckpoints | readCheckpoints |
+| spar_resume_context | resumeContext, readCheckpoints | readerMessage, sharedMessage | selectResume, ownMessage | latestDate, messageView, selectResume, A segmentDate, B readerModel | readCheckpoints, fileEntries, withoutSourceFolders |
+| spar_save_conversation | none possible, save receipt | none possible, receipt only | buildTools scopes native ID by account | buildTools counts inserted rows | none possible, ID and count |
+| spar_create_checkpoint | findConversation | readerTitle | ownMessage | findConversation | none possible, new ID |
+| spar_append_segment | findConversation | readerTitle | ownMessage, appendSegment | findConversation | none possible, new ID |
+| spar_propose_memory | findConversation | readerTitle | ownMessage | findConversation | none possible, ID and status |
+| spar_propose_alias | none possible, alias receipt | none possible, local tool | none possible, alias input | none possible, no chat selector | none possible, local tool |
+| spar_list_projects | none possible, project grants | none possible, no messages | none possible, no chats | buildTools checks grants before paging | buildTools selects project fields |
+| spar_get_project | none possible, project instructions | none possible, no messages | none possible, no chats | getProject | none possible, project fields only |
+| spar_list_project_files | none possible, separate index | none possible, no messages | none possible, no chats | getProject, listFiles | listFiles selects relative paths |
+| spar_search_project_files | none possible, separate index | none possible, no messages | none possible, no chats | searchFiles | searchFiles removes root |
+| spar_read_project_file | none possible, separate index | none possible, no messages | none possible, no chats | getProject, resolveFile | readFile removes root |
+| spar_request_run_access | none possible, permission only | none possible, no messages | none possible, no chats | none possible, no history | remoteRunAccessTool |
+| generate_image | none possible, new prompt | none possible, no archived messages | none possible, new job | remoteImages | remoteImages |
+| spar_get_image | none possible, job result | none possible, no archive lookup | remoteImages checks job account | remoteImages | remoteImages |
+| spar_list_players | none possible, player inventory | none possible, no messages | none possible, no chats | listPlayers | listPlayers |
+| spar_plan_run | makePlan, recallScope | runContext, brief | recallScope, brief | makePlan, recallScope | makePlan, bindFiles |
+| Direct run reads and progress on desktop, phone and remote apps | Held turns stay hidden | Use connector_runs.account_id for unsynced matches unless connector_account names another account. The starting app may read its own released local-only replies | Current run grant required | Lists show synced archives only, B readerModel, C archiveHeader | Remote file and host restrictions remain |
+| spar_start_run | start, runContext, details | brief, matchReader, starting app may read its own released local-only replies | owned, brief | details, summarize, B readerModel, C archiveHeader | boundSummary, followResult |
+| spar_run | planStartWait, runContext | brief, matchReader, starting app may read its own released local-only replies | owned, brief | details, summarize, B readerModel, C archiveHeader | boundSummary, followResult |
+| spar_consult | planStartWait, runContext | brief, matchReader, starting app may read its own released local-only replies | owned, brief | details, summarize, B readerModel, C archiveHeader | boundSummary, followResult |
+| spar_list_runs | readerTitle | readerMessage, synced archives only, no starting app exception | archiveGrant, released | latestDate, summary, B readerModel, C archiveHeader | addRunTools selects run fields |
+| spar_get_run | owned, archivedDetails | matchReader, archivedTurns, starting app may read its own released local-only replies | owned, archiveGrant | details, summarize, followResult, B readerModel, C archiveHeader | boundSummary, followResult |
+| spar_get_run_events | details | matchReader, archivedTurns, starting app may read its own released local-only replies | owned, archiveGrant | details, replyPage, B readerModel, C archiveHeader | addRunTools selects event fields |
+| spar_get_run_result | details | matchReader, archivedTurns, starting app may read its own released local-only replies | owned, archiveGrant | resultReply, playerReplies, turnReplies, B readerModel, C archiveHeader | addRunTools selects result fields |
+| spar_cancel_run | owned | readerTitle, starting app may read its own released local-only replies | owned | owned, B readerModel, C archiveHeader | none possible, cancellation status |
+| Run wait and progress notifications | details | matchReader, starting app may read its own released local-only replies | owned, archiveGrant | summarize, reportWait, B readerModel, C archiveHeader | reportWait, boundSummary |
+| Live connector reply | start, runContext | brief, starting app may read its own released local-only replies | owned, recallScope | details, ownerView, B readerModel, C archiveHeader | followResult |
+| Recall brief and topic notices | brief, searchable, readCheckpoint | brief uses sharedMessage for connectors | historyGrant, released | brief, relevant | brief selects text and labels |
+| Pinned recall tools | pinRecall, createTools | createTools with remote enabled | pinRecall pins access_grants | firstDate, latestDate, readerTitle, A segmentDate, B readerModel, C archiveHeader | withoutSourceFolders |
+| Recall lookup log and counts | pinRecall, callTool | pinRecall | pinRecall | callTool, noteLookups, recallLine | none possible, local log |
+| Resume package | resumeContext, messageView | readerMessage, sharedMessage | selectResume, readableMessage | selectResume, readCheckpoints, messageView, A segmentDate, B readerModel | readCheckpoints, fileEntries |
+| Resume references | filterCheckpointSources | sharedMessage, readerTitle | readableMessage | filterCheckpointSources | filterCheckpointSources restricts IDs |
+| Resume attachments | heldAttachment | sharedMessage, withoutArtifacts | released | resumeContext, fileEntries | fileEntries takes basename |
+| Match artifacts and notes | matchDetails, heldAttachment | matchDetails omits remote notes | released | matchReader, B readerModel, C archiveHeader | withoutLocalDetails |
+| Raw attempts and unlaunched turns | matchReader | matchReader checks prompts and replies, excluding match artifacts | matchDetails, released | matchDetails, archivedTurns, B readerModel, C archiveHeader | withoutLocalDetails |
+| Search attachment names and notes | searchMessages, heldAttachment | buildTools disables attachments | released | searchMessages | none possible, local search only |
+| Paused sync notices | none possible, sync state | none possible, no messages | none possible, no app text | websyncNotices, limitNotices | pausedNotice, withNotices |
+| Unknown chat or segment errors | findConversation, segmentAccess | readerTitle, readerMessage | historyScope, ownMessage | unknown, heldTitles | callTool |
+| Unknown run and result paging errors | owned, archivedDetails | readerTitle, matchReader | owned, archiveGrant | unknownRun, turnReplies | callTool |
+| Resume denial and grant hints | selectResume | readerTitle | historyScope | selectResume, heldTitles | callTool |
+| Database and validation errors | callTool | none possible, no results | none possible, no lookup rows | databaseMessage, validateValue | callTool and createMcpHandler.settle mask internal errors |
+| Owner release and omitted reference notices | confirmRelease, resumeContext owner checks | none possible, terminal only | none possible, owner only | D file IDs and revisions for release notices | none possible, terminal only |
+| spar with recall | prepareRecall, brief | pinRecall for lookup tools, none possible for local brief | released, pinRecall | brief, recallLine | none possible, terminal only |
+| spar --code with recall | prepareRecall, brief | pinRecall for lookup tools, none possible for local brief | released, pinRecall | brief, recallLine | none possible, terminal only |
+| spar plan planner | none possible, runPlan disables recall | none possible, no archive | none possible, no archive | none possible, no archive | none possible, terminal only |
+| spar mcp | createTools | none possible, local stdio | historyScope, ownMessage | createTools delegates to tool rows above | none possible, local stdio |
+| spar mcp --recall | pinRecall | readerMessage | pinRecall | latestDate, readerTitle, A segmentDate, B readerModel, C archiveHeader | createTools with remote enabled |
+| spar remote | buildRemoteTools | createTools with remote enabled | historyScope, owned | createMcpHandler delegates to tool rows above | createMcpHandler, withoutSourceFolders |
+| spar status | none possible, guard events | none possible, terminal only | none possible, no messages | run-guards.status reports trips only | none possible, terminal only |
+| spar runs status | none possible, guard events | none possible, terminal only | none possible, no messages | run-guards.status reports trips only | none possible, terminal only |
+| spar grant | none possible, permission receipt | none possible, terminal only | none possible, no chat contents | grant | none possible, terminal only |
+| spar grant revoke | none possible, permission receipt | none possible, terminal only | none possible, no chat contents | runHub | none possible, terminal only |
+| spar alias add | none possible, alias record | none possible, terminal only | none possible, no chat contents | saveAlias | none possible, terminal only |
+| spar alias verify | none possible, alias record | none possible, terminal only | none possible, no chat contents | changeAlias | none possible, terminal only |
+| spar alias remove | none possible, alias record | none possible, terminal only | none possible, no chat contents | changeAlias | none possible, terminal only |
+| spar alias list | none possible, alias records | none possible, terminal only | none possible, no app messages | runHub orders aliases | none possible, terminal only |
+| spar sync notify | none possible, service state | none possible, terminal only | none possible, no chat contents | notify, pausedNotice | none possible, terminal only |
+| spar sync signin | none possible, service state | none possible, terminal only | none possible, no chat contents | runSync matches accounts | none possible, terminal only |
+| spar sync resume | none possible, service state | none possible, terminal only | none possible, no chat contents | runSync matches accounts | none possible, terminal only |
+| spar project add | none possible, new ID | none possible, terminal only | none possible, no chat contents | addProject | none possible, terminal only |
+| spar project folder add | none possible, folder setting | none possible, terminal only | none possible, no chat contents | addFolder | none possible, terminal only |
+| spar project folder remove | none possible, folder setting | none possible, terminal only | none possible, no chat contents | removeFolder | none possible, terminal only |
+| spar project folder list | none possible, distinct file index | none possible, terminal only | none possible, no chat contents | listFolders | none possible, terminal only |
+| spar project files scan | none possible, distinct file index | none possible, terminal only | none possible, no chat contents | scanFiles | none possible, terminal only |
+| spar history show | showHistory, messageView | none possible, terminal only | released | titleVisible, messageView, B readerModel | none possible, terminal only |
+| spar history matches | visibleTitle | none possible, terminal only | released | listMatches, latestDate, summary, B readerModel, C archiveHeader | none possible, terminal only |
+| spar history match | findMatch, matchDetails | none possible, terminal only | released | titleVisible, archivedTurns, B readerModel, C archiveHeader | none possible, terminal only |
+| spar history match --outcome | findMatch | none possible, terminal only | visibleTitle | changeOutcome, findMatch | none possible, terminal only |
+| spar history match --delete | findMatch | none possible, terminal only | visibleTitle | findMatch, deleteConversation | none possible, terminal only |
+| spar history delete | titleVisible | none possible, terminal only | visibleTitle | runHub, deleteConversation | none possible, terminal only |
+| spar history search | searchMessages, searchable | none possible, terminal only | released | match, searchMessages, B readerModel | none possible, terminal only |
+| spar memory search | memoryLinks | none possible, terminal only | searchMemory, released | memoryLinks, match | none possible, terminal only |
+| spar history resume | resumeContext | none possible, terminal only | released | selectResume, latestDate, A segmentDate, B readerModel | none possible, terminal only |
+| spar resume | resumeContext | none possible, terminal only | selectResume, released | latestDate, readCheckpoints, A segmentDate, B readerModel | none possible, terminal only |
+| spar checkpoint save | createCheckpoint | none possible, terminal only | titleVisible | createCheckpoint | none possible, terminal only |
+| spar runs audit | visibleRun, matchDetails | none possible, terminal only | released | runOwner, B readerModel, C archiveHeader | none possible, terminal only |
+| spar runs audit with run ID | visibleRun, matchDetails | none possible, terminal only | released | runOwner, archivedTurns, B readerModel, C archiveHeader | none possible, terminal only |
+| spar account add | none possible, new ID | none possible, terminal only | none possible, account setting | addAccount | none possible, terminal only |
+| spar account remove and refusal | removeAccount | none possible, terminal only | removeAccount refuses players before looking up the account or counting data | removeAccount | none possible, terminal only |
+| spar account list | latestDate | none possible, terminal only | released | latestDate | none possible, terminal only |
+| spar account attachments-missing | runHub blocks players | none possible, terminal only | runHub blocks players | none possible, owner report | none possible, terminal only |
+| spar history status | runHub suppresses for players | none possible, terminal only | runHub | none possible, owner notices | none possible, terminal only |
+| spar history release | confirmRelease blocks players | none possible, terminal only | confirmRelease | preview, release, D file IDs and revisions | none possible, terminal only |
+| spar doctor history notices | doctor checks SPAR_PLAYER | none possible, terminal only | doctor | none possible, owner notices | none possible, terminal only |
+| spar hub export | runHub blocks players | none possible, local export | runHub | none possible, owner export | none possible, local export |
+| spar memory correct | none possible, replacement receipt | none possible, terminal only | none possible, no app text | changeMemory | none possible, terminal only |
+| spar memory delete | none possible, deletion receipt | none possible, terminal only | none possible, no app text | changeMemory | none possible, terminal only |
+| spar memory verify | none possible, status receipt | none possible, terminal only | none possible, no app text | changeMemory | none possible, terminal only |
+| spar memory reject | none possible, status receipt | none possible, terminal only | none possible, no app text | changeMemory | none possible, terminal only |
+| spar history import | none possible, input receipt | none possible, terminal only | none possible, input receipt | importCanonical counts input writes | none possible, terminal only |
+| spar history capture | none possible, capture receipt | none possible, terminal only | none possible, capture receipt | captureClaudeCode, captureCodex, captureGemini | none possible, terminal only |
+| spar history autocapture | none possible, service state | none possible, terminal only | none possible, service state | none possible, no chat selectors | none possible, terminal only |
+| spar history cross-account-resume | none possible, setting only | none possible, terminal only | none possible, setting only | none possible, no chat selector | none possible, terminal only |
+| spar hub init | none possible, installation state | none possible, terminal only | none possible, installation state | none possible, no chat fields | none possible, terminal only |
+| spar hub rebuild-index | none possible, completion flag | none possible, terminal only | none possible, completion flag | none possible, no chat fields | none possible, terminal only |
+| spar hub compact | none possible, storage size | none possible, terminal only | none possible, storage size | none possible, no chat fields | none possible, terminal only |
+| spar hub status | none possible, storage size | none possible, terminal only | none possible, storage size | none possible, no chat fields | none possible, terminal only |
+| spar hub redact | none possible, operation report | none possible, terminal only | none possible, replacement totals | none possible, no chat fields | none possible, terminal only |
+| spar hub sync init | none possible, setup receipt | outgoing | none possible, owner replication | configure | none possible, local setup |
+| spar hub sync join | none possible, setup receipt | none possible, pairing only | none possible, pairing only | interactiveSync | none possible, local setup |
+| spar hub sync pair | none possible, pairing only | none possible, pairing only | none possible, pairing only | interactiveSync | none possible, local setup |
+| spar hub sync restore | none possible, restore receipt | none possible, local restore | none possible, owner restore | restore | none possible, local restore |
+| spar hub sync leave | none possible, sync settings | none possible, terminal only | none possible, sync settings | leave | none possible, terminal only |
+| spar hub sync on | none possible, sync settings | none possible, terminal only | none possible, sync settings | setEnabled | none possible, terminal only |
+| spar hub sync off | none possible, sync settings | none possible, terminal only | none possible, sync settings | setEnabled | none possible, terminal only |
+| spar hub sync compact | none possible, transfer receipt | outgoing, eligible | none possible, owner replication | wireMatch, wireRow, readerDates, B readerModel, C archiveHeader | wireRow, matchHeader |
+| spar hub sync rotate | none possible, transfer receipt | outgoing, eligible | none possible, owner replication | wireMatch, wireRow, readerDates, B readerModel, C archiveHeader | wireRow, matchHeader |
+| spar hub sync status | none possible, transfer state | none possible, terminal only | none possible, transfer state | none possible, no reader results | none possible, terminal only |
+| spar hub sync now | none possible, transfer receipt | outgoing, eligible | none possible, owner replication | wireMatch, wireRow, readerDates, B readerModel, C archiveHeader | wireRow, matchHeader |
+| Owner sync snapshot and subsequent batches | none possible, owner replica retains holds locally | snapshotPage, outgoing, wireMatch | none possible, owner replica | wireMatch, wireRow, readerDates, B readerModel, C archiveHeader | wireRow, matchHeader |
+| Synced file payloads | none possible, owner replica | eligible | none possible, owner replica | eligible, indexPage | eligible excludes match files |
+
+The preview hashes each project and its current grant recipients. Readers also check current grants. Confirmation binds the objects that select the grants. A project move preserves stored approvals and makes a pending confirmation stale. A fresh preview can approve the new selection.
+
+| Change during confirmation | What preview compares |
+| --- | --- |
+| Conversation or project move | Conversation ID and current project_id for every message and its files, including source-wide previews |
+| Project recipients | audience hashes the project ID and the granted account IDs and providers in account ID order for messages, files and checkpoints. Stored checkpoint approvals use only the row revision. |
+| Relink, account, provider, native ID, source or title | Segment ID, provider_account_id, imported_from and source plus history_revision updated by history-files.install and history_segment |
+| App ownership and sharing | Account, import keys for segment and message, capture_run and incoming origin match ownMessage. The cross-account resume setting controls selection at read time. |
+| Mark or unmark local-only | Membership in local_only_messages on the message and every file parent |
+| File edit, move, deletion or arrival | Rule D compares every file ID and revision in ID order, including files already granted. A change keeps the held parent and its files held. |
+| Checkpoint project, conversation, account and source links | fingerprintOf hashes the entire checkpoint including project_id, conversation_id, created_by_account_id and source_refs. pendingCheckpoints requires the same conversation project. release counts a still-held checkpoint that moved out of selection. filterCheckpointSources rechecks links at read time. |
 
 ## 2026-12-22 Windows files that disappear during permission checks
 
@@ -68,6 +283,129 @@ Not changed: `geminiConnectorHome` refuses a home that already exists. Both call
 - The local diagnostic runs in a terminal on macOS, Linux and Windows, independent of provider or account. PC chat, connector, phone and remote have no replay entry point.
 - Let the trace opt into sync wait codes. Count actual pauses by site and fixed reason in JSON and the table. Keep the same retry limits and surface thrown faults immediately. No storage change.
 - Test temporary and persistent waits, unknown text and codes, peer and publish in test/lock-trace.js. Revert the trace and sync option together to roll back.
+
+## 2026-12-22 Checkpoint references
+
+For all providers and accounts, title-access compares PC terminal player, local chat connector, phone/remote connector, pinned recall and run brief replies for held, other-project, deleted and invented IDs. Keep checkpoint text and readable links. Test both owner terminal resume commands too. Filter every package to readable IDs in the same project. Show omitted references on owner stderr and all stored references in owner history show by checkpoint ID. Explain source_refs and files in both connector schemas and checkpoint save help. Read-time change only.
+
+## 2026-12-22 Local history after sync changes
+
+- For terminal players, local and remote connectors and pinned recall, history-titles checks chat creation in display order. Keep the stored time if the first message is readable, otherwise use the first readable message time or null. Owners keep the stored time. Title access stays unchanged.
+- Across PC terminal, chat connector, phone and remote for every account and provider, test local app saves by account and origin, immutable message text, checkpoint origin and writer, readable dates and reference filtering. Keep held choices on owner stderr. Keep checkpoint text and readable references.
+- Record device IDs locally with config changes without raising the schema version. Test repeated leave, restart and rotation. Recover IDs from retained local key records. After older versions remove those records, the outbox and raw key files lack device IDs and shared journals list peers too. Unknown origins stay held, with a neutral title on later local appends.
+
+## 2026-12-22 Growing chats
+
+- Keep message releases on repeat import, capture and sync. Guard parent writes and replace the old segment trigger on open so moving the leaf alone preserves releases.
+- Across PC terminal, chat connector, phone and remote for all accounts and providers, check released history, hidden leaf IDs and owner counts in hub and quarantine tests.
+
+## 2026-12-22 Final held history checks
+
+- Show held project checkpoints separately to terminal owners. Reuse revision preview and release by checkpoint ID. No migration. Cover returned edits, mixed references and changed approvals in title-access.
+
+## 2026-12-22 Held history release gate
+
+- Terminal players on PC, local connectors and remote or phone apps on every account and provider see only readable segments, activity dates and checkpoint links. Owner selection stays intact. Held choices go to stderr, outside the handoff. Doctor counts are owner-only.
+- Sync marks incoming messages in history_revision. A chat saved by an account on A stays stored on B with text and title held until local release. Indexed sync_versions and import keys identify older copies. Without these records we cannot distinguish a legacy incoming row from a local save. Preserve access for its saving account.
+- edccd29d returned checkpoint fields without approval. Conversation release now confirms imported and synced checkpoints by content hash in a device-local checkpoint_trust table created on first approval. Changed rows stay held. Project-only checkpoints use their own ID for release. Local saves remain readable.
+- test/title-access.js covers the six cases, including pinned recall, checkpoint edits during confirmation and both connector modes.
+
+## 2026-12-22 Saved app chats
+
+- Local PC and phone or remote connectors with history grants can list, open, resume, search and read their own messages before release. Other accounts and terminal players keep release checks. Local connectors and terminal players need cross-account resume enabled for any chat with another account’s segment. Reading and searching their own messages still works. Remote grants keep their existing scope.
+- edccd29d saves one spar-app segment with provider_account_id, hashed native IDs and no import_keys for segment or message. Import records map source_id to local_id by type. Reject imported segments and messages and revisions attributed to another capture run. A conversation import key or sibling disqualifies the title. The upgrade leaves history_revision absent for old messages. Title edits create revisions, replacing any app-title marker. Later saves have capture_run app but no title marker. Project a neutral title when evidence is missing. Read only, no migration.
+- Test old rows before and after append, replacement, mixed segments and second account in chat-capture. Check remote-private, run-access and quarantine.
+
+## 2026-12-22 Owner selection and player history
+
+- On terminal and PC, keep owner selection and order. Send held choices to stderr and show released dates in JSON. Keep marks and build released-only packages. Check Wren owner commands and Rowan player reads across accounts and providers on terminal, chat connector, phone and remote. No storage change.
+- Players must never receive held text, titles, native titles, aliases, file names or contents, IDs, models, dates, times or confirmation of a named or numbered chat. Count held items only in readable projects.
+- Equal-time order, numbering gaps, query duration, page boundaries and generic withholding notices are harmless.
+- Classify all tool parameters in title-access.js. Plan and run IDs select account operations, so the held selector matrix does not apply. Compare another account with an unknown ID separately.
+
+## 2026-12-22 Conversation titles
+
+- Round two uses released neighbours for timing, models and positions on terminal, PC, spar players and local and phone connectors. Rowan compares real process and validated tool answers for held and absent selectors across paging and views. No storage changes.
+- Round one checks mixed match and run titles independently of turn and file releases. Compare held and missing selectors before validation on terminal, PC, spar players, local and phone connectors. Unreadable projects must leave answers unchanged. Omit totals without a grant.
+- Terminal, PC, local and phone connectors and spar players across accounts and providers must filter before matching, ranking or paging. Keep granted project names and owner reads.
+- Share an indexed release check in quarantine.js. Include empty local matches. Revoke sibling releases and pending previews on native title edits. Keep attachment policy unchanged.
+- Compare missing and held selectors, show scoped totals and preserve owner selection. Test Elm selectors, Larch triggers, Lantern choices, Hazel and Poplar packages and the list plan.
+
+## 2026-12-22 Release review round two
+
+- Both resume commands on terminal and PC keep account checks and package only released history. Count held messages and files. Give owners history show and release commands. Mark held rows in history show. Player, chat connector, phone and remote readers across accounts and providers require each item's grant.
+- Install revocation triggers on existing and fresh hubs. Recheck moved items during confirmation. Only the local match writer renews grants after updating its own rows.
+- Match copied artifact text by checksum and path identity. Ambiguous or missing evidence leaves a neutral message and excludes indexed text.
+- Test Poplar concurrent edits, Grove siblings, both resume commands and equal sync-stage states. No wire changes. Revoked grants require owner review again.
+
+### Release checks by rule
+
+Paths are under `test/`.
+
+| Rule | Focused evidence |
+| --- | --- |
+| 1. Separate attachment grants | history-files.js:21,61,225 covers Fern late files, Cedar edits and Grove siblings. |
+| 2. Local run proof | history-files.js:63-75 checks Grove after a late save. quarantine-round.js:42 checks Fern imported and synced runs. |
+| 3. Confirmation snapshot | history-files.js:29,161,204 checks Willow arrivals, Poplar edits during the prompt and a file moved out of scope. |
+| 4. Source counts | history-files.js:116 checks Poplar forged imported_from values against the export count. |
+| 5. Upgrade | history-files.js:95-96 checks a Maple v12 insert from a separate SQLite connection, the status sentence and Grove grants. |
+| 6. Readers and sync | quarantine.js:70-133 covers recall. history-files.js:21,42,161-199,225 covers connectors, working state, search, both resumes, show, export and file reads. hub-sync.js:285, hub-sync-transfer.js:149 and hub-sync-stage.js:67 check device-local release and equal states before and after approval. |
+| 7. Indexed writes | save-locked.js:15 and history-files.js:249 inspect the actual markRun and markArtifact query plans. |
+
+### Writers and release triggers
+
+Paths are in lib/hub unless otherwise stated. Trigger definitions are in quarantine.js and history-files.js.
+
+| Writers | Release effect in the same transaction |
+| --- | --- |
+| capture.js:195, capture-gemini.js:79, import.js:209, mcp-tools.js:162, lib/remote/state.js:507, sync-data.js:641, matches.js:174, artifacts.js:94 | Message inserts fire history_insert and history_new_revision. Only matches and artifacts call markRun after insert. |
+| import.js:201, matches.js:173, owner.js:76, sync-data.js:641 on update | history_revoke clears the message grant and history_message_revision changes the revision. history_edit also covers content and segment moves. Only matches.js renews the prompt grant through markRun. The store.js parent backfill predates grants. |
+| import, sync-data, owner redaction and any title, segment or provider account edit | history_conversations_revision, history_conversation_segments_revision and history_provider_accounts_revision revoke and revise affected messages. Existing history_title and history_segment also revoke on title and relationship changes. |
+| artifacts.js:106, import.js:241,253,257, owner.js:76, sync-stage.js:294,297 | history_file_new starts held. history_file_edit clears the file grant on updates. Only saveArtifacts calls markArtifact after writing the local file. |
+| import-payload.js:332, import.js:264, sync-stage.js:256,264 | history_attachment_chunks_INSERT, UPDATE and DELETE clear the affected file grants, including both sides of a move. |
+| artifacts.js:86,87 including import, sync-stage.js:280-283, sync-merge.js:71,72, owner.js:25 | history_artifact_sources_INSERT, UPDATE and DELETE cover links. history_artifact_blobs_INSERT, UPDATE and DELETE cover stored bytes by link and checksum. |
+| capture-gemini.js:88-91, owner.js:192,193, sync-data.js removal and sync-merge.js:84 | Foreign key cascades delete grants with the message or file. Reinsertion starts held. |
+
+## 2026-12-22 Saved history release
+
+- Keep owner terminal reads complete and marked. Filter player history, recall, local and remote chat, phone, resume, working state, messages, files and search on every account.
+- Install device-only attachment grants and revision triggers in history-files.js on writable open. Backfill only proven local artifacts. Keep v12 readable and keep grants off the wire.
+- Group by recorded capture or account evidence. Snapshot IDs and revisions before prompting. Recheck under one write lock and report changes.
+- Test Fern file edits, Hazel source claims, Willow confirmation races, migration, reader visibility and indexed writes. Cancellation writes no grants. Older readers need upgrading for enforcement.
+
+### Title reader report
+
+Paths use `lib/hub/` and `test/`. The list plan in history-titles.js:67 uses segments_by_conversation, messages_segment_created and the history_trust primary key. The release check in quarantine.js:143 runs before paging or ranking.
+
+| Reader | Code | Focused evidence |
+| --- | --- | --- |
+| Terminal and PC show, matches, search, both resumes and owner export | cli.js:365,368,381,426,444 and owner.js:246,249 | title-access.js:52,206, history-titles.js:28, history-files.js:153,166,177,205 |
+| Phrase, candidates, package and message provenance | continuity.js:165,222,230,239,266,292,326 | title-access.js:80,206,242, hub.js:747 and quarantine.js:132 |
+| Local and phone project list, conversation list, detail, segments, messages and resume | mcp-tools.js:118,213,239,245,273,284,288,301,382 with mcp.js:105,321 and lib/remote/bridge.js:152,418,490 | title-access.js:89,242, quarantine.js:91, remote.js:941 |
+| Working state, checkpoints and direct memory read use saved fields without joining titles | continuity.js:26,47 and mcp-tools.js:335,368,392 | history-titles.js:59 and hub.js:1014 |
+| Search, native provider and account aliases, memory evidence | search.js:26,28,33,487,513,517 | history-titles.js:65,83,88 and quarantine.js:88 |
+| Spar players, recall brief, suggestions and run source notices | recall.js:144,396,427,432 and runs.js:411,423 | quarantine.js:80,147 |
+| Match task, run detail, list and audit | matches.js:564,580,594,602,658, runs.js:1420,1745,2253, run-status.js:455 and run-owner.js:120,125,138 | title-access.js:64,110,180,242, history-titles.js:42, hub-sync.js:285 and remote.js:941 |
+
+Rowan checks pairing and order in matches.js:658 and message positions and links in continuity.js:111. Run durations, cursors and previous and next hints use those turns in run-status.js:134,160,164,392,403. Event totals and text offsets use runs.js:2278,2298. Search and recall cut excerpts from each hit in search.js:443 and recall.js:170. The CLI rejects paging flags on history match. Only start_run takes a plan ID.
+
+### Reader inventory for the release review
+
+Paths below are under `lib/hub/` unless indicated.
+
+| Surface | Readers |
+| --- | --- |
+| Terminal history and player commands | cli.js:364,367,370,421,440, matches.js:562,579,586,635 and search.js:479 |
+| Recall server, brief and full text for excerpts | recall.js:133,174,293,398,421 |
+| Local chat, remote chat and phone | mcp.js:321 and lib/remote/bridge.js:152 share mcp-tools.js:262,274,289,325,375 |
+| Message view, history show, resume and inline, chunked or retained files | continuity.js:99,238,251,402,452 |
+| Working state and checkpoints | mcp-tools.js:362,385 and continuity.js:44 read checkpoint fields without opening saved files |
+| Project file search and reads | mcp-tools.js:255 and files.js:212,244,284 read separately granted project folders |
+| Approved memory and references | search.js:509, mcp-tools.js:327, continuity.js:369 and recall.js:314 |
+| Run results, listing, recovery and owner audit | runs.js:1739,1752,2241, run-leases.js:142 and run-owner.js:123,135 |
+| Owner file inventory, redaction and export | cli.js:275,357 and owner.js:60,227,239,251 |
+| Sync identity, stored bytes and incoming copies | sync-data.js:33, sync-files.js:5,153,169, sync-transfer.js:62,85,103,115,283, sync-merge.js:68,80 and sync-stage.js:77,237,294 |
+| Release counts and preview | quarantine.js:100,107,112,137, cli.js:91 and bin/spar.js:360 |
 
 ## 2026-12-22 Stop command typos before a paid match
 

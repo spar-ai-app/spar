@@ -236,6 +236,7 @@ const connectorPaths = `
   const imported = importCanonical(db, file, null, true);
   if (imported.status !== 'completed') throw new Error(JSON.stringify(imported));
   grant(db, 'a1', 'p1');
+  for (const id of ['c1', 'c2']) require('./lib/hub/quarantine').release(db, id);
   const account = db.prepare("SELECT * FROM provider_accounts WHERE id = 'a1'").get();
   const read = remote => {
     const tools = createTools(db, account, { remote });

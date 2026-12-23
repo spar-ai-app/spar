@@ -96,7 +96,7 @@ function lateCommand(dir, turnNumber = 1, rejected = marker) {
 function cleanHistory(db, turnNumber = 1, rejected = marker) {
   const messages = db.prepare('SELECT * FROM messages').all();
   const row = db.prepare('SELECT * FROM matches').get();
-  const transcript = require('../lib/hub/matches').matchDetails(db, row);
+  const transcript = require('../lib/hub/matches').matchDetails(db, row, -1, 0, false);
   const attempts = transcript.turns[turnNumber - 1].attempts;
   assert.equal(attempts.length, 2);
   const [attempt] = attempts;
@@ -221,7 +221,7 @@ for (const web of [false, true]) {
     if (store.sqlite()) {
       const db = store.openHub(path.join(dir, 'hub'));
       try {
-        const match = require('../lib/hub/matches').matchDetails(db, db.prepare('SELECT * FROM matches').get());
+        const match = require('../lib/hub/matches').matchDetails(db, db.prepare('SELECT * FROM matches').get(), -1, 0, false);
         assert.equal(match.turns[0].attempts[0].prompt, read(dir, 'agy-prompt-1.txt'));
       } finally { db.close(); }
     }

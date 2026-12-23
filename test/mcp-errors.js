@@ -232,6 +232,7 @@ module.exports = async function testMcpErrors(ok, run) {
     await runs.call('spar_fixture_mode', { task: 'after-start' });
     const playsBefore = (await runs.call('spar_fixture_calls')).play;
     const started = await runs.call('spar_run', { task: 'Second orchard task', players: ['codex@three', 'codex@four'], turns: 2 });
+    assert.ok((await runs.call('spar_fixture_calls'))['after-start'] > 0, 'injected a read error after a player started');
     assert.match(started.error, /^The local hub database could not complete the request \(SQLITE_IOERR_SHORT_READ\)\./);
     assert.doesNotMatch(started.error, /fresh connection|kept trying/);
     await runs.call('spar_fixture_mode', { task: 'off' });

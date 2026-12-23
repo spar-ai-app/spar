@@ -546,7 +546,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     keys.edit('auto', provider, 'cedar', 'on');
     assert.equal(skipped.status, 'completed', JSON.stringify(skipped));
     assert.ok(skipped.notices.some(notice => /Auto-pick is off for the planned API key/.test(notice)));
-    const skipRecord = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(skipPlan.plan_id));
+    const skipRecord = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(skipPlan.plan_id), -1, 0, false);
     assert.deepEqual(skipRecord.players.map(player => player.id), ['codex', other + '@cedar', fable]);
     assert.deepEqual(skipRecord.key_bindings.map(binding => binding?.id ?? null),
       [null, keys.resolve(provider, 'cedar').id, keys.resolve(provider, 'cedar').id]);
@@ -606,7 +606,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     assert.equal(removedState.calls, originalCalls + 2);
     assert.equal(ledgerState(originalLedger).calls, originalCalls + 2);
     assert.deepEqual(ledgerState(alternateLedger), alternateBefore);
-    const record = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(pinnedRun.run_id));
+    const record = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(pinnedRun.run_id), -1, 0, false);
     assert.deepEqual(record.key_bindings.map(binding => binding.id), [cedarKey.id, cedarKey.id]);
     // An owner opening the hub recovers an orphaned run for audit without replaying it.
     db.prepare("UPDATE matches SET raw_json = json_remove(json_set(raw_json, '$.status', 'running'), '$.outcome', '$.ended_at') WHERE id = ?")
@@ -677,7 +677,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
       for (const [player, billing] of [['codex', 'subscription'], ['local:reef', 'local']]) {
         const run = await invoke('consult', player);
         assert.equal(run.status, 'completed', JSON.stringify(run));
-        const saved = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(run.run_id));
+        const saved = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(run.run_id), -1, 0, false);
         assert.equal(saved.turns[0].attempts.at(-1).billing, billing);
       }
       assert.equal(requests.length, beforePaid + 2);
@@ -728,11 +728,11 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     await new Promise(resolve => setTimeout(resolve, 30));
   }
   assert.equal(status, 'completed', JSON.stringify(matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?')
-    .get(plan.plan_id)).turns));
+    .get(plan.plan_id), -1, 0, false).turns));
   const result = call('get_run_result', { run_id: plan.plan_id });
   assert.equal(result.reply, reply);
   assert.deepEqual(result.billing, ['api_budget']);
-  const record = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id));
+  const record = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id), -1, 0, false);
   const [codexTurn, fableTurn] = record.turns.map(turn => turn.attempts.at(-1));
   assert.equal(codexTurn.billing, 'subscription');
   assert.equal(fableTurn.billing, 'api_budget');
@@ -769,7 +769,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     await new Promise(resolve => setTimeout(resolve, 30));
   }
   assert.equal(failed.status, 'error', JSON.stringify(failed));
-  const failedAttempt = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(consult.run_id)).turns[0].attempts[0];
+  const failedAttempt = matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(consult.run_id), -1, 0, false).turns[0].attempts[0];
   const spentAfter = Math.round(JSON.parse(fs.readFileSync(budgetFile, 'utf8')).spent_usd * 1e9);
   assert.ok(failedAttempt.cost_usd > 0);
   assert.equal(Math.round(failedAttempt.cost_usd * 1e9), spentAfter - spentBefore);
@@ -863,7 +863,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     assert.match(result.reply, /\[redacted\]/);
     const row = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(run.run_id);
     assert.ok(safe(row.raw_json));
-    const attempt = matchDetails(db, row).turns[0].attempts[0];
+    const attempt = matchDetails(db, row, -1, 0, false).turns[0].attempts[0];
     assert.equal(attempt.key_alias, alias);
     assert.equal(attempt.cost_usd, actualCost * (alias === 'cedar' ? 2 : 1));
   }
@@ -905,7 +905,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     assert.equal(report.status, 'completed', JSON.stringify(report));
     const row = db.prepare('SELECT id, raw_json FROM matches WHERE id = ?').get(planned.plan_id);
     assert.ok(safe(row.raw_json));
-    const attempts = matchDetails(db, row).turns.flatMap(turn => turn.attempts);
+    const attempts = matchDetails(db, row, -1, 0, false).turns.flatMap(turn => turn.attempts);
     const paid = attempts.filter(attempt => attempt.billing === 'api_budget');
     assert.ok(paid.length);
     assert.ok(safe(JSON.stringify(attempts)));

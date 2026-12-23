@@ -565,6 +565,14 @@ async function testRemote(ok = console.log, { http = true } = {}) {
     assert.equal(parse(await tool(bToken, 'get_messages', { conversation: 'fake-harbor-chat', limit: 1 })).items[0].content,
       'Fictional message about Cloud Harbor');
     assert.deepEqual(parse(await tool(bToken, 'get_messages', { conversation: 'fake-harbor-chat', limit: 1, offset: 1 })).items, []);
+    // Add the large segments' messages after checking the original single-message page.
+    const harbor = openHub(synthetic, { synthetic: true });
+    try {
+      const message = harbor.prepare(`INSERT INTO messages (id, segment_id, position, role, content, created_at)
+        VALUES (?, ?, 0, 'user', 'Harbor', '2099-01-01T00:00:00.000Z')`);
+      for (const id of ['large-one', 'large-two', 'large-three']) message.run('harbor-' + id, id);
+      require('../lib/hub/quarantine').release(harbor, 'fake-harbor-chat');
+    } finally { harbor.close(); }
     const capped = await tool(bToken, 'get_conversation', { conversation: 'fake-harbor-chat' });
     assert.equal(capped.isError, true);
     assert.match(capped.content[0].text, /smaller limit/);
@@ -933,12 +941,25 @@ function testStaleToolList(parentHome, flags, ok) {
       VALUES (?, 'fake-orchard-chat', ?, ?, '2099-01-01T00:00:00.000Z', ?)`);
     for (let i = 1; i <= 4; i++) insertSeg.run(`cap-seg-${i}`, cidC, `cap-seg-${i}`, 'a'.repeat(7800));
     insertSeg.run('cap-seg-5', cidC, 'cap-seg-5', 'b'.repeat(100));
+    const capMessage = db.prepare(`INSERT INTO messages (id, segment_id, position, role, content, created_at)
+      VALUES (?, ?, 0, 'user', 'Orchard', '2099-01-01T00:00:00.000Z')`);
+    for (let i = 1; i <= 5; i++) capMessage.run(`cap-message-${i}`, `cap-seg-${i}`);
+    require('../lib/hub/quarantine').release(db, 'fake-orchard-chat');
     const measureClient = { id: cidC, name: 'Measure', last_used: new Date(nowMs).toISOString() };
     rpc(measureClient, 'tools/list');
+    const lookup = conversation => rpc(measureClient, 'tools/call', { name: 'spar_get_conversation', arguments: { conversation } }).parsed.result;
+    db.prepare("UPDATE conversations SET title='Marble' WHERE id='fake-orchard-chat'").run();
+    const heldChat = lookup('fake-orchard-chat');
+    assert.deepEqual(heldChat, lookup('absent'));
+    assert.match(heldChat.content[0].text, /1 held conversation/);
+    require('../lib/hub/quarantine').release(db, 'fake-orchard-chat');
+    assert.match(lookup('fake-orchard-chat').content[0].text, /Marble/);
+    ok('Marble phone bridge hides held identity and keeps the released title');
     const baseline = rpc(measureClient, 'tools/call', { name: 'spar_get_conversation', arguments: { conversation: 'fake-orchard-chat' } });
     const pad = (40_000 - 80) - baseline.raw.length + 100;
     assert.ok(pad > 0 && pad <= 8000, `unexpected pad ${pad}`);
     db.prepare('UPDATE conversation_segments SET native_title = ? WHERE id = ?').run('b'.repeat(pad), 'cap-seg-5');
+    require('../lib/hub/quarantine').release(db, 'fake-orchard-chat');
     const nearCapClient = { id: cidD, name: 'Near Cap', last_used: new Date(nowMs).toISOString() };
     const nearCap = rpc(nearCapClient, 'tools/call', { name: 'spar_get_conversation', arguments: { conversation: 'fake-orchard-chat' } });
     assert.notEqual(nearCap.parsed.result.isError, true);
@@ -950,11 +971,13 @@ function testStaleToolList(parentHome, flags, ok) {
     assert.deepEqual(smallAfterSkip.parsed.result.content[1], { type: 'text', text: expectedNote });
     // Same JS length as nearCap, but the encoded response now exceeds the bridge limit.
     db.prepare('UPDATE conversation_segments SET native_title = ? WHERE id = ?').run('界'.repeat(pad), 'cap-seg-5');
+    require('../lib/hub/quarantine').release(db, 'fake-orchard-chat');
     const wide = rpc(measureClient, 'tools/call', { name: 'spar_get_conversation', arguments: { conversation: 'fake-orchard-chat' } });
     assert.ok(Buffer.byteLength(wide.raw) <= 40_000);
     assert.match(wide.parsed.result.content[0].text, /Response too large/);
     // Response-size-cap error never gets the note.
     db.prepare('UPDATE conversation_segments SET native_title = ? WHERE id = ?').run('b'.repeat(pad + 500), 'cap-seg-5');
+    require('../lib/hub/quarantine').release(db, 'fake-orchard-chat');
     const overCapClient = { id: cidE, name: 'Over Cap', last_used: new Date(nowMs).toISOString() };
     grant(db, cidE, 'fake-orchard');
     const overCap = rpc(overCapClient, 'tools/call', { name: 'spar_get_conversation', arguments: { conversation: 'fake-orchard-chat' } });

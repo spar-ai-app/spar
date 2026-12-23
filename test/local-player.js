@@ -369,7 +369,7 @@ async function replay(home, run, ok) {
   assert.match(mixed.err, /Qwen only drafts and never reviews; review turns go to Claude/);
   db = open();
   try {
-    const shared = require('../lib/hub/matches').matchDetails(db, db.prepare('SELECT raw_json FROM matches ORDER BY rowid DESC LIMIT 1').get());
+    const shared = require('../lib/hub/matches').matchDetails(db, db.prepare('SELECT raw_json FROM matches ORDER BY rowid DESC LIMIT 1').get(), -1, 0, false);
     assert.equal(shared.local_only, false);
     assert.deepEqual(shared.turns.map(turn => turn.side), ['right', 'left', 'left']);
     assert.match(shared.turns[2].attempts[0].prompt, /<peer_output from="Claude">/);

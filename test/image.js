@@ -343,7 +343,7 @@ module.exports = (ok, run, hasSqlite) => {
         assert.ok(match);
         assert.equal(listMatches(history).find(row => row.id === match.id).players.length, size);
         const row = history.prepare('SELECT raw_json FROM matches WHERE id = ?').get(match.id);
-        assert.equal(matchDetails(history, row).players.length, size);
+        assert.equal(matchDetails(history, row, -1, 0, false).players.length, size);
       }
       // A remote account used over stdio cannot read Chats, so its image is not filed there. A local
       // account with runs everywhere off still files its image under Chats, because an image is not a run.

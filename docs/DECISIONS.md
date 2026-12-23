@@ -537,11 +537,17 @@ The writer's provider account cannot review its own work. Models and aliases of 
 
 The stop belongs to the OS user across all profiles and hubs. Only a terminal can confirm resume. A malformed record still blocks launches. Code sandboxes must protect the record, and future non-code profiles must deny writes to it too. Until CT-6a-2, same-user processes without OS confinement can remove the file.
 
+## 2026-12-22 History attachment releases
+
+The maintainer requires separate device-local releases for messages and files. Revision tokens change on writes, including chunk and blob edits, so confirmation never needs to load file contents. Unknown origins count as exports. Existing owner message grants survive, but only proven local run files start released. The maintainer confirmed both resume commands always prepare released material for another player. Owners inspect held items with history show.
+
 ## 2026-12-19 History quarantine
 
 The maintainer required quarantine for external history and owner-only release. The implementation uses option (a) from the brief. Release covers the current messages on one device. A later sync cannot grant trust on another device. Approved memory and local spar runs retain their existing recall rules.
 
 The maintainer chose sparse release records for the additive v11 to v12 upgrade, with a free-space check and no full copy. Release requires typing `release` on a terminal. The player environment flag is an extra check. Readers check the schema before recall and require a restart on mismatch.
+
+A history label names the web only for a web name that matches the account's provider, or for a file named exactly `websync.jsonl` under a `chatgpt`, `gemini` or `claude` account. A folder or file name that only contains `websync` or `-web` is not enough, so an archive import cannot join a web release.
 
 ## 2026-12-20 Codex chat host policy
 
@@ -601,3 +607,83 @@ Player Git keeps only complete safe.directory, core.longpaths and init.defaultBr
 **Why not the highest value.** spar kept the highest percentage until the window reset. Claude can report less than before with the same reset time, so spar showed 99% after Claude reported 54%, and the weekly stop refused turns by mistake.
 
 **Limits.** spar learns Claude's usage only from Claude's own answers. A number can be old, so it shows its age. Readings are ordered by when spar received them, not by when Claude made them, so a reply that arrives late can show for a moment. An earlier spar that still runs can write its own highest value until it restarts.
+
+## 2026-12-22 Conversation names
+
+The maintainer tied titles and native aliases to any current message release, with an exception for empty matches from this computer. Renaming either title revokes all segments. Missing and held lookups share a grant-scoped count. The maintainer requires no count without a known grant. Mixed matches keep their title and quarantine mark. The maintainer requires a reply to use its own time and order when its prompt is held. Player models and totals use released messages. Resume references retain stored positions.
+
+## 2026-12-22 Owner history and player visibility
+
+The maintainer kept owner selection by ID. Both resume commands send held choices to stderr. JSON includes a count and only released candidates and dates.
+
+- Players cannot see held text, titles, native titles, aliases, file names or contents, IDs, models, dates, times or whether a named or numbered held chat exists. Counts require a readable project.
+- Equal-time ordering, numbering gaps, query duration, page splits and generic notices that material is held are harmless.
+
+Plan and run IDs identify account operations. Test account isolation separately from held chat selectors.
+
+## 2026-12-22 Held history release gate
+
+The maintainer requires device-local approval for synced messages and external checkpoints. A readable conversation does not grant access to every segment or date. Both terminal resume commands keep the owner's selection outside the player package when its title is held.
+
+## 2026-12-22 Growing history
+
+The maintainer requires per-message releases to survive a change of active leaf. Readers expose links only to released messages. Title, source and file edits still invalidate the affected approvals.
+
+## 2026-12-22 Local sync identities
+
+The maintainer counts unimported app saves for the saving account when unsynced or locally originated. Sync keeps local message text. Checkpoints require local origin and writer. Remember local IDs across sync changes without syncing that table or changing the schema version.
+
+## 2026-12-22 Checkpoint source privacy
+
+The maintainer requires the same result for hidden and unknown IDs. Owner imports preserve any nonblank chat or message ID, including paths, URLs and sentences. App saves hash native IDs and assign hub UUIDs. Every resume package includes only references to readable chats or messages in the checkpoint project. The owner terminal lists omitted references on stderr and shows all stored references with `spar history show --checkpoint=<id>`. Use `files` for paths and URLs and checkpoint text for prose.
+
+## 2026-12-22 Moving conversations during confirmation
+
+The maintainer requires history release to notice a project change between preview and confirmation. Sorting conversations into projects keeps existing approvals. Compare the pending selection again without adding a project trigger.
+
+## 2026-12-22 Remote match turns and checkpoint links
+
+Accepted trade-off: a remote reader of a match with an unreadable reply gets rebuilt turns without duration, result or unlaunched turns, which reveals only that something was withheld, without saying what, by which model or when. A checkpoint fingerprint covers its stored links and excludes their targets because readers see a link only if they can already read its target.
+
+## 2026-12-22 History privacy and the app that started a run
+
+The maintainer allows the app that started a run to read that run by ID on the starting account while it has run access. This includes local-only replies for as long as they are released. Holding a reply closes access to it. Conversation tools, search, resume and recall keep their usual filters even for that app. Synced copies require archive access.
+
+The maintainer accepts these details in reader output.
+
+- The held count and trust label explain why a view is incomplete.
+- Player names identify who took part in a match.
+- The task identifies the request. Status and end reason tell the reader whether the run finished and why.
+- Labels on a readable segment identify the source of the quoted messages.
+- Position numbers keep references stable when more messages arrive.
+- Totals use the same filter as their rows so readers can page through what they can read.
+- Search rank order helps readers find relevant hits even when the index includes held text.
+- Memory and checkpoint text stand on their own approvals because each is reviewed separately from its sources.
+- Players can list accounts to choose one for a handoff.
+- Opaque provider IDs travel to the owner's own computers so sync can match the same records.
+
+A computer receiving an update keeps the stored task. On the original computer only an owner branch decision and a higher revision can change because another computer may have only part of the run.
+
+## 2026-12-22 What a reader other than the owner gets from a match
+
+Rule: a reader other than the owner gets the raw record and raw turns only of a match that provably ran here and is fully released. Everything else, whatever its source, is rebuilt from a fixed list of plain fields and from released replies. Three leaks in one function came from listing bad sources, so the default is now "not here".
+
+The proof is `local_writes`, a table only this computer's own run writes: one digest per match over its record and every turn message, one per file note, and the model names its runs reported. It is never exported, synced or imported. Nothing inside a record counts as proof, because an import file or a paired computer can set it. A record or turn added, changed or deleted from outside no longer matches the digest. Importing your own export leaves it as it is. spar's own later changes (interrupted, branch decision, redaction) keep a proof and never create one. Deleting a conversation removes it. An older spar running on the same hub writes no digests or old ones, so what it saves is shown rebuilt. An old proof (without the prefix `2:`) is never renewed: opening the hub removes it, and the owner still sees everything.
+
+Every digest is keyed with a random install ID in the file `install-id` beside `spar.db`, mode 0600, never exported, synced, logged or shown. The host name is not used: one Mac can have two names. So `spar.db` copied alone proves nothing, and a backup needs both files. Copying the whole hub folder, to a second computer too, carries the proof along on purpose: it covers only the owner's own runs in that hub. What the two copies later send each other through sync is not proven on the receiving side, because the proof table is never synced. `spar.db` restored without its ID file proves nothing. The ID file without its `spar.db` proves nothing either, since the digests are in the database. A missing, empty, damaged or unreadable file proves nothing; reading never creates it. The next save makes a new one where it can, and the old proofs stay unproven. Matches saved before the proof table are still checked at the upgrade, also in a database that was moved first.
+
+The rebuilt header has checked values only: known mode, status, end reason, error code and side, a branch decision in spar's own shape, numbers and booleans. A record from elsewhere names only the provider of each player (numbered when two share it), and a model only if a run on this computer has reported it. Its task is the released title. Scores and how the match stopped are shown only when the whole match is readable.
+
+Matches saved before this table are checked once, when the table is created. They count as run here with no import key, no sync origin field, no sync row from another device, release rows that only a run here writes on every raw turn, and a message for every prompt and reply those turns hold. What this cannot prove: a record changed before the upgrade by an outside writer that left none of those traces. A match that fails the check stays rebuilt for players and apps; the owner sees all of it. This includes matches saved under a sync device ID that was removed before the device list existed, and matches whose releases were undone and later given back by hand.
+
+## 2026-12-23 Who may read a chat that an app saved
+
+Rule: an app, player or connector reads a piece (a segment saved by an app) only when the table `saved_by` names the account that holds the piece now, and that account is the one asking. No row, or another account: hidden. The owner always sees everything and can release a piece. This replaces six checks that compared account names. Names can be swapped, so each check left a hole.
+
+- **Who writes a row.** Only the save tool on this computer, in the transaction that makes the piece, with the fixed ID of the saving account. Rows are never synced or changed. They go when the piece goes. The checks on import keys, sending device and last writer stay: they compare IDs, not names, and hold text that came from elsewhere into a piece with a row.
+- **The holder saves again into a piece it did not save.** No row is made and the old piece takes nothing. The chat goes on in a new piece and a new conversation under the next number, and the account can read that one. The other choice, saving into the hidden piece, would keep new replies from the account that wrote them. Cost: one app chat can show as two conversations.
+- **The upgrade, once.** In a hub that never used sync, each app piece gets a row for its holder. Any trace of sync counts as paired, also when no second computer ever joined or the hub left sync later. Then no row is made and all earlier app chats are hidden until the owner releases them.
+- **The release command.** `spar history release --account=<account>` covers only pieces without a row. A piece whose row names another account is known to have moved, so it needs a release by ID. Imported pieces are released by source. `--yes` skips the question for scripts, but the command is refused inside a player or an AI session.
+- **An older spar on the same hub.** Its saves make no row, so they are hidden and nothing breaks. An old `history_unclear` table stays, so that version does not mark chats again.
+- **Reading only before the upgrade.** The missing table counts as "no row" and nothing is written.
+- **Removing an account.** `saved_by.account_id` has no foreign key, so a row cannot block the removal of an unused account. The removal deletes its rows.

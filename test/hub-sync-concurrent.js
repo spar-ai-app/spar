@@ -19,7 +19,7 @@ async function run(folder) {
   const checkSaved = () => {
     if (!replies.length) return;
     const row = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(runId);
-    const record = require('../lib/hub/matches').matchDetails(db, row);
+    const record = require('../lib/hub/matches').matchDetails(db, row, -1, 0, false);
     const saved = record.turns.flatMap(turn => turn.attempts.map(attempt => attempt.reply).filter(Boolean));
     assert.deepEqual(saved, replies);
   };
