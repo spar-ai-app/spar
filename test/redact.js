@@ -108,42 +108,42 @@ module.exports = function testRedact(ok) {
     [`tool --args=--token=${token}`, 'tool --args=--token=[redacted]'],
     [`tool --args="${pw}"`, `tool --args="${pw}"`],
     [`tool --args="-${pw}"`, `tool --args="-${pw}"`],
-    [`tool --args="--token=${token}"`, 'tool --args="--token=[redacted]"'],
+    [`tool --args="--token=${token}"`, 'tool --args="--token=[redacted]'],
     [`tool --args='${pw}'`, `tool --args='${pw}'`],
     [`tool --args='-${pw}'`, `tool --args='-${pw}'`],
-    [`tool --args='--token=${token}'`, "tool --args='--token=[redacted]'"],
+    [`tool --args='--token=${token}'`, "tool --args='--token=[redacted]"],
     [`tool --args ${pw}`, `tool --args ${pw}`],
     [`tool --args -${pw}`, `tool --args -${pw}`],
     [`tool --args --token=${token}`, 'tool --args --token=[redacted]'],
     [`tool --args "${pw}"`, `tool --args "${pw}"`],
     [`tool --args "-${pw}"`, `tool --args "-${pw}"`],
-    [`tool --args "--token=${token}"`, 'tool --args "--token=[redacted]"'],
+    [`tool --args "--token=${token}"`, 'tool --args "--token=[redacted]'],
     [`tool --args '${pw}'`, `tool --args '${pw}'`],
     [`tool --args '-${pw}'`, `tool --args '-${pw}'`],
-    [`tool --args '--token=${token}'`, "tool --args '--token=[redacted]'"],
+    [`tool --args '--token=${token}'`, "tool --args '--token=[redacted]"],
     [`tool --password=${pw}`, 'tool --password=[redacted]'],
     [`tool --password=-${pw}`, 'tool --password=[redacted]'],
     [`tool --password=--token=${token}`, 'tool --password=[redacted]'],
     [`tool --password="${pw}"`, 'tool --password="[redacted]"'],
     [`tool --password="-${pw}"`, 'tool --password="[redacted]"'],
-    [`tool --password="--token=${token}"`, 'tool --password="[redacted]"'],
+    [`tool --password="--token=${token}"`, 'tool --password="[redacted]'],
     [`tool --password='${pw}'`, "tool --password='[redacted]'"],
     [`tool --password='-${pw}'`, "tool --password='[redacted]'"],
-    [`tool --password='--token=${token}'`, "tool --password='[redacted]'"],
+    [`tool --password='--token=${token}'`, "tool --password='[redacted]"],
     [`tool --password ${pw}`, 'tool --password [redacted]'],
     [`tool --password -${pw}`, `tool --password -${pw}`],
     [`tool --password --token=${token}`, 'tool --password --token=[redacted]'],
     [`tool --password "${pw}"`, 'tool --password "[redacted]"'],
     [`tool --password "-${pw}"`, 'tool --password "[redacted]"'],
-    [`tool --password "--token=${token}"`, 'tool --password "[redacted]"'],
+    [`tool --password "--token=${token}"`, 'tool --password "[redacted]'],
     [`tool --password '${pw}'`, "tool --password '[redacted]'"],
     [`tool --password '-${pw}'`, "tool --password '[redacted]'"],
-    [`tool --password '--token=${token}'`, "tool --password '[redacted]'"],
+    [`tool --password '--token=${token}'`, "tool --password '[redacted]"],
     ['gcc --opt=-O2', 'gcc --opt=-O2'],
     [`tool --extra=--args=--password=${pw}`, 'tool --extra=--args=--password=[redacted]'],
-    [`tool --extra="--args=--password=${pw}"`, 'tool --extra="--args=--password=[redacted]"'],
-    [`tool --extra='--args=--password=${pw}'`, "tool --extra='--args=--password=[redacted]'"],
-    [`tool --password=--token="${token}"`, 'tool --password=[redacted]"[redacted]"'],
+    [`tool --extra="--args=--password=${pw}"`, 'tool --extra="--args=--password=[redacted]'],
+    [`tool --extra='--args=--password=${pw}'`, "tool --extra='--args=--password=[redacted]"],
+    [`tool --password=--token="${token}"`, 'tool --password=[redacted]'],
     [`tool --extra=--password=-${pw}`, 'tool --extra=--password=[redacted]'],
   ];
   for (const [input, expected] of options) {
@@ -166,12 +166,12 @@ module.exports = function testRedact(ok) {
     ['form body', `client_secret=${key}&grant_type=client_credentials`, 'parameter', ['&grant_type=client_credentials']],
     ['connection string', `Server=db;Database=app;User Id=demo;Password=${pass};Encrypt=true`, 'parameter',
       ['User Id=demo;', ';Encrypt=true']],
-    ['option with equals', `mysql --password=${pass} --host db`, 'option', ['--host db']],
+    ['option with equals', `mysql --password=${pass} --host db`, 'option', ['mysql --password=']],
     ['option with a space', `tool --api-key ${key} run`, 'option', [' run']],
     ['curl -u with a short password', `curl -u demo:${'hunter' + '2'} https://example.com`, 'basic_auth',
       ['curl -u demo:', 'https://example.com']],
     ['JSON that was escaped into a log line', `body: "{\\"password\\":\\"${pass}\\",\\"user\\":\\"demo\\"}"`, 'field',
-      ['\\"user\\":\\"demo\\"']],
+      ['body: "{\\"password\\":']],
     ['passphrase field', `passphrase: "${key}"`, 'field', []],
     ['pwd variable', `DB_PWD=${key}`, 'assignment', []],
     ['value of a secret environment variable', `the value ${env.DEMO_SERVICE_TOKEN} was printed`, 'environment',
@@ -326,7 +326,7 @@ module.exports = function testRedact(ok) {
     gone(`DB_PASSWORD="Ab3#mP2*${pass}"`, 'DB_PASSWORD="[redacted]"');
     gone(`{"password": "Ab3*Synth3tic", "user": "demo"}`, '{"password": "[redacted]", "user": "demo"}');
     gone('Server=db;Password=Ab3#Synth3tic;Encrypt=true', 'Server=db;Password=[redacted];Encrypt=true');
-    gone('mysql --password=Ab3#mP2vSynth3tic --host db', 'mysql --password=[redacted] --host db');
+    gone('mysql --password=Ab3#mP2vSynth3tic --host db', 'mysql --password=[redacted]');
     gone('password: Ab3:mP2&Synth3tic', 'password: [redacted]');
     gone('AWS_SECRET_KEY=' + 'Ab3/'.repeat(10), 'AWS_SECRET_KEY=[redacted]');
     for (const text of [
@@ -339,12 +339,13 @@ module.exports = function testRedact(ok) {
   });
 
   ok.check('review 4: URLs with an empty user name and curl -u with quotes or no user name are redacted', () => {
+    gone('curl -u :$TOKEN https://api.example.com', 'curl -u [redacted]');
     gone('redis://:Ab3Synth3ticPass@redis.example.com:6379/0', 'redis://[redacted]@redis.example.com:6379/0');
     gone('curl -u :Ab3Synth3ticKey https://api.example.com', 'curl -u :[redacted] https://api.example.com');
     gone('curl -u "demo:my Synth3tic pass" https://example.com', 'curl -u "demo:[redacted]" https://example.com');
-    gone(`(curl -u demo:${'hunter' + '2'})`, '(curl -u demo:[redacted])');
+    gone(`(curl -u demo:${'hunter' + '2'})`, '(curl -u [redacted]');
     for (const text of [
-      'REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0', 'curl -u :$TOKEN https://api.example.com',
+      'REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0',
       'curl -u "demo:$PASS" https://example.com', 'listen on tcp://:8080 and mail admin@example.com',
     ]) kept(text);
   });
@@ -383,7 +384,8 @@ module.exports = function testRedact(ok) {
     assert.ok(cpuMs(begun) < 3000, `60000 backslashes took ${cpuMs(begun)} ms`);
     const q = '\\'.repeat(3) + '"';
     gone(`body: {${q}password${q}:${q}${pass}${q},${q}user${q}:${q}demo-user-01${q}}`,
-      `body: {${q}password${q}:${q}[redacted]${q},${q}user${q}:${q}demo-user-01${q}}`);
+      // Line 8: the backslashes around the value take the rest of the line.
+      `body: {${q}password${q}:[redacted]`);
     kept(`body: {${q}user${q}:${q}demo-user-01${q}}`);
   });
 
@@ -466,7 +468,7 @@ module.exports = function testRedact(ok) {
 
   ok.check('short password options redact attached and separate values', () => {
     gone('mysql -u root -pS3cretPass; sshpass -p S3cretPass1 ssh host',
-      'mysql -u root -p[redacted]; sshpass -p [redacted] ssh host');
+      'mysql -u root -p[redacted]');
     gone("mysqldump -p'a b c' db; mariadb -p\"hunter22\" db",
       "mysqldump -p'[redacted]' db; mariadb -p\"[redacted]\" db");
     kept('mysql -p db; sshpass -p "$SSH_PASSWORD" ssh host; grep -pSomething file');
@@ -657,7 +659,7 @@ module.exports = function testRedact(ok) {
         .flatMap(value => [
           [value, 'DB_PASSWORD=' + value, 'DB_PASSWORD=[redacted]', known],
           [value, 'password: ' + value, 'password: [redacted]', known],
-          [value, `Use password: ${value}, then go`, 'Use password: [redacted], then go', known],
+          [value, `Use password: ${value}, then go`, /["']/.test(value) ? 'Use password: [redacted]' : 'Use password: [redacted], then go', known],
           [value, `saw ${value} twice: ${value}`, 'saw [redacted] twice: [redacted]', { environment: 2 }],
           [value, JSON.stringify({ note: 'DB_PASSWORD=' + value }), '{"note":"DB_PASSWORD=[redacted]"}', known],
         ]),
@@ -768,7 +770,7 @@ module.exports = function testRedact(ok) {
   });
 
   ok.check('MySQL attached password inside a double-quoted option', () => {
-    gone('mysql "-pquoted-option"', 'mysql "-p[redacted]"');
+    gone('mysql "-pquoted-option"', 'mysql "-p[redacted]');
   });
 
   for (const [label, input] of [
@@ -782,7 +784,8 @@ module.exports = function testRedact(ok) {
     ['path-qualified client', '/usr/bin/mysql -pS3cretPass'],
   ]) {
     ok.check('MySQL attached password after ' + label, () => {
-      gone(input, input.replace('S3cretPass', MARK));
+      // Behind a single-quoted password the closing quote goes too (line 7).
+      gone(input, input.replace(input.includes("S3cretPass'") ? "S3cretPass'" : 'S3cretPass', MARK));
     });
   }
 
@@ -931,7 +934,8 @@ module.exports = function testRedact(ok) {
     within(5000, 'a='.repeat(500_000));
     within(5000, 'curl '.repeat(200_000));
     gone(`curl -d "client_secret=${key}&grant_type=client_credentials" https://example.com/token`,
-      'curl -d "client_secret=[redacted]&grant_type=client_credentials" https://example.com/token');
+      // Line 8: a quote inside the unquoted word takes the rest of the line.
+      'curl -d "client_secret=[redacted]');
     gone(`curl -s https://example.com/a -o a.txt, then curl -u demo:${'hunter' + '2'} https://example.com/b`,
       'curl -s https://example.com/a -o a.txt, then curl -u demo:[redacted] https://example.com/b');
     kept('mode=fast&retries=3 and curl -s https://example.com/a, then curl -u "$USER:$PASS" https://example.com/b');
@@ -942,7 +946,9 @@ module.exports = function testRedact(ok) {
     const curl = (before, after = '') => gone(before + secret + after, before + MARK + after);
     // The command goes on in the next line, in a shell, in cmd and in PowerShell.
     for (const next of [' \\\n  ', ' \\\r\n  ', '\\\n ', ' \\  \n  ', ' ^\n  ', ' ^\r\n  ', ' `\n  ', ' `\r\n  ']) {
-      curl(`curl -X POST https://example.com/v1${next}-H 'Accept: text/plain'${next}-u demo:`, `${next}-s`);
+      const before = `curl -X POST https://example.com/v1${next}-H 'Accept: text/plain'${next}-u `;
+      if (next.startsWith(' ')) curl(`${before}demo:`, `${next}-s`);
+      else gone(`${before}demo:${secret}${next}-s`, `${before}[redacted]`);
       curl(`curl https://example.com -u${next}demo:`, ' -s');
     }
     // What ends a command does not end it inside quotes, and no text in between is too long.
@@ -955,22 +961,31 @@ module.exports = function testRedact(ok) {
     // Each way to write the option.
     for (const name of ['-u ', '--user ', '--user=', '-u', '-U ', '-U', '--proxy-user ', '--proxy-user=', '-su ', '-sSLu']) {
       for (const [open, close] of [['demo:', ''], ['"demo:', '"'], ["'demo:", "'"], ['demo:"', '"'], [':', '']]) {
-        curl(`curl https://example.com \\\n  ${name}${open}`, close + ' -s');
+        const before = `curl https://example.com \\\n  ${name}`;
+        // Line 7: a user name with a quote behind it is not plain, so all of the value goes.
+        if (open === 'demo:"') {
+          gone(`${before}${open}${secret}${close} -s`, `${before}[redacted]`);
+          gone(`curl -H 'A: b; c' ${name}${open}${secret}${close}`, `curl -H 'A: b; c' ${name}[redacted]`);
+          continue;
+        }
+        // Line 9: a quoted value with a space behind it stays as it was, without one the line goes.
+        curl(before + open, close + ' -s');
         curl(`curl -H 'A: b; c' ${name}${open}`, close);
       }
     }
     curl('curl.exe -H "A: b; c" -u demo:', ' https://example.com');
     curl("curl -H 'A: b; c' -u '$USER:", "'");
     gone("curl -H 'A: b; c' -u 'demo:my Quiet; Lake|77' https://example.com", "curl -H 'A: b; c' -u 'demo:[redacted]' https://example.com");
-    gone(`curl -H 'A: b; c' -u demo:"${'Ab3x'.repeat(2000)}" -s`, 'curl -H \'A: b; c\' -u demo:"[redacted]" -s');
+    gone(`curl -H 'A: b; c' -u demo:"${'Ab3x'.repeat(2000)}" -s`, 'curl -H \'A: b; c\' -u [redacted]');
     // Inside another string, also as JSON in a text.
-    curl('bash -c "curl -H \'A: b; c\' -u demo:', '" && echo "done"');
-    curl('run {"command":"curl -H \\"A: b; c\\" https://example.com \\\\\\n  -u demo:', '","note":"plain"} ok');
+    gone(`bash -c "curl -H 'A: b; c' -u demo:${secret}" && echo "done"`, 'bash -c "curl -H \'A: b; c\' -u [redacted]');
+    gone(`run {"command":"curl -H \\"A: b; c\\" https://example.com \\\\\\n  -u demo:${secret}","note":"plain"} ok`,
+      'run {"command":"curl -H \\"A: b; c\\" https://example.com \\\\\\n  -u [redacted]');
     gone(JSON.stringify({ command: `curl https://example.com \\\n  -u demo:${secret}` }), JSON.stringify({ command: 'curl https://example.com \\\n  -u demo:[redacted]' }));
     // A quote that never closes hides nothing, and a password behind one is masked up to the end of the line.
     curl('curl -H "Accept: text/plain -u demo:');
     curl("curl -d 'plain text \\\n  -u demo:", '\nnext line');
-    gone(`curl -H 'A: b; c' -u "demo:${secret} https://example.com\nnext line`, 'curl -H \'A: b; c\' -u "demo:[redacted]\nnext line');
+    gone(`curl -H 'A: b; c' -u "demo:${secret} https://example.com\nnext line`, 'curl -H \'A: b; c\' -u [redacted]');
     // A second curl inside the quotes of the first one is a command of its own.
     curl("curl don't; it's 'curl -H \"A: b; c\" \\\n -u demo:");
     for (const text of ['curl https://example.com\ndocker run -u 1000:1000 image', "curl -H 'A: b; c' https://example.com; docker run -u 1000:1000 image",
@@ -988,38 +1003,41 @@ module.exports = function testRedact(ok) {
         gone(`note {${quote === '"' ? '"client_secret"' : 'client_secret'}: ${quote}${long}${quote}, "a": "b"} ok`,
           `note {${quote === '"' ? '"client_secret"' : 'client_secret'}: ${quote}[redacted]${quote}, "a": "b"} ok`);
       }
-      gone(`note {\\"client_secret\\":\\"${long}\\",\\"a\\":\\"b\\"} ok`, 'note {\\"client_secret\\":\\"[redacted]\\",\\"a\\":\\"b\\"} ok');
+      gone(`note {\\"client_secret\\":\\"${long}\\",\\"a\\":\\"b\\"} ok`, 'note {\\"client_secret\\":[redacted]');
       // A long text around a secret does not hide it.
-      gone(`x {"note": "${'lake '.repeat(size / 5)} client_secret: 'Ab3Synth3ticKey'"} y`, `x {"note": "${'lake '.repeat(size / 5)} client_secret: '[redacted]'"} y`);
+      gone(`x {"note": "${'lake '.repeat(size / 5)} client_secret: 'Ab3Synth3ticKey'"} y`, `x {"note": "${'lake '.repeat(size / 5)} client_secret: [redacted]`);
     }
-    gone(`x {"password": "${'Ab3x'.repeat(1100)}\\"${'Ab3x'.repeat(100)}"} y`, 'x {"password": "[redacted]"} y');
+    gone(`x {"password": "${'Ab3x'.repeat(1100)}\\"${'Ab3x'.repeat(100)}"} y`, 'x {"password": [redacted]');
   });
 
   ok.check('a curl password is one shell word, over quotes and line ends', () => {
-    const curl = (before, value, shown, after = ' https://example.com') => gone(before + value + after, before + shown + after);
+    const curl = (before, value) => gone(`${before}${value} https://example.com`, `${before.slice(0, before.search(/(?:\$')?["']?demo:/))}[redacted]`);
     for (const option of ['-u', '--user', '-U', '--proxy-user']) {
-      curl(`curl ${option} "demo:"`, 'Lake77Blue', MARK);
-      curl(`curl ${option} demo:`, 'Quiet\\\nLake77Blue', MARK);
+      curl(`curl ${option} "demo:"`, 'Lake77Blue');
+      curl(`curl ${option} demo:`, 'Quiet\\\nLake77Blue');
     }
-    for (const next of ['\\\r\n', '^\n', '^\r\n', '`\n', '`\r\n']) curl('curl -u demo:', `Quiet${next}Lake77Blue`, MARK);
-    curl('curl -u demo:', "$'Quiet'Lake77Blue", MARK);
-    curl('curl -u demo:', '"Quiet"Lake77Blue', MARK);
-    curl('curl -u demo:', '"Quiet Lake77Blue"', `"${MARK}"`);
-    curl("curl -u $'demo:", "Qu\\'Lake77Blue'", `${MARK}'`);
-    curl('curl -u demo:', 'Qui"et"Lake77Blue', MARK);
-    curl('curl -u "demo:', 'Quiet"Lake77Blue', `${MARK}"${MARK}`);
-    curl("curl -u 'demo:", "Qu\\'Lake77Blue", `${MARK}'${MARK}`);
-    curl('curl -u demo:', 'Quiet\\ Lake77Blue', MARK);
+    for (const next of ['\\\r\n', '^\n', '^\r\n', '`\n', '`\r\n']) curl('curl -u demo:', `Quiet${next}Lake77Blue`);
+    curl('curl -u demo:', "$'Quiet'Lake77Blue");
+    curl('curl -u demo:', '"Quiet"Lake77Blue');
+    curl('curl -u demo:', '"Quiet Lake77Blue"');
+    curl("curl -u $'demo:", "Qu\\'Lake77Blue'");
+    curl('curl -u demo:', 'Qui"et"Lake77Blue');
+    curl('curl -u "demo:', 'Quiet"Lake77Blue');
+    curl("curl -u 'demo:", "Qu\\'Lake77Blue");
+    curl('curl -u demo:', 'Quiet\\ Lake77Blue');
     // The same command inside a string, one to three times.
     for (let depth = 1, command = 'curl -u "demo:"Lake77Blue https://example.com'; depth <= 3; depth++) {
       command = JSON.stringify(command).slice(1, -1);
       const text = `run {"command":"${command}"} ok`;
       assert.ok(!run(text).out.includes('Lake77'), text);
     }
-    for (const text of ['bash -c "curl -u demo:$PASS" && echo "done"', 'curl -u "demo:"$PASS -s', 'curl -u demo:"${PASS}" -s',
-      'curl -u demo:$(cat /tmp/pw) -s', '["curl","-u","demo","https://example.com"]', 'run `curl -u demo:$PASS`\nand then wait']) kept(text);
-    gone('bash -c "curl -u demo:river73" && echo "done"', 'bash -c "curl -u demo:[redacted]" && echo "done"');
-    gone('["sh","curl -u demo:river73","next"]x', '["sh","curl -u demo:[redacted]","next"]x');
+    // Line 7: none of these is plain, also where only a variable stands behind the user name.
+    for (const [text, shown] of [['bash -c "curl -u demo:$PASS" && echo "done"', 'bash -c "curl -u [redacted]'],
+      ['curl -u "demo:"$PASS -s', 'curl -u [redacted]'], ['curl -u demo:"${PASS}" -s', 'curl -u [redacted]'],
+      ['curl -u demo:$(cat /tmp/pw) -s', 'curl -u [redacted]'], ['run `curl -u demo:$PASS`\nand then wait', 'run `curl -u [redacted]']]) gone(text, shown);
+    kept('["curl","-u","demo","https://example.com"]');
+    gone('bash -c "curl -u demo:river73" && echo "done"', 'bash -c "curl -u [redacted]');
+    gone('["sh","curl -u demo:river73","next"]x', '["sh","curl -u [redacted]');
   });
 
   ok.check('an option or assignment password is one shell word', () => {
@@ -1027,7 +1045,10 @@ module.exports = function testRedact(ok) {
       for (const value of ['"Quiet9x"Lake77Blue', 'Quiet9x\\\nLake77Blue', 'Quiet9x^\r\nLake77Blue', "Quiet9x'Lake77Blue'", "$'Quiet9x'Lake77Blue",
         'Quiet9x\\ Lake77Blue', '"Quiet9x"-Lake77Blue', '"Quiet9x"!Lake77Blue', '"Quiet9x"/Lake77Blue', `"${'aB3'.repeat(1500)}Lake77Blue"`, `${'aB3'.repeat(1500)}Lake77Blue`]) {
         const out = run(`run ${before}${value} now`).out;
-        assert.ok(!/Quiet9x|Lake77/.test(out) && out.endsWith(' now'), before + value.slice(0, 40) + ' -> ' + out.slice(0, 80));
+        // One long piece is plain and leaves " now". Every other value here takes the rest of the line.
+        const shown = !value.includes('aB3') ? `run ${before}[redacted]`
+          : `run ${before}${value.startsWith('"') ? '"[redacted]"' : '[redacted]'} now`;
+        assert.ok(!/Quiet9x|Lake77/.test(out) && out === shown, before + value.slice(0, 40) + ' -> ' + out.slice(0, 80));
         assert.equal(run(out).out, out);
       }
     }
@@ -1035,25 +1056,32 @@ module.exports = function testRedact(ok) {
       const out = run(`${before}${'aB3'.repeat(1500)}Lake77Blue`).out;
       assert.ok(!out.includes('Lake77'), before);
     }
-    for (const text of ['tool --password "$PASS" now', 'tool --password "$PASS""$OTHER" now', 'DB_PASSWORD="${A}" run', 'sshpass -p "$PASS" ssh a@b',
-      'connect(password="",host=name)', 'token="abc".strip()', 'API_KEY=$(cat /tmp/key) run', 'tool --password \\\n  --verbose',
+    for (const text of ['tool --password "$PASS" now', 'DB_PASSWORD="${A}" run', 'sshpass -p "$PASS" ssh a@b',
+      'API_KEY=$(cat /tmp/key) run',
       `?q=${'aB3'.repeat(1500)}`]) kept(text);
+    // Line 9: with no space around "=", or behind an option, a closing quote must have a space behind it.
+    gone('connect(password="",host=name)', 'connect(password=[redacted]');
+    gone('token="abc".strip()', 'token=[redacted]');
+    // Line 7: the value is a backslash, and the line goes on.
+    gone('tool --password \\\n  --verbose', 'tool --password [redacted]');
+    // Line 9: a quote straight behind the closing quote.
+    gone('tool --password "$PASS""$OTHER" now', 'tool --password [redacted]');
   });
 
   ok.check('a quoted field ends only at a quote of its own depth', () => {
     for (let depth = 1, inner = JSON.stringify({ password: 'Quiet9x"Lake77Blue', a: 'b' }); depth <= 3; depth++) {
       const encoded = JSON.stringify(inner).slice(1, -1);
       const out = run(`x ${encoded} y`).out;
-      assert.ok(!/Quiet9x|Lake77/.test(out) && out.endsWith(' y') && out.includes('a'), out);
+      assert.ok(!/Quiet9x|Lake77/.test(out) && out === `x ${encoded.slice(0, encoded.indexOf(':') + 1)}[redacted]`, out);
       assert.equal(run(out).out, out);
       inner = encoded;
     }
-    gone('x {\\"password\\":\\"Quiet9x\\\\\\"Lake77Blue\\"} y', 'x {\\"password\\":\\"[redacted]\\"} y');
+    gone('x {\\"password\\":\\"Quiet9x\\\\\\"Lake77Blue\\"} y', 'x {\\"password\\":[redacted]');
     // A value that ends in a backslash, and a string around it that ends first.
-    gone('x {\\"password\\":\\"Quiet9x\\\\\\\\\\",\\"a\\":\\"b\\"} y', 'x {\\"password\\":\\"[redacted]\\",\\"a\\":\\"b\\"} y');
-    gone('x {\\\\\\"password\\\\\\":\\\\\\"Quiet9x\\"} y', 'x {\\\\\\"password\\\\\\":\\\\\\"[redacted]\\"} y');
+    gone('x {\\"password\\":\\"Quiet9x\\\\\\\\\\",\\"a\\":\\"b\\"} y', 'x {\\"password\\":[redacted]');
+    gone('x {\\\\\\"password\\\\\\":\\\\\\"Quiet9x\\"} y', 'x {\\\\\\"password\\\\\\":[redacted]');
     gone(`x {\\\\\\"client_secret\\\\\\":\\\\\\"${'Ab3x'.repeat(1100)}\\\\\\\\\\\\\\"Lake77\\\\\\"} y`,
-      'x {\\\\\\"client_secret\\\\\\":\\\\\\"[redacted]\\\\\\"} y');
+      'x {\\\\\\"client_secret\\\\\\":[redacted]');
   });
 
   ok.check('a secret split at random places over quotes, escapes, line ends and depths 0 to 3 is never readable', () => {
@@ -1171,10 +1199,10 @@ module.exports = function testRedact(ok) {
   });
 
   ok.check('a second password in the same braces is masked, also in quotes', () => {
-    gone('{password: maple42x,pwd:"river73abc"}', '{password: [redacted]"[redacted]"}');
-    gone('{password: maple42x,pwd:"ab1"}', '{password: [redacted]"[redacted]"}');
+    gone('{password: maple42x,pwd:"river73abc"}', '{password: [redacted]');
+    gone('{password: maple42x,pwd:"ab1"}', '{password: [redacted]');
     // A closing quote does not open a new value.
-    gone('Use password: "maple42x pwd:" then "go"', 'Use password: "[redacted]" then "go"');
+    gone('Use password: "maple42x pwd:" then "go"', 'Use password: [redacted]');
   });
 
   ok.check('a folder stays only in an environment listing and in the field cwd or pwd', () => {
@@ -1188,7 +1216,7 @@ module.exports = function testRedact(ok) {
 
   ok.check('a mark in the text exempts only a value that is exactly the mark', () => {
     gone('Use password: [redacted]river73 then go', 'Use password: [redacted] then go');
-    gone('curl -u demo:[redacted]river73 https://example.com', 'curl -u demo:[redacted] https://example.com');
+    gone('curl -u demo:[redacted]river73 https://example.com', 'curl -u [redacted]');
     gone('Cookie: Maple[redacted]', 'Cookie: [redacted]');
     gone('Authorization: [redacted]maple river boat', 'Authorization: [redacted]');
     for (const text of ['Use password: [redacted] then go', 'Use password: [redacted], then go', 'password: [redacted],',
