@@ -1117,7 +1117,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
                 toolPermissions.push(settings.toolPermission);
                 homes.push(options.env.HOME);
-                assert.equal(path.dirname(path.dirname(options.env.HOME)), os.tmpdir());
+                assert.equal(path.dirname(path.dirname(options.env.HOME)), path.resolve(os.tmpdir()));
                 assert.equal(process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '0');
                 assert.equal(options.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1');
                 assert.ok(Object.keys(parentEnv).filter(key => key !== 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE')

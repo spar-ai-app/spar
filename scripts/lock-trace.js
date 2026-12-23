@@ -65,8 +65,19 @@ function checkPath(dir, check, depth = 0) {
   return canonical;
 }
 
+// libuv's UV_FS_O_EXLOCK, which Node passes through: share mode 0 on Windows.
+const EXCLUSIVE = 0x10000000;
+
 function hasWriter(file) {
-  if (os.platform() === 'win32') return false;
+  if (os.platform() === 'win32') {
+    // Windows refuses this open while any program has the file open, readers included.
+    try { fs.closeSync(fs.openSync(file, fs.constants.O_RDONLY | EXCLUSIVE)); }
+    catch (error) {
+      if (error.code === 'EBUSY') return true;
+      throw error;
+    }
+    return false;
+  }
   // Query descriptors without opening SQLite or creating sidecar files.
   const lsof = ['/usr/sbin/lsof', '/usr/bin/lsof'].find(name => fs.existsSync(name));
   if (lsof) {
@@ -492,6 +503,19 @@ function safeCode(code) {
   return safeCodes.has(code) ? code : 'other';
 }
 
+// An error without a code is named by its type and the first line of spar's own code
+// in its stack. Only the names of files that exist in this copy get through, never the message.
+function safePlace(error) {
+  const root = path.join(__dirname, '..');
+  for (const line of String(error?.stack).split('\n')) {
+    const [, file, row] = /^\s+at (?:.*\()?(.+\.js):(\d+):\d+\)?$/.exec(line) ?? [];
+    if (!file || !path.isAbsolute(file) || !inside(root, file) || !fs.existsSync(file)) continue;
+    const type = [TypeError, RangeError, ReferenceError, SyntaxError].find(kind => error instanceof kind) ?? Error;
+    return `${type.name} at ${path.relative(root, file).split(path.sep).join('/')}:${row}`;
+  }
+  return undefined;
+}
+
 async function worker({ site, hold, account, reader, key, saves }) {
   const store = require('../lib/hub/store');
   const rows = [];
@@ -576,15 +600,15 @@ async function wave(sites, options, rows) {
     child.once('close', () => activeWorkers.delete(child));
     child.stdout.resume();
     child.stderr.resume();
-    let answered = false, failure, waiting;
+    let answered = false, failure, waiting, place;
     const done = once(child, 'close').then(([code]) => {
       if (code !== 0 || !answered || failure || waiting) {
-        if (waiting) throw Object.assign(new ReplayWait(waiting, failure), { worker: true });
-        throw Object.assign(Error(), { worker: true, code: failure, exit: code });
+        if (waiting) throw Object.assign(new ReplayWait(waiting, failure), { worker: site });
+        throw Object.assign(Error(), { worker: site, code: failure, place, exit: code });
       }
     });
     const ready = once(child, 'message').then(([value]) => {
-      if (value !== 'ready') throw Object.assign(Error(), { worker: true, code: value.failure });
+      if (value !== 'ready') throw Object.assign(Error(), { worker: site, code: value.failure, place: value.place });
     });
     let completedHere = 0;
     function advance(count) {
@@ -598,6 +622,7 @@ async function wave(sites, options, rows) {
     child.on('message', value => {
       if (value.waiting) waiting = value.waiting;
       if (value.failure) failure = value.failure;
+      if (value.place) place = value.place;
       if (value.rows) {
         answered = true;
         Object.assign(options.retries, value.retries);
@@ -711,7 +736,7 @@ async function main() {
     console.log(`node scripts/lock-trace.js [--hub stopped-copy | --size messages]
                            [--hold-ms n] [--matches n] [--saves n]
 Use only a stopped local hub copy without links. Writer detection is best effort.
-On Windows, this check never runs. Close every program that uses the copy first.
+On Windows, a copy that any program still has open is refused.
 Missing tools, permissions or a writer starting after the check can hide writes.
 SIGKILL can leave a private copy in the scratch directory printed at startup.
 On Windows, taskkill or kill() can also leave a private copy.
@@ -753,14 +778,16 @@ if (require.main === module) {
   if (process.send && process.argv[2] === '--worker') process.once('message', options => {
     worker(options).catch(error => {
       process.exitCode = 1;
-      process.send({ failure: safeCode(error.code), waiting: error instanceof ReplayWait ? error.waiting : undefined });
+      const failure = safeCode(error.code);
+      process.send({ failure, place: failure ? undefined : safePlace(error),
+        waiting: error instanceof ReplayWait ? error.waiting : undefined });
     }).finally(() => process.disconnect());
   });
   else main().catch(error => {
     if (interrupted) return;
-    const code = safeCode(error.code) ?? (Number.isInteger(error.exit) ? error.exit : 'unknown');
+    const code = safeCode(error.code) ?? error.place ?? (Number.isInteger(error.exit) ? error.exit : 'unknown');
     const detail = error instanceof ReplayWait ? ', ' + error.reason() : ' ' + code;
-    console.error(`Replay refused or failed (${error.worker ? 'worker' : step}${detail}). Use a stopped local hub copy without links or --size <messages>.`);
+    console.error(`Replay refused or failed (${error.worker ? 'worker ' + error.worker : step}${detail}). Use a stopped local hub copy without links or --size <messages>.`);
     process.exitCode = 1;
   }).finally(() => {
     if (interrupted) process.exitCode = 128 + os.constants.signals[interrupted];

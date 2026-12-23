@@ -419,7 +419,7 @@ async function main() {
       const gapRelay = await plan({ task, mode: 'relay', turns: 2 });
       assert.deepEqual(team(gapRelay), ['codex', 'local:qwen']);
       assert.deepEqual(gapRelay.turn_order, ['local:qwen', 'codex']);
-      assert.ok(gapRelay.notices.includes('Qwen only drafts; review turns go to ChatGPT.'), JSON.stringify(gapRelay.notices));
+      assert.ok(gapRelay.notices.includes('Qwen only drafts and never reviews; review turns go to ChatGPT.'), JSON.stringify(gapRelay.notices));
       note('spar picks a local player when auto-pick is on: private requests first, a capped provider filled in, never two healthy ones replaced', surface);
 
       // The PC goes away after the plan. An auto-picked Qwen is skipped and the other player finishes.
@@ -766,7 +766,7 @@ async function main() {
       mode: 'relay', closer: 'qwen', turns: 4, ...finish });
     assert.deepEqual(speakers(row(long.run_id)), ['local:qwen', cloud, cloud, cloud]);
     assert.match(row(long.run_id).turns[2].attempts[0].prompt, /Cloud answer/);
-    assert.ok(long.notices.some(line => line.startsWith('Reef only drafts; review turns go to ')));
+    assert.ok(long.notices.some(line => line.startsWith('Reef only drafts and never reviews; review turns go to ')));
     const localRelay = await call('run', { task: 'One draft', players: ['qwen', 'reef'], mode: 'relay', turns: 4, ...finish });
     assert.deepEqual(speakers(row(localRelay.run_id)), ['local:qwen']);
     const rotation = await call('plan_run', { task: 'Rotate reviewers', players: ['claude', 'qwen', 'codex'],

@@ -111,7 +111,7 @@ try {
   const bytes = fs.readFileSync(plainFile);
   const help = run('--help');
   assert.equal(help.status, 0);
-  assert.match(help.stdout, /Writer detection is best effort\.\nOn Windows, this check never runs\. Close every program that uses the copy first\./);
+  assert.match(help.stdout, /Writer detection is best effort\.\nOn Windows, a copy that any program still has open is refused\./);
   assert.match(help.stdout, /SIGKILL.*private copy/);
   assert.match(help.stdout, /Windows.*taskkill.*kill\(\).*private copy/);
   const custom = path.join(home, 'custom');
@@ -159,20 +159,34 @@ try {
         peers: [], waiting: '${marker}', last_error: { code: '${marker}' }
       });
       if (mode === 'exit') process.exit(17);
+      if (mode === 'codeless') {
+        const sync = require(${JSON.stringify(require.resolve('../lib/hub/sync'))});
+        sync.workerTick = () => sync.missing['${marker}'];
+        return;
+      }
       const fs = require('node:fs'), stat = fs.lstatSync;
       let left = mode === 'persistent' ? Infinity : 2;
+      let held = mode !== 'held';
       fs.lstatSync = (file, ...args) => {
         const name = require('node:path').basename(file);
         if (mode === 'open' && name === 'spar.db') throw Object.assign(Error('${marker}'), { code: 'EPERM' });
         if (name === 'group' && left-- > 0) {
-          throw Object.assign(Error('${marker}'), { code: mode === 'persistent' ? 'EBUSY' : mode });
+          if (!held) {
+            // Another writer keeps the hub past the 250 ms in which a tick releases its lease.
+            held = true;
+            const { DatabaseSync } = require('node:sqlite');
+            const other = new DatabaseSync(require('node:path').join(process.env.SPAR_HUB_DIR, 'spar.db'));
+            other.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+            setTimeout(() => { other.exec('ROLLBACK'); other.close(); }, 600);
+          }
+          throw Object.assign(Error('${marker}'), { code: mode === 'persistent' ? 'EBUSY' : mode === 'held' ? 'EPERM' : mode });
         }
         return stat(file, ...args);
       };
     });
   `);
   const privateCodes = ['SPAR_PRIVATE_CUSTOMER_TOKEN', 'ERR_PRIVATE_CUSTOMER_TOKEN', 'SQLITE_PRIVATE_CUSTOMER_TOKEN'];
-  for (const mode of [...privateCodes, 'EPERM', 'ERR_SQLITE_ERROR', 'exit', 'open', 'persistent', 'private', 'mixed']) {
+  for (const mode of [...privateCodes, 'EPERM', 'held', 'codeless', 'ERR_SQLITE_ERROR', 'exit', 'open', 'persistent', 'private', 'mixed']) {
     const result = spawnSync(process.execPath, [...process.execArgv, '-r', preload, '-r', fault,
       require.resolve('../scripts/lock-trace'), '--size', '0'],
     { env: { ...process.env, TEST_FAULT: mode }, encoding: 'utf8', timeout: 10000 });
@@ -182,7 +196,7 @@ try {
       assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE_CUSTOMER_TOKEN/);
       assert.deepEqual(readReport(result.stderr).retries, { receive: { 'hub busy other': 4 } });
       assert.match(result.stderr, /^retries receive\s+4 hub busy other$/m);
-      assert.match(result.stderr, /failed \(worker, hub busy other\)/);
+      assert.match(result.stderr, /failed \(worker receive, hub busy other\)/);
     } else if (mode === 'mixed') {
       assert.equal(result.status, 0, result.stderr);
       assert.deepEqual(readReport(result.stderr).retries, {
@@ -192,7 +206,7 @@ try {
       assert.match(result.stderr, /^retries receive\s+1 shared folder unavailable ERR_ACCESS_DENIED$/m);
       assert.match(result.stderr, /^retries peer\s+1 file unavailable EACCES$/m);
       assert.match(result.stderr, /^retries publish\s+1 publish unavailable other$/m);
-    } else if (mode === 'EPERM') {
+    } else if (mode === 'EPERM' || mode === 'held') {
       assert.equal(result.status, 0, result.stderr);
       const { sites, retries } = readReport(result.stderr);
       assert.deepEqual(retries, { receive: { 'shared folder unavailable EPERM': 2 } });
@@ -210,8 +224,10 @@ try {
       assert.equal(result.stdout.match(/"event":"waiting"/g)?.length, 2);
     } else {
       assert.equal(result.status, 1, result.stderr);
-      const expected = { exit: /worker 17/, open: /worker EPERM/, persistent: /worker, shared folder unavailable EBUSY/,
-        private: /worker, other/, ERR_SQLITE_ERROR: /worker ERR_SQLITE_ERROR/ };
+      const expected = { exit: /\(worker receive 17\)/, open: /\(worker receive EPERM\)/,
+        persistent: /\(worker receive, shared folder unavailable EBUSY\)/, private: /\(worker receive, other other\)/,
+        ERR_SQLITE_ERROR: /\(worker receive ERR_SQLITE_ERROR\)/,
+        codeless: /\(worker receive TypeError at scripts\/lock-trace\.js:\d+\)/ };
       if (mode === 'persistent') {
         assert.deepEqual(readReport(result.stderr).retries, { receive: { 'shared folder unavailable EBUSY': 4 } });
       }
@@ -220,6 +236,8 @@ try {
     }
   }
   const writer = fs.openSync(plainFile, 'r+');
+  // Windows itself refuses the exclusive open while this process has the copy open.
+  if (windows) refuses(plain);
   // Supply descriptor reports independently of the host's tools and permissions.
   const detector = path.join(home, 'detector.cjs');
   fs.writeFileSync(detector, `
@@ -227,7 +245,15 @@ try {
     // Windows ACL checks still need the real account name.
     require('node:assert/strict').ok(require('node:os').userInfo().username);
     const mode = process.env.TEST_DETECTOR;
-    require('node:os').platform = () => 'linux';
+    // 'held' and 'free' stand in for Windows, where an open with share mode 0 fails on any open file.
+    const windows = mode === 'held' || mode === 'free';
+    require('node:os').platform = () => windows ? 'win32' : 'linux';
+    const open = fs.openSync;
+    fs.openSync = (name, flags, ...args) => {
+      if (!windows || typeof flags !== 'number' || !(flags & 0x10000000)) return open(name, flags, ...args);
+      if (mode === 'held') throw Object.assign(Error('busy'), { code: 'EBUSY' });
+      return open(name, 'r');
+    };
     const exists = fs.existsSync;
     fs.existsSync = name => name === '/proc' ? mode === 'proc' :
       name.endsWith('/lsof') ? mode !== 'none' : exists(name);
@@ -242,11 +268,11 @@ try {
     fs.readFileSync = (name, ...args) => name === '/proc/123/fdinfo/4' ? 'flags: 0100002' : read(name, ...args);
   `);
   try {
-    for (const mode of ['proc', 'lsof', 'none']) {
+    for (const mode of ['proc', 'lsof', 'none', 'held', 'free']) {
       const result = spawnSync(process.execPath, [...process.execArgv, '-r', preload, '-r', detector,
         require.resolve('../scripts/lock-trace'), '--hub', plain],
       { encoding: 'utf8', timeout: 10000, env: { ...process.env, TEST_DETECTOR: mode, TEST_DB: plainFile } });
-      if (mode === 'none') assert.equal(result.status, 0, result.stderr);
+      if (mode === 'none' || mode === 'free') assert.equal(result.status, 0, result.stderr);
       else {
         assert.equal(result.status, 1, mode);
         assert.match(result.stderr, /refused/);

@@ -166,7 +166,8 @@ function gitValues() {
       'x!#$%&()=,;]{}', 'a'.repeat(100), '😀'.repeat(100)], ['', 'a'.repeat(101), '@', 'a@b', 'x://host', '/a',
       'a\x01', 'a\x7f', 'a\n', 'a\tb', 'x.lock', '.hidden', 'a b', 'a@{1}', '-start',
       'a..b', 'a/.hidden', 'a.lock/b', 'a//b', 'end.', 'a/', 'a:b', 'a?', 'a\\b', 'a*', 'a[', 'a^', 'a~', 'HEAD']],
-    ['safe.directory', ['*', '/my repo', 'C:\\repo'], ['relative', '/token=fixture-secret', 'x://host', '/a\nb', '/a\x7f', '/user:pass@host/repo', '/' + secret]],
+    // An empty safe.directory clears the list an earlier config file built, so it has to reach the player.
+    ['safe.directory', ['*', '', '/my repo', 'C:\\repo'], ['relative', '/token=fixture-secret', 'x://host', '/a\nb', '/a\x7f', '/user:pass@host/repo', '/' + secret]],
   ]) {
     for (const value of [...valid, ...invalid, secret]) {
       const expected = valid.includes(value);
@@ -298,7 +299,7 @@ function inventory(transform = source => source) {
   other('run', "spawn:'taskkill' spawnSync:'taskkill'", 'Windows process cleanup');
   other('run', "spawnSync:'/bin/ps'", 'group and state of running processes, with fixed arguments');
   player('run', 'spawnSync:nodeOnPath', 'Node launcher check',
-    "nodeOnPath, ['-p', 'process.execPath'], { cwd: '/', env: stripLoaders(playerEnv()), encoding: 'utf8', timeout: 20000 })");
+    "nodeOnPath, ['-p', 'process.execPath'], { cwd: '/', env: Object.assign(stripLoaders(playerEnv()), top && { PATH: codePath(top) }), encoding: 'utf8', timeout: 20000 })");
   player('run', "spawnSync:'/usr/bin/sandbox-exec'", 'direct Gemini probe',
     "'/usr/bin/sandbox-exec', ['-p', profile, command, ...args], { cwd, env: playerEnv(env), encoding: 'utf8', timeout: timeoutMs })");
   player('run', 'spawnSync:plan.command', 'version',

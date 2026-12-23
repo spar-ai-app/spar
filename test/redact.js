@@ -687,4 +687,18 @@ module.exports = function testRedact(ok) {
       'curl -s https://example.com/a -o a.txt, then curl -u demo:[redacted] https://example.com/b');
     kept('mode=fast&retries=3 and curl -s https://example.com/a, then curl -u "$USER:$PASS" https://example.com/b');
   });
+
+  ok.check('texts under 8 characters are looked at too', () => {
+    gone('--pw=-x', '--pw=[redacted]');
+    gone('-pw=-x', '-pw=[redacted]');
+    gone('a://:b@', 'a://[redacted]@');
+    gone('{"a":"--pw=-x"}', '{"a":"--pw=[redacted]"}');
+    gone('{"--pw=-x":1}', '{"--pw=[redacted]":1}');
+  });
+
+  ok.check('short ordinary text is not damaged', () => {
+    for (const input of ['', 'a', 'Ok.', 'Hi all.', 'Ship it', 'pw: no', 'pw: yes', 'pw=open', 'pwd=/a', 'token=1',
+      '--pw x', '--pw -x', '-p x', 'a@b.co', 'a://b@', 'mysql', 'mariadb', 'sk-abc', '"pw"', '{"pw":1}', '--x=-y',
+      '?q=1&r=2', 'Cookie:', '12:30', 'C:\\a', '$PW', '<pw>', '{"a":"b"}']) kept(input);
+  });
 };

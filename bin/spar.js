@@ -9,7 +9,7 @@ const { otherWorkingPlayers, profileAccount, keyAccount, checkProfiles, subscrip
 const openrouter = require('../lib/openrouter');
 const anthropicBudget = require('../lib/anthropic-budget');
 const apiKeys = require('../lib/api-keys');
-const { runCli, cliLaunch, cliVersion, which, agentEnv, geminiEnv, CODE_PLATFORMS, pinCli, pinnedFiles, inside, inWritable, writableConfigDirs, findRepoTop, managedClaudeSources } = require('../lib/run');
+const { runCli, cliLaunch, cliVersion, which, agentEnv, geminiEnv, CODE_PLATFORMS, pinCli, pinnedFiles, inside, inWritable, writableConfigDirs, findRepoTop, managedClaudeSources, WRITABLE_WAY_OUT } = require('../lib/run');
 const { probeStatus } = require('../lib/connector-recipes');
 const { play, report, matchSchedule } = require('../lib/match');
 const { registerMatch, activeSummary } = require('../lib/active');
@@ -1016,7 +1016,8 @@ async function main() {
       for (const id of new Set(seated)) {
         if (!id.startsWith('local:')) continue;
         const agent = player(id);
-        await agent.probe();
+        // A code match outside a repository is refused before anything is asked, the local player too.
+        if (!o.code || findRepoTop(process.cwd())) await agent.probe();
         o.localAgents[id] = agent;
       }
       if (seated.every(id => o.localAgents[id]?.kind === 'local')) {
@@ -1042,7 +1043,7 @@ async function signedPlayers(usage, top, keepKeys = false, namedGemini = false) 
     if (id === 'gemini' && (agyContention() || (!namedGemini && top && probeStatus('gemini-code', null) === 'no_pass'))) continue;
     try {
       const agent = player(id);
-      if (!pinCli(agent.bin)) continue;
+      if (!pinCli(agent.bin, top)) continue;
       if (top && (pinnedFiles(agent.bin).some(file => inWritable(file, top)) ||
           (agent.configDir && inWritable(fs.realpathSync(agent.configDir), top)))) continue;
       let method;
@@ -1452,14 +1453,6 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   // Code matches rely on each agent's OS sandbox; refuse where that hasn't been verified, before
   // checking players or running anything in the repo.
   if (o.code && !CODE_PLATFORMS.includes(process.platform)) { ui.say(c.red("  Code matches aren't supported on this platform yet.")); return refuse('unsupported_platform'); }
-  if ([o.left, o.right].includes('gemini')) {
-    try { await waitForGemini({ progress: note => ui.say('  ' + note), ...(o.waitForBusy === false && { timeout: 0 }) }); }
-    catch (error) {
-      if (!error.agyBusy) throw error;
-      ui.say('  ' + error.message);
-      return refuse('busy');
-    }
-  }
   if (o.keepKeys && [o.left, o.right].some(isNamedPlayer)) {
     ui.say(c.red('  --use-api-keys cannot be used with named player profiles. Run named players on your plans.'));
     return refuse('named_profile_api_keys', 2);
@@ -1471,7 +1464,30 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     R = agent(o.right);
   }
   catch (e) { ui.say(c.red(`  ${e.message}`)); return refuse(e.message, 2); }
-
+  // A code match's repo, found once and before anything starts or waits: no CLI, sign-in check or lookup
+  // runs for a code match outside one.
+  const seats = o.solo ? [L] : [L, R];
+  let top = null;
+  if (o.code) {
+    // A seat that can never edit files is named first. A local player only drafts, so it is not one.
+    const remote = seats.find(a => a.kind !== 'local' && a.api && !apiKeys.getProvider(a.id));
+    if (remote) {
+      if (!process.env.OPENROUTER_API_KEY) { ui.say(c.red('  No OpenRouter key.') + c.dim(' Get one at https://openrouter.ai/settings/keys and set OPENROUTER_API_KEY.')); return refuse('openrouter_key_missing'); }
+      ui.say(c.red(`  ${remote.name} can't edit files.`) + c.dim(' Code matches need Claude Code, Codex or Gemini on both sides.'));
+      return refuse('unsupported_code_player');
+    }
+    try { top = findRepoTop(process.cwd()); } catch { top = null; }
+    if (history && top) history.git = { repo: top };
+    if (!top) { ui.say(c.red('  Code matches need a git repository so every turn can be undone.\n  Run `git init && git add -A && git commit -m start` first.')); return refuse('missing_repo'); }
+  }
+  if ([o.left, o.right].includes('gemini')) {
+    try { await waitForGemini({ progress: note => ui.say('  ' + note), ...(o.waitForBusy === false && { timeout: 0 }) }); }
+    catch (error) {
+      if (!error.agyBusy) throw error;
+      ui.say('  ' + error.message);
+      return refuse('busy');
+    }
+  }
   const interactive = !o.auto && !piped && ui.TTY && !!process.stdin.isTTY;
   const geminiPlays = o.code && matchSchedule({ ...o, interactive }, [L, R]).players.some(a => a.id === 'gemini');
   if (geminiPlays && probeStatus('gemini-code', null) === 'no_pass') {
@@ -1504,12 +1520,10 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   }
 
   const installed = new Map();
-  const seats = o.solo ? [L] : [L, R];
   for (const a of seats) {
     if (a.kind === 'local' || (a.api && apiKeys.getProvider(a.id))) continue;
     if (a.api) {
       if (!process.env.OPENROUTER_API_KEY) { ui.say(c.red('  No OpenRouter key.') + c.dim(' Get one at https://openrouter.ai/settings/keys and set OPENROUTER_API_KEY.')); return refuse('openrouter_key_missing'); }
-      if (o.code) { ui.say(c.red(`  ${a.name} can't edit files.`) + c.dim(' Code matches need Claude Code, Codex or Gemini on both sides.')); return refuse('unsupported_code_player'); }
       let known;
       try { known = await openrouter.knownModel(a.model); }
       catch (e) { ui.say(c.red(`  ${e.message}`)); return refuse('openrouter_preflight_failed'); }
@@ -1517,11 +1531,11 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     } else {
       if (!installed.has(a.bin)) {
         // On Windows a CLI spar can't start without cmd.exe is refused here, before anything runs.
-        try { installed.set(a.bin, pinCli(a.bin)); }
+        try { installed.set(a.bin, pinCli(a.bin, top)); }
         catch (e) {
           if (!e?.unresolvable) throw e;
           ui.say(c.red(`  ${e.message}`));
-          return refuse(`unresolvable_cli:${a.id}`);
+          return refuse(e.writable ? 'cli_in_writable_location' : `unresolvable_cli:${a.id}`);
         }
       }
       if (history) {
@@ -1531,15 +1545,12 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
         catch { side.cli_realpath = null; }
         if (a.configDir) side.config_dir = a.configDir;
       }
+      const planted = !installed.get(a.bin) && top && which(a.bin);
+      if (planted) { ui.say(c.red(`  The ${a.bin} at ${planted} is in a folder the agents can write to. spar won't run it. ${WRITABLE_WAY_OUT}`)); return refuse('cli_in_writable_location'); }
       if (!installed.get(a.bin)) { ui.say(c.red(`  ${a.name} isn't installed.`) + c.dim(` Install: ${a.install}, then sign in with: ${a.login}`)); return refuse(`missing_cli:${a.id}`); }
     }
   }
-  let top = null;
   if (o.code) {
-    // The repo first: nothing starts (not even a sign-in check) for a code match outside one.
-    try { top = findRepoTop(process.cwd()); } catch { top = null; }
-    if (history && top) history.git = { repo: top };
-    if (!top) { ui.say(c.red('  Code matches need a git repository so every turn can be undone.\n  Run `git init && git add -A && git commit -m start` first.')); return refuse('missing_repo'); }
     // Every file a launch runs (the CLI and, for Node-script CLIs, node itself) must live where no
     // turn can rewrite it: not in the repo, not in a temp folder.
     for (const a of [L, R].filter(x => !x.api)) {
@@ -1566,7 +1577,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     }
     if (geminiPlays) {
       let agyVersion;
-      try { agyVersion = cliVersion('agy', { throwIfBusy: true, throwIfTimeout: true }); }
+      try { agyVersion = cliVersion('agy', { throwIfBusy: true, throwIfTimeout: true, top }); }
       catch (error) {
         ui.say(c.red(`  ${error.message}`));
         return refuse(error.code === 'ETIMEDOUT' ? 'gemini_code_unverified' : 'agy_busy');

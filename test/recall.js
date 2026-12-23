@@ -124,6 +124,10 @@ module.exports = function testRecall({ run, ok, parseCall, claudeCodeArgs, codex
       const { brief } = require('../lib/hub/recall');
       const project = { id: 'garden', name: 'Garden' };
       const account = memoryDb.prepare("SELECT id FROM provider_accounts WHERE label = 'claude'").get().id;
+      // Force a timestamp tie where sorting by ID would select the older save.
+      memoryDb.exec(`UPDATE checkpoints SET created_at='2026-09-08',
+        id=CASE WHEN objective='Old orchard objective' THEN 'willow' ELSE 'ash' END WHERE project_id='garden'`);
+      assert.equal(brief(memoryDb, project, account, '', null).items.checkpoint_id, 'ash');
       assert.equal(brief(memoryDb, project, account, '', null).truncated, false);
       const insert = memoryDb.prepare(`INSERT INTO memory_entries
         (id, scope, project_id, kind, status, content, created_at, updated_at)

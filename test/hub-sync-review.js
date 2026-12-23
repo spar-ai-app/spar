@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomUUID, createHash } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
+const { once } = require('node:events');
 const { openHub, transaction, addAccount, addProject } = require('../lib/hub/store');
 const sync = require('../lib/hub/sync');
 const data = require('../lib/hub/sync-data');
@@ -1192,6 +1193,63 @@ async function testSyncReview(ok) {
         assert.equal(data.queued(a), false);
       } finally {
         Object.assign(sync.timing, saved);
+        g.close();
+      }
+    }],
+
+    ['only the process that gave up a lease takes it back, by its own token, and only once', async () => {
+      const g = group();
+      let child;
+      try {
+        const a = g.hub('a');
+        history(a, { count: 1 });
+        g.init(a);
+        const folder = sync.dbFolder(a);
+        const run = options => sync.workerTick(folder, { keystore, ...options });
+        const active = /Another sync is active/;
+        const put = value => a.prepare("INSERT OR REPLACE INTO sync_settings VALUES ('worker', ?)").run(JSON.stringify(value));
+        // Another writer keeps the hub until the tick has ended, so its release cannot succeed.
+        async function giveUp(sync, folder) {
+          const { DatabaseSync } = require('node:sqlite');
+          const other = new DatabaseSync(require('node:path').join(folder, 'spar.db'));
+          await sync.workerTick(folder, { keystore: { get() {
+            other.exec('BEGIN IMMEDIATE');
+            throw new Error('stop');
+          } } }).catch(error => { if (error.message !== 'stop') throw error; });
+          other.exec('ROLLBACK');
+          other.close();
+        }
+        await giveUp(sync, folder);
+        const left = lease(a);
+        assert.equal(left?.writer.pid, process.pid, 'the lease stayed behind');
+
+        // A reused pid is not enough: this process never held that token.
+        put({ ...left, token: 'not ours' });
+        await assert.rejects(run(), active);
+        put(left);
+        // Two ticks at once: one takes the lease back, the other is refused.
+        const both = await Promise.allSettled([run(), run()]);
+        assert.deepEqual(both.map(result => result.status).sort(), ['fulfilled', 'rejected']);
+        assert.match(both.find(result => result.status === 'rejected').reason.message, active);
+        assert.equal(lease(a), null, 'the lease was released');
+        assert.equal(data.queued(a), false);
+
+        // Other processes see a leftover lease as held until its process is gone.
+        child = require('node:child_process').spawn(process.execPath, [...process.execArgv, '-e', `
+          (${giveUp})(require(${JSON.stringify(require.resolve('../lib/hub/sync'))}), ${JSON.stringify(folder)})
+            .then(() => { console.log('left'); setInterval(() => {}, 1000); });
+        `], { stdio: ['ignore', 'pipe', 'inherit'] });
+        const [line] = await Promise.race([once(child.stdout, 'data'), once(child, 'close')]);
+        assert.match(String(line), /left/);
+        assert.equal(lease(a).writer.pid, child.pid);
+        await assert.rejects(run(), active);
+        child.kill('SIGKILL');
+        await once(child, 'close');
+        assert.equal(lease(a).writer.pid, child.pid, 'the crash left the lease in place');
+        assert.equal((await run()).waiting ?? null, null);
+        assert.equal(lease(a), null);
+      } finally {
+        child?.kill('SIGKILL');
         g.close();
       }
     }],

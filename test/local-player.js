@@ -212,7 +212,7 @@ async function terminalRoster(run, ok, home, sqlite) {
   }
   assert.match((await match('Write a note offline', { FAKE_SIGNED_OUT: 'codex' })).err, /Picked Pond/);
   const implicit = await run(['--code', '--auto', '--swap', '--left', 'local:pond', '--write-scope', 'app.js', '--turns', '2', 'Edit'], '', false);
-  assert.match(implicit.err, /explicit non-local reviewer/);
+  assert.match(implicit.err, /can only draft code/);
   const seated = await match('Write a note privately');
   assert(seated.err.includes('Picked Pond (local, $0): a private, local or offline request.'), seated.err);
   assert(seated.err.includes('This private request will also be sent to Claude (cloud). Name only pond to keep it on your PC.'), seated.err);
@@ -227,7 +227,7 @@ async function terminalRoster(run, ok, home, sqlite) {
   // A request for a free player seats Pond beside the first healthy player. It is not a private request.
   const gap = await run(['--auto', '--turns', '3', '--no-history', 'Write a note'], '', true,
     { FAKE_FAIL: '', FAKE_SIGNED_OUT: 'codex', FAKE_PASS_AT: '99', SPAR_MANAGED_PATHS: '' });
-  assert.match(gap.err, /Pond only drafts; review turns go to Claude/);
+  assert.match(gap.err, /Pond only drafts and never reviews; review turns go to Claude/);
   assert.match(gap.err, /Pond · turn 1[\s\S]*Claude · turn 2[\s\S]*Claude · turn 3/);
   const free = await match('Write a note with a free model');
   assert(free.err.includes('Picked Pond (local, $0): the request asks for a free player.'), free.err);
@@ -251,7 +251,7 @@ function cli(home, args, input = '', success = true, extra = {}) {
   const argv = ['-r', require.resolve('./fakes/local-cli'), require.resolve('../bin/spar'), ...args];
   assert(!JSON.stringify(argv).includes(secret));
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, argv, { env, cwd: home, timeout: 60000 });
+    const child = spawn(process.execPath, argv, { env, cwd: extra.CWD || home, timeout: 60000 });
     let out = '', err = '';
     child.stdout.on('data', chunk => { out += chunk; });
     child.stderr.on('data', chunk => { err += chunk; });
@@ -334,7 +334,7 @@ async function replay(home, run, ok) {
   assert.match(consult.err, /Cloud always-player claude was skipped/);
   assert.match(consult.out, /Blue Lake Supply/);
   const debate = await run([...args, '--right', 'local:pond', '--turns', '3', 'Private debate']);
-  assert.match(debate.err, /Pond only drafts; no review turns/);
+  assert.match(debate.err, /Pond only drafts and never reviews; no review turns are available\. Add claude, codex or gemini to get the draft reviewed\./);
   assert(!fs.existsSync(path.join(home, 'cloud-call')));
   db = open();
   try {
@@ -366,7 +366,7 @@ async function replay(home, run, ok) {
   } finally { db.close(); }
   const mixed = await run(['--auto', '--left', 'claude', '--right', id, '--turns', '3', 'Shared note'], '', true,
     { FAKE_PASS_AT: '99' });
-  assert.match(mixed.err, /Qwen only drafts; review turns go to Claude/);
+  assert.match(mixed.err, /Qwen only drafts and never reviews; review turns go to Claude/);
   db = open();
   try {
     const shared = require('../lib/hub/matches').matchDetails(db, db.prepare('SELECT raw_json FROM matches ORDER BY rowid DESC LIMIT 1').get());
@@ -581,7 +581,9 @@ async function queueTests({ agent, run, options, state, root, url, ok }) {
 // Chat apps list a local player as reachable or not from GET /health: three seconds at most, one check
 // per endpoint every 30 seconds. A code match is still refused plainly.
 async function reachability(agent, state, run, ok) {
-  await assert.rejects(agent.play({ prompt: 'Change it', code: true }), { message: local.codeRefusal });
+  // A connector path that cannot seat a local player says so and what to do.
+  assert.equal(require('../lib/hub/run-players').localRefusal, 'This step cannot use a local player. Name one when you start a chat run, or pick codex, claude or gemini here.');
+  await assert.rejects(agent.play({ prompt: 'Change it', code: true }), { message: 'Local players can only play chat matches. Use ' + agent.id + ' in a chat match, or use claude, codex or gemini to write code.' });
   const health = state.requests;
   const up = agent.reachable();
   assert.equal(await up.done, true);
@@ -770,8 +772,11 @@ module.exports = async function localTests(ok, sqlite) {
     for (const name of ['local', 'local@qwen']) {
       assert.match((await run(['keys', 'budget', name], '', false)).err, /Local players cost \$0 and do not use a budget/);
     }
-    assert.match((await run(['--code', '--left', 'claude', '--right', id, 'Change it'], '', false)).err, /only play chat/);
-    assert.match((await run(['--code', '--left', id, 'Change it'], '', false)).err, /only play chat/);
+    const fix = new RegExp('can only draft code.*Use ' + id + ' in a chat match, or use claude, codex or gemini to write code\\.');
+    assert.match((await run(['--code', '--left', 'claude', '--right', id, 'Change it'], '', false)).err, fix);
+    assert.match((await run(['--code', '--left', id, 'Change it'], '', false)).err, fix);
+    assert.equal(require('../lib/roster').cheapSkip({ auto: true }, { code: true }),
+      'local players can only play chat matches; use claude, codex or gemini to write code');
     const plan = JSON.parse((await run(['plan', '--players', id, '--json', 'Write a note'])).out);
     assert(plan.local_only && !plan.planner);
     assert.equal(plan.disclosures[0].local_only, true);
@@ -810,6 +815,44 @@ module.exports = async function localTests(ok, sqlite) {
     assert.equal(state.requests, requests);
     assert(!fs.existsSync(path.join(home, 'cloud-call')));
     ok('local key commands, model discovery, V1 plan, zero budget and edited registry refusal');
+    {
+      const draft = ['--code', '--auto', '--left', id, '--right', 'claude', '--write-scope', 'app.js', '--turns', '2', 'Edit'];
+      const here = require('../lib/run').CODE_PLATFORMS.includes(process.platform);
+      // Outside a repository a code match is refused before the local player is asked anything.
+      const unasked = state.requests;
+      const outside = await run(draft, '', false);
+      assert.match(outside.err, here ? /Code matches need a git repository/ : /aren't supported on this platform/);
+      assert.equal(state.requests, unasked, 'the local player was asked before the repository check');
+      // A local draft with a named reviewer is not mistaken for a player that cannot edit files.
+      const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'local-draft-'));
+      // The match itself needs a home the agents cannot write, so not one under the temp folder.
+      const own = fs.mkdtempSync(path.join(__dirname, '.home-local-draft-'));
+      try {
+        fs.cpSync(path.join(home, '.spar'), path.join(own, '.spar'), { recursive: true });
+        // Key storage wants private folders, and a copy does not keep that.
+        const lock = at => {
+          const folder = fs.statSync(at).isDirectory();
+          fs.chmodSync(at, folder ? 0o700 : 0o600);
+          if (folder) for (const name of fs.readdirSync(at)) lock(path.join(at, name));
+        };
+        lock(path.join(own, '.spar'));
+        // The reviewer needs a lockdown pass, the one the fake Claude CLI's version would have earned.
+        fs.writeFileSync(path.join(own, '.spar', 'lockdown-probes.json'), JSON.stringify([{ provider: 'claude', passed: true,
+          platform: process.platform, recipe: require('../lib/connector-recipes').recipes.claude.id, version: 'fake-claude test' }]), { mode: 0o600 });
+        const git = (...args) => require('node:child_process').execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: repo });
+        git('init', '-q');
+        fs.writeFileSync(path.join(repo, 'app.js'), '1\n');
+        git('add', '-A');
+        git('commit', '-qm', 'start');
+        const seated = await run(draft, '', false, { CWD: repo, HOME: own, USERPROFILE: own, FAKE_FAIL: '', FAKE_SIGNED_OUT: '', SPAR_MANAGED_PATHS: '' });
+        assert.doesNotMatch(seated.err, /can't edit files|OpenRouter/);
+        if (here) assert.match(seated.err, /local players can only code in npm repos/);
+      } finally {
+        fs.rmSync(repo, { recursive: true, force: true });
+        fs.rmSync(own, { recursive: true, force: true });
+      }
+      ok('a local draft reaches the match, and outside a repository the local player is never asked');
+    }
     assert.deepEqual(runs.redactKeyInput([secret]), ['[redacted]']);
     const agent = local.makePlayer('qwen');
     assert.deepEqual(agent.inputs, { text: true, images: false });

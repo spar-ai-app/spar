@@ -136,6 +136,11 @@ module.exports = function testSync(ok) {
     assert.equal(imported()[0].working_directory, undefined);
     assert.equal(imported()[0].git, undefined);
     assert.equal(imported()[0].sync_origin, sync.config(a).device);
+    // A match saved before records had a status is sent with the status history lists show.
+    a.exec('SAVEPOINT old_match');
+    a.prepare("UPDATE matches SET raw_json = json_remove(json_set(raw_json, '$.outcome.ended_reason', 'interrupted'), '$.status') WHERE id = ?").run(match.id);
+    assert.equal(require('../lib/hub/sync-data').outgoing(a, { entity: 'matches', id: match.id, clock: 1 }, sync.config(a).device).row.status, 'interrupted');
+    a.exec('ROLLBACK TO old_match; RELEASE old_match');
     tick(a);
     assert.deepEqual(all(a, 'SELECT content FROM messages ORDER BY position'), [[text], ['Local file text']]);
     assert.deepEqual(all(b, 'SELECT content FROM messages'), [[text]]);

@@ -846,7 +846,10 @@ check('agy', () => {
   assert.match(doctor.stderr, /Gemini: 1\.5\.23.*signed in/);
   const list = run(['players', 'list'], { env: { FAKE_SIGNED_OUT: 'agy' } });
   assert.match(list.stderr, /gemini \| gemini \| subscription sign-in \| installed \| signed out/);
-  const refused = run(['--code', '--right', 'gemini', 'add notes']);
+  const repo = path.join(tmp, 'code-repo');
+  fs.mkdirSync(repo);
+  require('child_process').execFileSync('git', ['init', '-q'], { cwd: repo });
+  const refused = run(['--code', '--right', 'gemini', 'add notes'], { cwd: repo });
   assert.notStrictEqual(refused.status, 0);
   assert.match(refused.stderr, process.platform === 'darwin'
     ? /spar runs probe gemini-code/
@@ -1420,6 +1423,297 @@ ok('chat matches with --use-api-keys pass the Anthropic key through');
   ok('Windows agent environments strip selected credentials regardless of case');
 }
 require('./windows-launch')({ ok, run });
+
+// A local player can draft code only the way lib/match.js accepts it: with --write-scope, two turns or
+// more, and Claude or Codex named as the reviewer. Every other way is refused with words that say so.
+{
+  const { localCodeRefusal } = require('../lib/roster');
+  const players = ['claude', 'claude@work', 'codex', 'codex@work', 'gemini', 'openrouter:a/b', 'anthropic@key', 'local:a', 'local:b'];
+  for (const left of players) for (const right of players) {
+    const local = [left, right].filter(id => id.startsWith('local:'));
+    for (const turns of [0, 1, 2]) for (const writeScope of [undefined, 'src/**']) for (const named of [true, false]) {
+      const reviewer = left.startsWith('local:') ? right : left;
+      const accepted = !local.length || (local.length === 1 && writeScope && turns !== 1 && named &&
+        ['claude', 'codex'].includes(reviewer.split('@')[0]));
+      const names = { left: left.startsWith('local:') || named, right: right.startsWith('local:') || named };
+      const text = localCodeRefusal({ code: true, left, right, named: names, turns, writeScope });
+      const label = JSON.stringify({ left, right, turns, writeScope, named });
+      if (accepted) assert.equal(text, undefined, label);
+      else assert.equal(text, 'A local player can only draft code, and only with --write-scope, at least two turns, ' +
+        'and Claude or Codex named as the reviewer (Gemini cannot review a draft). ' +
+        `Use ${local[0]} in a chat match, or use claude, codex or gemini to write code.`, label);
+    }
+    assert.equal(localCodeRefusal({ code: false, left, right, named: {}, turns: 1 }), undefined);
+  }
+  ok('the local code refusal says which way works');
+}
+
+// On Windows with Node 22 and 24, os.homedir() throws when USERPROFILE is empty. There is then no
+// ~/.local/bin, and everything else goes on.
+{
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'spar-no-home-')));
+  try {
+    const preload = path.join(dir, 'no-home.js');
+    fs.writeFileSync(preload, "require('os').homedir = () => { throw new Error('uv_os_homedir returned ENOENT'); };\n");
+    const child = spawnSync(process.execPath, ['--require', preload, '-e', `
+      const run = require(process.argv[1]);
+      const env = run.agentEnv(false, process.argv[2]);   // builds the code match PATH
+      const plan = run.spawnPlan({ command: process.execPath, prefix: [] }, [], { env: { PATH: 'kept' } });
+      process.stdout.write(JSON.stringify([run.which('claude'), run.which('claude', process.argv[2]), typeof env.PATH, plan.options.env.PATH]));
+    `, path.join(__dirname, '..', 'lib', 'run.js'), dir], { cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: path.join(dir, 'empty') } });
+    assert.equal(child.status, 0, child.stderr);
+    assert.deepEqual(JSON.parse(child.stdout), [null, null, 'string', 'kept']);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  ok('a home folder the system cannot name leaves out ~/.local/bin and nothing else');
+}
+
+// A host app can start spar with a short PATH. Player CLIs installed in ~/.local/bin are still found.
+if (process.platform !== 'win32') {
+  const { which, cliVersion, spawnPlan } = require('../lib/run');
+  const saved = { PATH: process.env.PATH, HOME: process.env.HOME };
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-short-path-'));
+  const local = path.join(home, '.local', 'bin');
+  const script = (dir, name, text) => {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, name), text, { mode: 0o755 });
+    return path.join(dir, name);
+  };
+  try {
+    // The launcher asks env for node, which only ~/.local/bin has here.
+    const codex = script(local, 'codex', '#!/usr/bin/env node\nconsole.log("codex-cli 9.9.9");\n');
+    fs.symlinkSync(process.execPath, path.join(local, 'node'));
+    const claude = script(local, 'claude', '#!/bin/sh\necho 9.9.9\n');
+    const agy = script(local, 'agy', '#!/bin/sh\necho 9.9.9\n');
+    script(local, 'git-lfs', '#!/bin/sh\n');
+    Object.assign(process.env, { HOME: home, PATH: path.join(home, 'empty') });
+    assert.equal(which('claude'), claude);
+    assert.equal(which('codex'), codex);
+    assert.equal(which('agy'), agy);
+    assert.equal(which('git-lfs'), null, 'only player CLIs and node are looked for outside PATH');
+    assert.equal(cliVersion('codex'), 'codex-cli 9.9.9');
+    const plan = spawnPlan({ command: codex, prefix: [] }, [], { env: { PATH: '/usr/bin' } });
+    assert.equal(plan.options.env.PATH, '/usr/bin' + path.delimiter + local);
+    const onPath = script(path.join(home, 'first'), 'claude', '#!/bin/sh\n');
+    process.env.PATH = path.dirname(onPath);
+    assert.equal(which('claude'), onPath, 'PATH comes first');
+    assert.equal(spawnPlan({ command: onPath, prefix: [] }, [], { env: { PATH: '/usr/bin' } }).options.env.PATH, '/usr/bin');
+    // With no absolute home, ~/.local/bin would be a folder inside whatever the current folder is.
+    const cwd = fs.realpathSync(path.join(home, 'first'));
+    for (const unsafe of ['', 'rel']) {
+      const planted = path.join(cwd, unsafe, '.local', 'bin');
+      script(planted, 'claude', '#!/bin/sh\n');
+      const child = spawnSync(process.execPath, ['-e', `
+        const { which, spawnPlan } = require(process.argv[1]);
+        const plan = spawnPlan({ command: process.argv[2], prefix: [] }, [], { env: { PATH: '/usr/bin' } });
+        process.stdout.write(JSON.stringify([which('claude'), plan.options.env.PATH]));
+      `, path.join(__dirname, '..', 'lib', 'run.js'), path.join(planted, 'codex')],
+      { encoding: 'utf8', cwd, env: { HOME: unsafe, PATH: path.join(home, 'empty') } });
+      assert.equal(child.status, 0, child.stderr);
+      assert.deepEqual(JSON.parse(child.stdout), [null, '/usr/bin'], `HOME ${JSON.stringify(unsafe)}`);
+    }
+  } finally {
+    Object.assign(process.env, saved);
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+  ok('a short PATH still finds the player CLIs in ~/.local/bin and lets their launchers find node');
+}
+
+// A code match takes programs only from folders its players can't write to, ~/.local/bin included.
+// The folders are made beside this file: the temp folders count as writable by a turn.
+if (process.platform !== 'win32') {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(__dirname, '.home-code-path-')));
+  const marker = path.join(base, 'planted-ran');
+  const tool = (dir, name, text = `#!/bin/sh\n: > '${marker}'\n`) => {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, name), text, { mode: 0o755 });
+    return path.join(dir, name);
+  };
+  const plantAll = dir => ['claude', 'codex', 'agy', 'node', 'git'].forEach(name => tool(dir, name));
+  // A node-script CLI installed outside the home and the project: pinning it looks for node.
+  const outside = path.join(base, 'outside');
+  tool(outside, 'codex', '#!/usr/bin/env node\nconsole.log("codex-cli 9.9.9");\n');
+  const PATH = [outside, '/usr/bin', '/bin'].join(path.delimiter);
+  const probe = (home, top, more = {}) => {
+    const child = spawnSync(process.execPath, ['-e', `
+      const fs = require('fs'), path = require('path'), { spawnSync } = require('child_process');
+      const run = require(process.argv[1]);
+      const top = process.argv[2], later = process.argv[3];
+      const out = {};
+      try { run.pinCli('codex', top); out.codex = run.cliLaunch('codex'); } catch (error) { out.error = error.message; }
+      const env = run.agentEnv(false, top);
+      out.path = env.PATH.split(':');
+      if (later) for (const name of ['claude', 'codex', 'agy', 'node', 'git']) {
+        fs.mkdirSync(later, { recursive: true });
+        fs.writeFileSync(path.join(later, name), '#!/bin/sh\\n: > "$MARKER"\\n', { mode: 0o755 });
+      }
+      out.found = ['claude', 'agy', 'node'].map(name => run.which(name, top));
+      const launch = out.codex || { command: '/bin/sh', prefix: [] };
+      const plan = run.spawnPlan(launch, [], { env });
+      out.planned = plan.options.env.PATH.split(':');
+      // The same PATH still counts as a code match when the mark on the environment is gone.
+      const claude = path.join(process.env.HOME, '.local', 'bin', 'claude');
+      out.unmarked = run.spawnPlan({ command: claude, prefix: [] }, [], { env: Object.fromEntries(Object.entries(env)) }).options.env.PATH.split(':');
+      if (!process.env.NO_SHELL) spawnSync('/bin/sh', ['-c', 'node -v; git --version; claude --version'], { env: plan.options.env, cwd: '/' });
+      if (process.env.VERSIONS) {
+        const agents = require(path.join(path.dirname(process.argv[1]), 'agents.js'));
+        agents.agyContention = () => null;
+        agents.lockAgy = () => () => {};
+        agents.ensureAgentapi = () => null;
+        out.versions = ['claude', 'agy'].map(name => { run.pinCli(name, top); return run.cliVersion(name, { top }); });
+      }
+      process.stdout.write(JSON.stringify(out));
+    `, path.join(__dirname, '..', 'lib', 'run.js'), top, more.later || ''],
+    { encoding: 'utf8', cwd: '/', env: { HOME: home, PATH: more.PATH || PATH, MARKER: marker, ...more.env } });
+    assert.equal(child.status, 0, child.stderr);
+    return JSON.parse(child.stdout);
+  };
+  const refused = (name, out, ...dirs) => {
+    assert.ok(!fs.existsSync(marker), name + ': a planted program ran');
+    for (const dir of dirs) {
+      assert.ok(!out.path.includes(dir), name + ': on the pinned PATH');
+      assert.ok(out.found.every(file => !file || !file.startsWith(dir + path.sep)), name + ': found ' + out.found);
+    }
+    assert.deepEqual(out.planned, out.path, name + ': a code match PATH was changed at launch');
+    assert.deepEqual(out.unmarked, out.path, name + ': an unmarked copy of a code match PATH was changed');
+  };
+  try {
+    let home = path.join(base, 'home'), local = path.join(home, '.local', 'bin');
+    plantAll(local);
+    refused('the project is the home folder', probe(home, home), local);
+    refused('the project is ~/.local', probe(home, path.join(home, '.local')), local);
+    fs.symlinkSync(home, path.join(base, 'home-link'));
+    refused('the project is reached through a link', probe(home, path.join(base, 'home-link')), local);
+
+    const project = path.join(base, 'project');
+    home = path.join(base, 'linked');
+    plantAll(path.join(project, 'tools'));
+    fs.mkdirSync(path.join(home, '.local'), { recursive: true });
+    fs.symlinkSync(path.join(project, 'tools'), path.join(home, '.local', 'bin'));
+    refused('~/.local/bin is a link into the project', probe(home, project), path.join(project, 'tools'), path.join(home, '.local', 'bin'));
+
+    home = path.join(base, 'late');
+    fs.mkdirSync(home);
+    local = path.join(home, '.local', 'bin');
+    const late = probe(home, project, { later: local });
+    refused('~/.local/bin is created after the check', late, local);
+
+    // A project folder on PATH: its node is not what pinning a CLI runs.
+    home = path.join(base, 'plain');
+    fs.mkdirSync(home);
+    // The CLIs there are still returned, so that the match can say why it refuses them.
+    const tools = path.join(project, 'tools');
+    const onPath = probe(home, project, { PATH: tools + path.delimiter + PATH });
+    refused('node in the project on PATH', onPath);
+    assert.ok(!onPath.path.includes(tools), 'the project folder is on the pinned PATH');
+    assert.ok(!onPath.found[2]?.startsWith(tools + path.sep), 'node was taken from the project: ' + onPath.found[2]);
+
+    // The folder of node is safe but `node` in it links into the project: it is never run.
+    const links = path.join(base, 'links');
+    fs.mkdirSync(links);
+    fs.symlinkSync(path.join(project, 'tools', 'node'), path.join(links, 'node'));
+    const linked = probe(home, project, { PATH: links + path.delimiter + PATH, env: { NO_SHELL: '1' } });
+    assert.ok(!fs.existsSync(marker), 'pinning ran a node that links into the project');
+    assert.equal(linked.error, `The node on your PATH (${path.join(links, 'node')}) points into a folder the agents can write to. ` +
+      "spar won't run it. Install it outside this project, or run the match from a repository that does not contain your home folder.");
+    assert.equal(linked.codex, undefined);
+
+    // A version check before a code match runs with the match's PATH.
+    const shown = path.join(base, 'shown');
+    for (const name of ['claude', 'agy']) tool(shown, name, '#!/bin/sh\necho "$PATH"\n');
+    const checked = probe(home, project, { PATH: ['tools', shown, '/usr/bin', '/bin'].join(path.delimiter), env: { VERSIONS: '1', NO_SHELL: '1' } });
+    assert.deepEqual(checked.versions, [checked.path.join(':'), checked.path.join(':')]);
+
+    // ~/.local is a link to a folder outside: the real path is used, and a short PATH is enough.
+    home = path.join(base, 'fine');
+    const real = path.join(base, 'dotlocal', 'bin');
+    tool(real, 'codex', '#!/usr/bin/env node\nconsole.log("codex-cli 9.9.9");\n');
+    fs.symlinkSync(process.execPath, path.join(real, 'node'));
+    tool(real, 'claude', '#!/bin/sh\necho 9.9.9\n');
+    fs.mkdirSync(home);
+    fs.symlinkSync(path.join(base, 'dotlocal'), path.join(home, '.local'));
+    const out = probe(home, project, { PATH: '/usr/bin:/bin' });
+    assert.equal(out.path.at(-1), real, 'the real folder is last on the pinned PATH');
+    assert.deepEqual(out.planned, out.path);
+    // A system may have its own node in /usr/bin: the expected one is the first in the search order.
+    const first = name => out.path.map(dir => path.join(dir, name)).find(file => fs.existsSync(file));
+    assert.equal(out.found[0], first('claude'));
+    assert.equal(out.found[2], first('node'));
+    assert.deepEqual(out.codex.prefix, [path.join(real, 'codex')]);
+    const node = spawnSync(first('node'), ['-p', 'process.execPath'], { encoding: 'utf8' }).stdout.trim();
+    assert.equal(out.codex.command, fs.realpathSync(node));
+
+    // The match itself says why it won't start a CLI that only a folder in the project has.
+    // Code matches run only on some systems; elsewhere the match is refused before any lookup.
+    if (CODE_OK) {
+      const repo = path.join(base, 'repo'), bin = path.join(repo, '.local', 'bin'), only = path.join(base, 'only');
+      plantAll(bin);
+      spawnSync('git', ['init', '-q'], { cwd: repo });
+      fs.mkdirSync(only);
+      fs.symlinkSync(process.execPath, path.join(only, 'node'));
+      fs.symlinkSync(path.join(__dirname, 'fakes', 'bin', 'codex'), path.join(only, 'codex'));
+      const r = run(['--code', '--auto', 'x'], { cwd: repo, env: { HOME: repo, PATH: [only, '/usr/bin', '/bin'].join(path.delimiter) } });
+      assert.equal(r.status, 1, r.stderr);
+      assert.ok(r.stderr.includes(`The claude at ${path.join(bin, 'claude')} is in a folder the agents can write to. spar won't run it. Install it outside this project, or run the match from a repository that does not contain your home folder.`), r.stderr);
+      assert.ok(!fs.existsSync(marker), 'the planted claude ran');
+    }
+
+    // `agy usage` during a code match runs like every other launch of it: no project folder, no loaders.
+    const counted = path.join(base, 'counted'), seen = path.join(base, 'usage-env');
+    tool(counted, 'agy', `#!/bin/sh\nprintf '%s\\n%s\\n' "$PATH" "$NODE_OPTIONS" > '${seen}'\n`);
+    const used = spawnSync(process.execPath, ['-e', `
+      const path = require('path');
+      const lib = process.argv[1];
+      const agents = require(path.join(lib, 'agents'));
+      agents.agyContention = () => null;
+      agents.lockAgy = () => () => {};
+      agents.ensureAgentapi = () => null;
+      require(path.join(lib, 'players')).playerUsageFallback({ id: 'gemini', bin: 'agy' }, { refresh: (_, read) => read() }, 0, process.argv[2]);
+    `, path.join(__dirname, '..', 'lib'), project], { encoding: 'utf8', cwd: '/', timeout: 60000,
+      env: { HOME: path.join(base, 'fine'), NODE_OPTIONS: '--no-warnings',
+        PATH: [counted, path.join(project, 'tools'), '/usr/bin', '/bin'].join(path.delimiter) } });
+    assert.equal(used.status, 0, used.stderr);
+    const [usagePath, loaders] = fs.readFileSync(seen, 'utf8').split('\n');
+    assert.ok(!usagePath.split(':').includes(path.join(project, 'tools')), 'agy usage ran with the project on PATH: ' + usagePath);
+    assert.equal(loaders, '', 'agy usage ran with NODE_OPTIONS');
+
+    // A busy Gemini is not waited for before the repository is known.
+    if (CODE_OK) {
+      const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-busy-'));
+      try {
+        const waited = path.join(empty, 'waited'), preload = path.join(empty, 'busy.js');
+        fs.writeFileSync(preload, `const agents = require(${JSON.stringify(path.join(__dirname, '..', 'lib', 'agents.js'))});
+          agents.waitForGemini = async () => {
+            require('fs').writeFileSync(${JSON.stringify(waited)}, '');
+            throw Object.assign(new Error('agy is busy'), { agyBusy: true });
+          };`);
+        const r = spawnSync(process.execPath, ['--require', preload, path.join(__dirname, '..', 'bin', 'spar.js'),
+          '--code', '--auto', '--left', 'gemini', '--right', 'claude', 'x'], { cwd: empty, encoding: 'utf8', input: '',
+          env: { ...process.env, HOME: empty, SPAR_HUB_DIR: path.join(empty, 'hub'), PATH: '/usr/bin:/bin' } });
+        assert.equal(r.status, 1, r.stderr);
+        assert.match(r.stderr, /Code matches need a git repository/);
+        assert.ok(!fs.existsSync(waited), 'spar waited for Gemini first');
+      } finally { fs.rmSync(empty, { recursive: true, force: true }); }
+    }
+
+    // Outside a repository a code match starts nothing at all: not a CLI, and not node to look at one.
+    const nowhere = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-no-repo-'));
+    try {
+      const fake = path.join(nowhere, 'bin'), started = path.join(nowhere, 'started');
+      const record = name => `#!/bin/sh\necho ${name} "$@" >> '${started}'\n`;
+      tool(fake, 'node', record('node'));
+      for (const name of ['claude', 'codex']) tool(fake, name, '#!/usr/bin/env node\n');
+      tool(fake, 'agy', record('agy'));
+      const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'spar.js'), '--code', '--auto', 'x'], {
+        cwd: nowhere, encoding: 'utf8', input: '',
+        env: { ...process.env, HOME: nowhere, SPAR_HUB_DIR: path.join(nowhere, 'hub'), PATH: [fake, '/usr/bin', '/bin'].join(path.delimiter) },
+      });
+      assert.equal(r.status, 1, r.stderr);
+      assert.match(r.stderr, CODE_OK ? /Code matches need a git repository/ : /aren't supported on this platform/);
+      assert.ok(!fs.existsSync(started), 'a program was started: ' + (fs.existsSync(started) && fs.readFileSync(started, 'utf8')));
+    } finally { fs.rmSync(nowhere, { recursive: true, force: true }); }
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+  ok('a code match takes no program from a folder its players can write to');
+}
 });
 
 if (CODE_OK) check('worktrees', () => {
@@ -3358,7 +3652,7 @@ if (CODE_OK && process.platform === 'darwin') check('gemini-code', () => {
       for (const [args, reason] of [
         [['--right', 'gemini', '--turns', '1', '--write-scope', 'app.js'], /at least two turns/],
         [['--right', 'gemini', '--turns', '2'], /--write-scope/],
-        [['--turns', '2', '--write-scope', 'app.js'], /explicit non-local reviewer/],
+        [['--turns', '2', '--write-scope', 'app.js'], /can only draft code/],
       ]) {
         if (!args.includes('--right')) require('./weekly').seed(gemHome, 85);
         const local = match(['--left', 'local:pond', ...args]);
