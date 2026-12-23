@@ -1,8 +1,8 @@
 'use strict';
 
 // Runs a line-based server (spar mcp) and sends it one request at a time, waiting for each reply.
-// Searches run apart, so requests sent all at once would be answered out of order, and a second
-// search would be refused as busy. Usage: node one-at-a-time.js <command> [args...] < requests
+// Searches run apart, so requests sent all at once would be answered out of order, and more than
+// three searches at once would be refused as busy. Usage: node one-at-a-time.js <command> [args...] < requests
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 

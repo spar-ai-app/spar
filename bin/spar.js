@@ -1246,7 +1246,8 @@ async function matchWithHistory(o, task, piped) {
       });
     } catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
     if (o.clean && recall.body) recall.body = o.clean(recall.body);
-    if (recall.timedOut) ui.say(c.dim(`  ${require('../lib/hub/recall').timedOutNotice()}`));
+    if (recall.skipped) ui.say(c.dim(`  ${recall.skipped}`));
+    if (recall.dropped) ui.say(c.dim(`  ${require('../lib/hub/recall').droppedNotice}`));
     if (history) history.recall = { project: recall.project };
   }
   if (history) {
@@ -1690,6 +1691,8 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     ui.say(c.dim(`  ${a.name} via OpenRouter: likely ${openrouter.dollars(est.likely)}, est. max ${openrouter.dollars(est.maximum)} per turn ${web ? 'with web search' : 'at 4k input tokens'}.`));
   }
 
+  // Preflight took a while: the brief is checked once more right before the players get it.
+  if (recall?.recheck?.()) ui.say(c.dim(`  ${require('../lib/hub/recall').droppedNotice}`));
   const live = recall && recallForMatch(o, recall, { left: L, right: R }, history);
   // An interrupted match still drains the lookups of the turn that was running.
   if (live) recall.lookups = live.lookups;
