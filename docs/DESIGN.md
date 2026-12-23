@@ -280,6 +280,7 @@ The last rule of `lib/hub/redact.js`. It only adds hiding.
 - A value whose closing quote was swallowed is hidden from its own start.
 - `$env:NAME` stands for a value only behind `-u`, `--user`, `-U` and `--proxy-user`, where the older rules kept it.
 - A second pass may change a text only by hiding more: the pieces of the second output around its marks occur in the first output in order, the first at its start and the last at its end, and a third pass changes nothing. The named examples in the tests do not change at all. The known case is a `mysql` command in quotes whose quote goes with the rest of a line. No special reader repairs it.
+- Known limit, older than this change: in encoded text that is not a record, `client_secret: \"value\"suffix` and the same with `api_key` have no mark, for example `run {"command":"client_secret: \"Quiet9x\"Lake77Blue"} ok`, which stays unchanged.
 - Accepted: escaped JSON inside other text loses the rest of the line after the first secret field, and a quote such as the one in `"$PWD=...` can take following lines.
 
 ## 2026-12-22 One redactor for text that leaves the hub
