@@ -98,6 +98,183 @@ async function proxyRules() {
   } finally { net.connect = connect; server.close(); }
 }
 
+// A made-up ClientHello: the extensions as [type, body] pairs in one TLS record.
+const u16 = n => Buffer.from([n >> 8, n & 255]);
+const sni = (...names) => {
+  const list = Buffer.concat(names.map(name => Buffer.concat([Buffer.from([0]), u16(name.length), Buffer.from(name)])));
+  return [0, Buffer.concat([u16(list.length), list])];
+};
+function clientHello(extensions) {
+  const exts = Buffer.concat(extensions.map(([type, body]) => Buffer.concat([u16(type), u16(body.length), body])));
+  const body = Buffer.concat([Buffer.from([3, 3]), Buffer.alloc(32, 1), Buffer.from([0]), u16(2), Buffer.from([0x13, 0x01, 1, 0]), u16(exts.length), exts]);
+  const message = Buffer.concat([Buffer.from([1, 0]), u16(body.length), body]);
+  return Buffer.concat([Buffer.from([0x16, 3, 1]), u16(message.length), message]);
+}
+// An outer ECHClientHello: type, KDF, AEAD, config id, encapsulated key, payload. 314 bytes, the size agy 1.6.3 sends.
+const outer = ({ type = 0, enc = Buffer.alloc(32, 2), payload = Buffer.alloc(272, 3), extra = Buffer.alloc(0) } = {}) =>
+  [0xfe0d, Buffer.concat([Buffer.from([type]), u16(1), u16(1), Buffer.from([9]), u16(enc.length), enc, u16(payload.length), payload, extra])];
+const raw = bytes => [0xfe0d, Buffer.from(bytes)];
+const OTHER = 'cloudcode-pa.googleapis.com';
+
+// Hellos a proxy for Gemini must refuse, though it accepts ECH.
+const badHellos = () => ({
+  'no SNI': clientHello([outer()]),
+  'ECH twice': clientHello([sni(HOST), outer(), outer()]),
+  'a repeated extension': clientHello([sni(HOST), outer(), [10, Buffer.alloc(2)], [10, Buffer.alloc(2)]]),
+  'two SNI extensions': clientHello([sni(HOST), outer(), sni(HOST)]),
+  'two names': clientHello([sni(HOST, OTHER), outer()]),
+  'ESNI': clientHello([sni(HOST), [0xffce, Buffer.alloc(8)]]),
+  'ESNI beside ECH': clientHello([sni(HOST), outer(), [0xffce, Buffer.alloc(8)]]),
+  'inner type': clientHello([sni(HOST), outer({ type: 1 })]),
+  'empty ECH': clientHello([sni(HOST), raw([])]),
+  'cut short': clientHello([sni(HOST), raw([0, 0, 1, 0, 1])]),
+  'empty key': clientHello([sni(HOST), outer({ enc: Buffer.alloc(0) })]),
+  'empty payload': clientHello([sni(HOST), outer({ payload: Buffer.alloc(0) })]),
+  'key past the end': clientHello([sni(HOST), raw([0, 0, 1, 0, 1, 9, 0xff, 0xff, 2])]),
+  'payload past the end': clientHello([sni(HOST), raw([0, 0, 1, 0, 1, 9, 0, 1, 2, 0, 9, 3])]),
+  'bytes left over': clientHello([sni(HOST), outer({ extra: Buffer.from([0]) })]),
+  'split across records': (() => {
+    const split = Buffer.from(clientHello([sni(HOST), outer()]));
+    split.writeUInt16BE(split.length - 15, 3);
+    return split;
+  })()
+});
+
+// The ClientHello parser. It refuses ECH unless its caller says otherwise.
+function helloRules() {
+  const hello = clientHello([sni(HOST), outer()]);
+  for (const options of [undefined, {}, { ech: false }]) assert.throws(() => proxy.clientHello(hello, options), /Refused extension/);
+  let seen = 0;
+  const allow = { ech: true, onEch: () => seen++ };
+  for (const good of [hello, clientHello([outer(), sni(HOST.toUpperCase())])]) assert.equal(proxy.clientHello(good, allow), HOST);
+  assert.equal(seen, 2);
+  assert.equal(proxy.clientHello(clientHello([sni(HOST)]), allow), HOST);
+  assert.equal(proxy.clientHello(hello.subarray(0, hello.length - 1), allow), null);
+  for (const [label, bad] of Object.entries(badHellos())) assert.throws(() => { if (proxy.clientHello(bad, allow) === null) throw new Error('waits'); }, label);
+  assert.equal(seen, 2, 'a refused or unfinished hello is not counted');
+}
+
+// ECH through the proxy. A server on this Mac stands in for the provider and records every byte it gets.
+async function echRules() {
+  const received = [];
+  let lookups = 0, connects = 0, address = '8.8.8.8', arrived = () => {};
+  const provider = net.createServer(socket => {
+    const got = { bytes: Buffer.alloc(0) };
+    received.push(got);
+    socket.on('data', chunk => { got.bytes = Buffer.concat([got.bytes, chunk]); arrived(); }).on('error', () => {});
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const connect = net.connect;
+  net.connect = (options, ...rest) => {
+    if (options.host === '127.0.0.1') return connect(options, ...rest);
+    connects++;
+    const socket = new net.Socket();
+    options.lookup(options.host, {}, error => error ? socket.destroy(error) : socket.connect({ host: '127.0.0.1', port: provider.address().port }, ...rest));
+    return socket;
+  };
+  const lookup = (name, options, done) => { lookups++; done(null, [{ address, family: 4 }]); };
+  // Sends the pieces through one tunnel. True when every byte arrived unchanged, false when the proxy closed.
+  const send = async (url, host, pieces) => {
+    const whole = Buffer.concat(pieces), before = received.length;
+    const { status, socket } = await ask(url, host + ':443');
+    assert.equal(status, 200);
+    let done = false;
+    const closed = new Promise(resolve => socket.on('error', () => {}).once('close', () => resolve(false)).resume());
+    const passed = new Promise(resolve => { arrived = () => { if (received.at(-1).bytes.length >= whole.length) resolve(true); }; });
+    socket.setNoDelay(true);
+    (async () => {
+      for (const piece of pieces) {
+        if (done || socket.destroyed) return;
+        socket.write(piece);
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    })();
+    const result = await Promise.race([closed, passed]);
+    done = true;
+    if (result) {
+      assert.equal(received.length, before + 1);
+      assert.deepEqual(received.at(-1).bytes, whole, 'the bytes go on unchanged');
+    }
+    socket.destroy();
+    return result;
+  };
+  const marked = [], asked = [], servers = [];
+  const open = async hosts => {
+    const server = await proxy.start(hosts, () => assert.fail('lost'), authority => asked.push(authority), { lookup, echPassed: host => marked.push(host) });
+    servers.push(server);
+    return server;
+  };
+  try {
+    const gemini = await open(proxy.manifest.gemini);
+    for (const host of proxy.manifest.gemini) {
+      for (const hello of [clientHello([sni(host), outer()]), clientHello([outer(), sni(host)])]) {
+        assert.equal(await send(gemini.url, host, [hello]), true, 'Gemini ECH hello for ' + host);
+      }
+    }
+    assert.deepEqual(marked, proxy.manifest.gemini.flatMap(host => [host, host]));
+    const hello = clientHello([sni(HOST), outer()]);
+    assert.equal(await send(gemini.url, HOST, [hello.subarray(0, 3), hello.subarray(3, 60), hello.subarray(60)]), true, 'in several TCP pieces');
+    marked.length = 0;
+    assert.equal(await send(gemini.url, HOST, [clientHello([sni(HOST)])]), true);
+    assert.deepEqual(marked, [], 'a hello without ECH is not marked');
+
+    const before = [lookups, connects, received.length];
+    for (const [label, bad] of Object.entries({ ...badHellos(), 'another listed name': clientHello([sni(OTHER), outer()]),
+      'a name that is not listed': clientHello([sni('example.com'), outer()]) })) {
+      assert.equal(await send(gemini.url, HOST, [bad]), false, label);
+      assert.deepEqual([lookups, connects, received.length], before, label);
+    }
+    // Every other list refuses ECH, a list with the same or more names included: only the manifest entry itself counts.
+    for (const [hosts, host] of [[proxy.manifest.claude, 'api.anthropic.com'], [proxy.manifest.codex, 'api.openai.com'],
+      [[...proxy.manifest.gemini], HOST], [[...proxy.manifest.gemini, 'api.anthropic.com'], HOST], [[HOST], HOST]]) {
+      const other = await open(hosts);
+      assert.equal(await send(other.url, host, [clientHello([sni(host), outer()])]), false, hosts.join());
+      assert.deepEqual([lookups, connects, received.length], before, hosts.join());
+      assert.equal(await send(other.url, host, [clientHello([sni(host)])]), true, 'the same list still passes a hello without ECH');
+      before.splice(0, 3, lookups, connects, received.length);
+    }
+    assert.deepEqual(marked, []);
+    // A tunnel that is not passed on is not marked.
+    address = '192.168.1.20';
+    assert.equal(await send(gemini.url, HOST, [hello]), false);
+    assert.deepEqual(marked, []);
+    assert.equal(asked.at(-1), HOST + ':443');
+  } finally { net.connect = connect; servers.forEach(server => server.close()); provider.close(); }
+
+  // The network of a Gemini turn and of the probe accepts ECH and says for which host it did.
+  const dns = require('node:dns'), real = dns.lookup;
+  // Only the provider's name is made up: listening on this Mac looks up too.
+  dns.lookup = (name, options, done) => name === HOST ? done(null, [{ address: '8.8.8.8', family: 4 }]) : real(name, options, done);
+  const other = net.createServer(socket => socket.on('error', () => {}));
+  let network;
+  try {
+    other.listen(0, '127.0.0.1');
+    await once(other, 'listening');
+    let passed;
+    const reached = new Promise(resolve => { passed = resolve; });
+    net.connect = (options, ...rest) => {
+      if (options.host === '127.0.0.1') return connect(options, ...rest);
+      passed(true);
+      return connect({ host: '127.0.0.1', port: other.address().port }, ...rest);
+    };
+    network = await agents.openGeminiNetwork(() => assert.fail('lost'));
+    assert.deepEqual(network.ech(), []);
+    const { socket } = await ask(network.url, HOST + ':443');
+    const closed = once(socket.on('error', () => {}).resume(), 'close').then(() => false);
+    socket.write(clientHello([sni(HOST), outer()]));
+    assert.equal(await Promise.race([reached, closed]), true, "a Gemini turn's proxy passes an ECH hello");
+    for (let i = 0; i < 200 && !network.ech().length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual([network.asked(), network.ech()], [[HOST + ':443'], [HOST]]);
+    socket.destroy();
+  } finally {
+    net.connect = connect;
+    dns.lookup = real;
+    network?.close();
+    other.close();
+  }
+}
+
 // What the probe checks and how it judges a lookup, on any platform.
 function probeRules() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-gemini-judge-'));
@@ -360,6 +537,8 @@ async function turns() {
 async function main() {
   addresses();
   await proxyRules();
+  await echRules();
+  helloRules();
   probeRules();
   if (process.platform === 'darwin') {
     await sandboxRules();

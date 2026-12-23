@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Gemini code turns work again with agy 1.6.3. In the version before, every one failed with "Eligibility check failed ... EOF" because spar refused the Encrypted Client Hello extension that agy sends. The failure was closed and nothing leaked. spar now accepts it for Gemini's three hosts only, which means it can check only the outer server name there (see the README). Run `spar runs probe gemini-code` again.
 - On Windows, saving usage or spending no longer fails when another spar process reads the file at that moment.
 - When the record of your paid extra usage is missing, for example because `overage.json` was removed, nothing is left and no paid turn starts until you allow a new total. Before, it became a new $5.
 - A Gemini code turn no longer gets your proxy settings under npm's names, such as `npm_config_https_proxy`, when npm started spar.
