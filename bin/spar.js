@@ -9,7 +9,7 @@ const { otherWorkingPlayers, profileAccount, keyAccount, checkProfiles, subscrip
 const openrouter = require('../lib/openrouter');
 const anthropicBudget = require('../lib/anthropic-budget');
 const apiKeys = require('../lib/api-keys');
-const { runCli, cliLaunch, cliVersion, which, agentEnv, geminiEnv, CODE_PLATFORMS, pinCli, pinnedFiles, inside, inWritable, writableConfigDirs, findRepoTop, managedClaudeSources, WRITABLE_WAY_OUT } = require('../lib/run');
+const { runCli, cliLaunch, cliVersion, which, agentEnv, geminiEnv, CODE_PLATFORMS, pinCli, pinnedFiles, inside, inWritable, writableConfigDirs, findRepoTop, managedClaudeSources, WRITABLE_WAY_OUT, terminalReason } = require('../lib/run');
 const { probeStatus } = require('../lib/connector-recipes');
 const { play, report, matchSchedule } = require('../lib/match');
 const { registerMatch, activeSummary } = require('../lib/active');
@@ -1291,13 +1291,18 @@ async function matchWithHistory(o, task, piped) {
     if (history) Object.assign(history.outcome ||= {}, { ended_reason: stopped ? 'stopped' : 'interrupted', stopped: true });
     if (stopped) {
       require('../lib/run').killRunning();
+      if (history && stopped.brief) history.outcome.error = stopped.brief;
       console.error(stopped.message);
     } else if (!o.quiet) ui.say(`  Interrupted after ${Math.round((endedAt - startedAt) / 1000)}s`);
     finish(endedAt);
     hangup.exit(code);
   };
   if (o.code) o.codeTurn = {};
-  const cleanupFailed = reason => interrupt(1, new Error(reason + "\nFiles outside the allowed paths may have been left."));
+  const cleanupFailed = ({ message, brief }) => {
+    const left = '\nFiles outside the allowed paths may have been left.';
+    // The names are for the terminal only. History and the hub get the count.
+    interrupt(1, Object.assign(new Error(message + left), brief && { brief: brief + left }));
+  };
   // A scoped stop keeps the CLI alive until rollback finishes. The terminal
   // can disappear at any point, including while the spinner is winding down.
   // Node opens TTYs lazily. Opening a hung-up terminal can block even the cleanup timer.
@@ -1329,9 +1334,24 @@ async function matchWithHistory(o, task, piped) {
       turn.cleanupUntil = Date.now() + 10000;
       turn.timer = setTimeout(() => {
         require('../lib/run').killTree(turn.git, true);
-        cleanupFailed('Cleanup timed out after 10 seconds.');
+        cleanupFailed(new Error('Cleanup timed out after 10 seconds.'));
       }, 10000);
       turn.deadline?.abort();
+      return;
+    }
+    // Without a scope there is no rollback, but the guard still has to check the turn.
+    if (!error && (turn?.active || turn?.exitCode)) {
+      if (turn.exitCode) {
+        console.error('spar is checking what the turn changed. Please wait.');
+        return;
+      }
+      turn.exitCode = code;
+      turn.stopped = Object.assign(new Error('Interrupted'), { code: 'SPAR_STOPPED' });
+      turn.timer = setTimeout(() => interrupt(code, new Error('spar could not finish checking the stopped turn within 10 seconds. ' +
+        'Look at the commits on its branch before you merge or push it.')), 10000);
+      // Also stops a player that was about to start and is not in the list of running ones yet.
+      turn.deadline?.abort();
+      require('../lib/run').killRunning();
       return;
     }
     if (!error) return interrupt(code);
@@ -1345,7 +1365,14 @@ async function matchWithHistory(o, task, piped) {
     if (o.codeTurn?.exitCode) {
       const turn = o.codeTurn;
       clearTimeout(turn.timer);
-      if (turn.cleanupError) cleanupFailed(turn.cleanupError.message);
+      if (turn.cleanupError) turn.cleanupError.message = terminalReason(turn.cleanupError);
+      if (turn.cleanupError?.protectedFiles || turn.cleanupError?.unfinished) {
+        const error = turn.cleanupError;
+        if (o.writeScope) error.message += '\nspar did not put back files outside the allowed paths, so that nothing of yours is lost.';
+        return interrupt(turn.exitCode, error);
+      }
+      if (turn.cleanupError && !o.writeScope) return interrupt(turn.exitCode, turn.cleanupError);
+      if (turn.cleanupError) cleanupFailed(turn.cleanupError);
       interrupt(turn.exitCode, turn.exitCode === 1 ? turn.stopped : null);
     }
   };
@@ -1371,13 +1398,13 @@ async function matchWithHistory(o, task, piped) {
     return exitCode;
   } catch (error) {
     if (o.codeTurn?.exitCode && error !== o.codeTurn.stopped) {
-      if (history) (history.outcome ||= {}).error = error.message;
+      if (history) (history.outcome ||= {}).error = error.brief ?? error.message;
       // The stream's write method may itself be what failed.
-      try { hangup.report(error.message); } catch { /* Terminal gone. */ }
+      try { hangup.report(error.brief ?? error.message); } catch { /* Terminal gone. */ }
     }
     finishStop();
     if (error.code === 'SPAR_STOPPED') interrupt(1, error);
-    if (history) Object.assign(history.outcome ||= {}, { ended_reason: 'error', error: error.message });
+    if (history) Object.assign(history.outcome ||= {}, { ended_reason: 'error', error: error.brief ?? error.message });
     throw error;
   } finally {
     unwatch();
@@ -1678,9 +1705,9 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   } catch (e) {
     if (e.code === 'SPAR_STOPPED') throw e;
     if (history) Object.assign(history.outcome ||= {}, {
-      ended_reason: o.code && !history.git?.spar_branch ? 'preflight_refusal' : 'error', error: e.message,
+      ended_reason: o.code && !history.git?.spar_branch ? 'preflight_refusal' : 'error', error: e.brief ?? e.message,
     });
-    ui.say(c.red(`  ${e.message.split('\n').join('\n  ')}`));
+    ui.say(c.red(`  ${terminalReason(e).split('\n').join('\n  ')}`));
     return 1;
   } finally {
     registration?.release();
