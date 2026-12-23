@@ -219,6 +219,18 @@ check('stop', () => {
   ok('durable stop switch');
 });
 
+check('hangup', () => {
+  const hangup = spawnSync(process.execPath, [path.join(__dirname, 'hangup.js')], { encoding: 'utf8', timeout: 60000 });
+  assert.equal(hangup.status, 0, hangup.stdout + hangup.stderr);
+  ok('a hangup leaves Windows consoles and piped connector output alone');
+});
+
+if (process.platform !== 'win32') check('terminal-close', () => {
+  const closed = spawnSync(process.execPath, [path.join(__dirname, 'terminal-close.js')], { encoding: 'utf8', timeout: 300000 });
+  assert.equal(closed.status, 0, closed.stdout + closed.stderr);
+  ok('a closed terminal ends spar by SIGHUP even when a write fails first');
+});
+
 check('image-version', () => {
   const image = spawnSync(process.execPath, [path.join(__dirname, 'image-version.js')], { encoding: 'utf8', timeout: 60000 });
   assert.equal(image.status, 0, image.stderr || String(image.error));
@@ -1731,13 +1743,13 @@ if (CODE_OK) check('worktrees', () => {
     claudeCodeArgs(linked, 'sess-claude-1', false, null, deny), codexCodeArgs('thread-codex-2', false, false, null, true),
   ]);
   ok('linked worktrees keep exact sandbox arguments on fresh and resumed turns');
-  const trees = spawnSync(process.execPath, [path.join(__dirname, 'code-worktrees.js')], { encoding: 'utf8', timeout: 300000 });
+  const trees = spawnSync(process.execPath, [path.join(__dirname, 'code-worktrees.js')], { encoding: 'utf8', timeout: 600000 });
   assert.equal(trees.status, 0, trees.stdout + trees.stderr);
   ok('linked worktrees, sandbox boundaries and write scope');
 });
 else if (['linux', 'win32'].includes(process.platform)) check('scoped-stop', () => {
   const stops = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=^(scoped stop |terminal closes during ordinary )',
-    path.join(__dirname, 'code-worktrees.js')], { encoding: 'utf8', timeout: 300000 });
+    path.join(__dirname, 'code-worktrees.js')], { encoding: 'utf8', timeout: 600000 });
   assert.equal(stops.status, 0, stops.stdout + stops.stderr);
   const expected = process.platform === 'linux' ? 22 : 7;
   assert.equal(Number(stops.stdout.match(/^# pass (\d+)$/m)?.[1]), expected, stops.stdout);

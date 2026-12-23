@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- When the terminal closes while spar is writing to it, spar saves the match, stops the players and puts a scoped code turn back, even if the write fails before the hangup signal arrives. This covers macOS and Linux. Windows ends a program itself when its console closes, and that is unchanged.
 - During a code match the `agy usage` reads and the reviewer's version check run without the project's folders on PATH, and usage reads without loader variables.
 - A local player's draft with a named reviewer is no longer refused as a player that cannot edit files.
 - A code match started outside a git repository is refused before any program runs.

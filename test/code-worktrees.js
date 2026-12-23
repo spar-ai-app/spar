@@ -1773,10 +1773,18 @@ finally:
     except ProcessLookupError:
         pass
     for marker in Path(os.environ['FAKE_STATE']).glob('group-*'):
-        try:
-            os.killpg(int(marker.name[6:]), signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        # macOS answers EPERM for a group whose last process has ended but is not collected yet.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                os.killpg(int(marker.name[6:]), signal.SIGKILL)
+                break
+            except ProcessLookupError:
+                break
+            except PermissionError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(.02)
 if not (os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGHUP):
     raise AssertionError(status)
 `, process.execPath, '--require', output, ...args, ...(phase === 'chat' ? [] : ['--code']), '--auto', '--no-history', '--turns', '2',
