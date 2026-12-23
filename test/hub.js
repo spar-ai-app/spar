@@ -22,7 +22,7 @@ module.exports = function testHub(ok) {
       ...sqliteArgs, '--require', path.join(dir, 'offline.cjs'), path.join(__dirname, '../bin/spar.js'), ...args
     ], { env: { ...env, SPAR_ACCOUNT: label, SPAR_MACHINE: undefined, ...extraEnv }, input, encoding: 'utf8', timeout: 10000, maxBuffer: 4 * 1024 * 1024 });
     const command = (...args) => spawnCli(args);
-    // One request at a time: a second search sent while one runs would be refused as busy.
+    // One request at a time: replies keep their order, and no search is refused as busy.
     const spawnOne = (args, input, label, extraEnv) => spawnSync(process.execPath, [
       path.join(__dirname, 'fakes', 'one-at-a-time.js'), process.execPath, ...sqliteArgs, '--require', path.join(dir, 'offline.cjs'),
       path.join(__dirname, '../bin/spar.js'), ...args

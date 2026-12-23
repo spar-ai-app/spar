@@ -3,7 +3,8 @@
 History and memory searches, and the recall brief before a match or run, run in a child process of spar with its own read-only connection (`lib/hub/search-process.js`), on every server and in the terminal.
 A worker thread was ruled out: ending one waits for the SQLite statement to finish (measured 7 s), while killing a process takes milliseconds and frees its memory and files.
 The child gets the parent connection's temporary tables and views, so a private bridge and a recall server see the same rows there as here.
-The limit is 10 seconds, and a process runs one search at a time. A second search is answered busy at once; recall waits its turn inside its own limit.
+The limit is 10 seconds from the moment a search arrives, preparation included, and a late answer is refused. A process runs one search or recall brief at a time. Two more wait inside their own limit; any further one, and one that never got its turn, is answered busy. Stopping a server ends the running one and the waiting ones.
+Before a recall brief is used, every checkpoint, memory and message it quotes is asked again by key, for every account that will read it: in the transaction that starts a connector run, and for a terminal match when the brief arrives and again right before the players start. A miss leaves the whole brief out and says so. A connector run is read by its connection's account; a terminal match by each player's hub account.
 When the answer comes back, the parent checks every hit again by key, and the remote server checks the connection again.
 No search counts its hits. A total is given only when the page shows where the results end; otherwise it is null and `has_more` says so.
 A match or run whose recall is too slow starts without it and says so. A thread in the child ends it if the parent is gone.
