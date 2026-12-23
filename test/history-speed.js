@@ -122,6 +122,18 @@ function oldHub(dir, { matches, turns, appChats, appTurns, paired }) {
         if (paired && i % 13 === 0 && turn === 0) version('messages', 'identity-' + row, row);
       }
     }
+    ids.chats.push('mixed');
+    chat('mixed', ids.project, 'Amber mixed chat', date, date);
+    const pieces = [[0, 'spar-app'], [0, 'spar-app'], [1, 'spar-app'], [1, 'codex-capture'], [0, 'claude-web']];
+    pieces.forEach(([account, from], piece) => {
+      segment('mixed-' + piece, 'mixed', ids.accounts[account], 'mixed-native-' + piece, from, date);
+      for (let turn = 0; turn < 4; turn++) {
+        const row = `x-${piece}-${turn}`;
+        message(row, 'mixed-' + piece, row, turn, turn % 2 ? 'assistant' : 'user', 'Amber mixed text ' + row, null, date, null);
+        if ((piece + turn) % 3 === 0) trust(row, 'export');
+      }
+      attachment('mixed-file-' + piece, `x-${piece}-1`, 'notes.txt', '{}');
+    });
     db.exec('COMMIT');
   } finally { db.close(); }
   return ids;
@@ -229,6 +241,53 @@ const turnRowsFirst = `SELECT m.id, m.segment_id, m.position, m.raw_json FROM ma
   WHERE s.conversation_id = ? AND s.imported_from = 'spar-match'
     AND (m.raw_json IS NOT NULL OR coalesce(m.native_id, '') NOT LIKE 'artifact:%') ORDER BY m.id`;
 
+// The reads of the version before the join order was fixed, kept as they were written.
+const historyFirst = q => `SELECT m.id AS message_id, s.conversation_id,
+    CASE WHEN 1 THEN CASE WHEN h.source = 'spar-run' THEN h.source ELSE ${q.source} END END AS source,
+    coalesce(h.trust, 'quarantined') AS trust
+  FROM main.messages m JOIN conversation_segments s ON s.id = m.segment_id
+  JOIN provider_accounts a ON a.id = s.provider_account_id
+  ${q.sourceRevision}
+  LEFT JOIN history_trust h ON h.message_id = m.id`;
+const previewFirst = (q, selected) => `SELECT r.message_id, r.source, r.trust, s.conversation_id, f.id AS file,
+    ${q.heldAttachment("r.trust = 'released'")} AS file_held
+  FROM (${historyFirst(q)}) r JOIN main.messages m ON m.id = r.message_id
+  JOIN conversation_segments s ON s.id = m.segment_id JOIN main.conversations c ON c.id = s.conversation_id
+  LEFT JOIN history_revision v ON v.message_id = m.id
+  LEFT JOIN attachments f ON f.message_id = m.id
+  LEFT JOIN attachment_trust t ON t.attachment_id = f.id
+  WHERE ${selected} ORDER BY r.message_id, f.id`;
+const accountFirst = `s.provider_account_id = ? AND s.imported_from = 'spar-app'
+  AND NOT EXISTS (SELECT 1 FROM saved_by b WHERE b.segment_id = s.id)
+  AND NOT EXISTS (SELECT 1 FROM import_keys WHERE type = 'segment' AND local_id = s.id)`;
+const heldFirst = q => `SELECT count(*) n FROM main.messages m JOIN conversation_segments s ON s.id = m.segment_id
+  JOIN attachments f ON f.message_id = m.id LEFT JOIN attachment_trust t ON t.attachment_id = f.id
+  WHERE s.conversation_id = ? AND ${q.heldAttachment(q.released)}`;
+
+// The new reads of one chat, or of one account's app pieces, against the old texts.
+function sameAsFirst(db, q, conversation, account = null) {
+  const rows = db.prepare(previewFirst(q, account === null ? 'r.conversation_id = ?' : accountFirst)).all(account ?? conversation);
+  const found = q.preview(db, account === null ? conversation : null, null, false, account);
+  const set = values => [...new Set(values)].sort();
+  const label = `${conversation} ${account}`;
+  assert.deepEqual([...found.messageIds].sort(), set(rows.map(row => row.message_id)), label);
+  assert.deepEqual([...found.messages].map(([id, value]) => [id, value.source]),
+    [...new Map(rows.filter(row => row.trust !== 'released').map(row => [row.message_id, row.source]))], label);
+  assert.deepEqual([...found.files.keys()], rows.filter(row => row.file != null && row.file_held).map(row => row.file), label);
+  assert.deepEqual([...found.chats].sort(), set(rows.filter(row => row.trust !== 'released' ||
+    (row.file != null && row.file_held)).map(row => row.conversation_id)), label);
+  if (account !== null) return rows.length;
+  const marks = db.prepare(`SELECT DISTINCT source, trust FROM (${historyFirst(q)}) WHERE conversation_id = ?`).all(conversation);
+  if (marks.length) {
+    const sources = set(marks.map(row => row.source).filter(Boolean));
+    assert.deepEqual(q.marker(db, conversation), { source: sources.length > 1 ? 'mixed' : sources[0] ?? 'unknown',
+      trust: marks.every(row => row.trust === 'released') ? 'released' : 'quarantined' }, label);
+  }
+  const held = db.prepare(heldFirst(q)).get(conversation).n;
+  assert.deepEqual(q.held(db, conversation), held ? { held_attachments: held } : {}, label);
+  return rows.length;
+}
+
 // Everything the quarantine reads about one hub.
 function answers(db, ids) {
   const q = require('../lib/hub/quarantine');
@@ -327,6 +386,125 @@ exports.upgrade = ok => {
   }
 };
 
+// A release by account starts from that account's pieces, not from the whole history.
+exports.accountRelease = ok => {
+  const dir = temporary();
+  let db;
+  try {
+    const ids = oldHub(dir, { matches: 22, turns: 3, appChats: 40, appTurns: 4, paired: true });
+    db = openHub(dir);
+    const { DatabaseSync } = require('node:sqlite');
+    const prepare = DatabaseSync.prototype.prepare;
+    let used;
+    DatabaseSync.prototype.prepare = function (sql, ...rest) {
+      if (sql.startsWith('SELECT r.*, v.revision')) used = sql;
+      return prepare.call(this, sql, ...rest);
+    };
+    try { assert.ok(require('../lib/hub/quarantine').preview(db, null, null, false, ids.accounts[0]).messageIds.size); }
+    finally { DatabaseSync.prototype.prepare = prepare; }
+    const segments = db.prepare('EXPLAIN QUERY PLAN ' + used)
+      .all(...used.match(/\?/g).map(() => ids.accounts[0]))
+      .map(row => row.detail).filter(detail => /^(SCAN|SEARCH) s\b/.test(detail));
+    // Both reads of the pieces go by the account, and no table is scanned for them.
+    assert.equal(segments.length, 2);
+    for (const detail of segments) assert.match(detail, /^SEARCH s USING INDEX conversation_segments_account_source \(provider_account_id=\?/);
+    ok('A release by account reads that account\'s pieces only');
+  } finally {
+    db?.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+const indexes = db => db.prepare(`SELECT name FROM sqlite_schema WHERE type = 'index'
+  AND name IN ('import_local', 'history_activity', 'segments_by_conversation') ORDER BY name`).all().map(row => row.name);
+const all = ['history_activity', 'import_local', 'segments_by_conversation'];
+
+// Another writer holds the lock just for the separate index step, the first time the indexes are made.
+function busyIndexStep(work) {
+  const { DatabaseSync } = require('node:sqlite');
+  const exec = DatabaseSync.prototype.exec;
+  let refused = 0;
+  DatabaseSync.prototype.exec = function (sql) {
+    if (sql.includes('CREATE TABLE local_writes')) assert.deepEqual(indexes(this), all, 'the pass started without its indexes');
+    if (!refused && sql.includes('CREATE INDEX IF NOT EXISTS import_local')) {
+      refused++;
+      throw Object.assign(new Error('database is locked'), { code: 'ERR_SQLITE_ERROR', errcode: 5 });
+    }
+    return exec.call(this, sql);
+  };
+  try {
+    const result = work();
+    assert.equal(refused, 1);
+    return result;
+  } finally { DatabaseSync.prototype.exec = exec; }
+}
+
+// Without an install ID the pass waits, after everything before it was installed.
+function passWaits(dir) {
+  const blocked = path.join(dir, 'install-id');
+  fs.mkdirSync(blocked);
+  openHub(dir).close();
+  fs.rmdirSync(blocked);
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(path.join(dir, 'spar.db'));
+  try {
+    assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'attachment_trust'").get());
+    assert.ok(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'local_writes'").get());
+    for (const name of all) db.exec('DROP INDEX ' + name);
+  } finally { db.close(); }
+}
+
+// The pass that proves matches never runs without its indexes.
+exports.busyIndex = ok => {
+  // A hub from before the history files, and one where only the proving pass is still waiting.
+  for (const [busyTimeout, waiting] of [[5000, false], [50, false], [5000, true], [50, true]]) {
+    const dir = temporary();
+    let db;
+    try {
+      const ids = oldHub(dir, { matches: 2 * kinds.length, turns: 3, appChats: 8, appTurns: 2 });
+      if (waiting) passWaits(dir);
+      watch((step, found) => {
+        try { db = busyIndexStep(() => openHub(dir, { busyTimeout })); }
+        catch (error) { assert.deepEqual(found, []); throw error; }
+        assert.deepEqual(found, []);
+      });
+      assert.deepEqual(indexes(db), all);
+      assert.deepEqual(db.prepare("SELECT id FROM local_writes WHERE entity = 'match' ORDER BY id").all().map(row => row.id),
+        ids.matches.filter(match => provenKinds.has(match.kind)).map(match => match.id));
+    } finally {
+      db?.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  // Short waits with the lock still held: nothing is half done, and the next open does it all.
+  const dir = temporary();
+  let db, holder;
+  try {
+    oldHub(dir, { matches: 11, turns: 2, appChats: 4, appTurns: 2 });
+    const { DatabaseSync } = require('node:sqlite');
+    holder = new DatabaseSync(path.join(dir, 'spar.db'));
+    const schema = () => holder.prepare('SELECT name FROM sqlite_schema ORDER BY name').all().map(row => row.name);
+    const before = schema();
+    holder.exec('BEGIN IMMEDIATE');
+    assert.throws(() => openHub(dir, { busyTimeout: 50 }), /spar is updating its data in another process/);
+    holder.exec('ROLLBACK');
+    assert.deepEqual(schema(), before);
+    db = openHub(dir, { busyTimeout: 50 });
+    assert.deepEqual(indexes(db), all);
+    assert.ok(db.prepare('SELECT count(*) AS n FROM local_writes').get().n > 0);
+    db.close();
+    // An up to date hub still opens at once when the index step finds the hub busy.
+    holder.exec('DROP INDEX history_activity');
+    db = busyIndexStep(() => openHub(dir, { busyTimeout: 50 }));
+    assert.deepEqual(indexes(db), all.filter(name => name !== 'history_activity'));
+    ok('A busy index step never lets the upgrade run without its indexes');
+  } finally {
+    db?.close();
+    holder?.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+};
+
 exports.sameResults = ok => {
   for (const paired of [false, true]) {
     const dir = temporary();
@@ -338,6 +516,12 @@ exports.sameResults = ok => {
       assert.deepEqual(found.matches.filter(match => match.ran).map(match => match.id),
         ids.matches.filter(match => provenKinds.has(match.kind)).map(match => match.id));
       assert.equal(ids.matches.some(match => match.kind === 'paired'), paired);
+      const q = require('../lib/hub/quarantine');
+      for (const id of [...ids.matches.map(match => match.id), ...ids.chats]) sameAsFirst(db, q, id);
+      const chosen = ids.accounts.map(account => sameAsFirst(db, q, null, account));
+      assert.equal(chosen.some(count => count > 0), paired);
+      const mixed = q.preview(db, 'mixed');
+      assert.ok(mixed.messages.size > 0 && mixed.messageIds.size > mixed.messages.size);
       // The same questions without the new index, and the reads written the first way.
       db.exec('DROP INDEX segments_by_conversation');
       assert.deepEqual(answers(db, ids), found);
