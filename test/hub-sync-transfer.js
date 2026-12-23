@@ -127,6 +127,8 @@ module.exports = function testTransfer(ok) {
         add(a, { id: `s${index}`, source: `src-${index}`, name: `f${size}.bin`, status: 'present', bytes });
         add(b, { id: `r${index}`, source: `src-${index}`, name: `f${size}.bin` });
       });
+      const quarantine = require('../lib/hub/quarantine');
+      for (const hub of [a, b]) assert.equal(quarantine.release(hub, 'c').attachments, sizes.length);
       files.status(a);
       files.status(b);
       assert.deepEqual(contents(b), Object.fromEntries(sizes.map(size => [`f${size}.bin`, null])));
@@ -144,6 +146,8 @@ module.exports = function testTransfer(ok) {
         assert.deepEqual(verdict(got), { ok: true, state: 'verified', refused: [], waiting: [] }, String(size));
         assert.deepEqual(stage.swap(b, offer.A, offer.version), { swapped: true, status: 'present', bytes: size });
       });
+      assert.deepEqual(quarantine.held(a, 'c'), {});
+      assert.deepEqual(quarantine.held(b, 'c'), { held_attachments: sizes.length });
       assert.deepEqual(contents(b), wanted);
       assert.deepEqual(contents(a), wanted);
       assert.deepEqual({ ...stagedRows(b) }, { jobs: 0, parts: 0 });

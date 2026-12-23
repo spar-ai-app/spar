@@ -8,6 +8,7 @@ const { openHub, openHubReadOnly, isDefaultHubDir, isDefaultHubFile, projectByNa
 const { createTools } = require('../lib/hub/mcp-tools');
 const { maxPendingAliases } = require('../lib/hub/aliases');
 const { searchMessages, searchMemory, capitalPair } = require('../lib/hub/search');
+const planDetail = require('./plan-detail');
 
 module.exports = function testSearch(db, cli, mcp, reader, date, ok, dir) {
   const downgrade = () => db.exec(`
@@ -48,6 +49,7 @@ module.exports = function testSearch(db, cli, mcp, reader, date, ok, dir) {
       VALUES (?, ?, ?, ?, ?, ?)`).run(id, id, account, id, source, date);
     db.prepare(`INSERT INTO messages (id, segment_id, position, role, content, created_at)
       VALUES (?, ?, 0, 'user', ?, ?)`).run(id, id, content, date);
+    require('../lib/hub/quarantine').release(db, id);
     db.prepare(`INSERT INTO memory_entries (id, project_id, conversation_id, scope, kind, status, content, source_message_id, created_at, updated_at)
       VALUES (?, ?, ?, 'conversation', 'fact', ?, ?, ?, ?, ?)`).run(id, project, id, status, content, id, date, date);
   }
@@ -311,6 +313,7 @@ module.exports = function testSearch(db, cli, mcp, reader, date, ok, dir) {
       assert.equal(sessions.length, 24);
       assert.ok(crypto > Math.max(...sessions), 'a scattered-words chat outranked a session with the phrase');
     }
+    require('../lib/hub/quarantine').release(owner, null, 'export');
     const [history] = createTools(owner, { id: me }).get('spar_search_history').run({ query: 'bluelake' }).items;
     assert.equal(history.conversation, 'Supplier email draft');
 
@@ -409,6 +412,7 @@ module.exports = function testSearch(db, cli, mcp, reader, date, ok, dir) {
     FROM ids
   `).run(date);
   db.exec('COMMIT');
+  require('../lib/hub/quarantine').release(db, 'build-notes-0');
   const prepare = db.prepare;
   const checked = new Set();
   const indexedSearch = work => {
@@ -424,7 +428,7 @@ module.exports = function testSearch(db, cli, mcp, reader, date, ok, dir) {
           return (...params) => {
             usedFts ||= fts;
             if (!checked.has(sql)) {
-              const plan = prepare.call(db, 'EXPLAIN QUERY PLAN ' + sql).all(...params).map(row => row.detail);
+              const plan = prepare.call(db, 'EXPLAIN QUERY PLAN ' + sql).all(...params).map(planDetail);
               assert.ok(!plan.some(line => /^SCAN (?:m|messages|attachments)\b/i.test(line)), plan.join('\n'));
               if (fts) {
                 // FTS5's M constraint is a MATCH posting lookup. A virtual table scan alone proves neither.

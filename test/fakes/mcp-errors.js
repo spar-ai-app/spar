@@ -92,7 +92,8 @@ function failWhereAsked(db) {
   db.prepare = function (sql, ...rest) {
     const statement = prepare.call(this, sql, ...rest);
     const insert = sql.startsWith('INSERT INTO connector_runs ');
-    const runRead = sql.startsWith('SELECT * FROM connector_runs WHERE id = ? AND account_id = ?');
+    const runRead = /^SELECT\b.*\bFROM\s+connector_runs\s+r\b/is.test(sql) &&
+      /\bWHERE\s+r\.id\s*=\s*\?\s+AND\s+r\.account_id\s*=\s*\?/i.test(sql);
     const startWrite = sql.startsWith('UPDATE connector_runs SET started');
     if (!insert && !runRead && !startWrite) return statement;
     return new Proxy(statement, { get(target, key) {
@@ -104,7 +105,10 @@ function failWhereAsked(db) {
           count('insert-busy');
           throw busy();
         }
-        if (runRead && fixture.mode === 'after-start' && fixture.played) throw shortRead();
+        if (runRead && fixture.mode === 'after-start' && fixture.played) {
+          count('after-start');
+          throw shortRead();
+        }
         if (startWrite && key === 'run' && fixture.mode === 'start-busy') fixture.busyUntil ||= Date.now() + 800;
         if (startWrite && key === 'run' && (fixture.mode === 'start-hangup' || (fixture.mode === 'start-busy' && Date.now() < fixture.busyUntil))) {
           if (fixture.mode === 'start-hangup' && !fixture.startBlocked) {

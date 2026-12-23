@@ -396,7 +396,7 @@ async function privateSession(write, runsOnly) {
       assert.equal(failure.isError, true);
       assert.equal(failure.content[0].text, 'Tool request invalid, unavailable or access denied.');
       // Refusals written for the calling app still arrive in full.
-      assert.match((await tool('start_run', { plan_id: 'missing' })).content[0].text, /^Run access denied\.$/);
+      assert.match((await tool('start_run', { plan_id: 'missing' })).content[0].text, /^Run access denied\. 0 held conversations\.$/);
       assert.match((await tool('plan_run', { ...direct, players: ['codex'] })).content[0].text, /Codex\) is unavailable for connector runs\. Run spar runs probe codex to verify this machine\./);
       // The refusal keeps its reason first and may add the players that work right now.
       const geminiRefusal = (await tool('consult', { project: 'chosen', player: 'gemini', question: 'Question', web: true })).content[0].text;
@@ -485,6 +485,16 @@ async function privateSession(write, runsOnly) {
     assert.equal((await tool('list_players', { project: 'chosen' })).isError ?? false, write);
     if (allProjects) {
       assert.equal((await tool('list_players', { project: 'other' })).isError ?? false, false);
+      const held = await tool('get_conversation', { conversation: 'global-chat' });
+      assert.equal(held.isError, true);
+      assert.deepEqual(held, await tool('get_conversation', { conversation: 'missing-chat' }));
+      const listed = await tool('list_conversations', {});
+      assert.ok(!JSON.parse(listed.content[0].text).items.some(item => item.id === 'global-chat'));
+      assert.doesNotMatch(JSON.stringify([held, listed]), /global title/);
+      const hub = openHub(store.realLocation());
+      try {
+        assert.equal(require('../lib/hub/quarantine').release(hub, 'global-chat').released, 1);
+      } finally { hub.close(); }
       assert.match((await tool('get_conversation', { conversation: 'global-chat' })).content[0].text, /global title/);
     }
     if (!write) {
@@ -922,6 +932,14 @@ function testPrivate(ok = console.log) {
       addProject(db, 'Other', 'other instructions', undefined, undefined, 'other');
       db.prepare("INSERT INTO conversations VALUES ('other-chat', 'other', 'other title', '2026-01-01', '2026-01-01')").run();
       db.prepare("INSERT INTO conversations VALUES ('global-chat', NULL, 'global title', '2026-01-01', '2026-01-01')").run();
+      const source = require('./lib/hub/store').addAccount(db, 'local', 'Test import');
+      for (const id of ['global-chat', 'other-chat']) {
+        db.prepare("INSERT INTO conversation_segments (id, conversation_id, provider_account_id, native_id, imported_from, created_at) VALUES (?, ?, ?, ?, 'test', '2026-01-01')")
+          .run(id + '-segment', id, source, id);
+        db.prepare("INSERT INTO messages (id, segment_id, native_id, position, role, content, created_at) VALUES (?, ?, 'm1', 0, 'user', 'Example question', '2026-01-01')")
+          .run(id + '-message', id + '-segment');
+      }
+      require('node:assert/strict').equal(require('./lib/hub/quarantine').release(db, 'other-chat').released, 1);
       db.close();
     `));
     pass(command('', '-e', `

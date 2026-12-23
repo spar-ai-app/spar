@@ -2,7 +2,55 @@
 
 ## Unreleased
 
+- `spar runs audit` shows whether each release was for a chat, a source or a checkpoint. A checkpoint release no longer logs its ID as a chat ID.
+
+- The history release question says conversation when you select a chat that has a checkpoint with the same ID.
+
+- A match no longer returns the text of an attached file as a reply to players or connected apps. Players also no longer read the raw turns that an import file carried; they see the released replies.
+
+- Remote memory, held counts, chat labels and parent links leave out released old match files. Players see replies with equal times in their order inside a segment.
+
+- Suggested `spar history show` and `spar history release` commands work with chat IDs starting with a dash. Remote checkpoint references leave out released old match files, and players see `history show` segments in date order.
+
+- Checkpoint hints work with IDs starting with a dash. Imported ChatGPT, Claude and Gemini web messages keep their web source for counts and releases. Only the exact web name of the same provider or a file named `websync.jsonl` counts as web; other paths containing `websync` or `-web` count as `export`.
+
+- Upgraded history keeps capture and sync labels, `spar history show --checkpoint=<id>` and `spar history release --checkpoint=<id>` select only the checkpoint, and `spar runs audit` shows file and checkpoint counts for new releases.
+
+- History uses readable messages for segment dates, models and mixed match details. Moving, deleting or editing a file during confirmation keeps its held message and files pending. A synced edit preserves the task and can update only the branch decision and revision on the original computer.
+
+- The app that started a run can read its local-only replies by run ID, including older saves. Synced copies require archive access. A matching run ID gives no access to a match owned by another account. Run lists still show only synced archives. Held replies stay hidden. Remote history and cloud sync still exclude local-only messages. Edits from another computer preserve the original host and local outcome details.
+
+- Matches with files keep their turns and live progress on remote devices while file copies stay local. Sync uses the creation date when all messages are local-only. An outcome edited on another computer preserves the original models, dates and turn count. Only the owner can remove an account.
+
+- Remote history and synced run results leave out local-only replies, their models and their effect on dates and totals. Remote checkpoint file lists keep file names and web links without local folders. History release asks for another confirmation if the project or its readers change. Moving a conversation keeps existing approvals.
+
+- Held turns stay out of recall models and totals. Player lists and resume use readable activity. History release names each file it can make readable, including files held after a message edit. If a file arrives during confirmation, its held message stays held. Project resume can use an approved project checkpoint when the chat checkpoint is held.
+
+- Local resume respects the cross-account switch for linked chats. Incomplete active paths return all readable messages. History status counts files held after message edits.
+
 - The hub now opens when another process removes SQLite helper files on macOS, Linux or Windows. Windows reuses recent permission checks for unchanged files.
+
+- Players and connected apps see only checkpoint references to chats and messages they can read. Owner resume lists omitted references on stderr. Use `spar history show --checkpoint=<id>` to see all saved references. Checkpoint text stays intact.
+
+- Replaying an import or extending a chat keeps earlier releases. Sync keeps local message text. Saved app chats and local checkpoints remain available through sync restarts and key rotation.
+
+- Resume lists held choices only on owner stderr. Players keep the stored chat creation time when they can read the first message. Otherwise they see the first readable message time or null. Hidden references no longer hide checkpoint text.
+
+- Held chat details stay out of player handoffs and connected apps. Synced app messages and external checkpoints need local approval. Only owners see history counts in doctor.
+
+- Accounts with history access can list, open, resume and search their own saved app chats, including older saves. They can read their own messages before release. When the original title cannot be verified, they see “Your saved chat (title held)”. Other accounts and players still need a release.
+
+- Owner resume choices include held chats and their latest dates. Resume packages still contain only released messages and files. Player memory references hide held history IDs and timestamps.
+
+- Archived replies use their own time when the prompt is held. Player views hide held message dates, models and links. Resume packages preserve stored message positions.
+
+- Mixed matches and archived runs keep their approved titles. Held and missing lookups give the same error, with counts limited to granted projects.
+
+- Players see a saved chat’s name only after a message is released, except for empty local matches. Owners who resume a held chat by name get review and release commands.
+
+- Both resume commands leave out held messages and files, report their counts and give owners commands to review and release them. `spar history show <id>` and owner exports mark held items. Edits require a fresh release, and releasing a sibling file no longer reveals text copied from a held file.
+
+- History release now covers only the messages and files shown at confirmation. New or changed files stay held. Run `spar history status` to review older files and release them again. Restart connectors and runners after upgrading.
 
 - `--quiet` now skips only the typo prompt and keeps match turns, player questions and scores visible.
 

@@ -2,6 +2,22 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Test printed selectors through a shell with a leading dash and a space in the ID. Quote the whole option including its equals sign.
+- Check release membership by message ID for each imported web source and export in both directions.
+- Compare the complete file list on both sides of confirmation. Checking only current files misses removals.
+- Check filtered run clocks after lease recovery as well as in the archive header.
+- Older matches can omit connector_account. Test the starting account, a conflicting account and a synced copy with the same run ID.
+- Check run tools and history separately with the same remote account. A run grant covers the reply even when its history stays local.
+- Verify returned edits on the original local row. A sync version can advance while the stored text stays unchanged.
+- Check the last writer for mutable checkpoints. Use origin for immutable messages. Checkpoint links and summaries need the same reader checks as their sources. Include checkpoints without a chat in release tests.
+- Check a real older save before requiring a new marker. The history revision upgrade leaves older messages without a revision until an edit.
+- Compare owner selection with a recorded mixed history. Filter memory source IDs and timestamps independently of the approved memory.
+- Check both sides of message joins and cached totals. Compare real CLI bytes and validated connector responses for held and missing selectors.
+- Check title visibility before paging. Test mixed turns because prompt records can contain copies of held replies. Compare counts before and after adding an unreadable project.
+- Revoke releases with revision changes, including raw prompt edits and restored titles. Test both held and released rows during confirmation.
+- Check copied file text against the source checksum and path. A sibling can have the same bytes.
+- Treat both resume commands as handoffs even in an owner terminal. Test marked owner reading separately with history show and export.
+
 - Set HOME on the existing process.env object and verify os.homedir() before starting isolated hub work. Replacing the object can leave native home lookup unchanged.
 
 - Compare Windows image paths with native realpath while the reviewer still has the file. Scratch cleanup removes it before the terminal test resumes.
@@ -404,3 +420,19 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Check SQLite query plans on large histories. Selecting only IDs from a view can still scan every message body page.
 - Preserve the reason for a player lookup failure. A folder privacy refusal does not tell you whether the account exists.
 - Open scoped output streams before registering stop handlers. On macOS a first access after terminal hangup can block even the cleanup timer.
+
+A sync version can also describe a local publication. Check origin and actual writes before treating a saved app message as incoming.
+
+- Count injected database errors at the throw site and assert the count. A SQL alias change can silently disable a test fixture.
+- Test late files with both fresh and retained grants. Confirm that the parent message stays held in both cases.
+- Check project resume with a held chat checkpoint and an approved project checkpoint. A held notice can prevent fallback.
+- Force equal checkpoint timestamps in recall tests. Random IDs cannot determine which save came last.
+
+- A released match prompt can cache the full reply and its model. Check the reader against the underlying rows before using any whole-match cache.
+- Compare the project and grant recipients at release confirmation. Conversation moves need no trigger or change to saved approvals.
+
+- Check the raw turn cache against its prompts and replies. File copies have separate visibility rules.
+- Test sync with zero readable messages and send an edited outcome back to the original hub. A reduced header cannot supply the original timeline.
+- Match injected run reads by table and both ID filters. Selected columns and joins can change without changing which run is read.
+
+- Test history upgrades with missing capture IDs and overlapping checkpoint and conversation IDs. Keep positional writes from older versions working.

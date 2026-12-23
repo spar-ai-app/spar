@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { openHub, addProject, addAccount, grant } = require('../lib/hub/store');
 const { startMatch, saveMatch } = require('../lib/hub/matches');
+const { release } = require('../lib/hub/quarantine');
 const { initialize, runScope } = require('../lib/hub/runs');
 const { createTools } = require('../lib/hub/mcp-tools');
 const { callTool } = require('../lib/hub/mcp');
@@ -84,14 +85,19 @@ module.exports = async function testRunResultPaging(ok = () => {}) {
       local: true, connector: { authorize: () => true }, runAccess: 'local'
     });
 
-    const callLocal = (name, args) => {
+    const assertHeld = (result, count) => assert.deepEqual(result, {
+      isError: true,
+      content: [{ type: 'text', text: 'Run access denied. ' + count }]
+    });
+    const callLocal = (name, args, expectedCount) => {
       const res = callTool(localTools, { name: 'spar_' + name, arguments: args });
+      if (expectedCount) return assertHeld(res, expectedCount);
       assert.notEqual(res.isError, true, `local ${name} failed: ${res.content?.[0]?.text}`);
       return JSON.parse(res.content[0].text);
     };
 
     let rpcId = 0;
-    const remote = handler => async (name, args) => {
+    const remote = handler => async (name, args, expectedCount) => {
       const raw = JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method: 'tools/call', params: { name: 'spar_' + name, arguments: args } });
       let reply;
       const send = (status, body, headers = {}) => { reply = { status, body, headers }; };
@@ -104,6 +110,7 @@ module.exports = async function testRunResultPaging(ok = () => {}) {
       if (name === 'get_run') assert.ok(Buffer.byteLength(reply.body) < 38_000, `remote ${name} needs framing headroom, got ${Buffer.byteLength(reply.body)} bytes`);
       const parsed = JSON.parse(reply.body);
       assert.equal(parsed.error, undefined, `remote ${name} RPC error: ${JSON.stringify(parsed.error)}`);
+      if (expectedCount) return assertHeld(parsed.result, expectedCount);
       assert.notEqual(parsed.result.isError, true, `remote ${name} tool error: ${parsed.result.content?.[0]?.text}`);
       return JSON.parse(parsed.result.content[0].text);
     };
@@ -359,6 +366,12 @@ module.exports = async function testRunResultPaging(ok = () => {}) {
       mode: 'relay',
       synced: true
     });
+    for (const call of [callLocal, callRemote, callRuns]) {
+      // RUNS has no archive grant, so it cannot count held conversations.
+      const count = call === callRuns ? '0 held conversations.' : '1 held conversation.';
+      await call('get_run_result', { run_id: syncedRun.id, turn: 1, offset: 0 }, count);
+    }
+    assert.ok(release(db, syncedRun.id).released > 0);
     let syncedFull = '';
     let syncedOffset = 0;
     let syncedCalls = 0;
