@@ -91,6 +91,7 @@
 - Every command that takes a project also takes `--project-id <id>`, and every suggested grant with a project ID uses it. A plain value that is the name of one project and the ID of another is refused.
 - The password after `-u` or `--proxy-user` in a curl command is masked also when the command goes on in the next line, when quoted text before it holds `;` or `|`, and at any distance.
 - A secret of more than 4,096 characters in a quoted field is masked also when the JSON stands inside other text.
+- Saved text masks a password that is written as several pieces: in quotes and without, with escapes, or over a line end, after `-u`, `--password`, `sshpass -p` and `NAME=`. A quoted field in encoded JSON ends only at its own quote, and passwords of more than 4,096 characters are masked too.
 - A password made of punctuation only is masked after `password:` too, not only after `password=`.
 - A password in braces is masked as the first property and after another one, as in YAML, and so is the text of a finished image.
 

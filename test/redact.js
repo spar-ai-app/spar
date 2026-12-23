@@ -995,9 +995,98 @@ module.exports = function testRedact(ok) {
     gone(`x {"password": "${'Ab3x'.repeat(1100)}\\"${'Ab3x'.repeat(100)}"} y`, 'x {"password": "[redacted]"} y');
   });
 
+  ok.check('a curl password is one shell word, over quotes and line ends', () => {
+    const curl = (before, value, shown, after = ' https://example.com') => gone(before + value + after, before + shown + after);
+    for (const option of ['-u', '--user', '-U', '--proxy-user']) {
+      curl(`curl ${option} "demo:"`, 'Lake77Blue', MARK);
+      curl(`curl ${option} demo:`, 'Quiet\\\nLake77Blue', MARK);
+    }
+    for (const next of ['\\\r\n', '^\n', '^\r\n', '`\n', '`\r\n']) curl('curl -u demo:', `Quiet${next}Lake77Blue`, MARK);
+    curl('curl -u demo:', "$'Quiet'Lake77Blue", MARK);
+    curl('curl -u demo:', '"Quiet"Lake77Blue', MARK);
+    curl('curl -u demo:', '"Quiet Lake77Blue"', `"${MARK}"`);
+    curl("curl -u $'demo:", "Qu\\'Lake77Blue'", `${MARK}'`);
+    curl('curl -u demo:', 'Qui"et"Lake77Blue', MARK);
+    curl('curl -u "demo:', 'Quiet"Lake77Blue', `${MARK}"${MARK}`);
+    curl("curl -u 'demo:", "Qu\\'Lake77Blue", `${MARK}'${MARK}`);
+    curl('curl -u demo:', 'Quiet\\ Lake77Blue', MARK);
+    // The same command inside a string, one to three times.
+    for (let depth = 1, command = 'curl -u "demo:"Lake77Blue https://example.com'; depth <= 3; depth++) {
+      command = JSON.stringify(command).slice(1, -1);
+      const text = `run {"command":"${command}"} ok`;
+      assert.ok(!run(text).out.includes('Lake77'), text);
+    }
+    for (const text of ['bash -c "curl -u demo:$PASS" && echo "done"', 'curl -u "demo:"$PASS -s', 'curl -u demo:"${PASS}" -s',
+      'curl -u demo:$(cat /tmp/pw) -s', '["curl","-u","demo","https://example.com"]', 'run `curl -u demo:$PASS`\nand then wait']) kept(text);
+    gone('bash -c "curl -u demo:river73" && echo "done"', 'bash -c "curl -u demo:[redacted]" && echo "done"');
+    gone('["sh","curl -u demo:river73","next"]x', '["sh","curl -u demo:[redacted]","next"]x');
+  });
+
+  ok.check('an option or assignment password is one shell word', () => {
+    for (const before of ['tool --password ', 'tool --password=', 'DB_PASSWORD=', 'sshpass -p ', 'export API_PASSWORD=']) {
+      for (const value of ['"Quiet9x"Lake77Blue', 'Quiet9x\\\nLake77Blue', 'Quiet9x^\r\nLake77Blue', "Quiet9x'Lake77Blue'", "$'Quiet9x'Lake77Blue",
+        'Quiet9x\\ Lake77Blue', '"Quiet9x"-Lake77Blue', '"Quiet9x"!Lake77Blue', '"Quiet9x"/Lake77Blue', `"${'aB3'.repeat(1500)}Lake77Blue"`, `${'aB3'.repeat(1500)}Lake77Blue`]) {
+        const out = run(`run ${before}${value} now`).out;
+        assert.ok(!/Quiet9x|Lake77/.test(out) && out.endsWith(' now'), before + value.slice(0, 40) + ' -> ' + out.slice(0, 80));
+        assert.equal(run(out).out, out);
+      }
+    }
+    for (const before of ['https://example.com/?token=', 'x https://example.com/?a=1&client_secret=', 'Server=db;Password=', 'body token=']) {
+      const out = run(`${before}${'aB3'.repeat(1500)}Lake77Blue`).out;
+      assert.ok(!out.includes('Lake77'), before);
+    }
+    for (const text of ['tool --password "$PASS" now', 'tool --password "$PASS""$OTHER" now', 'DB_PASSWORD="${A}" run', 'sshpass -p "$PASS" ssh a@b',
+      'connect(password="",host=name)', 'token="abc".strip()', 'API_KEY=$(cat /tmp/key) run', 'tool --password \\\n  --verbose',
+      `?q=${'aB3'.repeat(1500)}`]) kept(text);
+  });
+
+  ok.check('a quoted field ends only at a quote of its own depth', () => {
+    for (let depth = 1, inner = JSON.stringify({ password: 'Quiet9x"Lake77Blue', a: 'b' }); depth <= 3; depth++) {
+      const encoded = JSON.stringify(inner).slice(1, -1);
+      const out = run(`x ${encoded} y`).out;
+      assert.ok(!/Quiet9x|Lake77/.test(out) && out.endsWith(' y') && out.includes('a'), out);
+      assert.equal(run(out).out, out);
+      inner = encoded;
+    }
+    gone('x {\\"password\\":\\"Quiet9x\\\\\\"Lake77Blue\\"} y', 'x {\\"password\\":\\"[redacted]\\"} y');
+    // A value that ends in a backslash, and a string around it that ends first.
+    gone('x {\\"password\\":\\"Quiet9x\\\\\\\\\\",\\"a\\":\\"b\\"} y', 'x {\\"password\\":\\"[redacted]\\",\\"a\\":\\"b\\"} y');
+    gone('x {\\\\\\"password\\\\\\":\\\\\\"Quiet9x\\"} y', 'x {\\\\\\"password\\\\\\":\\\\\\"[redacted]\\"} y');
+    gone(`x {\\\\\\"client_secret\\\\\\":\\\\\\"${'Ab3x'.repeat(1100)}\\\\\\\\\\\\\\"Lake77\\\\\\"} y`,
+      'x {\\\\\\"client_secret\\\\\\":\\\\\\"[redacted]\\\\\\"} y');
+  });
+
+  ok.check('a secret split at random places over quotes, escapes, line ends and depths 0 to 3 is never readable', () => {
+    let seed = 7;
+    const random = size => (seed = (seed * 48271) % 2147483647) % size;
+    const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+    for (let n = 0; n < 4000; n++) {
+      const parts = Array.from({ length: 2 + random(3) }, () => Array.from({ length: 4 + random(4) }, () => letters[random(letters.length)]).join(''));
+      const depth = random(4);
+      let text;
+      if (random(4)) {
+        const piece = part => [part, `"${part}"`, `'${part}'`, `$'${part}'`, `$'\\'${part}'`, `"\\"${part}"`, `\\\n${part}`, `^\n${part}`,
+          `\`\n${part}`, `\\ ${part}`, `\\"${part}`][random(11)];
+        const word = parts.map(piece).join('');
+        const before = ['curl -u demo:', 'curl --proxy-user "demo:"', "curl -u 'demo':", 'tool --password ', 'DB_PASSWORD=', 'sshpass -p '][random(6)];
+        text = before + word + ' https://example.com';
+      } else {
+        const value = parts.map(part => ['', '"', '\\', ' ', "'"][random(5)] + part).join('') + ['', '"', '\\'][random(3)];
+        text = JSON.stringify({ [['password', 'passwd'][random(2)]]: value, note: 'ok' });
+      }
+      for (let i = 0; i < depth; i++) text = JSON.stringify({ command: text });
+      text = `run ${text} ok`;
+      const out = run(text).out;
+      const shown = parts.filter(part => out.includes(part));
+      assert.deepEqual(shown, [], `${n}: ${JSON.stringify(text)} -> ${JSON.stringify(out)}`);
+      assert.equal(run(out).out, out, JSON.stringify(text));
+    }
+  });
+
   ok.check('curl commands and quoted fields of many megabytes take linear time', () => {
     for (const part of ["curl '", 'curl "', "curl '\"", 'curl \\"', "curl 'a' ", 'curl \\\n', 'curl ^\n', 'curl -u ', 'curl -u "', "curl -u 'a", 'curl `\n -u',
-      'curl \\\\\\"\\\'"', '\\', '\\"', 'a:"', "a:'", 'a:`b:"', '\\"a\\":\\"', 'a:"\\"', "client_secret:'"]) {
+      'curl \\\\\\"\\\'"', '\\', '\\"', 'a:"', "a:'", 'a:`b:"', '\\"a\\":\\"', 'a:"\\"', "client_secret:'",
+      'curl -u a:"b"', "curl -u a:$'", '--password "a"', 'a\\\n', '(password=', ' password="', '--password a"b', '\\\\\\"password\\\\\\":\\\\\\"', '?token=', ' curl -u a:\\\n']) {
       const text = part.repeat(Math.ceil(4_000_000 / part.length));
       for (const input of [text, 'curl ' + text, `curl '${text}`, 'client_secret: "' + text]) {
         const begun = process.cpuUsage();
