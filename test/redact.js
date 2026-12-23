@@ -1083,6 +1083,66 @@ module.exports = function testRedact(ok) {
     }
   });
 
+  ok.check('no piece of a reviewed password is readable after the first pass, in text and encoded three times', () => {
+    const examples = [
+    // The first handover.
+    'curl -u "demo:"Lake77Blue','curl --proxy-user "demo:"Lake77Blue','curl -u demo:Quiet\\\nLake77Blue','curl -u demo:Quiet^\nLake77Blue','curl -u demo:Quiet`\nLake77Blue',
+    "curl -u demo:$'Quiet'Lake77Blue","curl -u $'demo:Qu\\'Lake77Blue'",'curl -u demo:Qui"et"Lake77Blue',
+    'tool --password "Quiet9x"Lake77Blue','tool --password Quiet9x\\\nLake77Blue',"tool --password Quiet9x'Lake77Blue'","tool --password $'Quiet9x'Lake77Blue",
+    'DB_PASSWORD="Quiet9x"Lake77Blue','sshpass -p "Quiet9x"Lake77Blue',
+    '{\\"password\\":\\"Quiet9x\\\\\\"Lake77Blue\\"}','{\\\\\\"password\\\\\\":\\\\\\"Quiet9x\\\\\\\\\\\\\\"Lake77Blue\\\\\\"}',
+    'tool --password "'+'aB3'.repeat(1500)+'Lake77Blue"','https://example.com/?token='+'aB3'.repeat(1500)+'Lake77Blue','DB_PASSWORD='+'aB3'.repeat(1500)+'Lake77Blue',
+    // The first review.
+    'curl -u "demo:",Lake77Blue','tool --password "Quiet9x"+Lake77Blue','DB_PASSWORD="Quiet9x".Lake77Blue',"sshpass -p 'Quiet9x'=Lake77Blue ssh demo@example.com",'DB_PASSWORD="Quiet9x"Blue.Lake77Blue',
+    'curl -u "demo:"\' Lake77Blue\'','curl -u "demo:"\'.Lake77Blue\'',"tool --password Quiet9x' Lake77Blue'","DB_PASSWORD=Quiet9x',Lake77Blue'",
+    'curl.exe -u "demo:Quiet`\nLake77Blue"','curl -u "demo:""Quiet9x Lake77Blue"',"tool --password 'Lake'77Blue","DB_PASSWORD='Lake'77Blue","sshpass -p 'Lake'77Blue ssh demo@example.com",
+    // The second review.
+    "tr -d '\"' <in >out && sshpass -p \"Quiet9x\"Lake77Blue scp out a@b:",'grep \'"\' f && curl -u "demo:Quiet9x"Lake77Blue https://example.com','a 27" screen; tool --password "Quiet9x"Lake77Blue now',
+    'log: {"command":"sshpass -p \\"Lake77Blue\\" ssh a@b"} done','log: {"command":"tool --password \\"Lake77Blue\\""} done','log: {"command":"DB_PASSWORD=\\"Lake77Blue\\" ./run"} done',
+    'Write-Host "a`tb"; curl.exe -u demo:Quiet`\nLake77Blue https://example.com','sshpass -p "Quiet9x"+Lake77Blue ssh a@b','DB_PASSWORD="Quiet9x".Lake77Blue ./run','tool --password Quiet9x\\tLake77Blue','sshpass -p "ab"Lake77Blue host',
+    ];
+    assert.equal(examples.length, 44);
+    const wrong = [];
+    for (const example of examples) {
+      for (let depth = 0, text = example; depth <= 3; depth++, text = JSON.stringify({ command: text })) {
+        const out = run(`run ${text} ok`).out;
+        if (/Quiet9x|Quiet|Lake|77Blue/.test(out)) wrong.push([depth, example.slice(0, 80), out.slice(0, 120)]);
+      }
+    }
+    assert.deepEqual(wrong, []);
+  });
+
+  ok.check('a value that is not plainly one piece hides the rest of its line', () => {
+    const address = ' https://example.test';
+    gone(`curl -u "demo:",Lake77Blue${address}`, 'curl -u [redacted]');
+    gone(`curl -u "demo:Quiet9x",'Lake77Blue'${address}`, 'curl -u [redacted]');
+    gone('sshpass -p "Quiet9x\nLake77Blue" ssh host', 'sshpass -p [redacted]');
+    for (const joint of ['.', '+', '=']) gone(`DB_PASSWORD="Quiet9x"${joint}Lake77Blue`, 'DB_PASSWORD=[redacted]');
+    gone('client_secret: " Quiet9x\nLake77Blue"suffix', 'client_secret: [redacted]');
+    gone('--password [redacted]Lake77Blue', '--password [redacted]');
+    // A literal user name exempts a placeholder only behind -u, --user and --proxy-user.
+    gone('tool --password Quiet9x:$PASS now', 'tool --password [redacted]');
+    gone('sshpass -p Quiet9x:$PASS ssh host', 'sshpass -p [redacted]');
+    // A backtick or ^ before a backslash: an encoded line end.
+    gone('run DB_PASSWORD=Quiet9x`\\nLake77Blue ok', 'run DB_PASSWORD=[redacted]');
+    gone('run DB_PASSWORD=Quiet9x^\\nLake77Blue ok', 'run DB_PASSWORD=[redacted]');
+    // A quote and a space inside.
+    gone('DB_PASSWORD=Quiet9x" Lake77Blue"', 'DB_PASSWORD=[redacted]');
+    gone('--password Quiet9x" Lake77Blue"', '--password [redacted]');
+    // The user name stays.
+    gone(`curl -u demo:Quiet9x${address}/a`, `curl -u demo:[redacted]${address}/a`);
+    gone('curl --proxy-user "demo:ab" -s', 'curl --proxy-user "demo:[redacted]" -s');
+    gone('sshpass -p ab ssh host', 'sshpass -p [redacted] ssh host');
+    // A second pass finds nothing behind a mysql password that stands in a quoted field.
+    gone('\'mysql -p\\"pass\\":\\"\'}');
+    for (const text of ['token: string;', `curl -u $USER:$PASSWORD${address}`, `curl -u demo:$PASS${address}`,
+      `curl --user=demo:[redacted]${address}`, 'curl --proxy-user "demo:${PASS}" -s', '--password [redacted] --verbose',
+      `curl -u :[redacted]${address}`]) kept(text);
+    gone(`curl -u :Quiet9x${address}`, `curl -u :[redacted]${address}`);
+    assert.equal(run('connect(user="demo", password="Quiet9x", timeout=5)').out, 'connect(user="demo", password="[redacted]", timeout=5)');
+    assert.equal(run('password = "abc".strip()').out, 'password = "[redacted]".strip()');
+  });
+
   ok.check('curl commands and quoted fields of many megabytes take linear time', () => {
     for (const part of ["curl '", 'curl "', "curl '\"", 'curl \\"', "curl 'a' ", 'curl \\\n', 'curl ^\n', 'curl -u ', 'curl -u "', "curl -u 'a", 'curl `\n -u',
       'curl \\\\\\"\\\'"', '\\', '\\"', 'a:"', "a:'", 'a:`b:"', '\\"a\\":\\"', 'a:"\\"', "client_secret:'",
