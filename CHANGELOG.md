@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A Gemini code turn no longer gets your proxy settings under npm's names, such as `npm_config_https_proxy`, when npm started spar.
 - Desktop connector replies escape terminal controls while keeping the original values.
 - Remote worker messages and tool diagnostics filter terminal controls.
 - Live steps stop at 110 columns and long Gemini commands keep emoji whole.

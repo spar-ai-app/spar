@@ -192,16 +192,20 @@ async function turns() {
   try {
     fs.mkdirSync(repo);
     fs.mkdirSync(home);
-    // The owner's own proxy settings. Nothing of a turn may go there.
+    // The owner's own proxy settings, also as npm passes them to what it starts. Nothing of a turn may go there.
+    const npmNames = ['npm_config_proxy', 'npm_config_http_proxy', 'npm_config_https_proxy', 'npm_config_https-proxy', 'NPM_CONFIG_HTTPS_PROXY'];
     const strays = [];
     const other = http.createServer((request, response) => { strays.push(request.url); response.end(); });
     other.on('connect', (request, socket) => { strays.push(request.url); socket.destroy(); });
     other.listen(0, '127.0.0.1');
     await once(other, 'listening');
-    const owner = Object.fromEntries(['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']
-      .map(name => [name, 'http://127.0.0.1:' + other.address().port]).concat([['HOME', home], ['NO_PROXY', '*'], ['no_proxy', '*'], ['NODE_USE_ENV_PROXY', '1']]));
+    const owner = Object.fromEntries(['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', ...npmNames]
+      .map(name => [name, 'http://127.0.0.1:' + other.address().port]).concat([['HOME', home], ['NO_PROXY', '*'], ['no_proxy', '*'], ['NODE_USE_ENV_PROXY', '1'],
+        ['npm_config_noproxy', '']]));   // npm sets this one for every script, empty or not
     const saved = Object.fromEntries(Object.keys(owner).map(name => [name, process.env[name]]));
     Object.assign(process.env, owner);
+    // The sign-in and version checks of a code match lose the npm names too.
+    assert.deepEqual(Object.keys(run.geminiEnv(false, repo)).filter(name => /^npm_config_.*proxy$/i.test(name)), []);
     let port;
     const reply = 'done';
     const good = async (bin, args, options) => {
