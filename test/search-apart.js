@@ -376,6 +376,38 @@ function desktop(args, env) {
       assert.equal(alive(Number(fs.readFileSync(gate + '.pid', 'utf8'))), false);
       open();
       await ended(begun.run_id);
+      await point('a phone connector run builds recall apart and drops a brief that lost its source', async () => {
+        const fixture = { ...require('./player-env').fixture, FAKE_STATE: root, FAKE_CLAUDE_AUTH_METHOD: 'claude.ai',
+          CLAUDE_CONFIG_DIR: path.join(root, 'claude'), CODEX_HOME: path.join(root, 'codex'), SPAR_TEST_DISABLE_API_KEYCHAIN: '1',
+          SPAR_TEST_DISABLE_AUTO_PROBE: '1', PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH };
+        const before = Object.fromEntries(Object.keys(fixture).map(key => [key, process.env[key]]));
+        Object.assign(process.env, fixture);
+        try {
+          db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(phone, garden, runScope);
+          const view = phoneServer(db, phone);
+          const mine = await view.tool('plan_run', { project: 'Garden', task: 'marigold garden notes', players: ['claude', 'claude@second'], turns: 2, recall: true });
+          assert.ok(mine.plan_id, JSON.stringify(mine));
+          process.env.SPAR_TEST_GATE = gate;
+          searchProcess.settings.execArgv = ['--require', HOOK];
+          closed();
+          const starting = view.tool('start_run', { plan_id: mine.plan_id, progress: false });
+          await blocked();
+          await soon(view.send('ping', {}), 'phone ping during recall');
+          db.exec('INSERT INTO local_only_messages SELECT id FROM messages WHERE id NOT IN (SELECT message_id FROM local_only_messages)');
+          open();
+          const started = await starting;
+          db.exec("DELETE FROM local_only_messages WHERE message_id <> 'garden-local'");
+          assert.ok(started.run_id, JSON.stringify(started));
+          for (let i = 0; (await view.tool('get_run', { run_id: started.run_id, wait_seconds: 50, progress: false })).status === 'running'; i++) {
+            assert.ok(i < 20, 'the run did not end');
+          }
+          assert.ok(started.notices.includes(recall.droppedNotice), JSON.stringify(started.notices));
+        } finally {
+          for (const [key, value] of Object.entries(before)) {
+            if (value === undefined) delete process.env[key]; else process.env[key] = value;
+          }
+        }
+      });
       if (process.platform !== 'win32') await point('stopping a server ends a recall that is being built', async () => {
         const mine = await plan();
         closed();
