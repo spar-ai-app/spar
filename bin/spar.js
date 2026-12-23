@@ -14,6 +14,7 @@ const { probeStatus } = require('../lib/connector-recipes');
 const { play, report, matchSchedule } = require('../lib/match');
 const { registerMatch, activeSummary } = require('../lib/active');
 const ui = require('../lib/ui');
+const { json } = require('../lib/clean');
 const { c } = ui;
 const pkg = require('../package.json');
 
@@ -34,7 +35,7 @@ const commands = new Map(Object.entries({
   demo: { run: runDemo, match: true },
   image: { run: args => require('../lib/image').runImage(args), match: true, error: 1 },
   plan: { run: runPlan, match: true },
-  budget: { run: args => require('../lib/ledger-cli').runBudget(args, line => console.log(line)) },
+  budget: { run: args => require('../lib/ledger-cli').runBudget(args, line => console.log(require('../lib/clean').clean(line))) },
   usage: { run: () => listPlayers(['list']), alone: true, read: [] },
   players: { run: listPlayers, read: ['list'] },
   keys: { run: args => runPlayers(args[0] === 'budget' ? args : ['keys', ...args], ui.say), read: ['list'] },
@@ -559,7 +560,7 @@ async function runPlan(args) {
     if (why) {
       const alternatives = usage[planner]?.blocked && store.weekly(planner)
         ? await workingPlayers(store) : '';
-      ui.say(c.red(`  ${planner} couldn't plan this task: ${why}.${alternatives}`));
+      ui.say(c.red(`  ${planner} couldn't plan this task: ${ui.clean(why)}.${alternatives}`));
       return 1;
     }
   } else {
@@ -698,17 +699,17 @@ async function runPlan(args) {
   if (privacy && o.json) notices.push(privacy);
   const ok = !problem && planned.every(p => p.player);
   if (o.json) {
-    process.stdout.write(JSON.stringify({ version: plan.VERSION, ok, task, planner, fallback: problem, plan_only: true,
+    process.stdout.write(json({ version: plan.VERSION, ok, task, planner, fallback: problem, plan_only: true,
       ...(disclosed.length && { local_only: localOnly, web, disclosures: disclosed.map(item => ({ ...item, local_only: localOnly, web: false })) }),
       players: available.map(p => p.id), ...(choices.size && { models: Object.fromEntries(choices) }), directives, usage, ...(notices.length && { notices }),
       pieces: planned.map(p => ({ id: p.id, title: p.title, type: p.type, size: p.size, brief: p.brief, depends: p.depends,
         player: p.player, source: p.source, billing: p.billing, mode: p.mode, cost_estimate: p.cost_estimate,
         score: p.score, score_breakdown: p.score_breakdown, runners_up: p.runners_up, proposed: p.proposed,
-        refused: p.refused, reason: p.reason })) }, null, 2) + '\n');
+        refused: p.refused, reason: p.reason })) }, 2) + '\n');
   } else {
-    for (const [id, model] of choices) console.log(`${id} model ${model}`);
-    for (const line of plan.formatPlan(planned)) console.log(line);
-    for (const line of notices) console.log(line);
+    for (const [id, model] of choices) console.log(ui.clean(`${id} model ${model}`));
+    for (const line of plan.formatPlan(planned)) console.log(ui.clean(line));
+    for (const line of notices) console.log(ui.clean(line));
     console.log('Plan only. Nothing was run.');
   }
   return ok ? 0 : 3;
@@ -824,11 +825,11 @@ async function runDemo(args) {
   try {
     drv.say();
     const demoSep = drv.detectCaps(o.noAnim).tier === 'ascii' ? '-' : '·';
-    drv.say(`  ${c.bold('SPAR')} ${c.dim(`${demoSep} animation demo (Ctrl-C to stop)`)}`);
+    ui.say(`  ${c.bold('SPAR')} ${c.dim(`${demoSep} animation demo (Ctrl-C to stop)`)}`);
     drv.say();
     for (const d of demos) {
       if (aborted) break;
-      drv.say(`  ${c.dim(d.title)}`);
+      ui.say(`  ${c.dim(d.title)}`);
       await d.run(drv, wait);
     }
     drv.say();
@@ -843,16 +844,16 @@ function prepareGeminiLauncher() {
   // alone (it may start an agy this shell can't see). A folder always requires manual recovery. Turn
   // scratch folders a force-killed spar left behind are removed too.
   try { sweepGeminiTurns(); }
-  catch (error) { if (!error.agyBusy) process.stderr.write(`  spar could not remove old Gemini turn folders: ${error.message}\n`); }
+  catch (error) { if (!error.agyBusy) process.stderr.write(`  spar could not remove old Gemini turn folders: ${ui.clean(error.message)}\n`); }
   try {
     const startLauncher = process.platform === 'win32' ? null : fs.lstatSync(path.join(os.homedir(), GEMINI_AGENTAPI), { throwIfNoEntry: false });
     const startAgy = startLauncher ? which('agy') : null;
     if (startLauncher && (startAgy || !startLauncher.isFile())) {
       const note = ensureAgentapi({ agy: startAgy, waitMs: 0 });
-      if (note) process.stderr.write(`  ${note}\n`);
+      if (note) process.stderr.write(`  ${ui.clean(note)}\n`);
     }
   } catch (error) {
-    if (!error.agyBusy) process.stderr.write(`  spar could not check agy's launcher: ${error.message}\n`);
+    if (!error.agyBusy) process.stderr.write(`  spar could not check agy's launcher: ${ui.clean(error.message)}\n`);
   }
 }
 
@@ -913,7 +914,7 @@ async function runCommand(name, args) {
   const command = commands.get(name);
   try { return (await command.run(args, name)) ?? 0; }
   catch (e) {
-    if (command.plain || command.error) console.error(e.message);
+    if (command.plain || command.error) console.error(ui.clean(e.message));
     else ui.say(c.red(`  ${e.message}`));
     return command.error || 2;
   }
@@ -1296,7 +1297,7 @@ async function matchWithHistory(o, task, piped) {
     if (stopped) {
       require('../lib/run').killRunning();
       if (history && stopped.brief) history.outcome.error = stopped.brief;
-      console.error(stopped.message);
+      console.error(ui.clean(stopped.message));
     } else if (!o.quiet) ui.say(`  Interrupted after ${Math.round((endedAt - startedAt) / 1000)}s`);
     finish(endedAt);
     hangup.exit(code);
@@ -1404,7 +1405,7 @@ async function matchWithHistory(o, task, piped) {
     if (o.codeTurn?.exitCode && error !== o.codeTurn.stopped) {
       if (history) (history.outcome ||= {}).error = error.brief ?? error.message;
       // The stream's write method may itself be what failed.
-      try { hangup.report(error.brief ?? error.message); } catch { /* Terminal gone. */ }
+      try { hangup.report(ui.clean(error.brief ?? error.message)); } catch { /* Terminal gone. */ }
     }
     finishStop();
     if (error.code === 'SPAR_STOPPED') interrupt(1, error);
@@ -1704,7 +1705,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   let res, registration;
   try {
     registration = registerMatch(o.players ?? [o.left, o.right], o.code ? top : null, { noHistory: o.noHistory });
-    if (registration.warning) ui.say(registration.warning);
+    if (registration.warning) ui.say(ui.clean(registration.warning));
     if (o.writeScope) {
       res = await require('../lib/run').scopedTurn.run(o.codeTurn, () => play(opts));
     } else res = await play(opts);
@@ -1713,7 +1714,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     if (history) Object.assign(history.outcome ||= {}, {
       ended_reason: o.code && !history.git?.spar_branch ? 'preflight_refusal' : 'error', error: e.brief ?? e.message,
     });
-    ui.say(c.red(`  ${terminalReason(e).split('\n').join('\n  ')}`));
+    ui.say(c.red(`  ${ui.clean(terminalReason(e)).split('\n').join('\n  ')}`));
     return 1;
   } finally {
     registration?.release();
@@ -1725,7 +1726,8 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   if (!o.solo) report(opts, res);
   if (!o.code && res.answer) {
     if (process.stdout.isTTY) ui.say(`  ${c.bold('FINAL ANSWER')}\n`);
-    process.stdout.write(res.answer.trim() + '\n');
+    // A terminal gets the filtered answer, tabs kept. A file or a pipe gets it exactly.
+    process.stdout.write((process.stdout.isTTY ? require('../lib/clean').controls(res.answer.trim()) : res.answer.trim()) + '\n');
   }
   if (ui.TTY) ui.say(c.dim('\n  Want projects, your chat history and a proper app? https://spar-ai-app.github.io/spar/'));
   // A match spar stopped for safety (disallowed config, a branch switch, .git/hooks changed), or one
@@ -1733,4 +1735,4 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   return res.refused || !res.turns || (o.localAgents && res.ended === 'error') ? 1 : 0;
 }
 
-main().then(code => { process.exitCode = code; }, e => { console.error(e.code === 'SPAR_STOPPED' ? e.message : e); process.exitCode = 1; });
+main().then(code => { process.exitCode = code; }, e => { console.error(ui.clean(e.code === 'SPAR_STOPPED' ? e.message : require('node:util').inspect(e))); process.exitCode = 1; });

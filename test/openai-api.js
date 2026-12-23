@@ -194,6 +194,29 @@ async function fixture() {
     } finally { global.setTimeout = originalTimer; }
   }
 
+  global.fetch = async () => new Response(textEvent);
+  const dropped = await player(id).play({ prompt: 'Question' });
+  assert.match(dropped.warnings.join(' '), /stopped before finishing/);
+
+  // A timeout before the terminal event is reported, and the fragment is not returned.
+  for (const [delay, reason] of [[budget.requestTimeout, /request timed out/], [120_000, /stopped sending data/]]) {
+    const originalTimer = global.setTimeout;
+    let expire, stream, chunks = 0;
+    global.setTimeout = (fn, ms, ...args) => {
+      if (ms === delay) expire = fn;
+      return originalTimer(fn, ms, ...args);
+    };
+    global.fetch = async () => new Response(new ReadableStream({ start(body) {
+      stream = body;
+      body.enqueue(Buffer.from(textEvent));
+    } }));
+    try {
+      await assert.rejects(player(id).play({ prompt: 'Question', onOutput: () => {
+        if (++chunks === 2) queueMicrotask(() => { expire(); stream.error(new Error('Fixture connection closed')); });
+      } }), error => reason.test(error.message) && !error.partialText);
+    } finally { global.setTimeout = originalTimer; }
+  }
+
   for (const [input, output, billed] of [[20, 128001, 20 * 125 + 128001 * 500],
     [922001, 12, 922001 * 250 + 12 * 750]]) {
     const before = spent();

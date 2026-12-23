@@ -1029,6 +1029,9 @@ module.exports = async function testRuns(ok) {
     db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, project, historyScope);
     assert.equal((await tool('save_conversation', conversation)).saved, 1);
     assert.equal((await tool('save_conversation', conversation)).saved, 0);
+    const conflict = await tool('save_conversation', { ...conversation,
+      messages: [{ id: 'one', role: 'user', content: 'Changed message' }] });
+    assert.deepEqual([conflict.saved, conflict.same_id_different_text], [0, 1]);
     assert.ok(db.prepare("SELECT content FROM messages WHERE content LIKE 'Message %'").get().content.endsWith('[redacted]'));
     // The grant shows the tool on the next listing and adds the saving instruction for a new session.
     assert.ok((await listed({ request })).includes('spar_save_conversation'));

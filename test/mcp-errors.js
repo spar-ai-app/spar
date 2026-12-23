@@ -320,6 +320,40 @@ module.exports = async function testMcpErrors(ok, run) {
     if (process.platform !== 'win32') assert.equal(fs.statSync(logFile).mode & 0o777, 0o600);
     ok('the connection error log is trimmed to under 1 MB and stays private');
 
+    const { lockSync, unlock } = require('../lib/anthropic-budget');
+    process.env.SPAR_ERROR_LOG = logFile;
+    try {
+      // A part line left by a full disk does not swallow the next entry.
+      fs.writeFileSync(logFile, '{"time":"2020');
+      assert.equal(logDatabaseError(error, { tool: 'spar_torn', label }), true);
+      assert.equal(JSON.parse(fs.readFileSync(logFile, 'utf8').split('\n')[1]).tool, 'spar_torn');
+      // A timed-out writer must report failure and leave the other writer's snapshot alone.
+      const busy = lockSync({ dir: path.dirname(logFile), lock: logFile + '.lock', windows: true });
+      try {
+        const before = fs.readFileSync(logFile);
+        assert.equal(logDatabaseError(error, { tool: 'spar_busy', label }), false);
+        assert.deepEqual(fs.readFileSync(logFile), before);
+      } finally { unlock(busy); }
+      // A writer waits for another process to release the lock, then appends and trims.
+      fs.writeFileSync(logFile, old.repeat(Math.ceil(maxLogBytes / old.length) + 10));
+      const full = fs.statSync(logFile).size;
+      const holder = spawn(process.execPath, ['-e', `
+        const { lockSync, unlock } = require(${JSON.stringify(require.resolve('../lib/anthropic-budget'))});
+        const lock = lockSync(${JSON.stringify({ dir: path.dirname(logFile), lock: logFile + '.lock', windows: true })});
+        setTimeout(() => unlock(lock), 500);
+      `]);
+      const closed = new Promise(resolve => holder.on('close', resolve));
+      await until(() => fs.existsSync(logFile + '.lock'));
+      assert.equal(logDatabaseError(error, { tool: 'spar_held', label }), true);
+      assert.equal(await closed, 0);
+      assert.ok(fs.statSync(logFile).size < full);
+      assert.equal(entries().at(-1).tool, 'spar_held');
+    } finally {
+      if (previousLog === undefined) delete process.env.SPAR_ERROR_LOG;
+      else process.env.SPAR_ERROR_LOG = previousLog;
+    }
+    ok('a part line is closed off, and trimming waits for the log lock');
+
     // spar doctor shows recent lines and leaves out the ones older than a week.
     const line = (days, tool, code) => JSON.stringify({ time: new Date(Date.now() - days * 86_400_000).toISOString(), tool, sqlite: code }) + '\n';
     fs.writeFileSync(logFile, line(10, 'spar_list_projects', 'SQLITE_CORRUPT') + line(2, 'spar_run', 'SQLITE_IOERR_SHORT_READ'));

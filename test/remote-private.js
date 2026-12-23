@@ -414,6 +414,10 @@ async function privateSession(write, runsOnly) {
         { id: '001', role: 'user', content: 'Write-only app save' }
       ] });
       assert.deepEqual(JSON.parse(saved.content[0].text), { saved: 1 });
+      const conflict = await tool('save_conversation', { project: 'cHoSeN', chat_id: 'session', messages: [
+        { id: '001', role: 'user', content: 'Changed reply' }, { id: '001', role: 'user', content: 'Another reply' }
+      ] });
+      assert.deepEqual(JSON.parse(conflict.content[0].text), { saved: 0, same_id_different_text: 2 });
       const projects = openHub(store.realLocation());
       try {
         const duplicate = addProject(projects, 'CHOSEN');

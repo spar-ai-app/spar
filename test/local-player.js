@@ -740,6 +740,10 @@ module.exports = async function localTests(ok, sqlite) {
       assert.match((await run(['keys', 'set', 'local@qwen', '--max-think-minutes', invalid], '', false)).err, /max-think-minutes/);
       assert.match((await run(['keys', 'set', 'local@qwen', '--max-minutes', invalid], '', false)).err, /1 to 120/);
     }
+    for (const args of [['keys', 'set', 'local@Bad!', '--max-minutes', '10'], ['keys', 'set', 'local@', '--max-think-minutes', '2'],
+      ['keys', 'set-url', 'local@', '--url', 'http://127.0.0.1:1234'], ['keys', 'set-url', 'local@Bad!', '--url', url]]) {
+      assert.match((await run(args, '', false)).err, /Use spar keys set\S* local@<alias> .* with a lowercase key alias\./);
+    }
     await run(['keys', 'set', 'local@qwen', '--max-minutes', '120']);
     assert.match((await run(['keys', 'list'])).err, /local@qwen .*120 min/);
     await run(['keys', 'set', 'local@qwen', '--max-minutes', '15']);

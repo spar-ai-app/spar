@@ -230,6 +230,70 @@ test('Windows checkout paths use forward slashes and respect directory boundarie
   assert.equal(clean(top, 'C:/Users/Demo/Project/../private/x'), '<path outside repo>');
 });
 
+test('a path that only reaches a home folder through .. is redacted', () => {
+  const clean = require('../lib/finding-paths');
+  assert.equal(clean('/repo', 'see /tmp/../home/name/secret.txt now'), 'see <path outside repo> now');
+  assert.equal(clean('C:\\Work\\app', 'C:/temp/../Users/name/secret.txt'), '<path outside repo>');
+});
+
+// Answers native path lookups without touching the disk or the network, and records them.
+function stubNative(t) {
+  const native = fs.realpathSync.native, asked = [];
+  fs.realpathSync.native = file => { asked.push(file); return file; };
+  t.after(() => { fs.realpathSync.native = native; });
+  return asked;
+}
+
+test('a share outside the repo is never looked up on Windows', t => {
+  const asked = stubNative(t);
+  // Load a copy that sees Windows paths as its own, so this also runs elsewhere.
+  const Module = require('module'), load = Module._load, file = require.resolve('../lib/finding-paths');
+  const cached = require.cache[file];
+  delete require.cache[file];
+  let clean;
+  Module._load = function (id, ...rest) { return id === 'path' ? path.win32 : load.call(this, id, ...rest); };
+  try { clean = require(file); }
+  finally {
+    Module._load = load;
+    delete require.cache[file];
+    if (cached) require.cache[file] = cached;
+  }
+  for (const top of ['\\\\lake\\work\\app', '//lake/work/app']) {
+    asked.length = 0;
+    assert.equal(clean(top, '\\\\lake\\work\\app\\lib\\x.js:4'), 'lib/x.js:4');
+    assert.deepEqual(asked, ['\\\\lake\\work\\app\\lib\\x.js']);
+    for (const share of ['\\\\birch\\private\\notes.txt', '//birch/private/notes.txt', '\\\\lake\\work\\app\\..\\other\\notes.txt']) {
+      assert.equal(clean(top, share), '<path outside repo>');
+    }
+    assert.equal(asked.length, 1, asked.join());
+  }
+});
+
+test('escaped line breaks are not network shares', () => {
+  const clean = require('../lib/finding-paths');
+  for (const top of ['/repo', 'C:\\Work\\app']) {
+    assert.equal(clean(top, 'split("\\\\r\\n")'), 'split("\\\\r\\n")');
+    assert.equal(clean(top, '\\\\x\\d\\notes.txt'), '<path outside repo>');
+    assert.equal(clean(top, '\\\\x\\d.txt'), '<path outside repo>');
+  }
+});
+
+test('Windows network share paths are redacted outside the repo and relative inside it', t => {
+  stubNative(t);
+  const clean = require('../lib/finding-paths');
+  for (const text of ['fix // see lib/x.js', 'load //cdn.example.com/lib.js']) assert.equal(clean('/repo', text), text);
+  assert.equal(clean('C:\\Work\\app', 'fix // see lib/x.js'), 'fix // see lib/x.js');
+  assert.equal(clean('//lake/work/app', '//birch/private/notes.txt'), '<path outside repo>');
+  assert.equal(clean('//lake/work/app', '\\\\x\\work\\notes.txt'), '<path outside repo>');
+  for (const top of ['\\\\lake\\work\\app', '//lake/work/app']) {
+    assert.equal(clean(top, 'see \\\\lake\\work\\app\\lib\\x.js:4'), 'see lib/x.js:4');
+    assert.equal(clean(top, 'see \\\\birch\\private\\notes.txt'), 'see <path outside repo>');
+    assert.equal(clean(top, '\\\\lake\\work\\app\\..\\other\\notes.txt'), '<path outside repo>');
+  }
+  assert.equal(clean('C:\\Work\\app', '\\\\birch\\private\\notes.txt'), '<path outside repo>');
+  assert.equal(clean('/repo', '\\\\birch\\private\\notes.txt'), '<path outside repo>');
+});
+
 test('parallel worktrees start at their own HEAD and undo independently', async t => {
   const { main, a, b } = fixture(t);
   git(a, 'commit', '--allow-empty', '-qm', 'only a');
@@ -1102,6 +1166,28 @@ test('terminal refusal shows last failed hunk', async t => {
   await play({ cwd: main, code: true, noHistory: true, turns: 2, task: 'Change edit',
     writeScope: 'edit,old', models: {}, efforts: {}, leftAgent: writer, rightAgent: { id: 'codex', name: 'ChatGPT', bin: 'codex' } });
   assert.match(lines.join('\n'), /Refused local diff.*patch failed: old:1/);
+});
+
+test('a narrow terminal shows a proposed local diff in full', async t => {
+  const { main } = npmFixture(t);
+  localWith(t, { runUnderProfile: () => ({ code: 0 }) });
+  // A bidi mark shows as its code.
+  const long = '+\tmaple: \u202e' + 'maple '.repeat(40) + 'end';
+  const writer = { id: 'local:qwen', name: 'Qwen', kind: 'local', api: true, context_tokens: 8192,
+    async play() { return { text: '```diff\n' + localEdit.replace('+changed', long) + '```' }; } };
+  const reviewer = { id: 'codex', name: 'ChatGPT', bin: 'codex', async play() { return { text: 'BLOCKING' }; } };
+  const { write } = process.stderr, columns = Object.getOwnPropertyDescriptor(process.stderr, 'columns');
+  let text = '';
+  Object.defineProperty(process.stderr, 'columns', { value: 30, configurable: true, writable: true });
+  process.stderr.write = chunk => { text += chunk; return true; };
+  try {
+    await play({ cwd: main, code: true, quiet: true, noHistory: true, turns: 2, task: 'Change edit',
+      writeScope: 'edit', models: {}, efforts: {}, leftAgent: writer, rightAgent: reviewer });
+  } finally {
+    process.stderr.write = write;
+    if (columns) Object.defineProperty(process.stderr, 'columns', columns); else delete process.stderr.columns;
+  }
+  assert(text.split('\n').includes(long.replace('\u202e', '\\u202e')), text);
 });
 
 test('review flags changed test configuration and receives the proposed manifest', async t => {

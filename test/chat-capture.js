@@ -121,6 +121,10 @@ module.exports = function testChatCapture(ok = console.log) {
     assert.equal(save('legacy-message', undefined, 'assistant', 'Older client reply').saved, 1);
     assert.equal(save('legacy-message', undefined, 'assistant', 'Older client reply').saved, 0);
     assert.equal(save('regenerated-id', 3, 'assistant', 'Older client reply').saved, 0);
+    // The same ID with other text and no position is reported, and normal overlap is not.
+    const conflict = save('legacy-message', undefined, 'assistant', 'A different reply');
+    assert.deepEqual([conflict.saved, conflict.same_id_different_text], [0, 1]);
+    assert.equal(save('legacy-message', undefined, 'assistant', 'Older client reply').same_id_different_text, undefined);
 
     // Verify indexes on conversation_segments and messages.
     const plan = db.prepare(`EXPLAIN QUERY PLAN SELECT max(m.created_at) AS time FROM messages m

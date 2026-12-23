@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -58,6 +59,77 @@ async function test() {
     const root = sync.journal(shared, false);
     assert.ok(!fs.readdirSync(root).some(file => file.endsWith('.grant')));
     console.log('fingerprint mismatch leaves the joiner unconfigured and writes no wrapped group key');
+
+    // Only one side answers wrongly, then the other must stop without a grant.
+    for (const wrong of ['pair', 'join']) {
+      let authorizing, shown;
+      const io = side => ({
+        print(line) {
+          shown = /([a-f0-9]{4}(?:-[a-f0-9]{4}){3})$/.exec(line)?.[1] ?? shown;
+          const request = side === 'join' && /pair ([a-f0-9]{32})/.exec(line);
+          if (request) authorizing = pairing.pair(owner, request[1], options, io('pair'));
+        },
+        ask: async () => (side === wrong ? '0000-0000-0000-0000' : shown),
+        close() {}
+      });
+      const joining = pairing.join(rejected, shared, options, io('join'));
+      const [joined, paired] = await Promise.allSettled([joining, authorizing]);
+      const [mistaken, other] = wrong === 'pair' ? [paired, joined] : [joined, paired];
+      assert.match(mistaken.reason?.message, /fingerprint mismatch/i);
+      assert.match(other.reason?.message, /cancelled on the other device/);
+      assert.ok(!fs.readdirSync(root).some(file => file.endsWith('.grant')));
+    }
+    console.log('a wrong fingerprint on either device cancels the other and grants nothing');
+
+    const stopped = new AbortController();
+    let abandoned;
+    await assert.rejects(pairing.join(rejected, shared, options, {
+      signal: stopped.signal,
+      print(line) {
+        abandoned = /pair ([a-f0-9]{32})/.exec(line)?.[1] ?? abandoned;
+        stopped.abort();
+      },
+      close() {}
+    }), { name: 'AbortError' });
+    await assert.rejects(pairing.pair(owner, abandoned, options, {
+      print() {},
+      ask: async () => assert.fail('an abandoned request must not reach the fingerprint prompt'),
+      close() {}
+    }), /cancelled on the other device/);
+    console.log('an interrupted join cancels its request, and pair refuses it');
+
+    // The owner is still at the fingerprint prompt when the joiner cancels.
+    fs.rmSync(path.join(root, abandoned + '.cancel'));
+    await assert.rejects(pairing.pair(owner, abandoned, options, {
+      print() {},
+      ask() {
+        fs.writeFileSync(path.join(root, abandoned + '.cancel'), 'true');
+        return new Promise(resolve => setTimeout(resolve, 1200, 'wrong'));
+      },
+      close() {}
+    }), /cancelled on the other device/);
+    console.log('a remote cancellation ends an open fingerprint prompt');
+
+    // An older spar uses fully random request IDs and sends bare keys.
+    const oldKey = crypto.generateKeyPairSync('x25519').publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
+    const noPrompt = async () => assert.fail('an incompatible device must not reach the fingerprint prompt');
+    const oldRequest = 'ab'.repeat(16);
+    fs.writeFileSync(path.join(root, oldRequest + '.request'), JSON.stringify(oldKey) + '\n');
+    await assert.rejects(pairing.pair(owner, oldRequest, options, { print() {}, ask: noPrompt, close() {} }),
+      /Update spar on both devices/);
+    assert.equal(fs.existsSync(path.join(root, oldRequest + '.offer')), false);
+    // An older joiner that watches for this marker stops waiting.
+    assert.equal(fs.existsSync(path.join(root, oldRequest + '.cancel')), true);
+    await assert.rejects(pairing.join(rejected, shared, options, {
+      print(line) {
+        const request = /pair ([a-f0-9]{32})/.exec(line)?.[1];
+        if (request) fs.writeFileSync(path.join(root, request + '.offer'), JSON.stringify(oldKey) + '\n');
+      },
+      ask: noPrompt,
+      close() {}
+    }), /Update spar on both devices/);
+    assert.equal(sync.config(rejected), undefined);
+    console.log('a device with an older spar is refused at once in both directions, with a message to update');
 
     const approved = await attempt(joiner, false);
     for (const result of approved.results) assert.equal(result.status, 'fulfilled', result.reason?.stack);

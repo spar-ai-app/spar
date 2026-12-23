@@ -188,6 +188,17 @@ module.exports = function testSyncKeys(ok) {
         assert.equal(exists(keep), false);
         assert.ok(exists(first));
         assert.ok(exists(current));
+        if (mode === 'win32') {
+          const dpapi = path.join(hub, 'sync-' + current.device + '.dpapi');
+          const saved = fs.readFileSync(dpapi);
+          const cachedKey = store.get(current);
+          fs.writeFileSync(dpapi, 'damaged');
+          assert.throws(() => store.get(current), /Invalid stored sync key/);
+          fs.rmSync(dpapi);
+          assert.throws(() => store.get(current), /ENOENT/);
+          fs.writeFileSync(dpapi, saved);
+          assert.deepEqual(store.get(current), cachedKey);
+        }
         // Exercise a hub that has an active identity from before selectors were tracked.
         db.prepare('DELETE FROM sync_settings WHERE key = ?').run('key:' + current.device);
         const oldBatch = path.join(sync.journal(first.folder, false), first.device, '1', '1.bin');
@@ -224,6 +235,25 @@ module.exports = function testSyncKeys(ok) {
         db.close();
       }
     }
+
+    const sync = require('../lib/hub/sync');
+    const { syncIfEnabled, compact } = sync;
+    const previousHub = process.env.SPAR_HUB_DIR;
+    process.env.SPAR_HUB_DIR = path.join(temp, 'codes');
+    try {
+      sync.compact = () => {};
+      for (const [errors, status] of [[['A key was left behind.'], 2], [undefined, 0]]) {
+        sync.syncIfEnabled = () => ({ key_removal_errors: errors });
+        for (const command of ['now', 'compact']) {
+          assert.equal(require('../lib/hub/cli').runHub(['hub', 'sync', command], () => {}), status, command);
+        }
+      }
+    } finally {
+      Object.assign(sync, { syncIfEnabled, compact });
+      if (previousHub === undefined) delete process.env.SPAR_HUB_DIR;
+      else process.env.SPAR_HUB_DIR = previousHub;
+    }
+    ok('sync now and compact exit 2 when a key could not be removed');
 
     const cli = (...args) => originalSpawn(process.execPath, [
       ...process.execArgv.filter(arg => arg === '--experimental-sqlite'),

@@ -4290,6 +4290,7 @@ check('anthropic', async () => {
 });
 check('anthropic-budget', () => require('./anthropic-budget')(ok));
 check('local-player', () => require('./local-player')(ok, hasSqlite));
+check('terminal-output', () => require('./terminal-output')(ok));
 check('api-keys', async () => {
   await require('./api-keys')(ok);
   require('./api-keys').cli(ok);
