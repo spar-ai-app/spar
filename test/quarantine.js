@@ -17,6 +17,10 @@ module.exports = async function quarantine(ok) {
   require('./quarantine-round')(ok);
   require('./history-titles')(ok);
   await require('./title-access')(ok);
+  const speed = require('./history-speed');
+  speed.upgrade(ok);
+  speed.sameResults(ok);
+  await speed.waiting(ok);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-quarantine-'));
   let db = openHub(dir);
   try {
