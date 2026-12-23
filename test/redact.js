@@ -1129,8 +1129,9 @@ module.exports = function testRedact(ok) {
     'log: {"command":"sshpass -p \\"Lake77Blue\\" ssh a@b"} done','log: {"command":"tool --password \\"Lake77Blue\\""} done','log: {"command":"DB_PASSWORD=\\"Lake77Blue\\" ./run"} done',
     'curl --user "demo:"Lake77Blue','client_secret="Quiet9x"Lake77Blue','token="Quiet9x"Lake77Blue',"api_key=Quiet9x'Lake77Blue'",
     'Write-Host "a`tb"; curl.exe -u demo:Quiet`\nLake77Blue https://example.com','sshpass -p "Quiet9x"+Lake77Blue ssh a@b','DB_PASSWORD="Quiet9x".Lake77Blue ./run','tool --password Quiet9x\\tLake77Blue','sshpass -p "ab"Lake77Blue host',
+    "sshpass -p'Quiet9x'Lake77Blue ssh a@b","sshpass -p'Quiet9x' ssh a@b",'sshpass -pQuiet9x ssh a@b',
     ];
-    assert.equal(examples.length, 48);
+    assert.equal(examples.length, 51);
     const wrong = [];
     for (const example of examples) {
       for (let depth = 0, text = example; depth <= 3; depth++, text = JSON.stringify({ command: text })) {
@@ -1226,6 +1227,14 @@ module.exports = function testRedact(ok) {
       const out = run(depth ? text : `run ${text} ok`).out;
       assert.ok(!/Quiet9x|Lake77/.test(out), `${depth}: ${out}`);
     }
+  });
+
+  ok.check('sshpass also takes a password written directly behind -p', () => {
+    gone("sshpass -p'Quiet9x'Lake77Blue ssh a@b", 'sshpass -p[redacted]');
+    gone("sshpass -p'Quiet9x' ssh a@b", "sshpass -p'[redacted]' ssh a@b");
+    gone('sshpass -pQuiet9x ssh a@b', 'sshpass -p[redacted] ssh a@b');
+    // -P names the prompt, and these are not passwords.
+    for (const text of ['sshpass -p$PASS ssh a@b', 'sshpass -e ssh a@b', 'sshpass -f pw.txt ssh a@b', 'sshpass -Pprompt ssh a@b']) kept(text);
   });
 
   ok.check('seeded texts of marks, quotes and line ends do not change in a second pass', () => {

@@ -275,6 +275,7 @@ The preview hashes each project and its current grant recipients. Readers also c
 The last rule of `lib/hub/redact.js`. It only adds hiding.
 
 - A value behind `-u`, `--user`, `-U`, `--proxy-user`, `--password` and like options, `sshpass -p` or `mysql -p` is either plain (one simple word, or one quoted piece with no quote or backslash inside and a space or the end behind it), a placeholder, or neither. A plain value is hidden alone. A placeholder stays. Anything else hides the rest of its line, and further lines while the line goes on or a quote is open: at most 20 lines, and a further line only when it ends within 8,192 characters.
+- `sshpass` is also read with the password directly behind a lower-case `-p`, which the older rules did not read. `-P` is left alone.
 - A value behind a secret name hides the rest of its line only when it is joined or goes on.
 - A value whose closing quote was swallowed is hidden from its own start.
 - `$env:NAME` stands for a value only behind `-u`, `--user`, `-U` and `--proxy-user`, where the older rules kept it.
