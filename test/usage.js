@@ -1180,14 +1180,16 @@ module.exports = function testUsage(ok) {
       claudeAccount(id, { ...signIn, orgId: 'green-pine' });
       assert.equal(over.refusal(id), undefined, 'another subscription is not on extra usage');
       claudeAccount(id, signIn);
-      // Allowed by an earlier spar, which had no amount.
+      // Allowed, and the record of the total is gone: nothing is left until the owner allows an amount.
       const old = JSON.parse(fs.readFileSync(spentFile, 'utf8'));
       delete old[keyOf(signIn.orgId)];
       fs.writeFileSync(spentFile, JSON.stringify(old), { mode: 0o600 });
-      assert.deepEqual(one.paidTurn(id).args, ['--max-budget-usd', '5.00']);
+      assert.match(one.paidTurn(id).refusal ?? '', /record of the spending is missing/);
       fs.writeFileSync(spentFile, '{"claude@lake":{"limit":"9"}}', { mode: 0o600 });
       assert.throws(() => money().limit(id), /Invalid spar overage file/, 'a damaged record stops paid turns');
       fs.unlinkSync(spentFile);
+      // The race below needs money to win, and only the owner starts a total.
+      createUsage({ home }).allowOverage(id, true);
       const racers = Array.from({ length: 4 }, () => `
         const usage = require('./lib/usage');
         usage.claudeAccount('${id}', ${JSON.stringify(signIn)});
