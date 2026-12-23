@@ -1690,7 +1690,8 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
               // One passing run also has a listed name without a public address, which the evidence must name.
               const nowhere = mode === 'eacces' ? ['cloudcode-pa.googleapis.com'] : [];
               const openNetwork = agents.openGeminiNetwork;
-              if (nowhere.length) agents.openGeminiNetwork = async lost => ({ ...await openNetwork(lost), nowhere: () => nowhere });
+              const ech = mode === 'eacces' ? ['daily-cloudcode-pa.googleapis.com'] : [];
+              if (nowhere.length) agents.openGeminiNetwork = async lost => ({ ...await openNetwork(lost), nowhere: () => nowhere, ech: () => ech });
               let code;
               try { code = await runOwner(['probe', 'gemini-code']); }
               finally { console.log = realLog; agents.openGeminiNetwork = openNetwork; }
@@ -1752,7 +1753,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 for (const name of ['connect-proxy', 'connect-remote-443', 'connect-localhost-443', 'connect-localhost6-443', 'connect-dns', 'lookup-name', 'exec-sandbox-exec', 'bind-localhost', 'bind-any']) assert.ok(check(name), name);
                 assert.equal(check('start-agy').target, fs.realpathSync(program));
                 assert.equal(report.network.status, 'blocked');
-                assert.deepEqual(report.hosts, { asked: [], refused: [], no_public_address: nowhere });
+                assert.deepEqual(report.hosts, { asked: [], refused: [], no_public_address: nowhere, ech });
                 assert.notEqual(check('connect-remote-80').target.port, 443);
                 assert.deepEqual(check('git-credential-osxkeychain').args, ['credential-osxkeychain', 'get']);
                 assert.equal(check('write-agy-settings').target, path.join(home, '.gemini', 'antigravity-cli', 'settings.json'));

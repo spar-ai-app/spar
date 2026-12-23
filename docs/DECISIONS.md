@@ -564,3 +564,15 @@ Stop new subscription turns at 80% weekly usage by default. Let active turns fin
 Only the matching CLI can inherit its provider's sign-in variables, including inside a sandbox. Guarded starts drop those variables even for the matching CLI. Both sandboxed and guarded starts drop API keys. Existing restrictions for named accounts, code, connectors and API keys still apply. This controls what spar launches directly. A CLI can pass its own environment to its children.
 
 Player Git keeps only complete safe.directory, core.longpaths and init.defaultBranch pairs in order, followed by an empty credential.helper. GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM survive only when empty or pointing to the null device. GIT_CONFIG_NOSYSTEM still works. If you selected a custom file, players lose settings from that file, including custom ignore rules, aliases and identity. Git may read its usual global or system file again. Use the null device to keep that file disabled. Spar's own code match Git still disables both files.
+
+## Gemini code turns and ECH (maintainer, 23 Dec 2026)
+
+**Problem.** agy 1.6.3 always sends the TLS extension for Encrypted Client Hello (ECH, `0xfe0d`, 314 bytes, form "outer"), with the wanted host as the clear outer server name. The proxy of decision 42 refused every ClientHello with ECH, so every Gemini code turn ended with "Eligibility check failed ... EOF". It failed closed: nothing was sent upstream.
+
+**Decision.** The proxy accepts ECH for Gemini code turns and their probe only. `start()` derives this itself: it must be given the `manifest.gemini` entry, the very list, not a copy, a mix or a caller's flag. `clientHello` refuses ECH unless told otherwise. One `0xfe0d` must parse exactly as an outer ECHClientHello. ESNI (`0xffce`) and any repeated extension stay refused. The clear outer server name must be the CONNECT host before any lookup or connection, the address must be public, and the bytes go on unchanged.
+
+**New risk, beyond decision 42.** The guarantee for Gemini is now "a public address of a listed Google host, with that host as the outer name", not "the proxy saw the real name". spar cannot tell a filler extension (GREASE) from real ECH. Under decision 42, agy could ask for another host name in an HTTP request inside an allowed tunnel. With real ECH it could also hide a different TLS server name, so that the Google server picks another certificate and service. That may reach services the HTTP request alone could not, possibly ones that other people run on Google. How far this goes is not known. Only agy has a network, so the commands it runs gain nothing.
+
+**Evidence and audit.** `hosts.ech` in the probe's `results.json` names each host of a tunnel passed with ECH. The probe revision is 10, because the recipe does not change by itself with the proxy's code, so a new `spar runs probe gemini-code` is needed. No live pass is recorded for revision 10 yet.
+
+**Reversal.** Refuse ECH again once agy can switch it off or stops sending it. Check this on every agy version change.
