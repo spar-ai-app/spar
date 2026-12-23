@@ -656,7 +656,9 @@ module.exports = function testUsage(ok) {
       const owner = require('node:path').join(file + '.lock', 'owner');
       const ended = JSON.parse(fs.readFileSync(owner, 'utf8'));
       fs.writeFileSync(owner, JSON.stringify({ ...ended, pid: process.pid }));
-      assert.throws(() => store.allowOverage('claude', false), /still held/);
+      // A writer with a short wait asks here: on a slow computer the usual wait does not fit this script's limit.
+      const soon = require('./lib/private-json').privateJson(process.env.HOME, 'usage', { attempts: 2 });
+      assert.throws(() => soon.update(data => { data.claude.allow_overage = false; }), /still held/);
       fs.writeFileSync(owner, JSON.stringify(ended));
       store.allowOverage('claude', false);
       assert.equal(JSON.parse(fs.readFileSync(file)).claude.allow_overage, false);
@@ -694,11 +696,14 @@ module.exports = function testUsage(ok) {
       for (const name of beside()) age(path.join(path.dirname(file), name));
       store.allowOverage('claude', true);
       assert.deepEqual(beside(), [], 'what the crash left is removed later');
-      // An earlier spar makes the folder first and names its owner after that.
+      // An earlier spar makes the folder first and names its owner after that. A writer with a short wait asks
+      // for the refusal: the usual wait, three times, does not fit this script's limit, and on a slow computer
+      // it outlasts the time after which such a lock counts as old.
+      const soon = require('./lib/private-json').privateJson(process.env.HOME, 'usage', { attempts: 2 });
       for (const leftover of [null, 'owner', 'usage.json']) {
         fs.mkdirSync(lock);
         if (leftover) fs.writeFileSync(path.join(lock, leftover), '');
-        assert.throws(() => store.allowOverage('claude', false), /still held/, 'a new lock may be about to get its owner');
+        assert.throws(() => soon.update(data => { data.claude.allow_overage = false; }), /still held/, 'a new lock may be about to get its owner');
         assert.equal(allowed(), true);
         age(lock);
         store.allowOverage('claude', false);
