@@ -241,7 +241,7 @@ check('gemini-network', () => {
   const r = spawnSync(process.execPath, [path.join(__dirname, 'gemini-network.js')], { encoding: 'utf8', timeout: 180000,
     env: { ...process.env, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH } });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  ok('a Gemini code turn reaches three Google hosts through the proxy, and its commands reach nothing');
+  ok('a Gemini code turn reaches four Google hosts through the proxy, and its commands reach nothing');
 });
 
 check('gemini-lock', () => {
@@ -3365,8 +3365,9 @@ check('sandbox', () => {
   }
   // Notice: the real limits, said plainly.
   assert.match(agents.GEMINI_CODE_NOTICE, /not parity with Claude's sandbox/);
+  assert.match(agents.GEMINI_CODE_NOTICE, /spar allows www\.googleapis\.com because agy checks your account there .*agy itself could send readable data to storage controlled by someone else .*matching clear outer TLS name, not the encrypted requests or any hidden TLS name/);
   assert.match(agents.GEMINI_CODE_NOTICE, /certificate services can contact certificate hosts for agy/);
-  assert.match(agents.GEMINI_CODE_NOTICE, /only agy itself has a network\. It reaches three Google hosts .* and nothing else on the internet, your local network or this Mac/);
+  assert.match(agents.GEMINI_CODE_NOTICE, /only agy itself has a network\. It reaches four Google hosts .* and nothing else on the internet, your local network or this Mac/);
   assert.match(agents.GEMINI_CODE_NOTICE, /commands and tests it runs have no network, no DNS and no listening port/);
   assert.match(agents.GEMINI_CODE_NOTICE, /agy itself could open a port other devices can reach/);
   assert.match(agents.GEMINI_CODE_NOTICE, /Most of your home folder is readable, except the denied list/);
