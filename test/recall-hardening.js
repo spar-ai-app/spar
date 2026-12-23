@@ -74,7 +74,11 @@ module.exports = function testRecallHardening({ run, ok, parseCall }) {
     // Start the real recall server and call its tools, as a CLI would.
     const serve = (calls, { project = 'garden', log } = {}) => {
       const input = hello + calls.map(([name, args], i) => request(i + 1, 'tools/call', { name, arguments: args })).join('');
-      const r = run(['mcp', '--as', 'claude', '--recall', project, '--hub', hub, ...(log ? ['--log', log] : [])], { input });
+      // One request at a time: a second search sent while one runs would be refused as busy.
+      const r = spawnSync(process.execPath, [path.join(__dirname, 'fakes', 'one-at-a-time.js'), process.execPath,
+        ...process.execArgv.filter(arg => arg === '--experimental-sqlite'), path.join(__dirname, '..', 'bin', 'spar.js'),
+        'mcp', '--as', 'claude', '--recall', project, '--hub', hub, ...(log ? ['--log', log] : [])],
+      { input, env: { ...process.env, ...env }, encoding: 'utf8' });
       assert.equal(r.status, 0, r.stderr);
       const replies = r.stdout.trim().split('\n').map(line => JSON.parse(line).result);
       return { init: replies[0], answers: replies.slice(1), raw: r.stdout };

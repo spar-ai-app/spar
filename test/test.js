@@ -381,6 +381,13 @@ if (hasSqlite) {
   for (const line of pair.stdout.trim().split('\n')) ok(line);
   });
   check('hub', () => require('./hub')(ok));
+  check('search-apart', () => {
+  // Servers answering while a child process searches need an event loop, so this runs by itself.
+  const apart = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
+    path.join(__dirname, 'search-apart.js')], { encoding: 'utf8', timeout: 180000 });
+  assert.equal(apart.status, 0, apart.stderr || String(apart.error));
+  for (const line of apart.stdout.trim().split('\n')) ok(line);
+  });
   check('autocapture', () => require('./autocapture')(ok));
   check('chat-capture', () => require('./chat-capture')(ok));
 }

@@ -22,6 +22,11 @@ module.exports = function testHub(ok) {
       ...sqliteArgs, '--require', path.join(dir, 'offline.cjs'), path.join(__dirname, '../bin/spar.js'), ...args
     ], { env: { ...env, SPAR_ACCOUNT: label, SPAR_MACHINE: undefined, ...extraEnv }, input, encoding: 'utf8', timeout: 10000, maxBuffer: 4 * 1024 * 1024 });
     const command = (...args) => spawnCli(args);
+    // One request at a time: a second search sent while one runs would be refused as busy.
+    const spawnOne = (args, input, label, extraEnv) => spawnSync(process.execPath, [
+      path.join(__dirname, 'fakes', 'one-at-a-time.js'), process.execPath, ...sqliteArgs, '--require', path.join(dir, 'offline.cjs'),
+      path.join(__dirname, '../bin/spar.js'), ...args
+    ], { env: { ...env, SPAR_ACCOUNT: label, SPAR_MACHINE: undefined, ...extraEnv }, input, encoding: 'utf8', timeout: 60000, maxBuffer: 4 * 1024 * 1024 });
     fs.writeFileSync(path.join(dir, 'offline.cjs'), `
       const fs = require('node:fs');
       for (const method of ['openSync', 'readFileSync']) {
@@ -53,7 +58,11 @@ module.exports = function testHub(ok) {
       require('node:http2').connect = global.fetch;
       const cp = require('node:child_process');
       const spawnSync = cp.spawnSync;
-      cp.spawn = cp.spawnSync = cp.exec = cp.execSync = cp.execFile = cp.execFileSync = cp.fork = global.fetch;
+      const fork = cp.fork;
+      cp.spawn = cp.spawnSync = cp.exec = cp.execSync = cp.execFile = cp.execFileSync = global.fetch;
+      // A search runs in spar's own child process, which gets these same blocks.
+      cp.fork = (file, args, options) => /search-process[.]js$/.test(file)
+        ? fork(file, args, { ...options, execArgv: [...options.execArgv, '--require', __filename] }) : global.fetch();
       // Windows verifies hub storage ACLs with these two built-in tools; everything else stays blocked.
       if (process.platform === 'win32') cp.spawnSync = (file, ...rest) =>
         /\\\\System32\\\\(?:whoami|icacls)[.]exe$/i.test(file) ? spawnSync(file, ...rest) : global.fetch();
@@ -680,7 +689,7 @@ module.exports = function testHub(ok) {
         request(2, 'tools/list'),
         ...calls.map(([name, args], i) => request(i + 3, 'tools/call', { name: 'spar_' + name, arguments: args }))
       ].map(value => JSON.stringify(value)).join('\n') + '\n';
-      const result = spawnCli(useEnv ? ['mcp'] : ['mcp', '--as', label], input, useEnv ? label : 'Outsider');
+      const result = spawnOne(useEnv ? ['mcp'] : ['mcp', '--as', label], input, useEnv ? label : 'Outsider');
       assert.equal(result.status, 0, result.error?.message || result.stderr);
       assert.equal(result.stderr, '');
       const replies = result.stdout.trim().split('\n').map(line => JSON.parse(line));
@@ -944,7 +953,7 @@ module.exports = function testHub(ok) {
       params: { name: 'spar_search_' + name, arguments: { query: 'private lookup fixture', project: 'X' } }
     }));
     const initializeSearch = { jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-06-18' } };
-    const debugMcp = spawnCli(['mcp', '--as', 'Reader'], [initializeSearch, ...localSearches].map(value => JSON.stringify(value)).join('\n') + '\n',
+    const debugMcp = spawnOne(['mcp', '--as', 'Reader'], [initializeSearch, ...localSearches].map(value => JSON.stringify(value)).join('\n') + '\n',
       undefined, searchDebug);
     assert.equal(debugMcp.status, 0, debugMcp.stderr);
     for (const table of ['messages', 'memory_entries', 'project_files']) {
@@ -1053,7 +1062,7 @@ module.exports = function testHub(ok) {
     assert.equal(pageFirst.total, 102);
     assert.equal(pageFirst.has_more, true);
     assert.equal(pageLast.has_more, false);
-    assert.equal(nextSearch.total, 101);
+    assert.deepEqual([nextSearch.total, nextSearch.has_more], [null, true]);
     assert.equal(pageFirst.items[0].content, content);
     assert.equal(pageLast.items.length, 100);
     assert.equal(pageLast.items.at(-1).message_id, 'page-101');

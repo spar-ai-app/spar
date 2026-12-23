@@ -507,7 +507,8 @@ function recallCalls(n) {
     { jsonrpc: '2.0', id: 1, method: 'tools/list' },
     ...calls.map(([name, input], i) => ({ jsonrpc: '2.0', id: i + 2, method: 'tools/call', params: { name, arguments: input } })),
   ];
-  const r = require('child_process').spawnSync(server.command, server.args, { input: lines(requests), env: server.env, encoding: 'utf8' });
+  const r = require('child_process').spawnSync(process.execPath, [path.join(__dirname, 'one-at-a-time.js'), server.command, ...server.args],
+    { input: lines(requests), env: server.env, encoding: 'utf8' });
   const replies = (r.stdout || '').trim() ? r.stdout.trim().split('\n').map(l => JSON.parse(l)) : [];
   fs.writeFileSync(path.join(state, `mcp-${who}-${n}.json`), JSON.stringify({ server: server.name, command: server.command, args: server.args, status: r.status, stderr: r.stderr, replies }));
   return calls.map(([tool, input]) => ({ server: server.name, tool, input }));

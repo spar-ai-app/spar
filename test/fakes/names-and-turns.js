@@ -34,6 +34,8 @@ recall.brief = (db, project) => {
   recalled = project;
   throw Object.assign(new Error('Stopped after recall in this test.'), { expose: true });
 };
+// The server builds the brief apart, and passes brief's arguments as a list.
+recall.briefApart = async (db, [project]) => recall.brief(db, project);
 
 let client;
 require('../../lib/remote/oauth').createOAuth = () => ({ authenticate: () => client, challenge: 'Bearer', handle: () => {}, sync: () => {} });

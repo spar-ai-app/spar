@@ -72,17 +72,22 @@ async function testRemote(ok = console.log, { http = true } = {}) {
         /Gemini may still search the web/);
       ok('remote MCP keeps its original instructions, tool names and descriptions with SPAR_MACHINE set');
       const auditEntries = [];
+      const activation = { mode: 'SYNTHETIC' };
+      // The answer of a search is checked against the connection again, which reads this table.
+      wireDb.exec('CREATE TABLE IF NOT EXISTS remote_checkpoint_grants (account_id TEXT, project_id TEXT)');
       const bridge = createMcpHandler({
-        activation: { mode: 'SYNTHETIC' }, db: wireDb, store: { audit: entry => auditEntries.push(entry) }
+        activation, db: wireDb, store: { audit: entry => auditEntries.push(entry), state: () => activation,
+          checkSynthetic() {}, config: () => ({ clients: [{ ...client, approved: true, revoked: false }] }) }
       });
       const query = 'private remote search fixture';
       for (const name of ['spar_search_history', 'spar_search_memory', 'spar_search_project_files']) {
         const raw = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
           params: { name, arguments: { query: '  ' + query + '  ' } } });
-        bridge.handle(client, raw, {}, (status, body) => {
+        const pending = bridge.handle(client, raw, {}, (status, body) => {
           assert.equal(status, 200);
           assert.notEqual(JSON.parse(body).result.isError, true);
         }, undefined, undefined, undefined, undefined, () => ({}));
+        await pending?.afterLock?.();
         assert.equal(auditEntries.at(-1).tool, name);
         assert.equal(auditEntries.at(-1).query_length, query.length);
       }
