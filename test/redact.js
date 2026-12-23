@@ -1127,14 +1127,15 @@ module.exports = function testRedact(ok) {
     // The second review.
     "tr -d '\"' <in >out && sshpass -p \"Quiet9x\"Lake77Blue scp out a@b:",'grep \'"\' f && curl -u "demo:Quiet9x"Lake77Blue https://example.com','a 27" screen; tool --password "Quiet9x"Lake77Blue now',
     'log: {"command":"sshpass -p \\"Lake77Blue\\" ssh a@b"} done','log: {"command":"tool --password \\"Lake77Blue\\""} done','log: {"command":"DB_PASSWORD=\\"Lake77Blue\\" ./run"} done',
+    'curl --user "demo:"Lake77Blue','client_secret="Quiet9x"Lake77Blue','token="Quiet9x"Lake77Blue',"api_key=Quiet9x'Lake77Blue'",
     'Write-Host "a`tb"; curl.exe -u demo:Quiet`\nLake77Blue https://example.com','sshpass -p "Quiet9x"+Lake77Blue ssh a@b','DB_PASSWORD="Quiet9x".Lake77Blue ./run','tool --password Quiet9x\\tLake77Blue','sshpass -p "ab"Lake77Blue host',
     ];
-    assert.equal(examples.length, 44);
+    assert.equal(examples.length, 48);
     const wrong = [];
     for (const example of examples) {
       for (let depth = 0, text = example; depth <= 3; depth++, text = JSON.stringify({ command: text })) {
         const out = run(`run ${text} ok`).out;
-        if (/Quiet9x|Quiet|Lake|77Blue/.test(out)) wrong.push([depth, example.slice(0, 80), out.slice(0, 120)]);
+        if (/Quiet9x|Quiet|Lake|77Blue|aB3aB3/.test(out)) wrong.push([depth, example.slice(0, 80), out.slice(0, 120)]);
       }
     }
     assert.deepEqual(wrong, []);
@@ -1169,6 +1170,51 @@ module.exports = function testRedact(ok) {
     gone(`curl -u :Quiet9x${address}`, `curl -u :[redacted]${address}`);
     assert.equal(run('connect(user="demo", password="Quiet9x", timeout=5)').out, 'connect(user="demo", password="[redacted]", timeout=5)');
     assert.equal(run('password = "abc".strip()').out, 'password = "[redacted]".strip()');
+  });
+
+  ok.check('a name with a colon is a mark in plain text and in a record', () => {
+    // Inside encoded text that is not a record, the older rules know no mark for these two names.
+    for (const name of ['client_secret', 'api_key']) {
+      gone(`run ${name}: "Quiet9x"Lake77Blue ok`, `run ${name}: [redacted]`);
+      gone(JSON.stringify({ command: `${name}: "Quiet9x"Lake77Blue` }), JSON.stringify({ command: `${name}: [redacted]` }));
+    }
+  });
+
+  ok.check('a further line that does not fit in 8,192 characters is not taken', () => {
+    const long = 'a'.repeat(9000);
+    gone(`sshpass -p "Q\n${long}\nb" ssh host`, `sshpass -p [redacted]\n${long}\nb" ssh host`);
+    // The first line is never cut.
+    gone(`sshpass -p "Q"${long} ssh host\nnext`, 'sshpass -p [redacted]\nnext');
+  });
+
+  ok.check('a value whose closing quote is hidden with the rest of the line is hidden from its own start', () => {
+    gone('mysql -pQuiet9x ; sshpass -p "ab"Lake77Blue', 'mysql -p[redacted] ; sshpass -p [redacted]');
+    gone('sshpass -p "a --password Quiet9x" ssh host', 'sshpass -p [redacted]');
+    gone('password = "see --password Quiet9x"', 'password = [redacted]');
+    gone("tool --password 'see password=Quiet9x\"' now", 'tool --password [redacted]');
+  });
+
+  ok.check('a whole character and every kind of space can join a value', () => {
+    gone('password = "abc"\u{10400}Lake77Blue', 'password = [redacted]');
+    for (const space of [' ', '\t', '\u00a0', '\u2003']) gone(`DB_PASSWORD=Quiet9x\\${space}Lake77Blue`, 'DB_PASSWORD=[redacted]');
+  });
+
+  ok.check('seeded texts of marks, quotes and line ends do not change in a second pass', () => {
+    const pieces = ['curl ', ' -u ', 'demo:', ':', 'Quiet77x', '"', "'", "$'", '\\', '\\"', '\\\\\\"', '\n', '\\\n', '^\n', '`\n', ' `', ';', '|',
+      '&', ' ', ' ', ')', '(', ',', '$P', '${A}', '$env:', 'password', '--password ', '--token=', 'DB_PASSWORD=', 'API_TOKEN=', 'sshpass -p ',
+      '?token=', '{', '}', '":"', '{\\"password\\":\\"', '\\"}', '[redacted]', 'Ab3Synth3ticKey', 'https://u:p7@h/', 'mysql -p', '=', '<x>'];
+    const changed = [];
+    for (let seed = 1; seed <= 7; seed++) {
+      let x = seed;
+      const random = n => (x = (x * 1103515245 + 12345) % 2147483648) % n;
+      for (let i = 0; i < 1500; i++) {
+        let text = '';
+        for (let n = 3 + random(14); n--;) text += pieces[random(pieces.length)];
+        const out = run(text).out;
+        if (run(out).out !== out) changed.push(JSON.stringify(text));
+      }
+    }
+    assert.deepEqual(changed, []);
   });
 
   ok.check('curl commands and quoted fields of many megabytes take linear time', () => {
