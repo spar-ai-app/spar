@@ -281,6 +281,61 @@ module.exports = function windowsLaunchTests({ ok, run }) {
   ok('Windows launches never set shell: true; argv and stdin reach the spawn exactly as built');
   ok('Windows doctor reports its Node and warns only for the Node-script shim');
 
+  // The native installers put claude.exe in the profile's .local\bin, which a host app's PATH can lack.
+  {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-profile-'));
+    try {
+      const exe = path.join(home, '.local', 'bin', 'claude.exe');
+      fs.mkdirSync(path.dirname(exe), { recursive: true });
+      fs.writeFileSync(exe, '');
+      const r = spawnSync(process.execPath, ['-e', `
+        Object.defineProperty(process, 'platform', { value: 'win32' });
+        process.env.PATH = ''; process.env.PATHEXT = '.EXE;.CMD';
+        process.stdout.write(require(process.argv[1]).which('claude') || 'none');
+      `, path.join(ROOT, 'lib', 'run.js')], { encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home } });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout, exe);
+      ok('Windows finds a player CLI in the profile .local folder when PATH lacks it');
+      // An empty or relative profile folder would be read inside the current folder.
+      for (const unsafe of ['', 'rel']) {
+        const planted = path.join(home, unsafe, '.local', 'bin', 'claude.exe');
+        fs.mkdirSync(path.dirname(planted), { recursive: true });
+        fs.writeFileSync(planted, '');
+        const out = spawnSync(process.execPath, ['-e', `
+          Object.defineProperty(process, 'platform', { value: 'win32' });
+          process.env.PATH = ''; process.env.PATHEXT = '.EXE;.CMD';
+          process.stdout.write(require(process.argv[1]).which('claude') || 'none');
+        `, path.join(ROOT, 'lib', 'run.js')], { encoding: 'utf8', cwd: home, env: { ...process.env, HOME: unsafe, USERPROFILE: unsafe } });
+        assert.equal(out.status, 0, out.stderr);
+        assert.equal(out.stdout, 'none', `profile ${JSON.stringify(unsafe)}`);
+      }
+      ok('Windows looks in no .local folder without an absolute profile path');
+    } finally { fs.rmSync(home, { recursive: true, force: true }); }
+  }
+
+  // The same rule for a code match as elsewhere: nothing from a folder the players can write to.
+  {
+    const home = fs.mkdtempSync(path.join(ROOT, 'test', '.home-win-code-'));
+    try {
+      const claude = path.join(fs.realpathSync(home), '.local', 'bin', 'claude.exe');
+      const winget = path.join(fs.realpathSync(home), 'Microsoft', 'WinGet', 'Packages', 'Google.AntigravityCLI_x', 'agy.exe');
+      for (const file of [claude, winget]) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, '');
+      }
+      const r = spawnSync(process.execPath, ['-e', `
+        Object.defineProperty(process, 'platform', { value: 'win32' });
+        process.env.PATH = ''; process.env.PATHEXT = '.EXE;.CMD';
+        const { which } = require(process.argv[1]);
+        process.stdout.write(JSON.stringify([process.argv[2], process.argv[3]].map(top => [which('claude', top), which('agy', top)])));
+      `, path.join(ROOT, 'lib', 'run.js'), home, path.join(home, 'elsewhere')],
+      { encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: home } });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(JSON.parse(r.stdout), [[null, null], [claude, winget]]);
+      ok('Windows code matches take no CLI from a .local or WinGet folder inside the project');
+    } finally { fs.rmSync(home, { recursive: true, force: true }); }
+  }
+
   // which() never searches the current folder on its own: not first (as cmd.exe does), and not for an
   // empty PATH entry (as a POSIX shell does). Checked as if on Windows, with a claude.exe and a
   // claude.cmd in the current folder and the only other PATH folder empty.
@@ -301,6 +356,9 @@ module.exports = function windowsLaunchTests({ ok, run }) {
       fs.writeFileSync(path.join(here, 'claude.exe'), '');
       fs.writeFileSync(path.join(here, 'claude.cmd'), shim('current.cmd'));
       fs.writeFileSync(path.join(quotedDir, 'claude.exe'), '');
+      // A copy in ~/.local/bin comes after the newest WinGet one.
+      fs.mkdirSync(path.join(here, '.local', 'bin'), { recursive: true });
+      fs.writeFileSync(path.join(here, '.local', 'bin', 'agy.exe'), '');
       const r = spawnSync(process.execPath, ['-e', `
         Object.defineProperty(process, 'platform', { value: 'win32' });
         const { which } = require(process.argv[1]);
@@ -314,7 +372,7 @@ module.exports = function windowsLaunchTests({ ok, run }) {
         process.env.PATH = '';
         out.winget = which('agy');
         process.stdout.write(JSON.stringify(out));
-      `, path.join(ROOT, 'lib', 'run.js'), elsewhere, quotedDir, here], { cwd: here, encoding: 'utf8' });
+      `, path.join(ROOT, 'lib', 'run.js'), elsewhere, quotedDir, here], { cwd: here, encoding: 'utf8', env: { ...process.env, HOME: here, USERPROFILE: here } });
       assert.equal(r.status, 0, r.stderr);
       assert.deepEqual(JSON.parse(r.stdout), { empty: null, blank: null, quoted: null, quotedFound: path.join(quotedDir, 'claude.exe'),
         pathAgy: path.join(quotedDir, 'agy.exe'), winget: path.join(packages, 'Google.AntigravityCLI_new', 'agy.exe') });

@@ -127,7 +127,8 @@ module.exports = function testChatCapture(ok = console.log) {
       JOIN conversation_segments s ON s.id = m.segment_id
       WHERE s.provider_account_id = ? AND s.imported_from = 'spar-app'`).all(chatgptId).map(row => row.detail).join('\n');
     assert.match(plan, /conversation_segments_account_source/);
-    assert.match(plan, /messages_segment_created/);
+    assert.match(plan, /SEARCH m USING (COVERING )?INDEX messages_segment_created \(segment_id=\?/);
+    assert.doesNotMatch(plan, /SCAN (m|s)\b/);
     ok('save-every-reply migrates existing history-write grants on once, defaults off for new accounts, and dedupes by position and content hash');
   } finally {
     db?.close();

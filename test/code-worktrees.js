@@ -39,6 +39,25 @@ function match(cwd, writeScope, ...turns) {
   });
 }
 
+test('a code match hands its repository to the usage reads and the reviewer check', async t => {
+  const { main } = fixture(t);
+  const players = require('../lib/players'), recipes = require('../lib/connector-recipes');
+  const saved = { usage: players.playerUsageFallback, refusal: recipes.connectorRefusal };
+  const reads = [], checks = [];
+  t.after(() => { players.playerUsageFallback = saved.usage; recipes.connectorRefusal = saved.refusal; });
+  players.playerUsageFallback = async (agent, store, ttl, top) => { reads.push([agent.id, top]); };
+  recipes.connectorRefusal = (id, web, top) => { checks.push([id, top]); return 'checked'; };
+  const stand = (id, bin) => ({ id, name: id, bin, play: async () => ({ text: 'Looks right' }) });
+  const options = { cwd: main, code: true, history: { turns: [], players: [{}, {}] }, persistHistory: () => {}, noHistory: true,
+    quiet: true, turns: 2, task: 'Edit notes', models: {}, efforts: {} };
+  await play({ ...options, leftAgent: stand('gemini', 'agy'), rightAgent: stand('green', 'claude') });
+  assert.ok(reads.length >= 3, JSON.stringify(reads));   // both players at the start, Gemini again before its turn
+  assert.deepEqual(reads.filter(([, top]) => top !== main), []);
+  const drafter = { ...stand('local:a'), api: true, kind: 'local' };
+  await assert.rejects(play({ ...options, writeScope: 'edit', leftAgent: drafter, rightAgent: stand('codex', 'codex') }), /checked/);
+  assert.deepEqual(checks, [['codex', main]]);
+});
+
 test('the match engine refuses self-review before creating a branch', async t => {
   const { main } = fixture(t);
   const branch = git(main, 'branch', '--show-current');

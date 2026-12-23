@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- During a code match the `agy usage` reads and the reviewer's version check run without the project's folders on PATH, and usage reads without loader variables.
+- A local player's draft with a named reviewer is no longer refused as a player that cannot edit files.
+- A code match started outside a git repository is refused before any program runs.
+- A sync that could not release its lease on a busy hub no longer blocks the next sync in the same process.
+- The lock trace tool names the writer that failed and gives a safe reason when the error has no code.
+- An empty `safe.directory` setting, which clears the trusted folder list, now reaches Git in player runs.
+- The lock trace tool on Windows refuses a copy that a program still has open.
+- Claude, Codex and Gemini installed in `~/.local/bin` are found even when the app that started spar gives it a short PATH. A code match uses that folder, like every other one, only when the players cannot write to it.
+- An old interrupted match without a saved status now syncs as interrupted, as history lists show it.
+- Refusing a local player for code now says what to do instead, and the draft-only line says it never reviews.
+- Saved history also masks a short password that starts with a dash, such as `--pw=-x`.
 - The hub now opens when another process removes SQLite helper files on macOS, Linux or Windows. Windows reuses recent permission checks for unchanged files.
 
 - `--quiet` now skips only the typo prompt and keeps match turns, player questions and scores visible.
