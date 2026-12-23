@@ -1729,6 +1729,12 @@ if (process.platform !== 'win32') {
 }
 });
 
+check('untracked-guard', () => {
+  const guard = spawnSync(process.execPath, [path.join(__dirname, 'untracked-guard.js')], { encoding: 'utf8', timeout: 300000 });
+  assert.equal(guard.status, 0, guard.stdout + guard.stderr);
+  ok('files that Git did not have at the start are never committed by a match');
+});
+
 if (CODE_OK) check('worktrees', () => {
   const main = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'spar-linked-args-')));
   const linked = main + '-linked';
@@ -2506,11 +2512,13 @@ fs.rmSync(path.join(repo, 'dirty.txt'));
   assert.equal(r.status, 0, r.stderr);
   assert.equal(gg(['log', '--oneline']).stdout.trim().split('\n').length, 4);
 
-  // git status fails (a corrupt index): no branch is created and the git error is shown.
+  // git status fails (a corrupt index): no branch is created, and the short reason comes before what git said.
   [d, gg] = mk('sparbad-');
   fs.writeFileSync(path.join(d, '.git', 'index'), 'garbage');
   r = run(['--code', '--auto', 'x'], { cwd: d });
-  assert.equal(r.status, 1); assert.match(r.stderr, /git (status|diff|ls-files) failed, so the match didn.t start: .*index/); assert.equal(r.log, '');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /git (status|diff|ls-files) failed, so the match didn.t start\. Git said: .*index/);
+  assert.equal(r.log, '');
   fs.rmSync(path.join(d, '.git', 'index')); assert.equal(branches(gg), '', 'a branch was created');
 
   // A merge in progress is refused; so is a repo with no commits, and a broken HEAD shows git's error.

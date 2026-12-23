@@ -303,6 +303,9 @@ test('reject forged, multiline, symlink and mismatched worktree pointers and uns
 test('scope rolls back staged rename, deletion, edit and new files, keeping earlier turns', async t => {
   const { main } = fixture(t);
   const p = name => path.join(main, name);
+  const ui = require('../lib/ui'), say = ui.say, lines = [];
+  ui.say = (line = '') => lines.push(stripAnsi(line));
+  t.after(() => { ui.say = say; });
   const result = await match(main, 'src/**/*.js,notes.*', () => {
     fs.mkdirSync(p('src'));
     fs.writeFileSync(p('src/x.js'), 'ok');
@@ -315,7 +318,12 @@ test('scope rolls back staged rename, deletion, edit and new files, keeping earl
     fs.writeFileSync(p('extra'), 'new');
   });
   assert.equal(result.ended, 'error');
-  assert.equal(result.history.turns.at(-1).commit_error, 'Writer changed files outside --write-scope: delete, edit (and 2 more)');
+  assert.equal(result.history.turns.at(-1).commit_error, 'Writer changed files outside --write-scope: 4 files');
+  // The terminal names two files and counts the others. Only the saved history has the full count.
+  const output = lines.join('\n'), names = 'outside --write-scope: delete, edit (and 2 more)';
+  assert.equal(output.split(names).length, 2, output);
+  assert.ok(!output.includes('4 files'), output);
+  assert.ok(!JSON.stringify(result.history).includes('delete, edit'));
   assert.equal(git(main, 'status', '--porcelain'), '');
   assert.equal(fs.readFileSync(p('notes.txt'), 'utf8'), 'first');
   assert.equal(git(main, 'rev-list', '--count', 'HEAD'), '2');
@@ -324,11 +332,18 @@ test('scope rolls back staged rename, deletion, edit and new files, keeping earl
 
 test('a disallowed filter stops a turn before scope inspection', async t => {
   const { main } = fixture(t);
+  const lines = [], ui = require('../lib/ui'), say = ui.say;
+  t.after(() => { ui.say = say; });
+  ui.say = (line = '') => lines.push(stripAnsi(line));
   const result = await match(main, 'notes.txt', () => {
     fs.writeFileSync(path.join(main, '.gitattributes'), '* filter=unknown\n');
     fs.writeFileSync(path.join(main, 'outside'), 'bad');
   });
-  assert.match(result.history.turns.at(-1).commit_error, /git filter "unknown"/);
+  // The terminal gets the names, history only the count.
+  assert.match(lines.join('\n'), /git filter "unknown" \(for \.gitattributes\)/);
+  assert.match(result.history.turns.at(-1).commit_error, /^A turn set up a git filter that spar doesn't run, for 5 files\. The names are in the terminal/);
+  assert.doesNotMatch(result.history.turns.at(-1).commit_error, /unknown|outside|for \.gitattributes/);
+  assert.equal(fs.readFileSync(path.join(main, 'outside'), 'utf8'), 'bad', 'the scope check did not run');
   assert.ok(result.gitInfo.attrChanges.some(line => line.includes('filter=unknown')));
 });
 
@@ -448,7 +463,7 @@ test('rollback leaves pre-existing empty folders and ignored files alone', async
   fs.writeFileSync(path.join(main, 'local'), 'private');
   const result = await match(main, 'old', () => git(main, 'mv', 'old', 'outside'));
   assert.equal(result.ended, 'error');
-  assert.equal(result.history.turns.at(-1).commit_error, 'Writer changed files outside --write-scope: outside');
+  assert.equal(result.history.turns.at(-1).commit_error, 'Writer changed files outside --write-scope: 1 file');
   assert.equal(git(main, 'status', '--porcelain'), '');
   assert.ok(fs.statSync(path.join(main, 'empty')).isDirectory());
   assert.equal(fs.readFileSync(path.join(main, 'local'), 'utf8'), 'private');
@@ -580,7 +595,7 @@ test('a match starting with an empty commit rolls back only new paths', async t 
     fs.writeFileSync(path.join(main, 'src/deep/file.js'), 'denied');
   });
   assert.equal(result.ended, 'error');
-  assert.equal(result.history.turns.at(-1).commit_error, 'Writer changed files outside --write-scope: src/deep/file.js');
+  assert.equal(result.history.turns.at(-1).commit_error, 'Writer changed files outside --write-scope: 1 file');
   assert.equal(git(main, 'status', '--porcelain'), '');
 });
 
@@ -825,6 +840,7 @@ test('local code rejects no-op hunks, case-insensitive duplicates, trailing dots
   const writer = { id: 'local:qwen', name: 'Qwen', kind: 'local', api: true, context_tokens: 8192,
     async play() {
       calls++;
+      fs.writeFileSync(path.join(main, 'outside'), 'external\n');
       fs.writeFileSync(path.join(main, 'edit'), 'external\n');
       return { text: '```diff\n--- a/edit\n+++ b/edit\n@@ -1 +1 @@\n-edit\n+after\n```' };
     } };
@@ -834,6 +850,7 @@ test('local code rejects no-op hunks, case-insensitive duplicates, trailing dots
   assert(result.refused);
   assert.equal(calls, 1);
   assert.equal(git(main, 'rev-parse', 'HEAD'), base);
+  assert.equal(fs.readFileSync(path.join(main, 'outside'), 'utf8'), 'external\n');
   git(main, 'restore', 'edit');
   // testProfile allows read-only access to home-installed npm libs while keeping HOME denied and offline.
   assert.equal(typeof testProfile, 'function');
@@ -997,17 +1014,20 @@ for (const staged of [true, false]) test('rollback preserves concurrent edits, s
   if (staged) assert.equal(git(main, 'show', ':new'), 'concurrent edit');
 });
 
-// Load the real staging path with a fault at the Git or sandbox boundary.
+// Load the real staging path with a fault at the Git or sandbox boundary. The match engine loads again too.
 function localWith(t, overrides) {
   const run = require('../lib/run');
-  const id = require.resolve('../lib/local-code'), cached = require.cache[id];
+  const id = require.resolve('../lib/local-code');
+  const cached = [id, require.resolve('../lib/match')].map(file => [file, require.cache[file]]);
   const original = { ...run };
   Object.assign(run, overrides);
-  delete require.cache[id];
+  for (const [file] of cached) delete require.cache[file];
   t.after(() => {
     Object.assign(run, original);
-    if (cached) require.cache[id] = cached;
-    else delete require.cache[id];
+    for (const [file, module] of cached) {
+      if (module) require.cache[file] = module;
+      else delete require.cache[file];
+    }
   });
   return require(id);
 }
@@ -1497,6 +1517,373 @@ for (const point of ['apply --check', 'update-ref']) test('interrupted Git refus
   assert.equal(git(main, 'status', '--porcelain'), '');
 });
 
+test('a reviewed file that cannot be read before publication is not named in the saved reason', async t => {
+  const { main, hit, applied, history, steps } = await failPublication(t, 'openSync', 1);
+  assert.ok(hit, 'the replaced call never ran');
+  assert.equal(hit.applied, false, 'Git had applied the diff before the replaced call ran');
+  assert.equal(applied, false, 'Git applied the diff after the failure');
+  assertNoPath(main, history, steps);
+});
+
+test('a failed publication directory check keeps its path out of history and steps', async t => {
+  const { main, hit, applied, history, steps } = await failPublication(t, 'existsSync', 1);
+  assert.ok(hit);
+  assert.equal(applied, false);
+  assertNoPath(main, history, steps, 'src');
+});
+
+test('no failed look at a reviewed file puts its path in the saved history or the steps', async t => {
+  let place = 0, before = 0, more = true;
+  while (more) {
+    more = false; // also when the match itself fails, so that this ends
+    await t.test('look ' + ++place, async t => {
+      const { main, hit, history, steps } = await failPublication(t, 'lstatSync', place);
+      more = Boolean(hit);
+      if (!hit) return;
+      if (!hit.applied) before++;
+      assertNoPath(main, history, steps);
+    });
+  }
+  // The first loop and the recheck look before Git applies the diff. The rest comes after.
+  assert.ok(before >= 5, String(before));
+  assert.ok(place - 1 > before, String(place));
+});
+
+// Runs a match in which one call of a file operation on the reviewed file fails after the review.
+// place: which of those calls. hit stays empty when there are fewer.
+async function failPublication(t, method, place) {
+  const { main } = npmFixture(t);
+  const { gitWithoutFilters } = require('../lib/run');
+  const directory = method === 'existsSync';
+  const file = path.join(main, directory ? 'src' : 'edit'), real = fs[method];
+  if (directory) fs.mkdirSync(file);
+  const history = { turns: [], players: [{}, {}] }, steps = [];
+  let reviewed = false, applied = false, count = 0, hit;
+  localWith(t, { runUnderProfile: () => ({ code: 0 }), gitWithoutFilters(args, ...rest) {
+    if (args.join(' ') === 'apply --index -') applied = true;
+    if (args[0] === 'update-ref') reviewed = false; // publication looks at no file after this
+    return gitWithoutFilters(args, ...rest);
+  } });
+  const same = name => { try { return fs.realpathSync.native(name) === file; } catch { return false; } };
+  const ui = require('../lib/ui'), say = ui.say;
+  t.after(() => { fs[method] = real; ui.say = say; });
+  ui.say = () => {};
+  fs[method] = (name, ...rest) => {
+    if (reviewed && !hit && typeof name === 'string' && same(name) && ++count === place) {
+      hit = { applied };
+      const syscall = method.replace('Sync', '');
+      throw Object.assign(new Error(`EACCES: permission denied, ${syscall} '${file}'`), { code: 'EACCES', syscall, path: file });
+    }
+    return real(name, ...rest);
+  };
+  const pair = localPair();
+  if (directory) pair.leftAgent.play = async () => ({
+    text: '```diff\ndiff --git a/src/new.txt b/src/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.txt\n@@ -0,0 +1 @@\n+hello\n```'
+  });
+  pair.rightAgent.play = async () => { reviewed = true; return { text: 'PASS' }; };
+  await require('../lib/match').play({ cwd: main, code: true, quiet: true, noHistory: true, history, persistHistory: () => {},
+    onStep: line => steps.push(line), turns: 2, task: 'Change the file', writeScope: 'edit,src/**', models: {}, efforts: {}, ...pair });
+  return { main, hit, applied, history, steps };
+}
+
+function assertNoPath(main, history, steps, name = 'edit') {
+  const reason = 'A file of the diff could not be read or written (EACCES).';
+  assert.equal(history.turns.at(-1).error, reason);
+  assert.ok(steps.includes('Refused local diff: ' + reason), steps.join('\n'));
+  // The history names the folder of the match on purpose, but never a file in it.
+  assert.equal(history.git.repo, main);
+  assert.ok(!(JSON.stringify(history) + steps.join('\n')).includes(path.join(main, name)));
+  assert.ok(!(JSON.stringify(history.turns) + steps.join('\n')).includes(main));
+}
+
+test('a Git reason that is not text is left out of the terminal line', () => {
+  const { terminalReason } = require('../lib/run');
+  for (const gitSaid of [7, {}, Object.create(null), Buffer.from('x'), null]) {
+    assert.equal(terminalReason({ gitSaid, brief: 'git failed.' }), 'git failed.');
+  }
+});
+
+for (const fault of ['a failed rollback', 'a changed mode', 'an unreadable file']) test('the saved reason names no file after ' + fault, {
+  skip: fault !== 'a failed rollback' && (process.platform === 'win32' && 'file modes are not kept on Windows' ||
+    fault === 'an unreadable file' && process.getuid() === 0 && 'root reads everything'),
+}, async t => {
+  const { main } = npmFixture(t);
+  const { gitWithoutFilters } = require('../lib/run');
+  const file = path.join(main, 'edit');
+  const { snapshot } = localWith(t, { runUnderProfile: () => ({ code: 0 }), async gitWithoutFilters(args, ...rest) {
+    const result = await gitWithoutFilters(args, ...rest);
+    if (args.join(' ') === 'apply --index -') {
+      if (fault === 'a changed mode') fs.chmodSync(file, 0o755);
+      if (fault === 'an unreadable file') fs.chmodSync(file, 0);
+    }
+    if (fault !== 'a failed rollback' || args[0] !== 'write-tree') return result;
+    fs.writeFileSync(file, 'later edit\n');
+    return { ...result, code: 1, err: 'broken pipe' };
+  } });
+  const draft = await snapshot(main, () => true, {}, '');
+  const proposal = await draft.stage('```diff\n' + localEdit + '```', () => {});
+  t.after(proposal.close);
+  await assert.rejects(draft.publish(proposal, async () => {}, 'msg', git(main, 'branch', '--show-current')), error => {
+    assert.match(error.message, /\bedit\b/);
+    assert.ok(error.brief, error.message);
+    assert.doesNotMatch(error.brief, /\bedit\b|broken pipe/);
+    if (fault === 'a failed rollback') assert.match(require('../lib/run').terminalReason(error, error.refusalReason),
+      /^git write-tree failed\. Rollback failed for edit\. Git said: broken pipe$/);
+    if (fault !== 'a changed mode') assert.match(error.brief, /Rollback failed for 1 path\./);
+    return true;
+  });
+});
+
+// A commit of somebody else on top of the branch, with a file of its own or a change to the named file.
+function commitByOther(main, name = 'theirs') {
+  const write = (args, input) => execFileSync('git', args, { cwd: main, encoding: 'utf8', input }).trim();
+  const blob = write(['hash-object', '-w', '--stdin'], 'theirs\n');
+  const others = git(main, 'ls-tree', 'HEAD').split('\n').filter(line => !line.endsWith('\t' + name));
+  const tree = write(['mktree'], [...others, '100644 blob ' + blob + '\t' + name].join('\n') + '\n');
+  const other = git(main, 'commit-tree', tree, '-p', 'HEAD', '-m', 'other');
+  git(main, 'update-ref', 'HEAD', other);
+  return other;
+}
+
+function localPair() {
+  return { leftAgent: { id: 'local:qwen', name: 'Qwen', kind: 'local', api: true, context_tokens: 8192, play: async () => ({ text: '```diff\n' + localEdit + '```' }) },
+    rightAgent: { id: 'codex', name: 'ChatGPT', bin: 'codex', play: async () => ({ text: 'PASS' }) } };
+}
+
+// The diff changes two files. changed: the ones that still hold the proposed change afterwards.
+for (const { branch, before, after, unreadable, published, changed, message } of [
+  { branch: 'at the reviewed commit', published: true, changed: ['edit', 'old'], message: /broken pipe.*reviewed commit [0-9a-f]{12} is on the branch/ },
+  { branch: 'at a later commit', after: 'theirs', published: true, changed: ['edit', 'old'], message: /broken pipe.*reviewed commit [0-9a-f]{12} is on the branch/ },
+  { branch: 'at a commit made before the update', before: 'theirs', changed: [], message: /broken pipe.*is now at another commit.*put your index and files back/ },
+  { branch: 'at a commit made before the update that changed the same file', before: 'edit', changed: ['edit'],
+    message: /broken pipe.*is now at another commit.*also changed edit, so spar did not touch this file.*put the other files of the diff back/ },
+  { branch: 'unreadable', unreadable: 'rev-parse', changed: ['edit', 'old'], message: /broken pipe.*could not read the branch.*put nothing back/ },
+  { branch: 'at the reviewed commit without readable history', unreadable: 'merge-base', published: true, changed: ['edit', 'old'],
+    message: /broken pipe.*reviewed commit [0-9a-f]{12} is on the branch/ },
+  { branch: 'at a later commit without readable history', after: 'theirs', unreadable: 'merge-base', changed: ['edit', 'old'],
+    message: /broken pipe.*could not read the branch.*put nothing back/ },
+]) test('a failed update leaves index and files right with the branch ' + branch, async t => {
+  const { main } = npmFixture(t);
+  const { gitWithoutFilters } = require('../lib/run');
+  let proposed, other, failed = false;
+  const { snapshot } = localWith(t, { runUnderProfile: () => ({ code: 0 }), async gitWithoutFilters(args, ...rest) {
+    if (failed && args[0] === unreadable) return { code: 128, out: '', raw: '', err: 'cannot read' };
+    if (args[0] !== 'update-ref') return gitWithoutFilters(args, ...rest);
+    failed = true;
+    proposed = args.at(-2);
+    if (before) other = commitByOther(main, before);
+    const result = await gitWithoutFilters(args, ...rest);
+    assert.equal(result.code === 0, !before);
+    if (after) other = commitByOther(main, after);
+    return { ...result, code: 1, err: 'broken pipe' };
+  } });
+  const draft = await snapshot(main, () => true, {}, '');
+  const proposal = await draft.stage('```diff\n' + localEdit + localEdit.replaceAll('edit', 'old') + '```', () => {});
+  t.after(proposal.close);
+  await assert.rejects(draft.publish(proposal, async () => {}, 'msg', git(main, 'branch', '--show-current')), error => {
+    assert.match(error.message, message);
+    // The words of git stay out of the saved history and the short reason.
+    for (const text of [error.brief, error.refusalReason]) assert.doesNotMatch(text, /broken pipe|cannot read/);
+    // The saved history gets the count of the files, the terminal their names.
+    assert.doesNotMatch(error.brief, /\b(edit|old)\b/);
+    if (before === 'edit') assert.match(error.brief, /also changed 1 file of the diff, so spar did not touch it/);
+    assert.equal(error.published, published ? proposed : undefined);
+    return true;
+  });
+  assert.equal(git(main, 'rev-parse', 'HEAD'), other ?? proposed);
+  for (const name of ['edit', 'old']) {
+    assert.equal(git(main, 'show', ':' + name), changed.includes(name) ? 'changed' : name);
+    assert.equal(fs.readFileSync(path.join(main, name), 'utf8'), changed.includes(name) ? 'changed\n' : name);
+  }
+  if (!other) assert.equal(git(main, 'status', '--porcelain'), '');
+});
+
+for (const [who, fault] of [['a local player', 'check'], ['a local player', 'update'], ['a player', 'check'], ['a player', 'update']]) {
+  test(`the commit of ${who} is saved before the next check when the ${fault} fails`, async t => {
+    const { main } = npmFixture(t);
+    const { gitSafe, gitWithoutFilters } = require('../lib/run');
+    const base = git(main, 'rev-parse', 'HEAD'), local = who === 'a local player';
+    const history = { turns: [], players: [{}, {}] }, saved = [], lines = [], steps = [];
+    let made, failed = false, savedFirst;
+    const watch = run => async (args, ...rest) => {
+      if (made && args.join(' ') === 'rev-parse --verify HEAD') {
+        if (failed) savedFirst ??= saved.includes(made);
+        else {
+          failed = true;
+          return { code: 128, out: '', raw: '', err: 'broken pipe' };
+        }
+      }
+      const result = await run(args, ...rest);
+      if (args[0] !== 'update-ref' || args.at(-1) !== base) return result;
+      made = args.at(-2);
+      if (fault === 'check') return result;
+      failed = true;
+      return { ...result, code: 1, err: 'broken pipe' };
+    };
+    localWith(t, { runUnderProfile: () => ({ code: 0 }), gitSafe: watch(gitSafe), gitWithoutFilters: watch(gitWithoutFilters) });
+    const guard = require('../lib/untracked-guard'), { checkCommits } = guard, foreign = [];
+    guard.checkCommits = (...args) => { foreign.push(args[2]); return checkCommits(...args); };
+    const ui = require('../lib/ui'), say = ui.say;
+    ui.say = (line = '') => lines.push(stripAnsi(line));
+    t.after(() => { ui.say = say; guard.checkCommits = checkCommits; });
+    const players = local ? localPair() : {
+      leftAgent: { id: 'blue', name: 'blue', bin: 'claude', play: async () => { fs.writeFileSync(path.join(main, 'edit'), 'mine\n'); return { text: 'Updated files' }; } },
+      rightAgent: { id: 'green', name: 'green', bin: 'claude', play: async () => ({ text: 'Ready' }) },
+    };
+    const result = await require('../lib/match').play({ cwd: main, code: true, quiet: true, noHistory: true, history,
+      persistHistory: () => saved.push(history.turns.at(-1)?.commit), onStep: line => steps.push(line),
+      turns: 2, task: 'Change edit', ...(local && { writeScope: 'edit' }), models: {}, efforts: {}, ...players });
+    assert.equal(result.ended, 'error');
+    assert.equal(git(main, 'rev-parse', 'HEAD'), made);
+    assert.equal(history.turns.at(-1).commit, made);
+    assert.equal(savedFirst, true, 'the commit was not saved before the next check');
+    assert.deepEqual(foreign, [], "spar's own commit was checked as one of somebody else");
+    const output = lines.join('\n'), told = steps.join('\n');
+    assert.doesNotMatch(JSON.stringify(history) + told, /broken pipe/);
+    assert.match(output, /saved in a commit, but its check did not finish/);
+    if (local) assert.match(told, /The reviewed diff is committed, but its check did not finish/);
+    assert.doesNotMatch(output + told, /Refused local diff/);
+    // The terminal has the short reason once, then what git said.
+    const reason = fault === 'check' ? "git couldn't read HEAD after the commit." : local ? 'git update-ref failed.' : 'to the commit of this turn.';
+    for (const text of [reason, 'Git said: broken pipe']) assert.equal(output.split(text).length, 2, output);
+    assert.ok(output.indexOf(reason) < output.indexOf('Git said:'), output);
+  });
+}
+
+test('a failed scope rollback names files and what Git said in the terminal only', async t => {
+  const { main } = fixture(t);
+  const ui = require('../lib/ui'), say = ui.say, lines = [];
+  ui.say = line => lines.push(stripAnsi(line));
+  t.after(() => { ui.say = say; });
+  const result = await match(main, 'edit', () => {
+    fs.writeFileSync(path.join(main, 'old'), 'outside');
+    fs.writeFileSync(path.join(main, '.git/index.lock'), '');
+  });
+  assert.match(lines.join('\n'), /outside --write-scope: old\. Rollback failed: git restore failed checking --write-scope\. Git said: .*index\.lock/);
+  assert.equal(result.history.turns.at(-1).commit_error,
+    'Writer changed files outside --write-scope: 1 file. Rollback failed: git restore failed checking --write-scope.');
+});
+
+for (const [command, reason] of [['write-tree', 'git write-tree failed.'], ['commit-tree', 'git could not make the commit.']]) {
+  test(`a refused local diff gives a short reason, and the words of git in the terminal only, when ${command} fails`, async t => {
+    const { main } = npmFixture(t);
+    const { gitWithoutFilters } = require('../lib/run');
+    localWith(t, { runUnderProfile: () => ({ code: 0 }), async gitWithoutFilters(args, ...rest) {
+      return args.includes(command) ? { code: 1, out: '', raw: '', err: 'broken\x1b[2J\r\n\u009bpipe' } : gitWithoutFilters(args, ...rest);
+    } });
+    const ui = require('../lib/ui'), say = ui.say, lines = [], steps = [];
+    ui.say = (line = '') => lines.push(line);
+    t.after(() => { ui.say = say; });
+    const history = { turns: [], players: [{}, {}] };
+    await require('../lib/match').play({ cwd: main, code: true, quiet: true, noHistory: true, history, persistHistory: () => {},
+      onStep: line => steps.push(line), turns: 2, task: 'Change edit', writeScope: 'edit', models: {}, efforts: {}, ...localPair() });
+    const said = lines.filter(line => line.includes('Git said: '));
+    assert.equal(said.length, 1, lines.join('\n'));
+    assert.ok(said[0].includes(reason + ' Git said: broken'), said[0]);
+    assert.match(said[0], /pipe/);
+    assert.doesNotMatch(said[0], /\x1b\[2J|[\r\n\u009b]/);
+    assert.equal(lines.join('\n').split(reason).length, 2, lines.join('\n'));
+    assert.match(stripAnsi(lines.join('\n')), /Refused local diff\./);
+    assert.ok(steps.includes('Refused local diff: ' + reason), steps.join('\n'));
+    assert.equal(history.turns.at(-1).error, reason);
+    assert.doesNotMatch(steps.join('\n') + JSON.stringify(history), /broken|Git said/);
+    assert.equal(git(main, 'status', '--porcelain'), '');
+  });
+}
+
+for (const { name, stop, published } of [
+  { name: 'a failed rollback' },
+  { name: 'a failed rollback in a stopped match', stop: true },
+  { name: 'a commit that stays on the branch', published: true },
+  { name: 'a commit that stays on the branch in a stopped match', published: true, stop: true },
+]) test('the terminal shows reason, note and the words of git once each after ' + name, async t => {
+  const { main } = npmFixture(t);
+  const { gitWithoutFilters } = require('../lib/run');
+  const codeTurn = {}, command = published ? 'update-ref' : 'write-tree';
+  localWith(t, { runUnderProfile: () => ({ code: 0 }), async gitWithoutFilters(args, ...rest) {
+    const result = await gitWithoutFilters(args, ...rest);
+    if (args[0] !== command) return result;
+    if (!published) fs.writeFileSync(path.join(main, 'edit'), 'later edit\n');
+    if (stop) codeTurn.stopped = new Error('made-up stop');
+    return { ...result, code: 1, err: 'broken pipe' };
+  } });
+  const ui = require('../lib/ui'), say = ui.say, lines = [];
+  ui.say = (line = '') => lines.push(stripAnsi(line));
+  t.after(() => { ui.say = say; });
+  const history = { turns: [], players: [{}, {}] };
+  const run = require('../lib/match').play({ cwd: main, code: true, quiet: true, noHistory: true, history, persistHistory: () => {},
+    turns: 2, task: 'Change edit', writeScope: 'edit', models: {}, efforts: {}, codeTurn, ...localPair() });
+  if (stop) await assert.rejects(run, /made-up stop/);
+  else await run;
+  const output = lines.join('\n');
+  const note = published ? 'is on the branch' : 'Rollback failed for edit';
+  for (const text of [`git ${command} failed.`, note, 'Git said: broken pipe']) assert.equal(output.split(text).length, 2, text + '\n' + output);
+  assert.doesNotMatch(JSON.stringify(history), /broken pipe|Rollback failed for edit/);
+});
+
+test('recording a commit without a guard does nothing', () => {
+  const { recordCommit } = require('../lib/match');
+  for (const gitInfo of [undefined, null, {}]) {
+    const entry = {};
+    recordCommit(entry, gitInfo);
+    assert.deepEqual(entry, {});
+  }
+  recordCommit(null, { guard: { head: 'abc' } });
+  const entry = {};
+  recordCommit(entry, { guard: { head: 'abc' } });
+  assert.equal(entry.commit, 'abc');
+});
+
+test('a match reports a reviewed commit that stays after git reported an error', async t => {
+  const { main } = npmFixture(t);
+  const { gitWithoutFilters } = require('../lib/run');
+  localWith(t, { runUnderProfile: () => ({ code: 0 }), async gitWithoutFilters(args, ...rest) {
+    const result = await gitWithoutFilters(args, ...rest);
+    return args[0] === 'update-ref' ? { ...result, code: 1, err: 'broken pipe' } : result;
+  } });
+  const ui = require('../lib/ui'), say = ui.say, lines = [], steps = [];
+  ui.say = (line = '') => lines.push(stripAnsi(line));
+  t.after(() => { ui.say = say; });
+  const history = { turns: [], players: [{}, {}] };
+  const result = await require('../lib/match').play({ cwd: main, code: true, quiet: true, noHistory: true, history, persistHistory: () => {},
+    onStep: line => steps.push(line), turns: 2, task: 'Change edit', writeScope: 'edit', models: {}, efforts: {}, ...localPair() });
+  assert.equal(git(main, 'log', '-1', '--format=%s'), 'spar: local:qwen reviewed by codex');
+  assert.equal(git(main, 'status', '--porcelain'), '');
+  assert.equal(history.turns[1].commit, git(main, 'rev-parse', 'HEAD'));
+  assert.equal(result.ended, 'error');
+  assert.match(steps.join('\n'), /The reviewed diff is committed, but its check did not finish/);
+  assert.match(lines.join('\n'), /saved in a commit, but its check did not finish/);
+  assert.doesNotMatch(lines.join('\n') + steps.join('\n'), /Refused local diff/);
+});
+
+for (const local of [false, true]) test('a commit made right after the check is not recorded as the turn of ' + (local ? 'a local player' : 'a player'), async t => {
+  const { main } = npmFixture(t);
+  const { gitSafe, gitWithoutFilters } = require('../lib/run');
+  const base = git(main, 'rev-parse', 'HEAD');
+  let moved, other;
+  const watch = run => async (args, ...rest) => {
+    const result = await run(args, ...rest);
+    // The update that puts a commit on the branch, then the look at the branch that follows it.
+    if (args[0] === 'update-ref' && args.at(-1) === base) moved = args.at(-2);
+    else if (moved && !other && args.join(' ') === 'rev-parse --verify HEAD') other = commitByOther(main);
+    return result;
+  };
+  localWith(t, { runUnderProfile: () => ({ code: 0 }), gitSafe: watch(gitSafe), gitWithoutFilters: watch(gitWithoutFilters) });
+  const history = { turns: [], players: [{}, {}] };
+  let prompt;
+  const players = local ? localPair() : {
+    leftAgent: { id: 'blue', name: 'blue', bin: 'claude', play: async () => { fs.writeFileSync(path.join(main, 'edit'), 'mine\n'); return { text: 'Updated files' }; } },
+    rightAgent: { id: 'green', name: 'green', bin: 'claude', play: async options => { prompt = options.prompt; return { text: 'Ready' }; } },
+  };
+  await require('../lib/match').play({ cwd: main, code: true, quiet: true, noHistory: true, history, persistHistory: () => {},
+    turns: 2, task: 'Change edit', ...(local && { writeScope: 'edit' }), models: {}, efforts: {}, ...players });
+  assert(other && other !== moved);
+  assert.equal(history.turns[local ? 1 : 0].commit, moved);
+  if (local) return;
+  assert.match(prompt, /\+mine/);
+  assert.doesNotMatch(prompt, /theirs/);
+});
+
 test('sandbox-exec denies staged reads of fake home and writes outside scratch', async t => {
   if (!sandboxAvailable(t)) return t.skip('sandbox-exec unavailable in nested sandbox');
   const { main, root } = npmFixture(t);
@@ -1619,7 +2006,7 @@ if (!windows) for (const failed of [false, true]) test('scoped stop during succe
   t.after(() => fs.rmSync(path.join(home, 'git'), { force: true }));
   fs.writeFileSync(path.join(home, 'git'), `#!/bin/sh
 case " $* " in
-  *" commit --no-verify "*) touch "$FAKE_STATE/committing"; kill -TERM "$PPID"; sleep 0.3 ;;
+  *" commit-tree "*) touch "$FAKE_STATE/committing"; kill -TERM "$PPID"; sleep 0.3 ;;
   *" rev-parse --verify refs/heads/"*) if test -f "$FAKE_STATE/committing"; then sleep 12; fi ;;
 esac
 exec "$REAL_GIT" "$@"
@@ -1636,6 +2023,79 @@ exec "$REAL_GIT" "$@"
   assert.match(run.stderr, /putting back/);
   assert.doesNotMatch(run.stderr, /timed out/i);
   assert.match(git(main, 'show', 'HEAD:notes.txt'), /claude/);
+});
+
+// What happens at the first commit of a turn, before git makes it. log: the commits on the branch afterwards.
+const others = `other=$("$REAL_GIT" -c user.name=other -c user.email=other@example.org commit-tree "HEAD^{tree}" -p HEAD -m other); "$REAL_GIT" update-ref HEAD "$other"`;
+if (!windows) for (const [name, instead, status, message, log] of [
+  ['a stop during a failed commit keeps its exit code', 'kill -TERM "$PPID"; sleep 0.3; echo refused >&2; exit 1', 143, /putting back/, 'base'],
+  ['a commit that somebody else makes between check and update survives', others, 1, /git could not move the branch/, 'other\nbase'],
+]) test(name + ' (POSIX only because it uses a shell script)', t => {
+  const { main, root } = fixture(t);
+  t.after(() => fs.rmSync(path.join(home, 'git'), { force: true }));
+  fs.writeFileSync(path.join(home, 'git'), `#!/bin/sh
+case " $* " in
+  *" commit-tree "*) ${instead} ;;
+esac
+exec "$REAL_GIT" "$@"
+`, { mode: 0o755 });
+  const run = spawnSync(process.execPath, [...fixtureArgs(path.resolve(__dirname, '../bin/spar.js'), root), '--code', '--auto', '--no-history',
+    '--turns', '2', '--write-scope', '*.txt', 'edit'], {
+    cwd: main, encoding: 'utf8', timeout: 20000,
+    env: { ...process.env, FAKE_STATE: root, REAL_GIT: require('../lib/run').which('git'),
+      PATH: [home, path.join(__dirname, 'fakes/bin'), process.env.PATH].join(path.delimiter) },
+  });
+  assert.equal(run.status, status, run.stderr);
+  assert.match(run.stderr, message);
+  assert.doesNotMatch(run.stderr, /timed out/i);
+  if (status === 143) assert.doesNotMatch(run.stderr, /keep them:/);
+  assert.equal(git(main, 'log', '--format=%s'), log);
+  assert.match(fs.readFileSync(path.join(main, 'notes.txt'), 'utf8'), /claude/);
+});
+
+// The fake git acts on the update of the branch only, which has a message. Making the branch has none.
+if (!windows) for (const [name, at, script, check] of [
+  ['a failed commit-tree names the operation', 'commit-tree', 'echo "broken pipe" >&2; exit 1', ({ run }) => {
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, /git could not make the commit\. Git said: broken pipe/);
+  }],
+  ['files staged after the check stay out of the commit', 'commit-tree', 'echo late > late.txt; "$REAL_GIT" add late.txt', ({ main, run }) => {
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(fs.readFileSync(path.join(main, 'late.txt'), 'utf8'), 'late\n');
+    const first = git(main, 'rev-list', '--reverse', 'HEAD').split('\n')[2]; // after the two of the fixture
+    assert.equal(git(main, 'show', '--format=', '--name-only', first), 'notes.txt');
+  }],
+  // The late commit holds a protected file, so a merge command would be wrong.
+  ['git reports an error after the branch moved', 'update-ref --no-deref -m', `"$REAL_GIT" "$@"
+    blob=$("$REAL_GIT" hash-object -w private.key); "$REAL_GIT" update-index --add --cacheinfo "100644,$blob,plain.txt"
+    late=$("$REAL_GIT" -c user.name=other -c user.email=other@example.org commit-tree "$("$REAL_GIT" write-tree)" -p HEAD -m late)
+    "$REAL_GIT" update-ref HEAD "$late"; echo "broken pipe" >&2; exit 1`, ({ run }) => {
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, /git could not move the branch spar\/\S+ to the commit of this turn\. Git said: broken pipe/);
+    assert.match(run.stderr, /saved in a commit, but its check did not finish/);
+    assert.match(run.stderr, /Do not merge or push the branch/);
+    assert.doesNotMatch(run.stderr, /keep them:/);
+  }],
+]) test(name + ' (POSIX only because it uses a shell script)', t => {
+  const { main, root } = fixture(t);
+  fs.writeFileSync(path.join(main, '.gitignore'), 'private.key\n');
+  git(main, 'add', '.gitignore');
+  git(main, 'commit', '-qm', 'ignore');
+  fs.writeFileSync(path.join(main, 'private.key'), 'private sample');
+  t.after(() => fs.rmSync(path.join(home, 'git'), { force: true }));
+  fs.writeFileSync(path.join(home, 'git'), `#!/bin/sh
+case " $* " in
+  *" ${at} "*) ${script} ;;
+esac
+exec "$REAL_GIT" "$@"
+`, { mode: 0o755 });
+  const run = spawnSync(process.execPath, [...fixtureArgs(path.resolve(__dirname, '../bin/spar.js'), root), '--code', '--auto', '--no-history',
+    '--turns', '2', 'edit'], {
+    cwd: main, encoding: 'utf8', timeout: 20000,
+    env: { ...process.env, FAKE_STATE: root, REAL_GIT: require('../lib/run').which('git'),
+      PATH: [home, path.join(__dirname, 'fakes/bin'), process.env.PATH].join(path.delimiter) },
+  });
+  check({ main, run });
 });
 
 if (!windows) test('scoped stop group refuses an expired probe (POSIX only because it checks process groups)', () => {
@@ -1928,4 +2388,255 @@ if (process.platform === 'linux') test('scoped stop group after SIGKILL has no w
     child.kill('SIGKILL');
     await exited;
   }
+});
+
+test('a local draft matches a missing unreadable original by byte size', async t => {
+  const { main } = npmFixture(t);
+  localWith(t, { runUnderProfile: () => ({ code: 0 }) });
+  fs.writeFileSync(path.join(main, 'edit'), 'before\n');
+  fs.writeFileSync(path.join(main, '.gitignore'), 'missing.key\n');
+  git(main, 'add', '.');
+  git(main, 'commit', '-qm', 'input');
+  const file = path.join(main, 'missing.key');
+  // The same size and other text, so that only the check before publishing can find it.
+  fs.writeFileSync(file, 'cafè\n');
+  const read = fs.readFileSync;
+  t.after(() => { fs.readFileSync = read; });
+  fs.readFileSync = (name, ...args) => {
+    if (String(name) === file) throw new Error('unreadable');
+    return read(name, ...args);
+  };
+  const writer = { id: 'local:qwen', name: 'Qwen', kind: 'local', api: true, context_tokens: 8192,
+    async play() { return { text: '```diff\n--- a/edit\n+++ b/edit\n@@ -1 +1 @@\n-before\n+café\n```' }; } };
+  const reviewer = { id: 'codex', name: 'codex', bin: 'codex', async play() {
+    fs.unlinkSync(file);
+    return { text: 'PASS' };
+  } };
+  const result = await play({ cwd: main, code: true, quiet: true, noHistory: true, turns: 2, task: 'Change edit',
+    writeScope: 'edit', models: {}, efforts: {}, leftAgent: writer, rightAgent: reviewer });
+  assert.equal(fs.existsSync(file), false);
+  assert.equal(result.refused, true);
+  assert.equal(git(main, 'show', 'HEAD:edit'), 'before');
+  assert.equal(fs.readFileSync(path.join(main, 'edit'), 'utf8'), 'before\n');
+});
+
+if (!windows) for (const [name, then, message] of [
+  ['before the player starts', 'await new Promise(resolve => setTimeout(resolve, 100)); return runCli(bin, args, options);', /Interrupted after/],
+  ['while the player never closes', 'return new Promise(() => {});', /within 10 seconds/],
+]) test('unscoped Ctrl-C ends the match ' + name + ' (POSIX only because it sends SIGINT)', t => {
+  const { main, root } = fixture(t);
+  const preload = path.join(root, 'interrupt.cjs');
+  fs.writeFileSync(preload, `
+    const run = require(${JSON.stringify(require.resolve('../lib/run'))}), { runCli } = run;
+    run.runCli = async (bin, args, options) => {
+      if (options?.info) return runCli(bin, args, options);
+      process.kill(process.pid, 'SIGINT');
+      ${then}
+    };
+  `);
+  const run = spawnSync(process.execPath, ['--require', preload, ...fixtureArgs(path.resolve(__dirname, '../bin/spar.js'), root),
+    '--code', '--auto', '--no-history', '--turns', '2', 'edit'], { cwd: main, encoding: 'utf8', timeout: 25000,
+    env: { ...process.env, PATH: path.join(__dirname, 'fakes/bin') + ':' + process.env.PATH, FAKE_STATE: root } });
+  assert.equal(run.status, 130, run.stderr);
+  assert.match(run.stderr, message);
+  assert.equal(fs.existsSync(path.join(root, 'args.log')), false, 'the player never started');
+  assert.equal(git(main, 'log', '--format=%s'), 'base');
+});
+
+test('a failed local turn checks filters before retrying or collecting artifacts', async t => {
+  const { main } = npmFixture(t);
+  let calls = 0;
+  const writer = { id: 'local:qwen', name: 'Qwen', kind: 'local', api: true, context_tokens: 8192,
+    async play() {
+      if (!calls++) {
+        fs.writeFileSync(path.join(main, 'edit'), 'work');
+        git(main, 'commit', '-qam', 'work');
+        fs.writeFileSync(path.join(main, '.gitattributes'), '* filter=unknown\n');
+      }
+      throw Object.assign(new Error('incomplete reply'), { code: 'local_response' });
+    } };
+  const history = { turns: [], players: [{}, {}] };
+  const result = await play({ cwd: main, code: true, quiet: true, history, persistHistory: () => {}, noHistory: true, turns: 2,
+    task: 'Change edit', writeScope: 'edit', models: {}, efforts: {}, leftAgent: writer, rightAgent: { id: 'codex', name: 'codex', bin: 'codex' } });
+  assert.equal(result.refused, true);
+  assert.equal(history.artifacts, undefined);
+  assert.equal(calls, 1);
+  assert.match(history.turns.at(-1).commit_error, /git filter .*for 5 files/);
+});
+
+for (const [target, patch] of [
+  ['edit', '--- a/edit\n+++ b/edit\n@@ -1 +1 @@\n-before'],
+  ['draft-only', '--- /dev/null\n+++ b/draft-only\n@@ -0,0 +1 @@'],
+]) test('a local draft with a protected copy never reaches the reviewer: ' + target, async t => {
+  const { main } = npmFixture(t);
+  localWith(t, { runUnderProfile: () => ({ code: 0 }) });
+  fs.writeFileSync(path.join(main, 'edit'), 'before\n');
+  fs.writeFileSync(path.join(main, '.gitignore'), 'private.key\n');
+  git(main, 'add', '.');
+  git(main, 'commit', '-qm', 'input');
+  fs.writeFileSync(path.join(main, 'private.key'), 'private sample\n');
+  const lines = [], events = [], ui = require('../lib/ui'), say = ui.say;
+  t.after(() => { ui.say = say; });
+  ui.say = (line = '') => lines.push(stripAnsi(line));
+  let drafts = 0, reviews = 0;
+  const writer = { id: 'local:qwen', name: 'Qwen', kind: 'local', api: true, context_tokens: 8192,
+    async play() { drafts++; return { text: '```diff\n' + patch + '\n+private sample\n```' }; } };
+  const reviewer = { id: 'codex', name: 'codex', bin: 'codex', async play() { reviews++; return { text: 'PASS' }; } };
+  const history = { turns: [], players: [{}, {}] };
+  const result = await play({ cwd: main, code: true, quiet: true, history, persistHistory: () => {}, noHistory: true, turns: 2, task: 'Change edit',
+    onStep: line => events.push(line), writeScope: target === 'edit' ? 'edit' : '*', models: {}, efforts: {}, leftAgent: writer, rightAgent: reviewer });
+  assert.deepEqual([drafts, reviews], [1, 0]);
+  assert.equal(result.refused, true);
+  if (target === 'edit') assert.match(lines.join('\n'), /it would add 1 file .*: edit \(from private\.key\)/);
+  assert.match(history.turns.at(-1).error, /it would add 1 file .*The names are in the terminal/);
+  assert.doesNotMatch(JSON.stringify(history), /private\.key|private sample|draft-only/);
+  assert.doesNotMatch(events.join('\n'), /private\.key|private sample|draft-only/);
+  assert.doesNotMatch(lines.join('\n'), /private sample|draft-only/);
+  assert.equal(git(main, 'show', 'HEAD:edit'), 'before');
+  assert.equal(git(main, 'status', '--porcelain'), '');
+});
+
+// Each of these drafts fails before the guard sees it. Its text is only for the player that wrote it.
+for (const [name, file, reply] of [
+  ['an unsafe path', 'edit', '```diff\n--- /dev/null\n+++ b/private sample?\n@@ -0,0 +1 @@\n+x\n```'],
+  ['a file outside the scope', 'edit', '```diff\n--- /dev/null\n+++ b/private sample\n@@ -0,0 +1 @@\n+x\n```'],
+  ['a hunk outside the base file', 'edit', '```diff\n--- a/edit\n+++ b/edit\n@@ -937461 +937461 @@\n-missing\n+x\n```'],
+  ['a patch that does not apply', 'edit', '```diff\n--- a/edit\n+++ b/edit\n@@ -1 +1 @@\n-missing\n+private sample \n```'],
+  ['a package.json that is no JSON', 'package.json', '```diff\n--- a/package.json\n+++ b/package.json\n@@ -1 +1 @@\n-{"scripts":{"test":"exit 0"}}\n+private sample\n```'],
+]) test('a rejected local draft is not shown: ' + name, async t => {
+  const { main } = npmFixture(t);
+  localWith(t, { runUnderProfile: () => ({ code: 0 }) });
+  const lines = [], events = [], prompts = [], ui = require('../lib/ui'), say = ui.say;
+  t.after(() => { ui.say = say; });
+  ui.say = (line = '') => lines.push(stripAnsi(line));
+  const writer = { id: 'local:qwen', name: 'Qwen', kind: 'local', api: true, context_tokens: 8192,
+    async play({ prompt }) { prompts.push(prompt); return { text: reply }; } };
+  const history = { turns: [], players: [{}, {}] };
+  const result = await play({ cwd: main, code: true, quiet: true, history, persistHistory: () => {}, noHistory: true, turns: 2, task: 'Change it',
+    onStep: line => events.push(line), writeScope: file, models: {}, efforts: {}, leftAgent: writer, rightAgent: { id: 'codex', name: 'codex', bin: 'codex' } });
+  assert.equal(result.refused, true);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1], /Repair the rejected diff once: /);
+  for (const seen of [lines.join('\n'), events.join('\n'), JSON.stringify(history)]) assert.doesNotMatch(seen, /private sample|937461/);
+  assert.match(events.join('\n'), /Refused local diff: ./);
+});
+
+test('a local draft is shown once the guard has passed', async t => {
+  const { main } = npmFixture(t);
+  localWith(t, { runUnderProfile: () => ({ code: 0 }) });
+  const guard = require('../lib/untracked-guard'), refuse = guard.refuse;
+  const lines = [], ui = require('../lib/ui'), say = ui.say;
+  t.after(() => { ui.say = say; guard.refuse = refuse; });
+  ui.say = (line = '') => lines.push(stripAnsi(line));
+  let before;
+  guard.refuse = (...args) => { before ??= lines.join('\n'); return refuse(...args); };
+  const writer = { id: 'local:qwen', name: 'Qwen', kind: 'local', api: true, context_tokens: 8192,
+    async play() { return { text: '```diff\n' + localEdit + '```' }; } };
+  await play({ cwd: main, code: true, quiet: true, noHistory: true, turns: 2, task: 'Change edit', writeScope: 'edit', models: {}, efforts: {},
+    leftAgent: writer, rightAgent: { id: 'codex', name: 'codex', bin: 'codex', play: async () => ({ text: 'PASS' }) } });
+  assert.doesNotMatch(before, /\+changed/);
+  assert.match(lines.join('\n'), /\+changed/);
+  assert.equal(git(main, 'show', 'HEAD:edit'), 'changed');
+});
+
+test('a scoped stop with a filter error saves the count and not the names', async t => {
+  const { main, root } = fixture(t);
+  fs.writeFileSync(path.join(main, '.gitignore'), 'private.key\n');
+  git(main, 'add', '.gitignore');
+  git(main, 'commit', '-qm', 'ignore');
+  fs.writeFileSync(path.join(main, 'private.key'), 'private sample');
+  const env = { ...process.env, PATH: path.join(__dirname, 'fakes/bin') + ':' + process.env.PATH,
+    SPAR_HUB_DIR: path.join(home, 'guard-hub-filter'), FAKE_STATE: root, FAKE_STREAM_THEN_HANG: 'claude' };
+  const child = spawn(process.execPath, [...fixtureArgs(path.resolve(__dirname, '../bin/spar.js'), root), '--code', '--auto', '--turns', '2',
+    '--write-scope', 'edit', 'edit'], { cwd: main, env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let output = '';
+  child.stderr.on('data', data => { output += data; });
+  const exited = require('node:events').once(child, 'close');
+  const delay = require('node:timers/promises').setTimeout;
+  try {
+    const notes = path.join(main, 'notes.txt');
+    for (let i = 0; i < 200 && !fs.existsSync(notes) && child.exitCode === null; i++) await delay(50);
+    assert.ok(fs.existsSync(notes), output);
+    fs.writeFileSync(path.join(main, '.gitignore'), '');
+    fs.writeFileSync(path.join(main, '.gitattributes'), 'private.key filter=private.key\n');
+    child.kill('SIGINT');
+    assert.deepEqual(await exited, [1, null], output);
+    assert.match(output, /git filter "private\.key" \(for private\.key\)/);
+    const { sqlite, openHub } = require('../lib/hub/store');
+    let saved;
+    if (sqlite()) {
+      const db = openHub(env.SPAR_HUB_DIR);
+      try { saved = JSON.stringify(db.prepare('SELECT raw_json FROM matches UNION ALL SELECT raw_json FROM messages').all()); }
+      finally { db.close(); }
+    } else saved = fs.readFileSync(output.match(/queued for import at (.+)/)[1], 'utf8');
+    assert.doesNotMatch(saved, /private\.key/);
+    assert.match(saved, /a git filter that spar doesn't run, for 1 file\./);
+    assert.match(saved, /Files outside the allowed paths may have been left/);
+  } finally { if (child.exitCode === null) child.kill('SIGKILL'); }
+});
+
+if (!windows) test('an error after a stop is reported with the count only (POSIX only because it sends SIGTERM)', async t => {
+  const { main, root } = fixture(t);
+  const ready = path.join(root, 'writer'), preload = path.join(root, 'late-error.cjs');
+  fs.writeFileSync(preload, `
+    const active = require(${JSON.stringify(require.resolve('../lib/active'))});
+    const register = active.registerMatch;
+    active.registerMatch = (...args) => {
+      const entry = register(...args);
+      return { ...entry, release() { entry.release(); throw Object.assign(new Error('Cannot use private.key'), { brief: 'Cannot use 1 file.' }); } };
+    };
+  `);
+  const child = spawn(process.execPath, ['--require', preload, ...fixtureArgs(path.resolve(__dirname, '../bin/spar.js'), root),
+    '--code', '--auto', '--no-history', '--turns', '2', '--write-scope', 'notes.txt', 'edit'], { cwd: main, stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, PATH: path.join(__dirname, 'fakes/bin') + ':' + process.env.PATH, FAKE_STATE: root, FAKE_STREAM_THEN_HANG: 'claude', FAKE_SCOPE_WRITER: ready } });
+  let output = '';
+  child.stderr.on('data', data => { output += data; });
+  const exited = require('node:events').once(child, 'close');
+  const delay = require('node:timers/promises').setTimeout;
+  try {
+    for (let i = 0; i < 200 && !fs.existsSync(ready) && child.exitCode === null; i++) await delay(50);
+    assert.ok(fs.existsSync(ready), output);
+    child.kill('SIGTERM');
+    assert.deepEqual(await exited, [143, null], output);
+    assert.match(output, /Cannot use 1 file\./);
+    assert.doesNotMatch(output, /private\.key/);
+  } finally {
+    if (child.exitCode === null) child.kill('SIGKILL');
+    if (fs.existsSync(ready)) try { process.kill(Number(fs.readFileSync(ready)), 'SIGKILL'); } catch { /* gone */ }
+  }
+});
+
+for (const [how, code, scoped] of [['Ctrl-C', 130, true], ['spar stop', 1, true], ['unscoped Ctrl-C', 130, false]]) test(how + ' keeps protected names out of saved history', async t => {
+  const { main, root } = fixture(t);
+  fs.writeFileSync(path.join(main, '.gitignore'), 'private.key\n');
+  git(main, 'add', '.gitignore');
+  git(main, 'commit', '-qm', 'ignore');
+  fs.writeFileSync(path.join(main, 'private.key'), 'private sample');
+  const env = { ...process.env, PATH: path.join(__dirname, 'fakes/bin') + ':' + process.env.PATH,
+    SPAR_HUB_DIR: path.join(home, 'guard-hub-' + code + '-' + scoped), FAKE_STATE: root, FAKE_STREAM_THEN_HANG: 'claude' };
+  const child = spawn(process.execPath, [path.resolve(__dirname, '../bin/spar.js'), '--code', '--auto', '--turns', '2',
+    ...(scoped ? ['--write-scope', 'edit'] : []), 'edit'], { cwd: main, env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let output = '';
+  child.stderr.on('data', data => { output += data; });
+  const delay = require('node:timers/promises').setTimeout;
+  try {
+    const notes = path.join(main, 'notes.txt');
+    for (let i = 0; i < 200 && !fs.existsSync(notes) && child.exitCode === null; i++) await delay(50);
+    assert.ok(fs.existsSync(notes), output);
+    fs.copyFileSync(path.join(main, 'private.key'), path.join(main, 'ordinary.txt'));
+    if (code === 130) child.kill('SIGINT');
+    else await stopMatch(t);
+    for (let i = 0; i < 150 && child.exitCode === null; i++) await delay(50);
+    const { sqlite, openHub } = require('../lib/hub/store');
+    let saved;
+    if (sqlite()) {
+      const db = openHub(env.SPAR_HUB_DIR);
+      try { saved = JSON.stringify(db.prepare('SELECT raw_json FROM matches UNION ALL SELECT raw_json FROM messages').all()); }
+      finally { db.close(); }
+    } else saved = fs.readFileSync(output.match(/queued for import at (.+)/)[1], 'utf8');
+    assert.doesNotMatch(saved, /private\.key|ordinary\.txt/);
+    assert.match(saved, /would add 1 file/);
+    assert.equal(child.exitCode, code, output);
+    assert.equal(output.split('private.key').length, 2, output);
+  } finally { if (child.exitCode === null) child.kill(); }
 });
