@@ -9,6 +9,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { claudeAccount, createUsage } = require('../lib/usage');
+const { createOverage } = require('../lib/overage');
 const fixture = require('./fixtures/player-usage.json');
 
 const reset = Math.floor(Date.now() / 1000) + 3600;
@@ -156,7 +157,8 @@ module.exports = function testOverage(ok) {
       if (cost) turn.observe(ended(cost));
       turn.end();
       const record = read('overage')[keyOf(fixture.signIn.orgId)];
-      assert.deepEqual(record, { limit: 0, spent, holds: {} }, label);
+      // A turn that had no dollar limit and reported no cost stays unknown.
+      assert.deepEqual(record, { limit: 0, spent, holds: {}, ...(!held && !cost && { unknown: true }) }, label);
       assert.match(money().paidTurn('claude').refusal ?? '', missing, label);
       assert.match(money().refusal('claude') ?? '', missing, label);
       money().allowOverage('claude', true, 2e9);
@@ -213,6 +215,94 @@ module.exports = function testOverage(ok) {
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(launches(), []);
     ok(`${name} connector: a removed record starts no Claude turn, and the answer names the command`);
+  });
+
+  // A turn of unknown cost is counted under a player ID, and that record later joins the account's total.
+  const account = keyOf(fixture.signIn.orgId);
+  const put = (home, records) => fs.writeFileSync(path.join(home, '.spar', 'overage.json'), JSON.stringify(records), { mode: 0o600 });
+  const funded = { limit: 5e9, spent: 1e9, holds: {} };
+  // As usage.js calls it, for a record that is still under the player ID.
+  const count = (home, id, cost, hold = null) => createOverage({ home }).settle(id, id, hold, cost);
+  const ready = (money, home, records) => {
+    claudeAccount('claude', fixture.signIn);
+    claudeAccount('claude@second', fixture.signIn);
+    for (const id of ['claude', 'claude@second']) money().allowOverage(id, true, 5e9);
+    money().observe('claude', event(true));
+    put(home, records);
+  };
+  const nothing = (money, id, label) => {
+    const command = new RegExp(`spar players overage ${id} on --amount <dollars>`);
+    assert.match(money().refusal(id) ?? '', command, label);
+    assert.match(money().paidTurn(id).refusal ?? '', command, label);
+  };
+  const renewed = (money, label) => {
+    money().allowOverage('claude', true, 2e9);
+    assert.deepEqual(money().paidTurn('claude').args, ['--max-budget-usd', '2.00'], label);
+  };
+
+  for (const [label, start] of [['no total', undefined], ['a total of its own', { limit: 1e9, spent: 0, holds: {} }]]) {
+    inHome(({ money, read, home }) => {
+      ready(money, home, start ? { claude: start } : {});
+      count(home, 'claude');
+      put(home, { ...read('overage'), [account]: funded });
+      nothing(money, 'claude', label);
+      assert.deepEqual(read('overage')[account].holds, {}, 'no hold');
+      // Another turn saves the join. The mark stays with the account, for every player of it.
+      createOverage({ home }).settle(account, 'claude', null, 1e8);
+      assert.equal(read('overage').claude, undefined, label);
+      assert.equal(read('overage')[account].unknown, true, label);
+      nothing(money, 'claude', label);
+      nothing(money, 'claude@second', label);
+      renewed(money, label);
+      assert.equal(read('overage')[account].unknown, undefined, label);
+      ok(`a turn of unknown cost under a player ID with ${label} leaves nothing after it joins the account`);
+    });
+  }
+
+  inHome(({ money, read, home }) => {
+    ready(money, home, {});
+    count(home, account);
+    put(home, { ...read('overage'), claude: funded });
+    nothing(money, 'claude', 'account unknown');
+    createOverage({ home }).settle(account, 'claude', null, 1e8);
+    assert.equal(read('overage')[account].unknown, true);
+    nothing(money, 'claude@second', 'account unknown, third read');
+    renewed(money, 'account unknown');
+    ok('an account record of unknown cost stays used up when a funded player record joins it');
+  });
+
+  inHome(({ money, read, home }) => {
+    ready(money, home, { [account]: funded });
+    count(home, 'claude', 3e8);
+    assert.equal(read('overage').claude.unknown, undefined);
+    assert.deepEqual(money().paidTurn('claude').args, ['--max-budget-usd', '3.70']);
+    ok('a known cost under a player ID joins the account as that amount');
+  });
+
+  inHome(({ money, read, home }) => {
+    ready(money, home, { [account]: funded });
+    count(home, 'claude', 3e8);
+    count(home, 'claude@second');
+    createOverage({ home }).settle(account, 'claude', null, 1e8);
+    assert.equal(read('overage')[account].spent, 14e8, 'known costs add up');
+    nothing(money, 'claude@second', 'the second player joins');
+    createOverage({ home }).settle(account, 'claude@second', null, 1e8);
+    nothing(money, 'claude', 'after the join of the second player was saved');
+    renewed(money, 'several players');
+    ok('of several players of one account, one unknown cost uses up the amount');
+  });
+
+  inHome(({ money, read, home }) => {
+    ready(money, home, { [account]: funded });
+    count(home, 'claude', undefined, { token: 'gone', amount: 5e8, uncapped: true });
+    nothing(money, 'claude', 'a turn that had no dollar limit');
+    put(home, { [account]: funded });
+    count(home, 'claude', undefined, { token: 'gone', amount: 5e8 });
+    assert.equal(read('overage').claude.unknown, undefined);
+    assert.deepEqual(money().paidTurn('claude').args, ['--max-budget-usd', '3.50']);
+    put(home, { [account]: { ...funded, unknown: false } });
+    assert.throws(() => money().limit('claude'), /Invalid spar overage file/);
+    ok('only a turn without a dollar limit is unknown, and the mark is true or missing');
   });
 
   // An earlier spar saved the permission without the subscription, and then the owner switched accounts.
