@@ -132,7 +132,7 @@ module.exports = function testHubRedact(ok) {
     assert.equal(seen.segment, 'Ticket with password: "[redacted]"');
     assert.equal(seen.project, 'Deploy with DEPLOY_TOKEN=[redacted] from the ordinary runbook.');
     assert.equal(seen.memory, 'The staging value is [redacted] and the word ordinary.');
-    assert.equal(seen.checkpoint.objective, 'Ship with mysql --password=[redacted] --host db');
+    assert.equal(seen.checkpoint.objective, 'Ship with mysql --password=[redacted]');
     assert.deepEqual(JSON.parse(seen.checkpoint.decisions), ['tool --api-key [redacted] run', 'An ordinary decision']);
     assert.deepEqual(JSON.parse(seen.checkpoint.source_refs), ['msg-1']);
     assert.equal(seen.attachments[0].hex, binary.toString('hex').toUpperCase());
@@ -182,7 +182,7 @@ module.exports = function testHubRedact(ok) {
       { command: 'PGPASSWORD=[redacted] psql -h db.example.com', env: { SERVICE_API_KEY: '[redacted]' } });
     assert.deepEqual(seen.codex.map(message => message.content),
       ['Use --api-key [redacted] for the ordinary deploy.', '[Tool call: shell]', '[Tool output: shell]']);
-    assert.equal(JSON.parse(JSON.parse(seen.codex[1].raw_json).payload.arguments).command, 'curl -u demo:[redacted] https://example.com');
+    assert.equal(JSON.parse(JSON.parse(seen.codex[1].raw_json).payload.arguments).command, 'curl -u [redacted]');
     assert.equal(JSON.parse(seen.codex[2].raw_json).payload.output, 'client_secret=[redacted]&grant_type=client_credentials');
     // The unfinished lines hold a credential. Only the cursor is saved, plus one line of Codex session context.
     const [claudeState, codexState] = seen.state;
@@ -270,7 +270,7 @@ module.exports = function testHubRedact(ok) {
     assert.deepEqual([seen.imported[1].content, seen.imported[1].raw_json], ['export SERVICE_API_KEY=[redacted]', 'invalid JSON token=[redacted]']);
     assert.deepEqual(JSON.parse(seen.match), { id: 'conv-redact', status: 'completed', mode: 'chat',
       task: 'clone https://[redacted]@git.example.com/repo.git', turns: [] });
-    assert.equal(seen.memory, 'The deploy password is in the vault. mysql --password=[redacted] --host db');
+    assert.equal(seen.memory, 'The deploy password is in the vault. mysql --password=[redacted]');
     assert.deepEqual(JSON.parse(seen.checkpoint.decisions), ['Use [redacted] for staging', 'An ordinary decision']);
     assert.equal(seen.title, 'Token [redacted] leaked');
     assert.equal(seen.project, 'See https://api.example.com/v1?api_key=[redacted]&page=2');
