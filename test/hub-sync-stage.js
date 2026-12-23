@@ -64,6 +64,18 @@ module.exports = function testStage(ok) {
   const decoded = records => Object.fromEntries(records.map(record => [record.id,
     record.content_base64 === null ? null : Buffer.from(record.content_base64, 'base64')]));
   const resumed = db => resumeContext(db, null, { conversation: 'c', owner: true, budgetChars: 100000 });
+  function compareResume(db, reference, count) {
+    for (const hub of [db, reference]) {
+      const context = resumed(hub);
+      assert.equal(context.reference_material.messages.length, 2);
+      assert.deepEqual(context.reference_material.files, []);
+      assert.equal(context.held_attachments, count);
+    }
+    assert.deepEqual(resumed(db), resumed(reference));
+    for (const hub of [db, reference]) require('../lib/hub/quarantine').release(hub, 'c');
+    assert.deepEqual(resumed(db), resumed(reference));
+    assert.equal(resumed(db).reference_material.files.length, count);
+  }
   const chunkRows = (db, id) => db.prepare('SELECT position, content FROM attachment_chunks WHERE attachment_id = ? ORDER BY position')
     .all(id).map(row => ({ position: row.position, content: Buffer.from(row.content) }));
   const stagedRows = db => ({
@@ -105,6 +117,7 @@ module.exports = function testStage(ok) {
       ];
       const reference = seed(hub('inline-reference'), specs(true));
       const db = seed(hub('inline'), specs(false));
+      require('../lib/hub/quarantine').release(db, 'c');
       const before = { exported: exported(db), resumed: resumed(db) };
       assert.equal(before.resumed.reference_material.files[0].status, 'missing');
       stageAll(db, 'job-note', 'note', notes);
@@ -120,7 +133,7 @@ module.exports = function testStage(ok) {
       assert.deepEqual(stage.swap(db, 'job-empty', 1), { swapped: true, status: 'present', bytes: 0 });
       assert.deepEqual(exported(db), exported(reference));
       assert.deepEqual(decoded(exported(db)), { note: notes, empty: Buffer.alloc(0) });
-      assert.deepEqual(resumed(db), resumed(reference));
+      compareResume(db, reference, 2);
       assert.equal(resumed(db).reference_material.files[0].content, notes.toString('utf8'));
       assert.equal(db.prepare("SELECT length(content) AS n FROM attachments WHERE id = 'empty'").get().n, 0);
       assert.deepEqual(stagedRows(db), { jobs: 0, parts: 0 });
@@ -141,7 +154,7 @@ module.exports = function testStage(ok) {
       assert.deepEqual(stage.swap(db, 'job-big', 1), { swapped: true, status: 'present', bytes: big.length });
       assert.deepEqual(exported(db), exported(reference));
       assert.deepEqual(decoded(exported(db)).big, big);
-      assert.deepEqual(resumed(db), resumed(reference));
+      compareResume(db, reference, 1);
       // The layout matches what the importer writes, so every reader and the export keep working.
       assert.deepEqual(chunkRows(db, 'big'), chunkRows(reference, 'big'));
       assert.equal(db.prepare("SELECT content IS NULL AS n FROM attachments WHERE id = 'big'").get().n, 1);
@@ -236,7 +249,7 @@ module.exports = function testStage(ok) {
       // The staged copy was checked before the one write transaction opened.
       assert.deepEqual(calls.filter(sql => /^BEGIN/.test(sql)), ['BEGIN', 'BEGIN IMMEDIATE']);
       assert.deepEqual(exported(db), exported(reference));
-      assert.deepEqual(resumed(db), resumed(reference));
+      compareResume(db, reference, 1);
       assert.equal(resumed(db).reference_material.files[0].content, 'abc');
       assert.equal(db.prepare("SELECT content IS NULL AS n FROM attachments WHERE id = 'plan'").get().n, 1);
 
@@ -248,7 +261,10 @@ module.exports = function testStage(ok) {
       assert.deepEqual(refused.result, { swapped: false, reason: 'checksum' });
       assert.equal(refused.calls.some(sql => /IMMEDIATE/.test(sql)), false);
       assert.equal(stage.staged(bad, 'job-bad', 1), null);
-      assert.equal(bad.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name LIKE 'artifact_%'").get().n, 0);
+      // Quarantine installs empty blob tables up front so older writers also fire the triggers.
+      for (const table of ['artifact_sources', 'artifact_blobs']) {
+        assert.equal(bad.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0);
+      }
       assert.deepEqual(decoded(exported(bad)).plan, null);
 
       const doc = pattern(partBytes + 100, 11);
@@ -256,7 +272,7 @@ module.exports = function testStage(ok) {
       stageAll(large, 'job-doc', 'doc', doc);
       assert.equal(stage.swap(large, 'job-doc', 1).swapped, true);
       assert.deepEqual(decoded(exported(large)).doc, doc);
-      assert.equal(large.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name = 'artifact_blobs'").get().n, 0);
+      assert.equal(large.prepare("SELECT count(*) AS n FROM artifact_blobs").get().n, 0);
       ok('a spar-file checksum mismatch is refused before the write transaction opens, and matching copies read back through blob and chunks');
     }
 

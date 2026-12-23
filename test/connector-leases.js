@@ -684,7 +684,7 @@ module.exports = async function testConnectorLeases(ok) {
       const dying = await client('Rowan');
       const killed = await enter(dying, 'killed', ids[2]);
       const lease = db.prepare("SELECT heartbeat FROM connector_run_leases WHERE run_id = ? AND resource = 'run'");
-      const attemptStarted = Date.parse(matchDetails(db, { raw_json: persisted(killed) }).turns[0].attempts[0].started_at);
+      const attemptStarted = Date.parse(matchDetails(db, { raw_json: persisted(killed) }, -1, 0, false).turns[0].attempts[0].started_at);
       await until(() => lease.get(killed)?.heartbeat > attemptStarted, 'No heartbeat followed the first attempt.');
       dying.child.kill('SIGKILL');
       await dying.closed;

@@ -189,7 +189,7 @@ async function main() {
   for (const account of [phone, tablet]) db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, chats, runScope);
   db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run('openrouter:test/model', 'test-provider', 2);
   const count = table => db.prepare(`SELECT count(*) n FROM ${table}`).get().n;
-  const row = runId => matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(runId));
+  const row = runId => matchDetails(db, db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(runId), -1, 0, false);
   const stored = planId => JSON.parse(db.prepare('SELECT plan FROM connector_runs WHERE id = ?').get(planId).plan);
   const setting = (key, on) => on ? db.prepare('INSERT INTO connector_run_settings VALUES (?)').run(key)
     : db.prepare('DELETE FROM connector_run_settings WHERE key = ?').run(key);

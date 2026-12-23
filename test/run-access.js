@@ -32,6 +32,13 @@ module.exports = async function testRunAccess(ok) {
   const prompts = () => fs.existsSync(promptLog) ? fs.readFileSync(promptLog, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
   const spar = (...args) => spawnSync(process.execPath, [...flags, cli, ...args], { env, encoding: 'utf8' });
   try {
+    const fixture = path.join(root, 'remote');
+    fs.mkdirSync(fixture);
+    const privacy = spawnSync(process.execPath, [...flags, require.resolve('./fakes/remote-local-run')], {
+      env: { ...env, HOME: fixture, USERPROFILE: fixture, SPAR_HUB_DIR: path.join(fixture, 'hub') }, encoding: 'utf8'
+    });
+    assert.equal(privacy.status, 0, privacy.stderr);
+    ok('Only the starting app reads local-only replies through run tools, including on a shared project');
     initialize(db);
     const sparAi = addProject(db, 'Spar AI');
     const second = addProject(db, 'Second project');
@@ -295,6 +302,12 @@ module.exports = async function testRunAccess(ok) {
       .run(looseConversation, web, at);
     db.prepare("INSERT INTO messages (id, segment_id, native_id, position, role, content, created_at) VALUES ('loose-message', 'loose-segment', 'm1', 0, 'user', 'lunarchats loose message', ?)")
       .run(at);
+    // Make the Chats title readable so only project permissions can hide it from web.
+    db.prepare("INSERT INTO conversation_segments (id, conversation_id, provider_account_id, native_id, imported_from, created_at) VALUES ('chats-segment', ?, ?, 'chats-1', 'test', ?)")
+      .run(chatsConversation, caller, at);
+    db.prepare("INSERT INTO messages (id, segment_id, native_id, position, role, content, created_at) VALUES ('chats-message', 'chats-segment', 'm1', 0, 'user', 'lunarchats local message', ?)")
+      .run(at);
+    assert.equal(require('../lib/hub/quarantine').release(db, chatsConversation).released, 1);
     // A match filed under Chats the way a local image or project-less run is.
     const { startMatch, saveMatch } = require('../lib/hub/matches');
     const chatsMatch = startMatch({ left: 'claude', right: 'codex', turns: 1, web: false, files: [], models: {}, efforts: {} }, 'lunarchats match task', false);
@@ -317,6 +330,13 @@ module.exports = async function testRunAccess(ok) {
 
     grant(db, web, null);
     const globalRemote = createTools(db, account(web), { remote: true });
+    const heldChat = await call(globalRemote, 'get_conversation', { conversation: looseConversation });
+    assert.match(heldChat.error, /Access denied/);
+    assert.deepEqual(heldChat, await call(globalRemote, 'get_conversation', { conversation: 'missing-chat' }));
+    const heldList = await call(globalRemote, 'list_conversations', {});
+    assert.ok(!heldList.items.some(item => item.id === looseConversation));
+    assert.doesNotMatch(JSON.stringify([heldChat, heldList]), /Imported chat/);
+    assert.equal(require('../lib/hub/quarantine').release(db, looseConversation).released, 1);
     const seen = (await call(globalRemote, 'list_conversations', {})).items.map(item => item.id);
     assert.ok(seen.includes(looseConversation));
     assert.ok(!seen.includes(chatsConversation));
@@ -349,8 +369,8 @@ module.exports = async function testRunAccess(ok) {
     db.prepare('DELETE FROM access_grants WHERE provider_account_id = ? AND project_id IS NULL').run(web);
     db.prepare("DELETE FROM memory_entries WHERE id IN ('chats-memory', 'global-memory')").run();
     db.prepare('DELETE FROM project_folders WHERE project_id = ?').run(chatsId);
-    db.prepare("DELETE FROM messages WHERE id = 'loose-message'").run();
-    db.prepare("DELETE FROM conversation_segments WHERE id = 'loose-segment'").run();
+    db.prepare("DELETE FROM messages WHERE id IN ('loose-message', 'chats-message')").run();
+    db.prepare("DELETE FROM conversation_segments WHERE id IN ('loose-segment', 'chats-segment')").run();
     db.prepare('DELETE FROM conversations WHERE id IN (?, ?)').run(chatsConversation, looseConversation);
     ok('a remote account with the global history grant cannot see or read Chats: conversations, matches, history and memory search, memory and file tools');
 

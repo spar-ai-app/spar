@@ -9,6 +9,7 @@ const { openHub, transaction, addAccount, addProject } = require('../lib/hub/sto
 const { deleteConversation, changeMemory } = require('../lib/hub/owner');
 const sync = require('../lib/hub/sync');
 const { readCloudFile, downloadWait } = require('../lib/hub/sync-download');
+const planDetail = require('./plan-detail');
 
 module.exports = function testSync(ok) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-journal-'));
@@ -54,7 +55,211 @@ module.exports = function testSync(ok) {
       .run(randomUUID(), title, date);
   }
 
+  function privateMatch(allPrivate) {
+    const original = openHub(fs.mkdtempSync(path.join(temp, 'source-')));
+    const copy = openHub(fs.mkdtempSync(path.join(temp, 'copy-')));
+    const data = require('../lib/hub/sync-data');
+    const { startMatch, saveMatch, findMatch, changeOutcome } = require('../lib/hub/matches');
+    const here = 'a'.repeat(32);
+    const away = 'b'.repeat(32);
+    function receive(db, device, changes) {
+      data.validate(changes);
+      const index = new Map();
+      data.indexChanges(db, changes, index);
+      transaction(db, () => assert.equal(data.apply(db, device, changes, index, () => {}, undefined, 20), true));
+    }
+    try {
+      const record = startMatch({ code: true, players: ['claude'], files: [], efforts: {}, models: {} }, 'Tree', false);
+      record.git = { spar_branch: 'spar/private-tree' };
+      record.host.hostname_hash = 'original-host';
+      const later = '2026-12-05T00:00:00.000Z';
+      Object.assign(record, { started_at: date, ended_at: later, status: 'finished', connector_project: addProject(original, 'Orchard'),
+        revision: 8, duration_ms: 4321, exit_code: 0, turn_limit: 5,
+        outcome: { completed_turns: 1, ended_reason: 'limit', duration_ms: 1234, stood: true, refused: true, stopped: true, score: { left: 7 } } });
+      record.players[0].reported_model = record.players[0].requested_model = 'Willow';
+      record.turns.push({ side: 'left', sequence: 1, attempts: [
+        { prompt: 'Tree', started_at: date, ended_at: date },
+        { prompt: 'Tree', reply: 'Oak', started_at: '2026-12-04T01:00:00.000Z', ended_at: later, provider: { model: 'Willow' } }
+      ] });
+      saveMatch(original, record);
+      original.prepare("INSERT INTO local_only_messages SELECT id FROM messages WHERE position=0 OR role='assistant' OR ?").run(Number(allPrivate));
+      const send = (entity, id) => data.outgoing(original, { entity, id, clock: 1 }, here);
+      const chat = send('conversations', record.id);
+      const match = send('matches', record.id);
+      receive(copy, away, [send('projects', record.connector_project), chat, match]);
+      const stored = db => JSON.parse(db.prepare('SELECT raw_json FROM matches').get().raw_json);
+      const reduced = stored(copy);
+      assert.deepEqual(match.row.outcome, { completed_turns: 0, ended_reason: 'limit' });
+      assert.equal(match.row.has_spar_branch, true);
+      assert.deepEqual(Object.keys(match.row).sort(), ['conversation_id', 'ended_at', 'has_spar_branch', 'id', 'mode',
+        'outcome', 'players', 'started_at', 'status', 'task', 'updated_at']);
+      const branch = { value: 'kept', source: 'owner', recorded_at: later };
+      const validate = fields => data.validate([{ ...match, row: { ...match.row, ...fields } }]);
+      validate({ branch_outcome: branch });
+      for (const invalid of [null, {}, { ...branch, value: 'lost' }, { ...branch, source: 'app' },
+        { ...branch, recorded_at: 'yesterday' }, { ...branch, recorded_at: '2026-02-30T12:00:00Z' }]) {
+        assert.throws(() => validate({ branch_outcome: invalid }), /Invalid run record/);
+      }
+      for (const value of [false, 1, 'true', null]) assert.throws(() => validate({ has_spar_branch: value }), /Invalid run record/);
+      assert.equal(reduced.outcome.completed_turns, 0);
+      assert.equal(reduced.players[0].reported_model, null);
+      if (allPrivate) {
+        assert.deepEqual([chat.row.created_at, chat.row.updated_at, reduced.started_at, reduced.updated_at, reduced.ended_at],
+          [date, date, date, date, date]);
+        assert.doesNotMatch(JSON.stringify([chat, match]), /2026-12-05/);
+        return;
+      }
+      const before = stored(original);
+      const dates = ['started_at', 'updated_at', 'ended_at'];
+      for (const field of dates) assert.notEqual(reduced[field], before[field]);
+      copy.exec("UPDATE matches SET raw_json=json_set(raw_json,'$.task','Juniper','$.revision',10,'$.outcome.score',json('{\"left\":1}'))");
+      const row = findMatch(copy, record.id);
+      const { id } = row;
+      const edit = changeOutcome(copy, row, 'kept');
+      assert.equal(stored(copy).branch_outcome.value, 'kept');
+      receive(original, here, [data.outgoing(copy, { entity: 'matches', id, clock: 2 }, away)]);
+      const after = stored(original);
+      assert.deepEqual(after.outcome.score, { left: 7 });
+      assert.deepEqual(after, { ...before, branch_outcome: edit.branch_outcome, revision: 11 });
+      assert.deepEqual(after.branch_outcome, edit.branch_outcome);
+      assert.equal(after.branch_outcome.value, 'kept');
+      assert.deepEqual(after.players, before.players);
+      for (const field of dates) assert.equal(after[field], before[field]);
+      assert.equal(after.outcome.completed_turns, 1);
+      assert.equal(after.outcome.duration_ms, 1234);
+      assert.deepEqual(after.host, before.host);
+      assert.equal(after.host.hostname_hash, 'original-host');
+      copy.exec("UPDATE matches SET raw_json=json_remove(json_set(raw_json,'$.task','Orchard','$.revision',2),'$.outcome')");
+      receive(original, here, [data.outgoing(copy, { entity: 'matches', id, clock: 3 }, away)]);
+      assert.equal(stored(original).task, 'Tree');
+      assert.equal(stored(original).revision, 11);
+      assert.deepEqual(stored(original).outcome, after.outcome);
+    } finally { original.close(); copy.close(); }
+  }
+
   try {
+    const q = require('../lib/hub/quarantine');
+    const sender = openHub(path.join(temp, 'sender'));
+    const folder = fs.mkdtempSync(path.join(temp, 'release-'));
+    const archive = path.join(temp, 'import.jsonl');
+    try {
+      seed(sender);
+      sync.init(sender, folder, { keystore });
+      tick(sender);
+      const { group_id: group, device } = sync.config(sender);
+      fs.writeFileSync(archive, [
+        { type: 'account', id: 'orchard', provider: 'claude', label: 'Orchard' },
+        { type: 'conversation', id: 'poplar', title: 'Poplar' },
+        { type: 'segment', id: 'twig', provider_account_id: 'orchard', conversation_id: 'poplar', native_id: 'twig' },
+        { type: 'message', id: 'leaf', segment_id: 'twig', role: 'user', content: 'Poplar', position: 0 }
+      ].map(row => JSON.stringify(row)).join('\n'));
+      for (const name of ['export', 'sync']) {
+        const db = openHub(path.join(temp, name));
+        try {
+          sync.configure(db, folder, { group, key: keys.get(device), keystore });
+          tick(db);
+          const synced = db.prepare('SELECT id FROM conversations').get().id;
+          require('../lib/hub/import').importCanonical(db, archive, null, true);
+          assert.deepEqual(q.counts(db).map(row => [row.source, row.held]), [['export', 1], ['sync', 1]]);
+          assert.equal(q.release(db, null, name).released, 1);
+          assert.deepEqual(q.marker(db, 'poplar'), { source: 'export', trust: name === 'export' ? 'released' : 'quarantined' });
+          assert.deepEqual(q.marker(db, synced), { source: 'sync', trust: name === 'sync' ? 'released' : 'quarantined' });
+        } finally { db.close(); }
+      }
+    } finally { sender.close(); }
+    ok('Releasing export or sync leaves the other source held');
+
+    // A player name that is no known provider must still reach the other computer as some ID.
+    for (const lost of ['nothing', 'proof', 'install-id']) {
+      const { startMatch, saveMatch } = require('../lib/hub/matches');
+      const home = path.join(temp, 'named-' + lost);
+      const one = openHub(home);
+      const two = openHub(path.join(temp, 'copy-' + lost));
+      try {
+        const record = startMatch({ players: ['lantern@rowan'], files: [], efforts: {}, models: {} }, 'Tree', false);
+        Object.assign(record, { connector_project: addProject(one, 'Orchard'), status: 'finished', ended_at: record.started_at });
+        record.turns = ['Birch', 'Oak'].map((reply, index) => ({ side: 'left', sequence: index + 1, attempts: [
+          { prompt: 'Tree', reply, started_at: record.started_at, ended_at: record.started_at }] }));
+        saveMatch(one, record);
+        require('../lib/hub/sync-data').markLocalMessage(one, one.prepare("SELECT id FROM messages WHERE content = 'Oak'").get().id);
+        if (lost === 'proof') one.prepare("DELETE FROM local_writes WHERE entity = 'match' AND id = ?").run(record.id);
+        if (lost === 'install-id') fs.rmSync(path.join(home, 'install-id'));
+        const nest = fs.mkdtempSync(path.join(temp, 'nest-'));
+        sync.init(one, nest, { keystore });
+        tick(one);
+        const { group_id: group, device } = sync.config(one);
+        sync.configure(two, nest, { group, key: keys.get(device), keystore });
+        tick(two);
+        const received = two.prepare('SELECT raw_json FROM matches').all().map(row => JSON.parse(row.raw_json));
+        assert.deepEqual(received.map(match => match.players.map(player => player.id)), [['left']], lost);
+        assert.doesNotMatch(JSON.stringify(received), /rowan/, lost);
+        assert.deepEqual(two.prepare("SELECT content FROM messages WHERE role = 'assistant'").all().map(row => row.content), ['Birch'], lost);
+      } finally { one.close(); two.close(); }
+    }
+    ok('A match with an unknown player name and a local-only reply syncs without the name');
+
+    privateMatch(true);
+    ok('An entirely local-only match timeline syncs with only its creation date');
+    privateMatch(false);
+    ok('A returned outcome keeps original models, dates and completed turns');
+    const alder = path.join(temp, 'alder');
+    const local = openHub(alder);
+    try {
+      const runs = require('../lib/hub/runs');
+      const continuity = require('../lib/hub/continuity');
+      const account = { id: addAccount(local, 'claude-desktop', 'Wren'), label: 'Wren' };
+      const project = addProject(local, 'Alder');
+      require('../lib/hub/store').grant(local, account.id, project);
+      runs.initialize(local);
+      local.prepare('INSERT INTO connector_permissions VALUES (?,?,?)').run(account.id, project, runs.historyScope);
+      const tools = require('../lib/hub/mcp-tools').createTools(local, account, { local: true, connector: {} });
+      const start = (rotate = false) => sync.init(local, fs.mkdtempSync(path.join(temp, 'birch-')), { keystore, rotate, replace: rotate });
+      const chats = [];
+      const verify = () => {
+        const rows = tools.get('spar_list_conversations').run({}).items;
+        for (const chat of chats) {
+          assert.equal(rows.find(row => row.id === chat.id)?.title, chat.title);
+          assert.equal(tools.get('spar_get_messages').run({ conversation: chat.id }).items[0].content, chat.title);
+          assert.equal(continuity.latestCheckpoint(local, account.id, { project, conversation: chat.id }).objective, chat.title);
+        }
+        assert.deepEqual(rows.map(row => row.id).sort(), chats.map(chat => chat.id).sort());
+        assert(local.prepare(`SELECT ${q.externalCheckpoint} held FROM checkpoints k WHERE objective='Larch'`).get().held);
+      };
+      start();
+      for (const title of ['Larch', 'Elm', 'Pine', 'Ash', 'Fir']) {
+        const { conversation_id: id } = tools.get('spar_save_conversation').run({ project, chat_id: title, title,
+          messages: [{ id: title, role: 'user', content: title }] });
+        continuity.createCheckpoint(local, account.id, { project, conversation: id, objective: title });
+        tick(local);
+        assert.equal(local.prepare("SELECT count(*) n FROM sync_versions WHERE entity IN ('messages','checkpoints')").get().n,
+          title === 'Larch' ? 2 : 4 + 2 * chats.length);
+        if (title === 'Larch') {
+          local.exec("UPDATE sync_versions SET origin='elsewhere' WHERE entity IN ('messages','checkpoints')");
+          continue;
+        }
+        chats.push({ id, title });
+        verify();
+        if (chats.length % 2) {
+          sync.leave(local, keystore);
+          verify();
+          start();
+        } else start(true);
+        verify();
+      }
+      // Simulate a pre-upgrade hub after rotation with one retained key and one forgotten ID.
+      local.exec(`DROP TRIGGER remember_sync_device; DROP TRIGGER retain_sync_device; DROP TABLE local_sync_devices;
+        DELETE FROM sync_settings WHERE key GLOB 'key:*';
+        INSERT INTO sync_settings VALUES ('key:prior', '{"device":"prior","folder":"alder"}');`);
+    } finally { local.close(); }
+    for (const open of [require('../lib/hub/store').openHubReadOnly, openHub]) {
+      const upgraded = open(alder);
+      try {
+        const ids = upgraded.prepare('SELECT device FROM local_sync_devices').all().map(row => row.device);
+        assert.deepEqual(ids.sort(), ['prior', sync.status(upgraded).device_id].sort());
+      } finally { upgraded.close(); }
+    }
+    ok('Repeated leave, restart and rotation preserve local app titles and checkpoints while foreign rows stay held');
+
     // A partial trigger upgrade must also repair deletion capture without rebuilding it on every open.
     const dir = path.join(temp, 'local-only');
     const old = openHub(dir);
@@ -118,6 +323,17 @@ module.exports = function testSync(ok) {
     } finally { copy.close(); }
     ok('local-only file text stays out of remote messages, search and resume and retains its marker through a backup');
 
+    const partial = require('../lib/hub/sync-data').outgoing(a, { entity: 'matches', id: match.id, clock: 1 }, sync.config(a).device);
+    assert.equal(partial.row.host, undefined);
+    assert.equal(partial.row.outcome.score, undefined);
+    // A file copy is local-only without making the match timeline private.
+    transaction(a, () => {
+      a.prepare("DELETE FROM messages WHERE id=?").run(localMessage);
+      a.exec("UPDATE conversation_segments SET imported_from='spar-match'");
+      require('../lib/hub/artifacts').saveArtifacts(a, match, [
+        { name: 'Aster.txt', path: '/private/machine/Aster.txt', sha256: 'aster', text: 'Local file text' }
+      ]);
+    });
     const { initialize } = require('../lib/hub/runs');
     initialize(b);
     const executionRows = db => ['connector_runs', 'connector_run_leases', 'connector_run_settings']
@@ -179,7 +395,7 @@ module.exports = function testSync(ok) {
       db.prepare = sql => {
         const statement = prepare(sql);
         if (/FROM (sync_identity_)?messages\b/i.test(sql)) {
-          const plan = prepare('EXPLAIN QUERY PLAN ' + sql).all().map(r => r.detail);
+          const plan = prepare('EXPLAIN QUERY PLAN ' + sql).all().map(planDetail);
           const get = statement.get.bind(statement);
           const iterate = statement.iterate.bind(statement);
           statement.get = (...args) => {
@@ -286,6 +502,18 @@ module.exports = function testSync(ok) {
     const archived = cli('match', match.id);
     assert.equal(archived.ran_on, 'other device');
     assert.deepEqual(archived.outcome.score, match.outcome.score);
+    assert.equal(archived.trust, 'quarantined');
+    assert.equal(b.prepare('SELECT count(*) n FROM history_release_log').get().n, 0);
+    for (const [reader, remote] of [[localReader, false], [remoteReader, true]]) {
+      const result = runTools(reader, remote).get('spar_get_run_result');
+      let missing;
+      assert.throws(() => result.run({ run_id: 'absent' }), error => {
+        missing = error.message;
+        return /held conversation/.test(missing);
+      });
+      assert.throws(() => result.run({ run_id: match.id }), error => error.message === missing);
+    }
+    require('../lib/hub/quarantine').release(b, runInfo.id);
     for (const [reader, remote] of [[localReader, false], [remoteReader, true]]) {
       const tools = runTools(reader, remote);
       assert.equal(tools.get('spar_list_runs').run({}).items[0].run_id, match.id);

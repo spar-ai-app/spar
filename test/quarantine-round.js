@@ -39,6 +39,17 @@ module.exports = function round(ok) {
     check('B4 imported and synced match writes stay held', () => {
       for (const row of [forged, synced]) assert.equal(marker(db, row.id).trust, 'quarantined');
     });
+    check('Fern late artifacts on imported and synced runs never receive local grants', () => {
+      for (const row of [forged, synced]) {
+        require('../lib/hub/artifacts').saveArtifacts(db, row, [
+          { path: '/Iris.txt', name: 'Iris.txt', sha256: 'iris', text: 'Iris text' }
+        ]);
+        const file = db.prepare(`SELECT t.released FROM attachment_trust t JOIN attachments f ON f.id=t.attachment_id
+          JOIN messages m ON m.id=f.message_id JOIN conversation_segments s ON s.id=m.segment_id
+          WHERE s.conversation_id=? AND f.name='Iris.txt'`).get(row.id);
+        assert.equal(file.released, 0);
+      }
+    });
     check('B4 later revisions retain sync provenance', () => {
       delete synced.sync_origin;
       synced.turns.push({ ...synced.turns[0], sequence: 2, turn: 2 });
@@ -92,6 +103,15 @@ module.exports = function round(ok) {
         JOIN conversation_segments s ON s.id = m.segment_id WHERE s.conversation_id = ? LIMIT 1`).run(synced.id);
       const context = require('../lib/hub/continuity').resumeContext(db, null, { owner: true, conversation: synced.id });
       assert.doesNotMatch(JSON.stringify(context), /CANARY/);
+    });
+    check('Local writer renews a prompt grant after saving a later attempt', () => {
+      const live = run();
+      saveMatch(db, live);
+      live.turns[0].attempts[0].reply = 'Updated reply';
+      saveMatch(db, live);
+      assert.equal(marker(db, live.id).trust, 'released');
+      assert.ok(db.prepare(`SELECT 1 FROM messages m JOIN conversation_segments s ON s.id=m.segment_id
+        WHERE s.conversation_id=? AND m.raw_json LIKE '%Updated reply%'`).get(live.id));
     });
     check('B5 stale recall refuses', () => {
       const reader = require('../lib/hub/store').openHubReadOnly(dir);

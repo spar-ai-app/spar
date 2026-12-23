@@ -7,12 +7,13 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { restarting, openHub, addAccount, transaction } = require('../lib/hub/store');
 const { markRun, migrate } = require('../lib/hub/quarantine');
+const planDetail = require('./plan-detail');
 
 function checkPlan(db) {
   let plan;
   markRun({
     prepare(sql) {
-      return { run(id) { plan = db.prepare('EXPLAIN QUERY PLAN ' + sql).all(id).map(row => row.detail); } };
+      return { run(id) { plan = db.prepare('EXPLAIN QUERY PLAN ' + sql).all(id).map(planDetail); } };
     }
   }, 'm');
   const details = plan.join('\n');
@@ -74,6 +75,29 @@ function checkBusy(dir, db) {
     assert.equal(result.status, 0, result.stderr || String(result.error));
     assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'import_local'").get(), undefined);
   } finally { db.exec('ROLLBACK'); }
+}
+
+function checkActivityIndex(dir, db) {
+  db.exec('DROP INDEX history_activity');
+  const quarantine = require('../lib/hub/quarantine');
+  const install = quarantine.installIndex;
+  let opened = false;
+  quarantine.installIndex = writer => {
+    install(writer);
+    // The build holds the write lock and the index is still invisible to other connections.
+    const result = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'), '-e',
+      `const hub = require(process.argv[1]).openHub(process.argv[2], { busyTimeout: 0 });
+       require('node:assert').equal(hub.prepare("SELECT count(*) n FROM sqlite_schema WHERE name='history_activity'").get().n, 0);
+       hub.close();`, require.resolve('../lib/hub/store'), dir], { encoding: 'utf8', timeout: 10000 });
+    assert.equal(result.status, 0, result.stderr || String(result.error));
+    opened = true;
+  };
+  try {
+    openHub(dir).close();
+    assert.ok(opened);
+    assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='history_activity'").get());
+    assert.deepEqual(db.prepare('PRAGMA index_info(history_activity)').all().map(row => row.name), ['segment_id', 'created_at', 'id']);
+  } finally { quarantine.installIndex = install; }
 }
 
 function checkNewer(dir, db) {
@@ -153,6 +177,8 @@ module.exports = function saveLocked(ok) {
   try {
     checkPlan(db);
     checkExisting(dir, db);
+    checkActivityIndex(dir, db);
+    ok('A second writable hub opens while the first builds history_activity');
     db.exec('DROP INDEX import_local');
     checkBusy(dir, db);
     db.close();

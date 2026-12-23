@@ -210,7 +210,7 @@ module.exports = async function testMcpReload(ok) {
     const saved = migration.prepare('SELECT raw_json FROM matches WHERE id = ?').get(active.run_id);
     assert.equal(JSON.parse(saved.raw_json).status, 'finished', errors);
     assert.equal(migration.prepare('SELECT max(version) AS v FROM migrations').get().v, version);
-    const { turns } = require('../lib/hub/matches').matchDetails(migration, saved);
+    const { turns } = require('../lib/hub/matches').matchDetails(migration, saved, -1, 0, false);
     assert.deepEqual(turns.flatMap(turn => turn.attempts.map(attempt => attempt.reply)), ['Reply from codex@fern']);
     assert.ok(renewed, 'the old worker must renew its lease while migration waits');
     assert.deepEqual(lease.all(), []);
