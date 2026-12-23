@@ -270,6 +270,17 @@ The preview hashes each project and its current grant recipients. Readers also c
 | Mark or unmark local-only | Membership in local_only_messages on the message and every file parent |
 | File edit, move, deletion or arrival | Rule D compares every file ID and revision in ID order, including files already granted. A change keeps the held parent and its files held. |
 | Checkpoint project, conversation, account and source links | fingerprintOf hashes the entire checkpoint including project_id, conversation_id, created_by_account_id and source_refs. pendingCheckpoints requires the same conversation project. release counts a still-held checkpoint that moved out of selection. filterCheckpointSources rechecks links at read time. |
+## 2026-12-23 A password that is not plainly one piece
+
+The last rule of `lib/hub/redact.js`. It only adds hiding.
+
+- A value behind `-u`, `--user`, `-U`, `--proxy-user`, `--password` and like options, `sshpass -p` or `mysql -p` is either plain (one simple word, or one quoted piece with no quote or backslash inside and a space or the end behind it), a placeholder, or neither. A plain value is hidden alone. A placeholder stays. Anything else hides the rest of its line, and further lines while the line goes on or a quote is open: at most 20 lines, and a further line only when it ends within 8,192 characters.
+- A value behind a secret name hides the rest of its line only when it is joined or goes on.
+- A value whose closing quote was swallowed is hidden from its own start.
+- `$env:NAME` stands for a value only behind `-u`, `--user`, `-U` and `--proxy-user`, where the older rules kept it.
+- A second pass may change a text only by hiding more: the pieces of the second output around its marks occur in the first output in order, the first at its start and the last at its end, and a third pass changes nothing. The named examples in the tests do not change at all. The known case is a `mysql` command in quotes whose quote goes with the rest of a line. No special reader repairs it.
+- Accepted: escaped JSON inside other text loses the rest of the line after the first secret field, and a quote such as the one in `"$PWD=...` can take following lines.
+
 ## 2026-12-22 One redactor for text that leaves the hub
 
 - Recall and the chat-app tools mask with the redactor in `lib/hub/redact.js`, the one used to store history, plus the credential values the process holds and their fingerprints. The older, looser rules in `matches.js` are gone.
