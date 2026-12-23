@@ -747,6 +747,83 @@ module.exports = function testUsage(ok) {
     fs.rmSync(path.join(home, '.spar', 'overage.json'), { force: true });
     ok('a lock folder without an owner blocks nobody for good, and only one process takes it over');
 
+    result = script(`
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const assert = require('node:assert/strict');
+      const dir = path.join(process.env.HOME, '.spar');
+      const file = path.join(dir, 'saved.json');
+      const temp = path.join(file + '.lock', 'saved.json');
+      const { update } = require('./lib/private-json').privateJson(process.env.HOME, 'saved');
+      const add = () => update(data => { data.count = (data.count ?? 0) + 1; return data.count; });
+      const count = () => JSON.parse(fs.readFileSync(file)).count;
+      const beside = () => fs.readdirSync(dir).filter(name => name.startsWith('saved.json.'));
+      const rename = fs.renameSync;
+      // Refuses the first saves with this code, as Windows does while another process reads the file.
+      const refused = (code, times, run) => {
+        const errors = [];
+        let tries = 0;
+        fs.renameSync = (from, to) => {
+          if (from !== temp) return rename(from, to);
+          assert(fs.existsSync(path.join(file + '.lock', 'owner')), 'every try holds the lock');
+          if (++tries > times) return rename(from, to);
+          errors.push(Object.assign(new Error('refused'), { code }));
+          throw errors.at(-1);
+        };
+        try { return { value: run(), tries, errors }; }
+        catch (error) { return { error, tries, errors }; }
+        finally { fs.renameSync = rename; }
+      };
+      add();
+      for (const code of ['EPERM', 'EACCES', 'EBUSY']) {
+        const before = count(), saved = refused(code, 3, add);
+        assert.ifError(saved.error);
+        assert.deepEqual([saved.value, saved.tries, count()], [before + 1, 4, before + 1], code);
+        assert.deepEqual(beside(), [], code);
+      }
+      const before = fs.readFileSync(file, 'utf8');
+      const never = refused('EPERM', Infinity, add);
+      assert.equal(never.tries, 51);
+      assert.equal(never.error, never.errors.at(-1), 'the error of the last try is thrown as it is');
+      assert.equal(fs.readFileSync(file, 'utf8'), before);
+      assert.deepEqual(beside(), []);
+      const full = refused('ENOSPC', Infinity, add);
+      assert.deepEqual([full.tries, full.error?.code], [1, 'ENOSPC']);
+      assert.equal(fs.readFileSync(file, 'utf8'), before);
+      assert.deepEqual(beside(), []);
+      assert.equal(add(), count(), 'the next save works');
+    `);
+    assert.equal(result.status, 0, result.stderr);
+    ok('a save that is refused for a moment is tried again, and one that stays refused changes nothing');
+
+    // A writer that holds the lock can spend this long on its save and on giving the lock back.
+    result = script(`
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const { spawn } = require('node:child_process');
+      const assert = require('node:assert/strict');
+      const held = path.join(process.env.HOME, 'held');
+      const { read, update } = require('./lib/private-json').privateJson(process.env.HOME, 'slow');
+      const child = spawn(process.execPath, ['-e', \`
+        const fs = require('node:fs');
+        const { update } = require('./lib/private-json').privateJson(process.env.HOME, 'slow');
+        update(data => {
+          fs.writeFileSync(require('node:path').join(process.env.HOME, 'held'), '');
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1100);
+          data.first = true;
+        });
+      \`], { stdio: 'inherit' });
+      const closed = new Promise(resolve => child.on('close', resolve));
+      (async () => {
+        while (!fs.existsSync(held)) await new Promise(resolve => setTimeout(resolve, 5));
+        update(data => { data.second = true; });
+        assert.equal(await closed, 0);
+        assert.deepEqual(read(), { first: true, second: true });
+      })().catch(error => { console.error(error); process.exitCode = 1; });
+    `);
+    assert.equal(result.status, 0, result.stderr);
+    ok('a writer waits longer than another may hold the lock while its save is refused');
+
     {
       const { metadata } = require('../lib/usage');
       const real = Date.now(), hour = 3600000, id = 'claude@lake';
