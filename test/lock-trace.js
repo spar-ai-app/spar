@@ -30,12 +30,18 @@ function readReport(stderr) {
   return JSON.parse(reports[0]);
 }
 
+// Everything that can explain a failed run: a limit that was reached leaves earlier output in stderr.
+const why = ({ status, signal, error, stderr }) =>
+  `status ${status}, signal ${signal}, error ${error?.message ?? 'none'}\n${stderr}`;
+
 function run(...args) {
   return spawnSync(process.execPath, [...process.execArgv, '-r', preload, require.resolve('../scripts/lock-trace'), ...args],
     { encoding: 'utf8', timeout: 60000 });
 }
 
 try {
+  assert.equal(why({ status: null, signal: 'SIGTERM', error: new Error('ETIMEDOUT'), stderr: 'Scratch directory' }),
+    'status null, signal SIGTERM, error ETIMEDOUT\nScratch directory');
   const sampleReport = '{"sites":{"match":{"count":1}}}';
   assert.throws(() => readReport(warning), assert.AssertionError);
   assert.throws(() => readReport([sampleReport, sampleReport].join('\n')), assert.AssertionError);
@@ -198,7 +204,7 @@ try {
       assert.match(result.stderr, /^retries receive\s+4 hub busy other$/m);
       assert.match(result.stderr, /failed \(worker receive, hub busy other\)/);
     } else if (mode === 'mixed') {
-      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.status, 0, why(result));
       assert.deepEqual(readReport(result.stderr).retries, {
         publish: { 'publish unavailable other': 1 }, peer: { 'file unavailable EACCES': 1 },
         receive: { 'nothing applied yet': 1, 'hub busy': 1, 'shared folder unavailable ERR_ACCESS_DENIED': 1 }
@@ -207,7 +213,7 @@ try {
       assert.match(result.stderr, /^retries peer\s+1 file unavailable EACCES$/m);
       assert.match(result.stderr, /^retries publish\s+1 publish unavailable other$/m);
     } else if (mode === 'EPERM' || mode === 'held') {
-      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.status, 0, why(result));
       const { sites, retries } = readReport(result.stderr);
       assert.deepEqual(retries, { receive: { 'shared folder unavailable EPERM': 2 } });
       assert.match(result.stderr, /receive\s+2 shared folder unavailable EPERM/);
@@ -386,7 +392,7 @@ try {
     assert.equal(run(...args).status, 1);
   }
   const result = run('--hub', copy, '--hold-ms', '2000');
-  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.status, 0, why(result));
   assert.doesNotMatch(result.stdout + result.stderr, new RegExp(marker));
   assert.deepEqual(fs.readdirSync(journal), before);
   assert.deepEqual(fs.readFileSync(target), original);
@@ -425,9 +431,10 @@ try {
   assert.ok(slow.wait > 250 && slow['not explained'] >= 0);
   const explained = Object.values(slow.holders).reduce((total, ms) => total + ms, 0);
   assert.ok(Math.abs(slow.elapsed - explained - slow['not explained']) < 10);
-  assert.equal(run('--size', '25').status, 0);
+  const small = run('--size', '25');
+  assert.equal(small.status, 0, why(small));
   const timeout = run('--size', '0', '--hold-ms', '16500', '--saves', '2');
-  assert.equal(timeout.status, 0, timeout.stderr);
+  assert.equal(timeout.status, 0, why(timeout));
   const timed = readReport(timeout.stderr);
   assert.equal(timed.saves.gaveUp, 1);
   assert.equal(timed.sites.save.count, 1);

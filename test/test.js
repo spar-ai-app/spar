@@ -342,8 +342,9 @@ if (hasSqlite) {
   });
   check('lock-trace', () => {
     const trace = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
-      path.join(__dirname, 'lock-trace.js')], { encoding: 'utf8', timeout: 60000 });
-    assert.equal(trace.status, 0, trace.stderr || String(trace.error));
+      // This limit only guards against a hang: a slow Windows machine needs almost 60 seconds.
+      path.join(__dirname, 'lock-trace.js')], { encoding: 'utf8', timeout: 180000 });
+    assert.equal(trace.status, 0, `status ${trace.status}, signal ${trace.signal}, error ${trace.error?.message ?? 'none'}\n${trace.stderr}`);
     ok(trace.stdout.trim());
   });
   check('hub-sync-fixes', () => require('./hub-sync-fixes')(ok));
