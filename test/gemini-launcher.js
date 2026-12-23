@@ -21,6 +21,7 @@ async function turn() {
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   const run = require('../lib/run');
   run.pinCli('agy');
+  run.pinnedScript = () => false;   // the fake agy is a script
   run.runCli = (bin, args, options) => new Promise((resolve, reject) => {
     const privateLauncher = path.join(options.env.HOME, '.gemini', 'antigravity-cli', 'bin', 'agentapi');
     const staged = path.join(path.dirname(privateLauncher), '.agentapi.0123456789abcdef.tmp');

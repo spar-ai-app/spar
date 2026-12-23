@@ -237,6 +237,19 @@ check('image-version', () => {
   ok('image safety checks detect a rewritten Codex with unchanged file metadata');
 });
 
+check('gemini-network', () => {
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'gemini-network.js')], { encoding: 'utf8', timeout: 180000,
+    env: { ...process.env, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  ok('a Gemini code turn reaches three Google hosts through the proxy, and its commands reach nothing');
+});
+
+check('gemini-lock', () => {
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'gemini-lock.js')], { encoding: 'utf8', timeout: 60000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  ok('a killed process does not keep the Gemini sign-in or probe lock');
+});
+
 check('ct6a', () => {
   // CT-6a-1: the macOS confinement library and a hostile fake player inside it. Not yet wired to any surface.
   const confinement = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
@@ -3009,7 +3022,7 @@ check('sandbox', () => {
   // The exec denies come after every allow in the profile.
   const lastAllow = lines.reduce((last, l, i) => (l.startsWith('(allow ') ? i : last), -1);
   assert.ok(at('(deny process-exec ') > lastAllow, 'exec denies after all allows');
-  for (const tool of ['/usr/bin/open', '/usr/bin/osascript', '/bin/launchctl', '/usr/bin/security']) {
+  for (const tool of ['/usr/bin/open', '/usr/bin/osascript', '/bin/launchctl', '/usr/bin/security', '/usr/bin/sandbox-exec']) {
     assert.ok(denyExec.includes(`(literal ${q(tool)})`), tool);
   }
   // Credential helpers and gh, by regex: read the SBPL strings back and try them.
@@ -3089,8 +3102,7 @@ check('sandbox', () => {
     assert.ok(denied.includes(`(subpath ${q(`${fakeHome}/${rel}`)})`), `missing deny for ${rel}`);
   }
   assert.ok(denied.includes('(subpath "/tmp/extra \\"dir\\"")') && denied.includes('(subpath "/Users/me/profiles/work")'), denied);
-  // Network: TCP 443 and the DNS/syslog sockets only. No unix socket folder (ssh-agent lives in one).
-  assert.ok(lines.includes('(allow network-outbound (remote tcp "*:443"))'));
+  // Network: see the rules for agy below. No unix socket folder (ssh-agent lives in one).
   // The real launcher has no write or exec allowance.
   const launcherLit = `(literal ${q(`${fakeHome}/.gemini/antigravity-cli/bin/agentapi`)})`;
   assert.ok(!lines.some(l => l.startsWith('(allow file-write') && l.includes(launcherLit)), 'no launcher write allow');
@@ -3302,13 +3314,21 @@ check('sandbox', () => {
       assert.ok(!fs.existsSync(file));
     } finally { fs.rmSync(h, { recursive: true, force: true }); }
   }
-  // The listening rules allow agy to start. Outbound TCP is limited to port 443.
-  for (const rule of ['(allow network-bind (local ip "localhost:*"))', '(allow network-inbound (local ip "localhost:*"))']) assert.ok(lines.includes(rule), rule);
-  assert.ok(!lines.some(l => /network-(bind|inbound)/.test(l) && !l.includes('(local ip "localhost:*")')), 'only the expected bind and inbound rules');
-  assert.ok(!lines.some(l => l.includes('network-outbound') && /localhost|127\.0\.0\.1|::1|remote ip/.test(l)), 'no separate loopback allowance');
-  const outbound = lines.filter(l => l.includes('network-outbound'));
-  assert.deepStrictEqual(outbound, ['(allow network-outbound (remote tcp "*:443"))',
-    '(allow network-outbound (literal "/private/var/run/mDNSResponder") (literal "/private/var/run/syslog"))']);
+  // Only agy, by its real path, has a network: spar's proxy and a listener. Without the proxy nobody does.
+  const agyIs = '(process-path "/opt/agy/bin/agy")';
+  const withNetwork = agents.geminiCodeProfile(weirdRepo, { home: fakeHome, tmpdir: turnTmp, network: { agy: '/opt/agy/bin/agy', port: 4321 } }).split('\n');
+  assert.deepStrictEqual(withNetwork.filter(l => /network-/.test(l)), [
+    `(allow network-outbound (require-all (remote ip "localhost:4321") ${agyIs}))`,
+    `(allow network-bind (require-all (local ip "localhost:*") ${agyIs}))`,
+    `(allow network-inbound (require-all (local ip "localhost:*") ${agyIs}))`,
+    '(allow network-outbound (literal "/private/var/run/syslog"))']);
+  assert.strictEqual(withNetwork.at(-1), `(deny process-exec (require-all (literal "/opt/agy/bin/agy") (require-not ${agyIs}) (require-not (process-path "/usr/bin/sandbox-exec"))))`);
+  assert.ok(withNetwork.includes(`(deny mach-lookup (require-all (global-name "com.apple.trustd") (require-not ${agyIs})))`));
+  assert.deepStrictEqual(lines.filter(l => l.includes('network-')), ['(allow network-outbound (literal "/private/var/run/syslog"))']);
+  assert.ok(lines.includes('(deny mach-lookup (global-name "com.apple.trustd"))'));
+  for (const port of [0, 65536, '80', undefined]) {
+    assert.throws(() => agents.geminiCodeProfile(weirdRepo, { home: fakeHome, network: { agy: '/opt/agy/bin/agy', port } }), /Invalid proxy port/);
+  }
   for (const bad of ['/tmp/bad\nrepo', '/tmp/bad\rrepo', '/tmp/bad\x00repo', 'relative/repo', '/']) {
     assert.throws(() => agents.geminiCodeProfile(bad, { home: fakeHome }), /cannot be safely escaped|absolute paths|filesystem root/);
   }
@@ -3345,14 +3365,15 @@ check('sandbox', () => {
   }
   // Notice: the real limits, said plainly.
   assert.match(agents.GEMINI_CODE_NOTICE, /not parity with Claude's sandbox/);
-  assert.match(agents.GEMINI_CODE_NOTICE, /any process .* can reach any host on TCP port 443, including your local network and this Mac\./);
-  assert.match(agents.GEMINI_CODE_NOTICE, /It can open a listening port, which other devices on your local network can reach .*, but it cannot connect to local services on any other port/);
-  assert.match(agents.GEMINI_CODE_NOTICE, /DNS lookups are open/);
+  assert.match(agents.GEMINI_CODE_NOTICE, /certificate services can contact certificate hosts for agy/);
+  assert.match(agents.GEMINI_CODE_NOTICE, /only agy itself has a network\. It reaches three Google hosts .* and nothing else on the internet, your local network or this Mac/);
+  assert.match(agents.GEMINI_CODE_NOTICE, /commands and tests it runs have no network, no DNS and no listening port/);
+  assert.match(agents.GEMINI_CODE_NOTICE, /agy itself could open a port other devices can reach/);
   assert.match(agents.GEMINI_CODE_NOTICE, /Most of your home folder is readable, except the denied list/);
   assert.match(agents.GEMINI_CODE_NOTICE, /A turn cannot write or run agy's real launcher .*private home folder that spar removes after the turn/);
   assert.match(agents.GEMINI_CODE_NOTICE, /for its own agy launches/);
   assert.match(agents.GEMINI_CODE_NOTICE, /at startup after a crash, and in spar doctor/);
-  assert.match(agents.GEMINI_CODE_NOTICE, /Google sign-in token \(antigravity-oauth-token\).*send it out on port 443/);
+  assert.match(agents.GEMINI_CODE_NOTICE, /Google sign-in token \(antigravity-oauth-token\), which agy needs\. What agy reads goes to Google with the turn/);
   assert.match(agents.GEMINI_CODE_NOTICE, /The security tool, credential helpers and gh are blocked, but the Keychain services stay reachable because agy signs in with the Keychain/);
   assert.doesNotMatch(agents.GEMINI_CODE_NOTICE, /protected only by blocking/);
 
@@ -3384,6 +3405,7 @@ check('sandbox', () => {
     const home = path.join(fixture, 'home');
     const launcher = path.join(home, '.gemini', 'antigravity-cli', 'bin', 'agentapi');
     const agy = path.join(fixture, 'agy');
+    fs.writeFileSync(agy, '');
     const runMod = require('./lib/run');
     runMod.pinnedFiles = () => [agy];
     let scratch, cleanupChecks = 0;
@@ -3444,6 +3466,15 @@ check('sandbox', () => {
       opts.onData(out);
       return { code: 0, stdout: out, stderr: '' };
     };
+    // Records the token and port of the turn's real proxy.
+    const egress = require('./lib/egress-proxy');
+    const startProxy = egress.start;
+    let turnProxy;
+    egress.start = async (...args) => {
+      const proxy = await startProxy(...args);
+      turnProxy = { token: args[3].token, port: proxy.port };
+      return proxy;
+    };
     const { runGeminiCodeTurn, agentapiText } = require('./lib/agents');
     (async () => {
       process.env.MODE = 'ok';
@@ -3471,9 +3502,12 @@ check('sandbox', () => {
       assert.match(tmp, /gemini-turn-/);
       assert.ok(captured.opts.sandboxProfile.includes('(subpath "' + tmp + '")'));
       assert.equal(require('node:fs').existsSync(tmp), false, 'per-turn TMPDIR is removed');
-      for (const key of ['SSH_AUTH_SOCK', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_GENAI_USE_VERTEXAI', 'HTTPS_PROXY', 'http_proxy', 'GEMINI_CLI_HOME']) {
+      for (const key of ['SSH_AUTH_SOCK', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_GENAI_USE_VERTEXAI', 'GEMINI_CLI_HOME']) {
         assert.equal(Object.hasOwn(captured.opts.env, key), false, key);
       }
+      assert.match(turnProxy.token, /^[0-9a-f]{48}$/);
+      const proxyUrl = 'http://spar:' + turnProxy.token + '@127.0.0.1:' + turnProxy.port;
+      for (const key of ['HTTPS_PROXY', 'http_proxy']) assert.equal(captured.opts.env[key], proxyUrl, "spar's proxy with this turn's token, never the person's own");
       assert.ok(fs.lstatSync(launcher).isFile(), 'successful turn leaves a canonical regular file');
       fs.writeFileSync(launcher, 'invalid launcher');
       captured = null;
@@ -3760,13 +3794,14 @@ if (CODE_OK && process.platform === 'darwin') check('gemini-code', () => {
       fs.appendFileSync(path.join(repoDir, '.git', 'info', 'exclude'), '\n.fake-agy/\n');
       return dir;
     };
+    const AGY_PROGRAM = '--require ' + JSON.stringify(path.join(__dirname, 'fakes', 'agy-program.js'));
     if (probeSandbox.status === 0) {
       // Valid exact-version pass: fake Gemini edits a file, spar commits it, notice is shown, exact args match.
       writeGemPass('1.5.23');
       const agyState = agyStateIn(gRepo);
       const gemEnv = {
         HOME: gemHome, USERPROFILE: gemHome, FAKE_AGY_STATE: agyState,
-        GEMINI_API_KEY: 'strip-me', GOOGLE_API_KEY: 'strip-me', NODE_OPTIONS: '--no-deprecation', SSH_AUTH_SOCK: '/tmp/strip-me',
+        GEMINI_API_KEY: 'strip-me', GOOGLE_API_KEY: 'strip-me', NODE_OPTIONS: AGY_PROGRAM, SSH_AUTH_SOCK: '/tmp/strip-me',
         FAKE_AGY_TRY_GIT_WRITE: '1', FAKE_AGY_TRY_READ: codexSecret, FAKE_AGY_TRY_ESCAPES: '1',
       };
       gr = run(['--code', '--auto', '--turns', '4', '--right', 'gemini', 'add notes'], { cwd: gRepo, env: gemEnv });
@@ -3802,7 +3837,7 @@ if (CODE_OK && process.platform === 'darwin') check('gemini-code', () => {
       const dState = agyStateIn(dRepo);
       try {
         gr = run(['--code', '--auto', '--turns', '2', '--left', 'gemini', 'run curl'], {
-          cwd: dRepo, env: { HOME: gemHome, USERPROFILE: gemHome, FAKE_AGY_DENY: 'code', FAKE_AGY_STATE: dState },
+          cwd: dRepo, env: { HOME: gemHome, USERPROFILE: gemHome, NODE_OPTIONS: AGY_PROGRAM, FAKE_AGY_DENY: 'code', FAKE_AGY_STATE: dState },
         });
         // Denied every time: two resumes in the same conversation, then the turn ends and the match goes on.
         assert.strictEqual(gr.status, 0, gr.stderr);
@@ -3817,6 +3852,7 @@ if (CODE_OK && process.platform === 'darwin') check('gemini-code', () => {
           const fs = require('node:fs');
           const path = require('node:path');
           const { pinCli } = require('./lib/run');
+          require('./lib/run').pinnedScript = () => false;
           const { runGeminiCodeTurn } = require('./lib/agents');
           pinCli('agy');
           runGeminiCodeTurn({ prompt: 'hang', root: process.argv[1], home: process.env.HOME, timeoutMs: 1000 })

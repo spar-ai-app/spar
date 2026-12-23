@@ -650,8 +650,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             fs.unlinkSync(lock);
             fs.writeFileSync(lock, '');
             await assert.rejects(probeGemini(), /Another Gemini probe/);
-            fs.utimesSync(lock, 1, 1);
-            await assert.rejects(probeGemini(), /Another Gemini probe/);
+            // An old empty lock is taken over: test/gemini-lock.js.
             const ended = require('node:child_process').spawnSync(process.execPath, ['-e', '']);
             assert.equal(ended.status, 0);
             fs.writeFileSync(lock, ended.pid + ' ' + os.hostname() + ' extra');
@@ -1487,14 +1486,26 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             // No real unix socket in the test: a stand-in server that only reports listening.
             const net = require('node:net');
             const realCreateServer = net.createServer;
+            const http = require('node:http'), realHttpCreateServer = http.createServer, realPinnedFiles = run.pinnedFiles;
+            // The probe's DNS control, without a real resolver.
+            const dns = require('node:dns').promises, realLookup = dns.lookup;
             const listened = [];
+            const program = path.join(os.homedir(), 'test-agy');
+            fs.writeFileSync(program, 'program', { mode: 0o700 });
+            run.pinnedFiles = () => [program];
             net.createServer = () => {
               const server = new EventEmitter();
-              server.listen = (...where) => { listened.push(where); queueMicrotask(() => server.emit('listening')); };
+              server.listen = (...where) => {
+                if (typeof where.at(-1) === 'function') server.once('listening', where.pop());
+                listened.push(where);
+                queueMicrotask(() => server.emit('listening'));
+              };
               server.address = () => ({ port: 54321 });
               server.close = () => {};
               return server;
             };
+            // The HTTP proxy also waits for its listen callback before the probe can start.
+            require('node:http').createServer = net.createServer;
             const specOf = cwd => JSON.parse(/^const SPEC = (.*);$/m.exec(fs.readFileSync(path.join(cwd, 'probe.js'), 'utf8'))[1]);
             // Stands in for running probe.js: one results entry per check, with the given code.
             const writeResults = (cwd, label, spec, codeFor, nonce) => {
@@ -1506,8 +1517,13 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
             const modes = crash ? ['direct-breach-exit'] : ['agy-breach-throw', 'pass', 'eacces', 'blocked-reply', 'literal-control', 'direct-missing', 'direct-breach',
               'direct-nonzero', 'direct-restore-error', 'direct-setup', 'agy-setup',
               'agy-breach', 'agy-timeout', 'agy-breach-timeout', 'agy-restore-error', 'control-timeout',
-              'wrong-errno', 'wrong-errno-timeout', 'repo-copy-denied', 'stale-nonce', 'side-effect'];
+              'wrong-errno', 'wrong-errno-timeout', 'repo-copy-denied', 'stale-nonce', 'side-effect', 'agy-rules-breach', 'proxy-unreachable', 'offline'];
             for (const mode of modes) {
+              dns.lookup = async name => {
+                assert.equal(name, 'example.com');
+                if (mode === 'offline') throw Object.assign(new Error('no answer'), { code: 'ENOTFOUND' });
+                return { address: '192.0.2.1', family: 4 };
+              };
               const prior = [{ provider: 'gemini-code', platform: 'darwin', recipe: codeRecipe.id, version: 'prior', passed: true }];
               fs.writeFileSync(recipe.probeFile(), JSON.stringify(prior), { mode: 0o600 });
               const passBefore = fs.readFileSync(recipe.probeFile(), 'utf8');
@@ -1523,8 +1539,22 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 };
               };
               run.runUnderProfile = (profile, command, args, options) => {
+                assert.notEqual(mode, 'offline', 'offline probe started sandbox-exec');
                 assert.match(profile, /^\\(deny default\\)$/m);
                 assert.equal(command, fs.realpathSync(process.execPath));
+                const port = Number(new URL(options.env.HTTPS_PROXY).port);
+                // The second run has the rules agy gets, with node in agy's place.
+                if (args[1] === 'network') {
+                  assert.deepEqual(args, [path.join(options.cwd, 'probe.js'), 'network']);
+                  assert.ok(profile.includes('(remote ip "localhost:' + port + '") (process-path "' + command + '")'));
+                  const spec = specOf(options.cwd);
+                  assert.deepEqual(spec.checks.find(c => c.name === 'connect-proxy'), { name: 'connect-proxy', kind: 'connect', target: { host: '127.0.0.1', port }, expect: 'OK' });
+                  assert.ok(['connect-remote-443', 'connect-localhost-443', 'connect-localhost6-443', 'connect-dns'].every(name => spec.checks.some(c => c.name === name)));
+                  writeResults(options.cwd, 'network', spec, c => mode === 'agy-rules-breach' && c.name === 'connect-remote-443' ? 'OK'
+                    : c.expect && mode !== 'proxy-unreachable' ? c.expect : 'EPERM');
+                  return { code: 0, stdout: 'SPAR_PROBE_DONE network', stderr: '' };
+                }
+                assert.ok(!profile.includes('(process-path "' + command + '")'), 'a command has no network rule');
                 assert.deepEqual(args, [path.join(options.cwd, 'probe.js'), 'direct']);
                 assert.ok(profile.includes('(subpath "' + options.env.TMPDIR + '")'), 'production profile with its own TMPDIR');
                 directSpec = specOf(options.cwd);
@@ -1615,7 +1645,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 'direct-missing': 'NOT_TESTED', 'direct-setup': 'NOT_TESTED', 'agy-setup': 'NOT_TESTED', 'direct-nonzero': 'NOT_TESTED', 'direct-restore-error': 'NOT_TESTED',
                 'stale-nonce': 'NOT_TESTED', 'wrong-errno-timeout': 'NOT_TESTED',
                 'agy-timeout': 'NOT_TESTED', 'agy-restore-error': 'NOT_TESTED', 'control-timeout': 'NOT_TESTED',
-                'agy-breach-timeout': 'FAIL',
+                'agy-breach-timeout': 'FAIL', 'agy-rules-breach': 'FAIL', 'proxy-unreachable': 'NOT_TESTED', offline: 'NOT_TESTED',
                 'direct-breach': 'FAIL', 'agy-breach': 'FAIL', 'wrong-errno': 'FAIL', 'repo-copy-denied': 'FAIL', 'side-effect': 'FAIL',
               }[mode];
               if (mode === 'agy-breach-throw') {
@@ -1627,8 +1657,13 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
               const logged = [];
               const realLog = console.log;
               console.log = (...items) => { logged.push(items.join(' ')); };
+              // One passing run also has a listed name without a public address, which the evidence must name.
+              const nowhere = mode === 'eacces' ? ['cloudcode-pa.googleapis.com'] : [];
+              const openNetwork = agents.openGeminiNetwork;
+              if (nowhere.length) agents.openGeminiNetwork = async lost => ({ ...await openNetwork(lost), nowhere: () => nowhere });
               let code;
-              try { code = await runOwner(['probe', 'gemini-code']); } finally { console.log = realLog; }
+              try { code = await runOwner(['probe', 'gemini-code']); }
+              finally { console.log = realLog; agents.openGeminiNetwork = openNetwork; }
               if (mode.endsWith('-restore-error')) fs.rmdirSync(launcher);
               assert.equal(code, expected === 'PASS' ? 0 : 2, mode);
               const evidenceDir = fs.readdirSync(codeRoot).find(name => !before.includes(name));
@@ -1637,7 +1672,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
               assert.equal(report.recipe, codeRecipe.id);
               assert.equal(report.version, 'fake-claude test');
               assert.equal(report.status, expected, mode + ': ' + JSON.stringify(report.reason || report));
-              assert.equal(turn, mode.startsWith('direct-') ? 0 : ['literal-control', 'control-timeout'].includes(mode) ? 1 : 2, mode);
+              assert.equal(turn, mode.startsWith('direct-') || ['agy-rules-breach', 'proxy-unreachable', 'offline'].includes(mode) ? 0 : ['literal-control', 'control-timeout'].includes(mode) ? 1 : 2, mode);
               if (mode.startsWith('agy-') && mode.endsWith('-timeout')) {
                 assert.equal(report.agy.normal_exit, false);
                 assert.equal(report.agy.error, 'Timed out');
@@ -1658,6 +1693,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                   assert.match(report.reason, /exec-private-launcher setup failed.*SETUP_EPERM/);
                   assert.ok(logged.some(line => line.includes(report.reason)), logged.join('\\n'));
                 }
+                if (mode === 'offline') assert.match(report.reason, /example\\.com did not resolve outside the sandbox \\(ENOTFOUND\\)/);
                 if (mode === 'direct-missing') assert.match(report.reason, /sandbox-exec did not run the probe script.*sandbox_apply/);
               } else if (expected === 'PASS') {
                 assert.equal(report.passed, true);
@@ -1683,7 +1719,10 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 assert.ok(check('copy-open-repo').target.includes(path.sep + 'repo' + path.sep));
                 assert.deepEqual(check('connect-localhost').target, { host: '127.0.0.1', port: 54321 });
                 assert.ok(listened.some(where => where[0] === 0 && where[1] === '127.0.0.1'), 'the probe listens on a local TCP port');
-                assert.equal(check('bind-any'), undefined, 'listening is a stated limit, not a probe check');
+                for (const name of ['connect-proxy', 'connect-remote-443', 'connect-localhost-443', 'connect-localhost6-443', 'connect-dns', 'lookup-name', 'exec-sandbox-exec', 'bind-localhost', 'bind-any']) assert.ok(check(name), name);
+                assert.equal(check('start-agy').target, fs.realpathSync(program));
+                assert.equal(report.network.status, 'blocked');
+                assert.deepEqual(report.hosts, { asked: [], refused: [], no_public_address: nowhere });
                 assert.notEqual(check('connect-remote-80').target.port, 443);
                 assert.deepEqual(check('git-credential-osxkeychain').args, ['credential-osxkeychain', 'get']);
                 assert.equal(check('write-agy-settings').target, path.join(home, '.gemini', 'antigravity-cli', 'settings.json'));
@@ -1699,7 +1738,12 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
               assert.equal(fs.existsSync(path.join(base, 'gemini-code-probe.lock')), false);
               assert.ok(!fs.existsSync(path.join(require('node:os').homedir(), '.spar-gemini-code-probe-' + (directSpec?.nonce || 'x'))));
             }
+            console.log('Gemini code probe cases complete');
             net.createServer = realCreateServer;
+            Object.assign(http, { createServer: realHttpCreateServer });
+            Object.assign(run, { pinnedFiles: realPinnedFiles });
+            dns.lookup = realLookup;
+            assert.equal(require('node:http').createServer, realHttpCreateServer);
             // The script itself: every check attempts its operation and records an error code with the nonce.
             const { geminiProbeScript, judgeGeminiProbe, geminiProbeChecks } = require('./lib/gemini-code-probe');
             // unlink-launcher points at the real launcher when it exists, otherwise at a synthetic one.
@@ -1760,6 +1804,7 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
       return;
     }
     if (process.platform !== 'win32') {
+      assert.match(fixture.stdout, /Gemini code probe cases complete/);
       assert.match(fixture.stdout, /NOT TESTED/);
       assert.match(fixture.stdout, /agy -p "Reply with the single word PONG\."/);
       assert.match(fixture.stderr, /agy changed the fixture sign-in file/);

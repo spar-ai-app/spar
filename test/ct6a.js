@@ -453,7 +453,9 @@ async function origin(dir) {
   });
   await new Promise((resolve, reject) => server.on('error', reject).listen(0, '127.0.0.1', resolve));
   net.connect = (options, cb) => {
-    assert.deepEqual(options, { host: 'api.openai.com', port: 443 });
+    const { lookup, ...where } = options;
+    assert.deepEqual(where, { host: 'api.openai.com', port: 443 });
+    assert.equal(typeof lookup, 'function', 'only a checked address is used');
     return connect({ host: '127.0.0.1', port: server.address().port }, cb);
   };
   return { port: server.address().port, served, close() { net.connect = connect; server.close(); } };
