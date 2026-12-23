@@ -27,6 +27,9 @@
 - `--keep-keys` works for code matches only. A chat match that should use API keys from your shell needs `--use-api-keys`, so a subscription match never turns into a paid one by accident.
 - The budget ledger reads the time after it gets its lock, so a call that waited past its deadline is refused.
 - A budget scope that is over one of its caps refuses every new call, also when the call names only other units.
+- Gemini code turns on macOS reach only Gemini's model service and Google sign-in, not your local network, this Mac or other sites. spar checks the name and address of each connection, not the requests inside it. The commands and tests they run have no network. An `agy` on your PATH that is a script is refused: put the real program first. Run `spar runs probe gemini-code` once before the next Gemini code match, because earlier passes no longer count.
+- A spar process that was killed while saving a refreshed Gemini sign-in no longer blocks the next one. Before, the lock stayed for 30 minutes, or for good. A process suspended while it takes that lock no longer ends up sharing it.
+- A Gemini code turn whose local proxy stopped always fails now, even when `agy` still exited normally with an answer.
 
 - The hub now opens when another process removes SQLite helper files on macOS, Linux or Windows. Windows reuses recent permission checks for unchanged files.
 

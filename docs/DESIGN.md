@@ -15,6 +15,35 @@
 - The check counts as unfinished from before the branch moves until the branch is seen at the new commit, also when Git reports an error after it moved the branch.
 - A check that did not finish counts as unsafe: no artifacts, and the report says so in place of the merge command. If spar refuses a filter it has not looked at the folder, so there are no artifacts either. A stop keeps its exit code when the check did not finish.
 - Tests in test/untracked-guard.js and test/code-worktrees.js cover history, reports, stops, late commits, clean filters, submodules, draft text, draft sizes, blank files, line ends, limits and timer cleanup. No data changes. Revert to roll back.
+## 2026-12-22 Gemini locks after a killed process
+
+`lockGeminiFile` guards the saved Gemini sign-in and the Gemini probe. The same code runs for the terminal, the desktop connector, phone and web runs, and the PC, so each point holds on all of them.
+
+- A lock whose owner process on this computer is gone is taken over at once. A live owner, an owner on another computer and a new lock without an owner stay busy.
+- A lock appears complete: spar writes the owner to a pending file and links it into place, as the agy launcher lock does. A process suspended before the link holds nothing. The folder must be on a file system with hard links.
+- Only an older version of spar leaves a lock without an owner, when it is killed before it writes its number. Such a lock is taken over after 30 minutes. An older version suspended for that long at exactly that point can still hold the lock together with a newer one.
+- A recovery creates a unique folder inside `.recovering` before inspecting the lock. After one minute, another process may remove that marker only if the owner on this computer has exited. Only an empty recovery folder can be removed. A live owner keeps the lock even if suspended just before removal.
+- Not covered: after a restart, another program can have the number of the killed owner. The lock then stays busy until that program ends or the file is deleted (BUGS.md). The same holds for a recovery marker with a reused number or from another computer, until the `.recovering` folder is deleted.
+
+Not changed: `geminiConnectorHome` refuses a home that already exists. Both callers give it a new scratch folder each time and remove it afterwards, so a retry never sees a half built one, and refusing keeps foreign files out of the turn. Test: `test/gemini-lock.js` (part `gemini-lock`).
+
+## 2026-12-22 Gemini code turns: network limits
+
+**Problem.** On macOS every process of a Gemini code turn could reach any host on TCP 443, this Mac and the local network included, and could listen on every address. DNS was open to all of them.
+
+**Design.** spar runs a proxy (`lib/egress-proxy.js`) for each turn. It passes on only `manifest.gemini`: `daily-cloudcode-pa.googleapis.com` and `cloudcode-pa.googleapis.com` (the model service agy uses) and `oauth2.googleapis.com` (its sign-in), on port 443, with the TLS server name checked. The proxy looks the name up itself and refuses an address that is not public; a failed turn names the host. It serves only requests with the turn's random token and lists only those. It checks the connection's name and address, not the requests inside it. The owner's proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, `NODE_USE_ENV_PROXY`) reach neither the turn nor spar's proxy. An agy that is a script is refused before the match, because the rule below names one program. In the sandbox profile only the pinned agy program, by its real path, may connect to that one local port, listen, and use the TLS and network configuration services. The commands and tests agy runs have no network, DNS or listening port, and cannot start agy.
+
+**What macOS cannot limit.** agy must listen on localhost to start. Every sandbox rule that allows this also allows all addresses (measured on Darwin 25), so agy itself can open a port other devices reach. The commands it runs cannot. agy can read its own sign-in token and most of the home folder, and what it reads can go to Google. The notice, README and decision 42 say this.
+
+| Surface | Must hold |
+| --- | --- |
+| Terminal on the Mac | A Gemini code match works after `spar runs probe gemini-code` passes at probe revision 9. An earlier pass no longer counts. A refused host is named when agy fails. |
+| Desktop connector, phone and web | Gemini code turns stay refused there, as before. Gemini chat turns do not change. |
+| PC (Windows) and Linux | Gemini code turns stay refused ("macOS only"). |
+
+**Tests.** `test/gemini-network.js` (part `gemini-network`): the proxy refuses requests without the token, other hosts, other ports, addresses and names that resolve to a private address. Under the real sandbox a stand-in agy reaches only the proxy and its command gets EPERM for every target. The proxy ends with the turn, and its loss fails the turn even when agy still exits normally. A command cannot start agy or a second `sandbox-exec`, and a name lookup gets no answer. All of it runs again with the owner's proxy variables set to a listener that must stay silent. `test/connector-probe.js`: the probe fails when either rule set leaks and is not tested when the proxy is out of reach.
+
+**Next piece.** The same allowlist for Gemini, Claude and Codex chat turns needs the confined player users (CT-6a-2) and their live gate.
 
 ## 2026-12-22 Windows files that disappear during permission checks
 
