@@ -147,6 +147,29 @@ async function fixture() {
     } finally { global.setTimeout = originalTimer; }
   }
 
+  global.fetch = async () => new Response(unfinishedEvent);
+  const dropped = await player(id).play({ prompt: 'Question' });
+  assert.match(dropped.warnings.join(' '), /stopped before finishing/);
+
+  // A timeout before the finish reason is reported, and the fragment is not returned.
+  for (const [delay, reason] of [[budget.requestTimeout, /request timed out/], [120_000, /stopped sending data/]]) {
+    const originalTimer = global.setTimeout;
+    let expire, stream, chunks = 0;
+    global.setTimeout = (fn, ms, ...args) => {
+      if (ms === delay) expire = fn;
+      return originalTimer(fn, ms, ...args);
+    };
+    global.fetch = async () => new Response(new ReadableStream({ start(body) {
+      stream = body;
+      body.enqueue(Buffer.from(unfinishedEvent));
+    } }));
+    try {
+      await assert.rejects(player(id).play({ prompt: 'Question', onOutput: () => {
+        if (++chunks === 2) queueMicrotask(() => { expire(); stream.error(new Error('Fixture connection closed')); });
+      } }), error => reason.test(error.message) && !error.partialText);
+    } finally { global.setTimeout = originalTimer; }
+  }
+
   const before = spent();
   global.fetch = async () => new Response(textEvent + usageEvent(65536, 1));
   const overrun = await player(id).play({ prompt: 'Question' });

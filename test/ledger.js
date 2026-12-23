@@ -387,6 +387,13 @@ process.stdout.write(String(won));`;
     await runBudget(['show', 'cli-root', '--json'], line => said.push(line));
     assert.equal(JSON.parse(said[0]).units.usd.cap, 2.5e9);
     await assert.rejects(runBudget(['scope', 'add', 'x', '--until', '2027-01-31', '--bogus', '1']), /Unknown option --bogus/);
+    for (const bad of ['2027-13-01', '2027-01-32', '2027-02-30T00:00:00Z', '2027-13-01T00:00+01:00']) {
+      assert.throws(() => parseDate(bad), /^Error: Dates look like/);
+    }
+    said.length = 0;
+    await runBudget(['scope', 'add', 'cli-large', '--until', new Date(until).toISOString(), '--cap', 'usd=9007199.254740990'], line => said.push(line));
+    assert.match(said.join('\n'), /usd: cap \$9007199\.25474099,/);
+    ok('spar budget refuses dates that do not exist and displays large usd amounts exactly');
     process.env.SPAR_RUN_MARKER = 'anything';
     try { await assert.rejects(runBudget(['list']), /cannot be used from inside a spar run/); }
     finally { delete process.env.SPAR_RUN_MARKER; }

@@ -457,6 +457,8 @@ module.exports = async function testPongAnim(ok) {
       assert.ok(!out.includes('\x1b[31m'), 'Embedded ANSI stripped from step text');
     }
   }
+  const turned = frame({ ...widthState, step: 'Reading \u{61c}maple.js' }, 0, { columns: 80, tier: 'braille', color: 'none' });
+  assert.ok(turned.includes('Reading maple.js'), JSON.stringify(turned));
   const progress = 'Qwen is thinking (about 22045 tokens, 360 s)';
   const localLine = frame({ name: 'Qwen', step: progress, fullStep: true }, 360000, { columns: 80 });
   assert.ok(localLine.endsWith(progress), localLine);

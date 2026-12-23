@@ -189,6 +189,11 @@ module.exports = function checkActive(ok, run) {
   const one = registerMatch(['codex']);
   const two = registerMatch(['codex', 'gemini']);
   try {
+    const deniedUptime = child(`
+      require('node:os').uptime = () => { throw new Error('uptime unavailable'); };
+      console.log(require(${JSON.stringify(activeModule)}).activeMatches().length);
+    `);
+    assert.equal(deniedUptime.stdout.trim(), '2', deniedUptime.stderr);
     const records = activeMatches();
     assert.equal(records.length, 2);
     assert.ok(records.every(record => record.pid === process.pid && record.mode === 'chat' && Date.parse(record.started_at)));
@@ -307,4 +312,128 @@ module.exports = function checkActive(ok, run) {
   }
   assert.deepEqual(activeMatches(), []);
   ok('code matches refuse another process in the same repo and allow a different folder');
+
+  // After a suspend, a process's own uptime can be shorter than the age of its live record.
+  const suspended = child(`
+    require('node:os').uptime = () => 3600;
+    process.uptime = () => 0;
+    require('node:fs').writeFileSync(require('node:path').join(${JSON.stringify(dir)}, process.pid + '-${randomUUID()}.json'),
+      JSON.stringify({ pid: process.pid, started_at: new Date(Date.now() - 60000).toISOString(), players: ['codex'] }));
+    console.log(require(${JSON.stringify(activeModule)}).activeMatches().length);
+  `);
+  assert.equal(suspended.stdout.trim(), '1', suspended.stderr);
+  assert.deepEqual(activeMatches(), []);
+
+  // The clock jumps two hours ahead while the match runs.
+  const clockJump = child(`
+    const os = require('node:os');
+    os.uptime = () => 100;
+    const active = require(${JSON.stringify(activeModule)});
+    active.registerMatch(['codex']);
+    os.uptime = () => 130;
+    const now = Date.now;
+    Date.now = () => now() + 7200000;
+    console.log(active.activeMatches().length, active.activeMatches().length);
+  `);
+  assert.equal(clockJump.stdout.trim(), '1 1', clockJump.stderr);
+  assert.deepEqual(activeMatches(), []);
+  ok('a live match survives a forward clock change');
+
+  // Linux names each boot, so a reboot is seen even when the new uptime is longer.
+  const bootIds = child(`
+    const fs = require('node:fs');
+    const os = require('node:os');
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    let boot = 'boot-one';
+    const readFileSync = fs.readFileSync;
+    fs.readFileSync = (file, ...args) => file === '/proc/sys/kernel/random/boot_id' ? boot + '\\n' : readFileSync(file, ...args);
+    os.uptime = () => 100;
+    const active = require(${JSON.stringify(activeModule)});
+    active.registerMatch(['codex']);
+    os.uptime = () => 50;
+    const same = active.activeMatches().length;
+    boot = 'boot-two';
+    os.uptime = () => 5000;
+    console.log(same, active.activeMatches().length);
+  `);
+  assert.equal(bootIds.stdout.trim(), '1 0', bootIds.stderr);
+  ok('a changed boot ID drops an old record, and an unchanged one keeps it');
+
+  const reused = path.join(dir, `${process.pid}-${randomUUID()}.json`);
+  const beforeBoot = JSON.stringify({ pid: process.pid, started_at: '2000-01-01T00:00:00.000Z', uptime: 100, players: ['codex'] });
+  fs.writeFileSync(reused, beforeBoot);
+  const rebooted = child(`
+    require('node:os').uptime = () => 20;
+    console.log(require(${JSON.stringify(activeModule)}).activeMatches().length);
+  `);
+  assert.equal(rebooted.stdout.trim(), '0', rebooted.stderr);
+  assert.equal(fs.existsSync(reused), false);
+  fs.writeFileSync(reused, beforeBoot);
+  const originalUptime = os.uptime;
+  try {
+    os.uptime = () => 20;
+    assert.deepEqual(activeMatches(), []);
+  } finally { os.uptime = originalUptime; }
+  assert.equal(fs.existsSync(reused), false);
+  ok('a record from before the last boot is dropped even when its process id is live');
+
+  // A stand-in for damaged permissions, so the check also runs on Windows and as root.
+  const damaged = path.join(dir, `${process.pid}-${randomUUID()}.json`);
+  fs.writeFileSync(damaged, JSON.stringify({ pid: process.pid, players: ['codex'] }));
+  const { readFileSync, chmodSync } = fs;
+  let denied = true;
+  let repairable = true;
+  try {
+    fs.readFileSync = (file, ...args) => {
+      if (file === damaged && denied) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+      return readFileSync(file, ...args);
+    };
+    fs.chmodSync = (file, mode) => {
+      if (file === damaged && repairable) {
+        assert.ok(mode & 0o400);
+        denied = false;
+      }
+      return chmodSync(file, mode);
+    };
+    assert.deepEqual(activeMatches().map(record => record.players), [['codex']]);
+    denied = true;
+    repairable = false;
+    assert.throws(() => activeMatches(), { code: 'EACCES' });
+  } finally {
+    Object.assign(fs, { readFileSync, chmodSync });
+    fs.rmSync(damaged, { force: true });
+  }
+  ok('an unreadable record gets owner read permission back, and still refuses when it cannot');
+
+  // Both children pause after publishing until the other has published too, or for two seconds.
+  const race = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-active-race-'));
+  try {
+    assert.equal(spawnSync('git', ['init', '-q', race]).status, 0);
+    const racer = `
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const [repo, mine, theirs] = process.argv.slice(1);
+      const rename = fs.renameSync;
+      fs.renameSync = (from, to) => {
+        rename(from, to);
+        if (!String(to).endsWith('.json')) return;
+        fs.writeFileSync(path.join(repo, mine), '');
+        const end = Date.now() + 2000;
+        const sleep = new Int32Array(new SharedArrayBuffer(4));
+        while (!fs.existsSync(path.join(repo, theirs)) && Date.now() < end) Atomics.wait(sleep, 0, 0, 10);
+      };
+      require(${JSON.stringify(activeModule)}).registerMatch(['codex'], repo);
+      setTimeout(() => {}, 4000);
+    `;
+    const both = child(`
+      const { spawn } = require('node:child_process');
+      const start = names => new Promise(resolve => {
+        const racer = spawn(process.execPath, ['-e', ${JSON.stringify(racer)}, ${JSON.stringify(race)}, ...names]);
+        racer.on('close', resolve);
+      });
+      Promise.all([start(['one', 'two']), start(['two', 'one'])]).then(codes => console.log(codes.sort().join()));
+    `, {}, 30_000);
+    assert.equal(both.stdout.trim(), '0,1', both.stderr);
+  } finally { fs.rmSync(race, { recursive: true, force: true }); }
+  ok('of two code matches started together in one repo, exactly one starts');
 };

@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- Desktop connector replies escape terminal controls while keeping the original values.
+- Remote worker messages and tool diagnostics filter terminal controls.
+- Live steps stop at 110 columns and long Gemini commands keep emoji whole.
+- Match notices and errors fit narrow terminals. Report commands and proposed diffs are never cut or broken into separate lines.
+- The report shows no commands to copy when the folder or a branch name has a control character.
+- Text from a model, tool or file can no longer forge or hide terminal output with escape codes or carriage returns.
+- A local player name with DEL or a C1 control character is refused.
+- A very long local player name is cut in the banner, turn card and score lines.
+- Long step lines are cut to the terminal. Pipes and logs keep live step lines whole, and long names and steps in cards continue on the next line.
+- Chinese, Japanese, Korean and emoji text is cut by its width, never through a character.
+- The banner, turn card, score and step lines fit terminals narrower than 110 columns.
+- `spar hub sync now` and `spar hub sync compact` exit with code 2 when a recorded sync key could not be removed.
+- Saving an app chat now counts messages that reuse an ID for different text (`same_id_different_text`) instead of only saving fewer.
+- `spar remote doctor` no longer calls public HTTPS ready when the host answers with an error page.
+- Commit messages and later findings also redact home paths written with `..` and Windows network share paths.
+- OpenAI API and Gemini API replies that end without a finish reason now carry a warning, and a request that times out before then is an error.
+- Gemini CLI chat capture puts a blank line where an image or file was between two parts of a message.
+- Match registration handles missing read permission and unavailable system uptime, and drops records known to predate boot. A clock change does not drop a running match.
+- Two code matches started together in one folder no longer both refuse.
+- `spar keys set` and `spar keys set-url` give the usage line for an invalid local key alias.
+- `spar budget` shows large dollar amounts exactly and refuses dates that do not exist.
+- Two lockdown probes finishing together no longer overwrite each other's results.
+- The connection error log separates partial lines and reports a failed write if it cannot lock the log.
+- On Windows, a sync worker notices a deleted or damaged sync key file instead of using its cached key.
+- Device pairing now stops on both sides after a wrong fingerprint or Ctrl C, even during a prompt, and grants only after the joining device confirms. Update both devices before pairing: a current device refuses an older one at once and says to update.
+- On Windows, stopping a turn also stops the first-time build of the connector process guard.
 - When the terminal closes while spar is writing to it, spar saves the match, stops the players and puts a scoped code turn back, even if the write fails before the hangup signal arrives. This covers macOS and Linux. Windows ends a program itself when its console closes, and that is unchanged.
 - During a code match the `agy usage` reads and the reviewer's version check run without the project's folders on PATH, and usage reads without loader variables.
 - A local player's draft with a named reviewer is no longer refused as a player that cannot edit files.

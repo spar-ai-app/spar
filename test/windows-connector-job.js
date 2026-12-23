@@ -36,7 +36,7 @@ module.exports = async function testWindowsConnectorJob(ok) {
     spawns.push({ command, args, options, script, proc });
     if (script.includes('Add-Type')) {
       if (buildStatus === 0) fs.writeFileSync(/-OutputAssembly '([^']+)'/.exec(script)[1], 'fixture assembly');
-      setImmediate(() => close(buildStatus));
+      if (buildStatus !== null) setImmediate(() => close(buildStatus));
       return proc;
     }
     proc.stdout = new PassThrough();
@@ -143,6 +143,17 @@ module.exports = async function testWindowsConnectorJob(ok) {
     assert.equal(fs.existsSync(dll), false);
     assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.dll')), []);
     ok('Windows connector guard compiles once into private spar data, loads per turn and refuses ACL, build and ready failures');
+
+    // A build that is still running when the turn stops is killed.
+    spawns.length = 0;
+    buildStatus = null;
+    const stopped = fakeChild();
+    const guard = job.guardWindowsConnector(stopped, home, 1, 2);
+    guard.stop();
+    assert.equal(await guard.done, false);
+    assert.equal(spawns.length, 1);
+    assert.equal(spawns[0].proc.killed, true);
+    ok('Windows connector guard kills a build that is still running when the turn stops');
   } finally {
     job.limits.ready = readyLimit;
     players.privateWindowsAcl = acl;

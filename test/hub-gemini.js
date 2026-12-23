@@ -168,6 +168,12 @@ module.exports = function testGemini(ok) {
         { sessionUpdate: 'tool_call_update', content: [] }, text('agent_message_chunk', 'd'), text('user_message_chunk', 'e')]),
       [{ role: 'user', text: 'ab' }, { role: 'assistant', text: 'c\n\nd' }, { role: 'user', text: 'e' }]);
 
+      const image = { sessionUpdate: 'agent_message_chunk', content: { type: 'image', data: '' } };
+      assert.deepEqual(joinUpdates([text('agent_message_chunk', 'a'), image, text('agent_message_chunk', 'b')]),
+        [{ role: 'assistant', text: 'a\n\nb' }]);
+      assert.deepEqual(joinUpdates([text('agent_message_chunk', 'a'), { ...image, sessionUpdate: 'user_message_chunk' },
+        text('agent_message_chunk', 'b')]), [{ role: 'assistant', text: 'a\n\nb' }]);
+
       const db = openHub(path.join(root, 'hub'));
       const acpLog = path.join(state, 'agy-acp.log');
       const calls = () => fs.existsSync(acpLog) ? fs.readFileSync(acpLog, 'utf8').trim().split('\n').map(JSON.parse) : [];

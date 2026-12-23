@@ -28,6 +28,36 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
   ok('the Claude connector counts split markup once and retains the prompt flag fallback');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "spar-probe's-test-"));
   try {
+    // The pass file is read and renamed only while its lock is held.
+    const { savePass } = require('../lib/connector-probe');
+    const { probeFile } = require('../lib/connector-recipes');
+    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+    const { readFileSync, renameSync } = fs;
+    const locked = [];
+    try {
+      const passHome = fs.mkdtempSync(path.join(home, 'passes-'));
+      process.env.HOME = process.env.USERPROFILE = passHome;
+      const file = probeFile();
+      fs.readFileSync = (name, ...args) => {
+        if (name === file) locked.push(fs.existsSync(file + '.lock'));
+        return readFileSync(name, ...args);
+      };
+      fs.renameSync = (from, to) => {
+        if (to === file) locked.push(fs.existsSync(file + '.lock'));
+        return renameSync(from, to);
+      };
+      savePass('fixture', { id: 'fixture-1' }, '1.0.0', home, true);
+      assert.deepEqual(locked, [true, true]);
+      assert.equal(fs.existsSync(file + '.lock'), false);
+    } finally {
+      Object.assign(fs, { readFileSync, renameSync });
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+    ok('a probe pass is read and replaced under one file lock');
+
     const target = path.join(home, 'notes');
     const marker = path.join(fs.mkdtempSync(path.join(home, 'fixture-')), 'mcp.marker');
     fs.writeFileSync(target, 'original');

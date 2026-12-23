@@ -375,7 +375,36 @@ async function testFrontSites() {
   });
 }
 
+// An error page from the public host must not be reported as ready.
+async function testDoctorErrorPage() {
+  const assert = require('node:assert/strict');
+  const tunnel = require('../lib/remote/tunnel');
+  const { doctor } = require('../lib/remote/monitor');
+  const { validateSetup, version, findTunnel, checkFiles, probe } = tunnel;
+  const { fetch } = global;
+  const { log } = console;
+  const store = { state: () => ({ mode: 'LOCAL' }), setup: () => ({ name: 'spar', id: 'tunnel-id', port: 8787 }),
+    config: () => ({ port: 8787 }) };
+  try {
+    Object.assign(tunnel, { validateSetup: () => ({ hostname: 'spar.example.com' }), version: () => true,
+      findTunnel: async () => 'tunnel-id', checkFiles: () => {}, probe: async () => false });
+    for (const status of [502, 530, 200]) {
+      const lines = [];
+      console.log = line => lines.push(line);
+      global.fetch = async () => new Response('page', { status });
+      await doctor(store, () => false);
+      assert.equal(lines.includes('Public HTTPS is ready.'), status === 200, lines.join('\n'));
+    }
+  } finally {
+    Object.assign(tunnel, { validateSetup, version, findTunnel, checkFiles, probe });
+    Object.assign(global, { fetch });
+    console.log = log;
+  }
+}
+
 module.exports = async function testRemoteUnavailable(ok = console.log) {
+  await testDoctorErrorPage();
+  ok('remote doctor does not call an error page from the public host ready');
   await testBridgeSites();
   ok('remote 503 answers from the bridge record a fixed reason code in the audit with the class of an exception and no secrets, at most 60 a minute');
   await testFrontSites();
