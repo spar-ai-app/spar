@@ -1,0 +1,335 @@
+'use strict';
+
+// History and memory searches run in a child process: nothing else waits for them, they stop at the
+// limit, and they see exactly what their server sees. Runs in its own process. All data is made up.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+const { Readable } = require('node:stream');
+const { spawn, spawnSync } = require('node:child_process');
+const { createInterface } = require('node:readline');
+const { setTimeout: delay } = require('node:timers/promises');
+
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'spar-search-apart-')));
+process.env.HOME = process.env.USERPROFILE = root;
+let remoteClient;
+require('../lib/remote/oauth').createOAuth = () => ({ authenticate: () => remoteClient, challenge: 'Bearer', handle: () => {}, sync: () => {} });
+const { attachBridge } = require('../lib/remote/bridge');
+const { storage } = require('../lib/remote/state');
+const { openHub, addAccount, addProject, grant } = require('../lib/hub/store');
+const { createTools } = require('../lib/hub/mcp-tools');
+const { searchMessages } = require('../lib/hub/search');
+const searchProcess = require('../lib/hub/search-process');
+const { initialize, runScope, setRunsEverywhere } = require('../lib/hub/runs');
+const recall = require('../lib/hub/recall');
+
+const BIN = path.join(__dirname, '..', 'bin', 'spar.js');
+const HOOK = require.resolve('./fakes/slow-search');
+const gate = path.join(root, 'gate');
+const hub = path.join(root, '.spar', 'hub');
+const flags = process.execArgv.filter(arg => arg === '--experimental-sqlite');
+const date = '2026-12-01T10:00:00.000Z';
+const ok = line => console.log(line);
+
+const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const closed = () => { fs.rmSync(gate, { force: true }); fs.rmSync(gate + '.pid', { force: true }); };
+const open = () => fs.writeFileSync(gate, '');
+// The process ID of a search child that is now inside its blocked statement.
+async function blocked() {
+  for (let i = 0; i < 1000; i++) {
+    const pid = Number(fs.existsSync(gate + '.pid') && fs.readFileSync(gate + '.pid', 'utf8'));
+    if (pid) return pid;
+    await delay(10);
+  }
+  assert.fail('The search did not reach its statement.');
+}
+const soon = async (promise, what) => {
+  const started = Date.now();
+  const value = await Promise.race([promise, delay(5000, null, { ref: false }).then(() => assert.fail(what + ' waited'))]);
+  assert.ok(Date.now() - started < 1000, `${what} took ${Date.now() - started} ms`);
+  return value;
+};
+const body = result => result.isError ? { error: result.content[0].text } : JSON.parse(result.content[0].text);
+
+function seed() {
+  const db = openHub(hub);
+  const reader = addAccount(db, 'local', 'Reader');
+  const phone = addAccount(db, 'remote', 'Phone');
+  const other = addAccount(db, 'claude-code', 'Coder');
+  const garden = addProject(db, 'Garden');
+  const shed = addProject(db, 'Shed');
+  const attic = addProject(db, 'Attic');
+  for (const project of [garden, shed]) for (const account of [reader, phone]) grant(db, account, project);
+  grant(db, other, attic);
+  const add = (id, project, { released = true, localOnly = false, account = reader, content } = {}) => {
+    db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?, ?)').run(id, project, 'Title ' + id, date, date);
+    db.prepare(`INSERT INTO conversation_segments (id, conversation_id, provider_account_id, native_id, imported_from, created_at)
+      VALUES (?, ?, ?, ?, 'app-export.json', ?)`).run(id, id, account, id, date);
+    db.prepare(`INSERT INTO messages (id, segment_id, position, role, content, created_at) VALUES (?, ?, 0, 'user', ?, ?)`)
+      .run(id, id, content ?? `marigold notes ${id} ` + 'marigold '.repeat(id.length % 4), date);
+    db.prepare('INSERT OR REPLACE INTO history_trust VALUES (?, ?, ?)').run(id, 'synthetic', released ? 'released' : 'quarantined');
+    if (localOnly) db.prepare('INSERT INTO local_only_messages VALUES (?)').run(id);
+    db.prepare(`INSERT INTO memory_entries (id, project_id, scope, kind, status, content, source_message_id, created_at, updated_at)
+      VALUES (?, ?, 'project', 'fact', ?, ?, ?, ?, ?)`).run('m-' + id, project, released ? 'verified' : 'pending', `marigold fact ${id}`, id, date, date);
+  };
+  for (let i = 0; i < 6; i++) add('garden-' + i, garden);
+  add('shed-released', shed, { account: other });
+  add('shed-held', shed, { released: false });
+  add('garden-local', garden, { localOnly: true });
+  add('attic-hidden', attic, { account: other });
+  add('one-tulip', garden, { content: 'a single tulip note' });
+  return { db, reader, phone, garden, shed };
+}
+
+// The remote server of a private bridge, in this process, with the owner's selection when given.
+function phoneServer(db, phone) {
+  const activation = { mode: 'PRIVATE', run: 'test-run', pid: process.pid, dir: hub, port: 1 };
+  remoteClient = { id: phone, approved: true, revoked: false, images: false, last_used: new Date().toISOString() };
+  const store = { state: () => ({ ...activation }), lock: work => work(), config: () => ({ clients: [remoteClient] }),
+    saveConfig() {}, audit() {} };
+  const server = new EventEmitter();
+  attachBridge(server, { activation, db, identity: null, store, issuer: 'https://bridge.test', local: 'http://127.0.0.1:1',
+    print() {}, checkPrivate() {}, stops: new Set() });
+  let next = 0;
+  const send = (method, params) => new Promise(resolve => {
+    const req = Readable.from([Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: ++next, method, params }))]);
+    Object.assign(req, { url: '/mcp', method: 'POST', complete: true,
+      headers: { host: 'bridge.test', 'content-type': 'application/json', authorization: 'Bearer test' } });
+    const res = new EventEmitter();
+    res.writeHead = () => {};
+    res.end = text => { res.writableEnded = true; resolve(JSON.parse(text)); res.emit('finish'); };
+    res.destroy = () => resolve({});
+    server.emit('request', req, res);
+  });
+  const tool = async (name, args) => body((await send('tools/call', { name: 'spar_' + name, arguments: args })).result);
+  return { send, tool };
+}
+
+// A spar mcp server over stdio, as a desktop app or a recall player runs it.
+function desktop(args, env) {
+  const child = spawn(process.execPath, [...flags, '--require', HOOK, BIN, 'mcp', ...args],
+    { env: { ...process.env, SPAR_HUB_DIR: hub, SPAR_TEST_GATE: gate, ...env }, stdio: ['pipe', 'pipe', 'inherit'] });
+  const waiting = new Map();
+  const order = [];
+  createInterface({ input: child.stdout }).on('line', line => {
+    const reply = JSON.parse(line);
+    order.push(reply.id);
+    waiting.get(reply.id)?.(reply);
+  });
+  let next = 0;
+  const send = (method, params) => new Promise(resolve => {
+    waiting.set(++next, resolve);
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: next, method, params }) + '\n');
+  });
+  const tool = async (name, args) => body((await send('tools/call', { name: 'spar_' + name, arguments: args })).result);
+  const end = () => new Promise(resolve => { child.once('close', resolve); child.stdin.end(); });
+  return { send, tool, end, ready: () => send('initialize', { protocolVersion: '2025-06-18' }) };
+}
+
+(async () => {
+  const { db, reader, phone, garden, shed } = seed();
+  try {
+    const query = { query: 'marigold' };
+    const inline = (account, options) => {
+      const tools = createTools(db, db.prepare('SELECT * FROM provider_accounts WHERE id = ?').get(account), options);
+      return (name, args) => tools.get('spar_' + name).run(args);
+    };
+    const local = inline(reader, {});
+    const apart = inline(reader, { apart: {} });
+
+    // Totals: exact when every hit fits, null with has_more when not. Nothing is counted.
+    const all = local('search_history', { ...query, limit: 100 });
+    assert.deepEqual([all.total, all.has_more], [all.items.length, false]);
+    const first = local('search_history', { ...query, limit: 3 });
+    assert.deepEqual([first.items.length, first.total, first.has_more], [3, null, true]);
+    const last = local('search_history', { ...query, limit: 3, offset: all.total - 2 });
+    assert.deepEqual([last.items.length, last.total, last.has_more], [2, all.total, false]);
+    const exactly = local('search_history', { ...query, limit: all.total });
+    assert.deepEqual([exactly.total, exactly.has_more], [all.total, false]);
+    const past = local('search_history', { ...query, offset: 500 });
+    assert.deepEqual([past.items.length, past.total, past.has_more], [0, null, false]);
+    assert.equal(local('search_history', { query: 'nothingatall' }).total, 0);
+    ok('search totals are exact when every hit fits and null when more follow');
+
+    // Same hits and order apart as in the server's own connection, on every view of the hub.
+    for (const name of ['search_history', 'search_memory']) {
+      for (const args of [query, { ...query, project: 'Shed' }, { ...query, limit: 3, offset: 2 }]) {
+        assert.deepEqual(await apart(name, args), local(name, args), name);
+      }
+    }
+    assert.ok(all.items.some(item => item.message_id === 'garden-local'));
+    assert.ok(all.items.some(item => item.message_id === 'shed-held' && item.trust === 'quarantined'));
+    assert.ok(!all.items.some(item => item.message_id === 'attic-hidden'));
+    ok('searches run apart give the same hits in the same order');
+
+    // A private bridge narrowed to one project: the child is narrowed the same way.
+    const store = storage();
+    const { db: selected } = store.openPrivate(hub, garden, false, true, false);
+    const phoneTools = createTools(selected, selected.prepare('SELECT * FROM provider_accounts WHERE id = ?').get(phone), { remote: true });
+    const server = phoneServer(selected, phone);
+    const onPhone = await server.tool('search_history', { ...query, limit: 100 });
+    assert.deepEqual(onPhone, JSON.parse(JSON.stringify(phoneTools.get('spar_search_history').run({ ...query, limit: 100 }))));
+    assert.deepEqual(onPhone.items.map(item => item.message_id).sort(), Array.from({ length: 6 }, (_, i) => 'garden-' + i));
+    const memory = await server.tool('search_memory', query);
+    assert.ok(memory.items.length && memory.items.every(item => item.project === 'Garden' && item.status === 'verified'));
+    selected.close();
+    ok('the remote server keeps the owner selection, local-only and held rules apart');
+
+    // The remote server answers everything else while a search is stuck in one SQLite statement.
+    const phoneView = phoneServer(db, phone);
+    process.env.SPAR_TEST_GATE = gate;
+    searchProcess.settings.execArgv = ['--require', HOOK];
+    searchProcess.settings.ms = 2500;
+    closed();
+    const started = Date.now();
+    const slow = phoneView.tool('search_history', query);
+    const pid = await blocked();
+    await soon(phoneView.send('ping', {}), 'ping');
+    assert.ok((await soon(phoneView.tool('list_projects', {}), 'list_projects')).items.length);
+    assert.equal((await soon(phoneView.tool('search_memory', query), 'second search')).error, searchProcess.busy);
+    assert.equal((await slow).error, searchProcess.timedOut);
+    assert.ok(Date.now() - started >= 2500);
+    assert.equal(alive(pid), false);
+    ok('a stuck remote search blocks nothing, a second one is busy, and the limit ends its process');
+    open();
+    assert.ok((await phoneView.tool('search_history', query)).items.length);
+    ok('the next search works');
+
+    searchProcess.settings.ms = 10_000;
+    closed();
+    const revoked = phoneView.tool('search_history', query);
+    await blocked();
+    db.prepare('DELETE FROM access_grants WHERE provider_account_id = ? AND project_id = ?').run(phone, shed);
+    open();
+    const late = await revoked;
+    assert.ok(late.error && !JSON.stringify(late).includes('marigold'), JSON.stringify(late));
+    grant(db, phone, shed);
+    closed();
+    const gone = phoneView.tool('search_history', query);
+    await blocked();
+    remoteClient.revoked = true;
+    open();
+    assert.ok(!JSON.stringify(await gone).includes('marigold'));
+    remoteClient.revoked = false;
+    ok('a grant or connection taken away while a search runs gives no text');
+
+    // The desktop connector.
+    closed();
+    const app = desktop(['--as', 'Reader'], { SPAR_TEST_SEARCH_MS: '2500' });
+    await app.ready();
+    const stuck = app.tool('search_history', query);
+    const appPid = await blocked();
+    await soon(app.send('ping', {}), 'desktop ping');
+    assert.ok((await soon(app.tool('list_projects', {}), 'desktop list_projects')).items.length);
+    assert.equal((await soon(app.tool('search_memory', query), 'desktop second search')).error, searchProcess.busy);
+    assert.equal((await stuck).error, searchProcess.timedOut);
+    assert.equal(alive(appPid), false);
+    open();
+    assert.ok((await app.tool('search_memory', query)).items.length);
+    // Input that ends while a search runs still gets its answer.
+    closed();
+    const lastSearch = app.tool('search_history', query);
+    await blocked();
+    const ended = app.end();
+    open();
+    assert.ok((await lastSearch).items.length);
+    await ended;
+    ok('the desktop connector answers others, stops at the limit and serves the next search');
+
+    // The recall server a player uses during a match: one project, apart.
+    closed();
+    open();
+    const player = desktop([`--recall=${garden}`, '--as=Reader'], {});
+    await player.ready();
+    const found = (await player.tool('search_history', query)).result;
+    assert.ok(found.items.length && found.items.every(item => item.project === 'Garden' && item.excerpt.includes('marigold')));
+    assert.ok((await player.tool('search_memory', query)).result.items.length);
+    await player.end();
+    ok('a recall server searches apart and stays on its one project');
+
+    // Terminal search.
+    const cli = (args, env = {}) => spawnSync(process.execPath, [...flags, '--require', HOOK, BIN, ...args],
+      { encoding: 'utf8', env: { ...process.env, SPAR_HUB_DIR: hub, SPAR_TEST_GATE: gate, ...env } });
+    const printed = cli(['history', 'search', 'marigold', '--as', 'Reader', '--limit', '4']);
+    assert.equal(printed.status, 0, printed.stderr);
+    assert.deepEqual(JSON.parse(printed.stdout).map(row => row.message_id),
+      searchMessages(db, reader, 'marigold', { limit: 4 }).map(row => row.message_id));
+    assert.match(printed.stderr, /More results match/);
+    assert.doesNotMatch(cli(['memory', 'search', 'marigold', '--as', 'Reader', '--limit', '100']).stderr, /More results/);
+    closed();
+    const hung = cli(['history', 'search', 'marigold', '--as', 'Reader'], { SPAR_TEST_SEARCH_MS: '1000' });
+    assert.notEqual(hung.status, 0);
+    assert.ok(hung.stderr.includes(searchProcess.timedOut) || hung.stdout.includes(searchProcess.timedOut), hung.stderr);
+    assert.equal(alive(Number(fs.readFileSync(gate + '.pid', 'utf8'))), false);
+    ok('terminal search has the same hits, limit and message');
+
+    // Recall before a terminal match.
+    const options = { selector: 'Garden', folder: root, players: [{ id: 'Reader', provider: 'local' }], task: 'marigold garden notes' };
+    process.env.SPAR_HUB_DIR = hub;
+    open();
+    const direct = recall.prepareRecall(options);
+    const limited = await recall.prepareRecallLimited(options);
+    assert.ok(limited.body.includes('marigold') && !limited.timedOut);
+    assert.equal(limited.body, direct.body);
+    assert.deepEqual(limited.items, direct.items);
+    closed();
+    searchProcess.settings.ms = 1000;
+    const without = await recall.prepareRecallLimited(options);
+    assert.deepEqual([without.body, without.timedOut, without.project.name], ['', true, 'Garden']);
+    assert.match(recall.timedOutNotice(), /took longer than 1 seconds, so this starts without it/);
+    assert.equal(alive(Number(fs.readFileSync(gate + '.pid', 'utf8'))), false);
+    ok('a match waits no longer than the limit for recall and says it starts without it');
+
+    // Recall before a connector run: built apart, so the server answers meanwhile.
+    if (process.platform !== 'win32') {
+      initialize(db);
+      setRunsEverywhere(db, reader, false);
+      db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(reader, garden, runScope);
+      fs.mkdirSync(path.join(root, '.spar', 'profiles', 'claude-second'), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(root, '.spar', 'lockdown-probes.json'), JSON.stringify([{ provider: 'claude', platform: process.platform,
+        recipe: require('../lib/connector-recipes').recipes.claude.id, version: 'fake-claude 1.0', passed: true }]), { mode: 0o600 });
+      const runs = desktop(['--as', 'Reader'], { SPAR_TEST_SEARCH_MS: '3000', SPAR_TEST_DISABLE_API_KEYCHAIN: '1', SPAR_TEST_DISABLE_AUTO_PROBE: '1',
+        ...require('./player-env').fixture, FAKE_STATE: root, FAKE_CLAUDE_AUTH_METHOD: 'claude.ai',
+        CLAUDE_CONFIG_DIR: path.join(root, 'claude'), CODEX_HOME: path.join(root, 'codex'),
+        PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH });
+      await runs.ready();
+      const plan = () => runs.tool('plan_run', { project: 'Garden', task: 'marigold garden notes', players: ['claude', 'claude@second'], turns: 2, recall: true });
+      const planned = await plan();
+      assert.ok(planned.plan_id, JSON.stringify(planned));
+      closed();
+      const refused = runs.tool('start_run', { plan_id: planned.plan_id, progress: false });
+      await blocked();
+      await soon(runs.send('ping', {}), 'ping during recall');
+      db.prepare('DELETE FROM access_grants WHERE provider_account_id = ? AND project_id = ?').run(reader, garden);
+      open();
+      assert.match((await refused).error, /Recall history scope changed/);
+      grant(db, reader, garden);
+      closed();
+      const begun = await runs.tool('start_run', { plan_id: planned.plan_id, progress: false });
+      assert.ok(begun.run_id, JSON.stringify(begun));
+      assert.ok(begun.notices.some(notice => /Recall took longer than 3 seconds, so this starts without it/.test(notice)), JSON.stringify(begun));
+      assert.equal(alive(Number(fs.readFileSync(gate + '.pid', 'utf8'))), false);
+      open();
+      await runs.tool('get_run', { run_id: begun.run_id, wait_seconds: 50, progress: false });
+      await runs.end();
+      ok('a connector run builds recall apart, refuses a narrowed grant and starts without a recall that is too slow');
+    }
+
+    // No history: nothing is started.
+    closed();
+    process.env.SPAR_HUB_DIR = path.join(root, 'absent');
+    await assert.rejects(recall.prepareRecallLimited(options), /Recall has nothing to read/);
+    assert.equal(cli(['history', 'search', 'marigold', '--as', 'Reader'], { SPAR_HUB_DIR: path.join(root, 'none') }).status === 0, false);
+    assert.equal(fs.existsSync(gate + '.pid'), false);
+    ok('with no history no search process is started');
+  } finally {
+    open();
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+})().catch(error => {
+  console.error(error);
+  process.exit(1);
+});

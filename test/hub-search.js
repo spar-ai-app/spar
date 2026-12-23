@@ -170,14 +170,12 @@ module.exports = function testSearch(db, cli, mcp, reader, date, ok, dir) {
   add('nickname', 'Stygian Nickname contact.');
 
   for (const tool of ['search_history', 'search_memory']) {
-    const [first, second, reverse] = mcp('Reader', [
-      [tool, { query: 'vendor handle', limit: 1 }],
-      [tool, { query: 'vendor handle', offset: 1 }],
-      [tool, { query: 'blue lake granite supply' }]
-    ]);
+    // One search at a time per server, so each is its own call.
+    const [first, second, reverse] = [{ query: 'vendor handle', limit: 1 }, { query: 'vendor handle', offset: 1 },
+      { query: 'blue lake granite supply' }].map(args => mcp('Reader', [[tool, args]])[0]);
     assert.ok(first.has_more);
-    assert.equal(first.total, second.total);
-    assert.equal(first.total, first.items.length + second.items.length);
+    assert.equal(first.total, null);
+    assert.equal(second.total, first.items.length + second.items.length);
     const hits = [...first.items, ...second.items];
     assert.ok(hits.some(row => row.conversation_id === 'company' && row.match === 'fuzzy'));
     assert.ok(hits.every(row => row.conversation_id !== 'private-search'));
@@ -457,17 +455,17 @@ module.exports = function testSearch(db, cli, mcp, reader, date, ok, dir) {
   const history = createTools(db, { id: reader }).get('spar_search_history');
   for (const query of queries) {
     const result = indexedSearch(() => history.run({ query }));
-    assert.equal(result.total, indexedSearch(() => searchMessages(db, reader, query, { limit: 20, count: true })), query);
+    assert.equal(result.total, null, query);
     assert.ok(result.has_more, query);
   }
-  // A limit above the 100-row cap still gives the full total.
+  // A limit above the 100-row cap still says that there are more.
   const capped = indexedSearch(() => history.run({ query: 'bluelake', limit: 150 }));
   assert.equal(capped.items.length, 100);
-  assert.ok(capped.total >= 50000 && capped.has_more);
-  ok('hub MCP search_history returns indexed results and totals over 50,000 messages');
+  assert.ok(capped.total === null && capped.has_more);
+  ok('hub MCP search_history returns indexed results without counting 50,000 messages');
 
   // Every loaded message holds what, did, we, about and the. The first query has no literal match, so
-  // it expands. The second fills the page literally. Both count as an MCP page does.
+  // it expands. The second fills the page literally. Both are also counted with count.
   for (const [query, expected] of [['what did we say about the meeting', 'meeting-chat'], ['what did we do about the order', null]]) {
     if (expected) add(expected, 'Notes from the meeting with the supplier.');
     const hits = indexedSearch(() => searchMessages(db, reader, query, { limit: 20 }));

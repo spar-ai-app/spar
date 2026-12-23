@@ -1240,12 +1240,13 @@ async function matchWithHistory(o, task, piped) {
     // Decided before anything else touches the hub: a refused recall starts nothing, records nothing
     // and creates no hub. A match that does recall is filed under the project it read.
     try {
-      recall = require('../lib/hub/recall').prepareRecall({
+      recall = await require('../lib/hub/recall').prepareRecallLimited({
         selector: o.recallProject, repo, folder: repo || fs.realpathSync(process.cwd()), task, matchId: history?.id, code: o.code,
         players: (history || require('../lib/hub/matches').startMatch(o, task, piped)).players,
       });
     } catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
     if (o.clean && recall.body) recall.body = o.clean(recall.body);
+    if (recall.timedOut) ui.say(c.dim(`  ${require('../lib/hub/recall').timedOutNotice()}`));
     if (history) history.recall = { project: recall.project };
   }
   if (history) {
