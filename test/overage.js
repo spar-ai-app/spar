@@ -89,6 +89,132 @@ module.exports = function testOverage(ok) {
     ok('a legacy profile cannot raise a subscription limit when it joins');
   });
 
+  // The record of the amount and the spending can be removed, or restored without it. Nothing is left then:
+  // a used-up amount must never become a new one without the owner.
+  const missing = /record of the spending is missing.*spar players overage claude on --amount <dollars>/;
+  const spend = (money, usd) => {
+    const turn = money().paidTurn('claude');
+    turn.observe(event(true));
+    turn.observe(ended(usd));
+    turn.end();
+  };
+  for (const [used, usd] of [['used-up', 1], ['partly used', 0.4]]) {
+    for (const memoryOnly of [false, true]) inHome(({ money, read, home, run, launches }) => {
+      const label = `${used}${memoryOnly ? ', without history' : ''}`;
+      claudeAccount('claude', fixture.signIn);
+      money().allowOverage('claude', true, 1e9);
+      money().observe('claude', event(true));
+      spend(money, usd);
+      fs.rmSync(path.join(home, '.spar', 'overage.json'));
+      const usage = money({ memoryOnly });
+      assert.equal(usage.needsBudget('claude'), false, label);
+      assert.match(usage.paidTurn('claude').refusal ?? '', missing, label);
+      assert.match(usage.refusal('claude') ?? '', missing, label);
+      assert.match(usage.describe('claude'), /record of the spending is missing, nothing is left/, label);
+      usage.observe('claude', event(true));
+      assert.match(usage.stopped ?? '', missing, label);
+      const flags = memoryOnly ? ['--no-history'] : [];
+      const refused = run([...flags, ...match]);
+      assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+      assert.match(refused.stderr, missing, label);
+      assert.match(run(['players', 'list']).stderr, /record of the spending is missing, nothing is left/, label);
+      assert.deepEqual(launches(), [], label);
+      assert.deepEqual(read('overage'), {}, 'no record and no hold');
+      assert.equal(run(['players', 'overage', 'claude', 'on', '--amount', '2']).status, 0);
+      assert.deepEqual(money().paidTurn('claude').args, ['--max-budget-usd', '2.00'], label);
+      ok(`terminal${memoryOnly ? ' --no-history' : ''}: a ${used} amount whose record is removed has nothing left, until the owner allows a new one`);
+    });
+  }
+
+  inHome(({ money, read, home }) => {
+    claudeAccount('claude', signIn('maple'));
+    claudeAccount('claude@second', signIn('birch'));
+    for (const id of ['claude', 'claude@second']) money().allowOverage(id, true, 1e9);
+    money().observe('claude', event(true));
+    money().observe('claude@second', event(true));
+    const records = read('overage');
+    delete records[keyOf('maple')];
+    fs.writeFileSync(path.join(home, '.spar', 'overage.json'), JSON.stringify(records));
+    assert.match(money().paidTurn('claude').refusal ?? '', missing);
+    assert.deepEqual(money().paidTurn('claude@second').args, ['--max-budget-usd', '1.00']);
+    assert.equal(read('overage')[keyOf('maple')], undefined);
+    ok('the record of one account removed: that account has nothing left, the other keeps its own');
+  });
+
+  // The record goes while a turn runs. The turn is counted, and it opens no new amount.
+  for (const [label, held, cost, spent] of [['held, with a cost', true, 0.2, 2e8], ['held, cost unknown', true, undefined, 1e9],
+    ['moved onto extra usage, with a cost', false, 0.2, 2e8], ['moved onto extra usage, cost unknown', false, undefined, 0]]) {
+    inHome(({ money, read, home }) => {
+      claudeAccount('claude', fixture.signIn);
+      money().allowOverage('claude', true, 1e9);
+      if (held) money().observe('claude', event(true));
+      const usage = money(), turn = usage.paidTurn('claude');
+      fs.rmSync(path.join(home, '.spar', 'overage.json'));
+      usage.observe('claude', event(true));
+      turn.observe(event(true));
+      if (!held) assert.match(usage.stopped ?? '', missing, label);
+      if (cost) turn.observe(ended(cost));
+      turn.end();
+      const record = read('overage')[keyOf(fixture.signIn.orgId)];
+      assert.deepEqual(record, { limit: 0, spent, holds: {} }, label);
+      assert.match(money().paidTurn('claude').refusal ?? '', missing, label);
+      assert.match(money().refusal('claude') ?? '', missing, label);
+      money().allowOverage('claude', true, 2e9);
+      assert.deepEqual(money().paidTurn('claude').args, ['--max-budget-usd', '2.00'], label);
+      ok(`a turn whose record was removed (${label}) leaves nothing, and only the owner opens a new amount`);
+    });
+  }
+
+  for (const [name, options] of [['desktop', { local: true }], ['remote', { remote: true }]]) inHome(({ script, home, money, launches }) => {
+    claudeAccount('claude', fixture.signIn);
+    money().allowOverage('claude', true, 1e9);
+    money().observe('claude', event(true));
+    spend(money, 1);
+    fs.rmSync(path.join(home, '.spar', 'overage.json'));
+    const result = script(`
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const { setTimeout: delay } = require('node:timers/promises');
+      try { require('node:sqlite'); } catch (error) {
+        if (error.code === 'ERR_UNKNOWN_BUILTIN_MODULE') process.exit(77);
+        throw error;
+      }
+      const options = JSON.parse(process.argv[1]);
+      const { openHub, addAccount, addProject } = require('./lib/hub/store');
+      const { addRunTools, runScope, initialize } = require('./lib/hub/runs');
+      const { recipes, probeFile } = require('./lib/connector-recipes');
+      const db = openHub(path.join(process.env.HOME, 'connector-hub'));
+      initialize(db);
+      const account = addAccount(db, 'test', 'Caller');
+      const project = addProject(db, 'Fixture', '');
+      db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, project, runScope);
+      fs.mkdirSync(path.dirname(probeFile()), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(probeFile(), JSON.stringify([{ provider: 'claude', platform: process.platform,
+        recipe: recipes.claude.id, version: 'fake-claude 1.0', passed: true }]), { mode: 0o600 });
+      const tools = new Map();
+      addRunTools(db, { id: account }, tools, { stops: new Set(), ...options });
+      const tool = async (name, params) => tools.get('spar_' + name).run(params);
+      (async () => {
+        let answer;
+        try {
+          answer = await tool('consult', { project, player: 'claude', question: 'Compare spruce and birch' });
+          for (let tries = 0; answer.run_id && tries < 200; tries++) {
+            const result = await tool('get_run_result', { run_id: answer.run_id });
+            if (result.status !== 'running') { answer = result; break; }
+            await delay(30);
+          }
+        } catch (error) { answer = { error: error.message }; }
+        assert.match(JSON.stringify(answer), /record of the spending is missing.*spar players overage claude on --amount/);
+      })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => db.close());
+    `, { FAKE_CLAUDE_AUTH_METHOD: 'claude.ai', SPAR_TEST_DISABLE_API_KEYCHAIN: '1', SPAR_TEST_DISABLE_AUTO_PROBE: '1' },
+    [JSON.stringify(options)]);
+    if (result.status === 77) return;
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(launches(), []);
+    ok(`${name} connector: a removed record starts no Claude turn, and the answer names the command`);
+  });
+
   // An earlier spar saved the permission without the subscription, and then the owner switched accounts.
   for (const memoryOnly of [false, true]) inHome(({ money, read, home, run, launches }) => {
     const again = /You allowed it in an earlier spar.*run: spar players overage claude on --amount/;
