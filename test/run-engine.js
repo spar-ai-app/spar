@@ -137,6 +137,23 @@ module.exports = async function testRunEngine(ok) {
       assert.equal(ctx.record.turns[0].attempts[0].launched, false);
       ok('a weekly refusal leaves a parallel turn running and keeps its answer');
     }
+    {
+      // Extra usage is allowed and money is left, so usage.stopped is not set. The turn itself ends the run.
+      const ctx = context([async () => ({ text: 'Kept text', paidStop: 'Moved onto paid extra usage' }), async () => ({ text: 'Second answer' })]);
+      await assert.rejects(runFast(ctx), { message: 'Moved onto paid extra usage', overage: true });
+      assert.equal(ctx.record.turns[0].attempts[0].reply, 'Kept text');
+      assert.ok(ctx.record.turns.every(turn => turn.round === 1), 'no closing turn');
+      ok('a fast run ends after a turn that moved onto paid extra usage, and keeps its text');
+    }
+    {
+      const ctx = context([async () => {
+        await delay(20);
+        throw Object.assign(new Error('Moved onto paid extra usage'), { overage: true, code: 'paid_overage' });
+      }, async () => ({ text: 'Second answer' }), async () => ({ text: 'Third answer' })]);
+      await assert.rejects(runFast(ctx), { message: 'Moved onto paid extra usage', overage: true });
+      assert.equal(ctx.calls.length, 3, 'no closing turn');
+      ok('a fast run ends in the same way when the paid stop came before any text');
+    }
     for (const seats of [3, 4]) {
       const ctx = context(Array.from({ length: seats }, (_, index) => async () => ({ text: `Reply ${index}` })));
       await runFast(ctx);

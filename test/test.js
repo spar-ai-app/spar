@@ -67,10 +67,10 @@ const CODEX_PROFILE_VARS = [
 const CODE_TESTS = ['Bash(npm test:*)', 'Bash(pnpm test:*)', 'Bash(yarn test:*)', 'Bash(pytest:*)', 'Bash(python -m pytest:*)', 'Bash(cargo test:*)', 'Bash(go test:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)'];
 const CLAUDE_CREDENTIAL_DENIES = ['Read', 'Glob', 'Grep', 'Write', 'Edit'].flatMap(tool =>
   ['~/.spar/profiles', '~/.spar/profiles/**', '~/.claude/.credentials.json', '~/.codex/auth.json'].map(file => `${tool}(${file})`));
-// The stop switch folder and its files, by absolute path under the HOME the spar process saw, spelled and resolved.
+// spar's folder, all that is in it and the stop files, by absolute path under the HOME the spar process saw, spelled and resolved.
 function stopRulePaths(home = os.homedir()) {
   const dirs = [...new Set([path.join(home, '.spar'), path.join(fs.realpathSync(home), '.spar')])];
-  return dirs.flatMap(dir => [dir, ...['STOP', 'STOP.lock', 'stop-audit.jsonl'].map(name => path.join(dir, name))])
+  return dirs.flatMap(dir => [dir, ...['**', 'STOP', 'STOP.lock', 'stop-audit.jsonl'].map(name => path.join(dir, name))])
     .map(p => '//' + p.split(path.sep).join('/').replace(/^([a-z]):/i, (_, d) => d.toLowerCase()).replace(/^\/+/, ''));
 }
 function claudeCodeArgs(root, resume, web, model, gitDeny = [], home = os.homedir()) {
@@ -542,6 +542,8 @@ check('chat-lockdown', () => {
 });
 
 check('usage', () => require('./usage')(ok));
+
+check('overage', () => require('./overage')(ok));
 
 if (process.platform !== 'win32') check('gemini', () => {
   const launcher = spawnSync(process.execPath, [path.join(__dirname, 'gemini-launcher.js')], { encoding: 'utf8', timeout: 30000 });

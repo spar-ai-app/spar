@@ -36,7 +36,9 @@ if (who === 'codex' && args[0] === 'exec' && args[1] === '--help') {
   console.log(process.env.FAKE_CODEX_NO_IGNORE_FLAG ? '--ignore-rules' : '--ignore-rules --ignore-user-config', process.env.FAKE_NO_MODEL ? '' : '-m, --model');
   process.exit(0);
 }
-if (args[0] === '--help') { console.log(process.env.FAKE_NO_MODEL ? 'help' : '--model'); process.exit(0); }
+if (who === 'claude' && args[0] === '--help' && process.env.FAKE_CLAUDE_HELP === 'fail') { console.error('broken install'); process.exit(3); }
+if (who === 'claude' && args[0] === '--help' && process.env.FAKE_CLAUDE_HELP === 'hang') { setInterval(() => {}, 1000); return; }
+if (args[0] === '--help') { console.log(process.env.FAKE_NO_MODEL ? 'help' : '--model', who === 'claude' && !process.env.FAKE_CLAUDE_NO_BUDGET && process.env.FAKE_CLAUDE_HELP !== 'missing' ? '--max-budget-usd <amount>' : ''); process.exit(0); }
 const keyNames = Object.keys(process.env);
 fs.appendFileSync(path.join(state, `keys-${who}`), JSON.stringify(keyNames) + '\n');
 // Sign-in checks: answered before anything is logged, like the real CLIs do.
@@ -50,7 +52,9 @@ if (checkingStatus) {
   // Arm after preflight checks have read the CLI version.
   if (failVersion && fs.existsSync(failVersion + '.pending')) fs.renameSync(failVersion + '.pending', failVersion);
 }
-if (who === 'claude' && args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: !out_, orgId: process.env.FAKE_CLAUDE_ORG ?? 'blue-lake', subscriptionType: process.env.FAKE_CLAUDE_PLAN ?? 'max', authMethod: process.env.FAKE_CLAUDE_AUTH_METHOD || 'claude.ai' })); process.exit(out_ ? 1 : 0); }
+const org = process.env.FAKE_SECOND_ORG && path.basename(config || '') === 'claude-second'
+  ? process.env.FAKE_SECOND_ORG : process.env.FAKE_CLAUDE_ORG;
+if (who === 'claude' && args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: !out_, orgId: org ?? 'blue-lake', subscriptionType: process.env.FAKE_CLAUDE_PLAN ?? 'max', authMethod: process.env.FAKE_CLAUDE_AUTH_METHOD || 'claude.ai' })); process.exit(out_ ? 1 : 0); }
 if (who === 'codex' && checkingStatus) {
   const unavailable = out_ || (process.env.FAKE_IMAGE_SIGN_OUT_AFTER_MAKING && fs.existsSync(path.join(state, 'image-cwd.json')));
   console.log(unavailable ? 'Not logged in' : 'Logged in using ChatGPT'); process.exit(unavailable ? 1 : 0);
@@ -93,6 +97,7 @@ process.stdin.on('end', async () => {
   if (prompt.trim() === 'Reply only with OK.') {
     if (who === 'claude') {
       console.log(JSON.stringify({ type: 'system', subtype: 'init', tools: [], mcp_servers: [] }));
+      if (process.env.FAKE_CLAUDE_CHECK_USAGE) console.log(process.env.FAKE_CLAUDE_CHECK_USAGE);
       console.log(JSON.stringify({ type: 'result', subtype: 'success', result: 'OK' }));
     } else {
       if (args.includes('-o')) fs.writeFileSync(args[args.indexOf('-o') + 1], 'OK');
@@ -403,6 +408,46 @@ process.stdin.on('end', async () => {
       process.stdout.write(lines([...events.slice(0, at), ...(breach.usage ? [breach.usage] : []), call(breach.tool)]));
       // The real CLI would run the tool next. Leave a mark if spar has not stopped this process by then.
       setTimeout(() => { fs.writeFileSync(survived, ''); process.stdout.write(lines(events.slice(at))); }, 500);
+      return;
+    }
+    // FAKE_CLAUDE_MOVE is a paid event. The turn starts on the plan, writes text, moves onto paid extra usage and
+    // never ends. More text comes in the same write as the paid event. A turn with a dollar limit runs as usual.
+    // With FAKE_MOVE_EXIT only the plain Claude player exits with code 1.
+    // For "answer" and "nothing" a helper sends the paid event after exit so spar cannot change the exit code.
+    const ending = process.env.FAKE_MOVE_EXIT;
+    const moves = process.env.FAKE_CLAUDE_MOVE && !args.includes('--max-budget-usd');
+    if (moves && ending && !path.basename(config || '').startsWith('claude-')) {
+      const plan = { type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour' } };
+      const cost = { type: 'result', total_cost_usd: Number(process.env.FAKE_MOVE_COST), session_id: sid };
+      const failed = { ...cost, subtype: 'error_during_execution', is_error: true, result: 'Broken spruce error.' };
+      const text = { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Written before.' } }, session_id: sid };
+      if (ending === 'error' || ending === 'partial') {
+        const before = ending === 'partial' ? [text] : [];
+        // End the paid event at EOF so spar cannot kill the player before it exits with code 1.
+        process.stdout.write(lines([events[0], plan, ...before, failed]) + process.env.FAKE_CLAUDE_MOVE, () => process.exit(1));
+        return;
+      }
+      const answer = ending === 'answer' ? [{ ...cost, result: 'Finished answer.' }] : [];
+      const late = lines([JSON.parse(process.env.FAKE_CLAUDE_MOVE), ...(answer.length ? [] : [cost])]);
+      node(`const timer = setInterval(() => {
+        try { process.kill(${process.pid}, 0); } catch {
+          clearInterval(timer);
+          setTimeout(() => process.stdout.write(${JSON.stringify(late)}), 500);
+        }
+      }, 20)`, { detached: true }).unref();
+      process.stdout.write(lines([events[0], plan, ...answer]), () => process.exit(1));
+      return;
+    }
+    if (moves && !ending) {
+      const say = text => ({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }, session_id: sid });
+      const plan = { type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour' } };
+      process.stdout.write(lines([events[0], plan, say('Written before.')]));
+      setTimeout(() => {
+        fs.writeFileSync(path.join(state, `moved-${process.pid}`), String(Date.now()));
+        const cost = process.env.FAKE_MOVE_COST ? [{ type: 'result', total_cost_usd: Number(process.env.FAKE_MOVE_COST) }] : [];
+        process.stdout.write(lines([JSON.parse(process.env.FAKE_CLAUDE_MOVE), say(' Written after.'), ...cost]));
+      }, 200);
+      setInterval(() => {}, 1000);
       return;
     }
     if ((process.env.FAKE_STREAM_THEN_HANG || '').split(',').includes(who)) {
