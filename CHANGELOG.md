@@ -86,6 +86,13 @@
 - Remote history and synced run results leave out local-only replies, their models and their effect on dates and totals. Remote checkpoint file lists keep file names and web links without local folders. History release asks for another confirmation if the project or its readers change. Moving a conversation keeps existing approvals.
 - Held turns stay out of recall models and totals. Player lists and resume use readable activity. History release names each file it can make readable, including files held after a message edit. If a file arrives during confirmation, its held message stays held. Project resume can use an approved project checkpoint when the chat checkpoint is held.
 - Local resume respects the cross-account switch for linked chats. Incomplete active paths return all readable messages. History status counts files held after message edits.
+- Recall and chat apps now mask saved text as strictly as imported history: short passwords no longer reach players through memory, older chats, checkpoints, titles, project names or project files attached to a run, and memory and checkpoints saved from a chat are masked before they are stored.
+- Recall keeps every redaction mark where two secrets touch in a search excerpt, and a second recall match in one process no longer fails.
+- Every command that takes a project also takes `--project-id <id>`, and every suggested grant with a project ID uses it. A plain value that is the name of one project and the ID of another is refused.
+- The password after `-u` or `--proxy-user` in a curl command is masked also when the command goes on in the next line, when quoted text before it holds `;` or `|`, and at any distance.
+- A secret of more than 4,096 characters in a quoted field is masked also when the JSON stands inside other text.
+- A password made of punctuation only is masked after `password:` too, not only after `password=`.
+- A password in braces is masked as the first property and after another one, as in YAML, and so is the text of a finished image.
 
 - The hub now opens when another process removes SQLite helper files on macOS, Linux or Windows. Windows reuses recent permission checks for unchanged files.
 

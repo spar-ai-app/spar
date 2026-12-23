@@ -76,7 +76,7 @@ module.exports = function testMatchHistory(run, ok) {
       'PRIVATE_KEY = getPrivateKey()\nPASSWORD = config.productionPassword2024\nCACHE_SECRET = undefined\nTOKEN = "readable settings"\n' +
       'Use https://docs.example.com/foo and leave https://user@example.com alone.\n' +
       'https://docs.example.com:443?user=demo@example.com\n' +
-      'const config = { password: productionPassword2024, tokenPath: "/tmp/production2024/token.json" };';
+      'const config = { password: productionPassword, tokenPath: "/tmp/production2024/token.json" };';
     const content = [...credentials, plain, structured].join('\n');
     isolated(`
       const { startMatch, recordMatch } = require('./lib/hub/matches');

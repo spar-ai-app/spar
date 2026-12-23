@@ -180,6 +180,7 @@ async function testRemote(ok = console.log, { http = true } = {}) {
     }
     ok('local hub commands refuse direct, relative and symlink aliases of the synthetic hub');
     testStaleToolList(home, flags, ok);
+    testTypedProjects(home, flags, ok);
     if (!http) return;
 
     const clockFile = path.join(home, 'clock');
@@ -1058,6 +1059,113 @@ function testStaleToolList(parentHome, flags, ok) {
 }
 
 if (require.main === module) testRemote().catch(error => { console.error(error); process.exitCode = 1; });
+// A plain value that is the name of one project and the ID of another is refused by every remote command
+// that takes a project. No bridge runs here: the files say what a bridge would have saved.
+function testTypedProjects(parentHome, flags, ok) {
+  const { openHub, addAccount, addProject } = require('../lib/hub/store');
+  const { initialize, runScope, historyScope } = require('../lib/hub/runs');
+  const { storage } = require('../lib/remote/state');
+  const home = path.join(parentHome, 'typed-projects');
+  fs.mkdirSync(home, { mode: 0o700 });
+  const changed = { HOME: home, USERPROFILE: home, SPAR_HUB_DIR: path.join(home, '.spar', 'hub'),
+    SPAR_REMOTE_SYNTHETIC_DIR: undefined, SPAR_REMOTE_PUBLIC_URL: undefined };
+  const saved = Object.fromEntries(Object.keys(changed).map(key => [key, process.env[key]]));
+  const setEnv = values => {
+    for (const [key, value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  };
+  const remote = (...args) => spawnSync(process.execPath, [...flags, bin, 'remote', ...args], { env: process.env, encoding: 'utf8', timeout: 10_000 });
+  const passes = (...args) => {
+    const result = remote(...args);
+    assert.equal(result.status, 0, args.join(' ') + ': ' + (result.stderr || result.error?.message));
+  };
+  const refused = (name, id, twin, ...args) => {
+    const result = remote(...args);
+    assert.equal(result.status, 2, args.join(' ') + ': ' + (result.stderr || result.error?.message));
+    for (const line of [`"${id}" (--project-id "${twin}")`, `"${name}" (--project-id "${id}")`]) {
+      assert.ok(result.stderr.includes(line), args.join(' ') + ': ' + result.stderr);
+    }
+  };
+  const client = 'spar_client_' + 'ab'.repeat(24);
+  const created = new Date().toISOString();
+  const record = { id: client, name: 'Garden app', created, last_used: null, approved: true, revoked: false,
+    redirects: ['https://example.invalid/callback'] };
+  let db;
+  setEnv(changed);
+  try {
+    passes('init');
+    const store = storage();
+    const rows = table => db.prepare(`SELECT project_id FROM ${table} WHERE ${table === 'access_grants' ? 'provider_account_id' : 'account_id'} = ? ORDER BY project_id`)
+      .all(client).map(row => row.project_id);
+
+    ({ db } = store.openSynthetic(store.syntheticLocation(), true));
+    addAccount(db, 'remote', 'Garden app', created, client);
+    addProject(db, 'fake-orchard', '', created, created, 'orchard-twin');
+    store.saveConfig({ ...store.config(), clients: [record] });
+    const orchard = ['Fake Moon Orchard', 'fake-orchard', 'orchard-twin'];
+    refused(...orchard, 'grant', client, 'fake-orchard');
+    refused(...orchard, 'grant', client, 'fake-orchard', '--checkpoint-write');
+    assert.deepEqual([rows('access_grants'), rows('remote_checkpoint_grants')], [[], []]);
+    for (const id of ['fake-orchard', 'orchard-twin']) passes('grant', client, '--project-id', id, '--checkpoint-write');
+    refused(...orchard, 'ungrant', client, 'fake-orchard');
+    const both = ['fake-orchard', 'orchard-twin'];
+    assert.deepEqual([rows('access_grants'), rows('remote_checkpoint_grants')], [both, both]);
+    passes('ungrant', client, '--project-id', 'orchard-twin');
+    assert.deepEqual([rows('access_grants'), rows('remote_checkpoint_grants')], [['fake-orchard'], ['fake-orchard']]);
+    passes('ungrant', client, 'Fake Moon Orchard');
+    assert.deepEqual(rows('access_grants'), []);
+    for (const args of [['--project-id', 'Fake Moon Orchard'], ['--project-id', ''], ['fake-harbor', '--project-id', 'fake-harbor']]) {
+      for (const command of ['grant', 'ungrant']) assert.equal(remote(command, client, ...args).status, 2);
+    }
+    assert.deepEqual(rows('access_grants'), []);
+    db.close();
+    ok('spar remote grant and ungrant take --project-id and refuse a value that names two projects');
+
+    db = openHub(process.env.SPAR_HUB_DIR);
+    initialize(db);
+    addAccount(db, 'remote', 'Garden app', created, client);
+    addProject(db, 'Alpha', '', created, created, 'alpha-id');
+    addProject(db, 'alpha-id', '', created, created, 'alpha-twin');
+    const { port } = store.config();
+    const dir = store.realLocation();
+    store.saveSetup({ provider: 'tailscale', port, hostname: 'garden.example.ts.net', verified: true, allProjects: true,
+      checkpointWrite: true, hub: dir, hubIdentity: store.realIdentity(dir) });
+    store.saveConfig({ clients: [record] }, 'PRIVATE');
+    const permissions = () => db.prepare('SELECT project_id, scope FROM connector_permissions WHERE account_id = ?')
+      .all(client).map(row => row.project_id + ' ' + row.scope);
+    const clear = () => db.prepare('DELETE FROM connector_permissions WHERE account_id = ?').run(client);
+    const alpha = ['Alpha', 'alpha-id', 'alpha-twin'];
+    for (const [flag, scope] of [['--run', runScope], ['--save', historyScope]]) {
+      refused(...alpha, 'grant', client, 'alpha-id', flag);
+      assert.deepEqual(permissions(), []);
+      for (const [selector, id] of [[['--project-id', 'alpha-id'], 'alpha-id'], [['--project-id', 'alpha-twin'], 'alpha-twin'], [['alpha'], 'alpha-id']]) {
+        passes('grant', client, ...selector, flag);
+        assert.deepEqual(permissions(), [id + ' ' + scope]);
+        clear();
+      }
+    }
+    ok('spar remote grant --run and --save take --project-id and refuse a value that names two projects');
+
+    // This process stands in for the running bridge.
+    store.saveState({ mode: 'PRIVATE', pid: process.pid, run: 'fixture', port, dir });
+    const request = { id: 'request-1', clientId: client, name: 'Garden app', redirect_uri: record.redirects[0], created,
+      expires: Date.now() + 600_000 };
+    store.savePending('fixture', [request]);
+    refused(...alpha, 'approve', request.id, '--runs', 'Alpha', '--runs', 'alpha-id');
+    assert.deepEqual(permissions(), []);
+    assert.ok(!store.pending('fixture', Date.now())[0].approved);
+    passes('approve', request.id, '--runs', 'Alpha', '--project-id', 'alpha-twin');
+    assert.deepEqual(permissions().sort(), ['alpha-id ' + runScope, 'alpha-twin ' + runScope]);
+    assert.equal(store.pending('fixture', Date.now())[0].approved, true);
+    ok('spar remote approve takes --project-id and refuses a --runs value that names two projects');
+  } finally {
+    try { db?.close(); } catch { /* closed above */ }
+    setEnv(saved);
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
 module.exports = testRemote;
 
 module.exports.checkSecretClients = async function checkSecretClients(request, root, runRemote, logs) {

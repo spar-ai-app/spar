@@ -382,7 +382,7 @@ async function privateSession(write, runsOnly) {
       // Asking for run access over the remote connector is refused with the command, never prompted.
       const ask = await tool('request_run_access', { project: 'chosen', reason: 'Need runs' });
       assert.equal(ask.isError, true);
-      assert.match(ask.content[0].text, /^Remote connections cannot request run access\. Runs for them are turned on per project by the owner\. Ask the owner to run: spar runs grant "[^"]+" "[^"]+" continuity:run$/);
+      assert.match(ask.content[0].text, /^Remote connections cannot request run access\. Runs for them are turned on per project by the owner\. Ask the owner to run for "Chosen": spar runs grant "[^"]+" --project-id "chosen" continuity:run$/);
       const { runOwner } = require('../lib/hub/run-owner');
       runOwner(['grant', client, 'chosen', 'continuity:run']);
       assert.deepEqual(await projectAccess(), [{ id: 'chosen', history: false, runs: true }]);
@@ -692,10 +692,15 @@ async function privateSession(write, runsOnly) {
     };
     const denied = await tool('consult', { project: 'spar_access_' + 'b'.repeat(48) });
     assert.doesNotMatch(denied.content[0].text, /spar_access_/);
+    // A project this client has no grant for is neither confirmed nor named in the command.
+    const unknown = await tool('consult', { project: 'Nowhere' });
+    assert.equal(unknown.isError, true);
+    assert.match(unknown.content[0].text, /project ID/);
+    assert.doesNotMatch(unknown.content[0].text, /spar remote grant|Nowhere/);
     for (const [name, flag] of [['save_conversation', '--save'], ['list_players', '--run']]) {
       const refusal = await tool(name, { project: 'chosen' });
       assert.equal(refusal.isError, true);
-      assert.ok(refusal.content[0].text.includes('spar remote grant ' + client.slice(-8) + ' "chosen" ' + flag), refusal.content[0].text);
+      assert.ok(refusal.content[0].text.includes('spar remote grant ' + client.slice(-8) + ' --project-id "chosen" ' + flag), refusal.content[0].text);
       await runRemote(['grant', client.slice(-8), 'chosen', flag]);
       if (flag === '--save') {
         const saveOnly = await runToolNames();
