@@ -12,7 +12,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { createInterface } = require('node:readline');
 const { setTimeout: delay } = require('node:timers/promises');
 const { openHub, addAccount, addProject, grant } = require('../lib/hub/store');
-const { initialize, runScope, grantCommand, chatsId, selectProject } = require('../lib/hub/runs');
+const { initialize, runScope, historyScope, grantCommand, chatsId, selectProject } = require('../lib/hub/runs');
 const { runAccessPrompt } = require('./fakes/run-access-harness');
 
 module.exports = async function testRunAccess(ok) {
@@ -215,7 +215,7 @@ module.exports = async function testRunAccess(ok) {
     process.env.FAKE_STATE = root;
     process.env.SPAR_TEST_RUN_ACCESS_PROMPT = '1';
     process.env.FAKE_RUN_ACCESS_ANSWER = 'allow';
-    const remoteOff = 'Runs are off for Spar AI on this connection (Web chat). Ask the owner to run: spar runs grant "Web chat" "Spar AI" continuity:run';
+    const remoteOff = `Runs are off for Spar AI on this connection (Web chat). Ask the owner to run: spar runs grant "Web chat" --project-id "${sparAi}" continuity:run`;
     assert.deepEqual(await call(remote(), 'list_players', { project: 'Spar AI' }), { error: remoteOff });
     assert.deepEqual(await call(remote(), 'plan_run', planArgs('Spar AI')), { error: remoteOff });
     const remoteUnknown = { error: 'No project with that name or ID is available on this connection (Web chat). Use spar_list_projects to see its projects.' };
@@ -226,14 +226,14 @@ module.exports = async function testRunAccess(ok) {
     assert.ok((await call(remote(), 'plan_run', planArgs('Runs project'))).plan_id);
     assert.ok(!(await call(remote(), 'list_players', {})).error);
     assert.equal((await call(remote(), 'list_projects', {})).items.find(item => item.name === 'Spar AI').runs_hint,
-      'Runs are off. Ask the owner to run: spar runs grant "Web chat" "Spar AI" continuity:run');
+      `Runs are off. Ask the owner to run: spar runs grant "Web chat" --project-id "${sparAi}" continuity:run`);
     // Even through spar mcp on this computer, a remote account keeps per-project grants, is never
     // told a project it cannot read exists, and gets the grant command as its hint.
     assert.ok(!local(web).has('spar_request_run_access'));
     assert.deepEqual(await call(local(web), 'plan_run', planArgs('Spar AI')), { error: remoteOff });
     assert.deepEqual(await call(local(web), 'plan_run', planArgs('Hidden')), remoteUnknown);
     assert.equal((await call(local(web), 'list_projects', {})).items.find(item => item.name === 'Spar AI').runs_hint,
-      'Runs are off. Ask the owner to run: spar runs grant "Web chat" "Spar AI" continuity:run');
+      `Runs are off. Ask the owner to run: spar runs grant "Web chat" --project-id "${sparAi}" continuity:run`);
     // A local account whose caller does not say it is local gets the remote rules: no runs
     // everywhere, project-less runs only in its one run grant (never Chats), no request tool and no
     // confirmation of unreadable names.
@@ -242,7 +242,7 @@ module.exports = async function testRunAccess(ok) {
       const tools = createTools(db, account(caller), { ...options, connector: { stops: new Set(), runAccessPrompt }, runAccess: 'local' });
       assert.ok(!tools.has('spar_request_run_access'));
       assert.deepEqual(await call(tools, 'plan_run', planArgs('Spar AI')), { error: 'Runs are off for Spar AI on this connection (Claude A). ' +
-        'Ask the owner to run: spar runs grant "Claude A" "Spar AI" continuity:run' });
+        `Ask the owner to run: spar runs grant "Claude A" --project-id "${sparAi}" continuity:run` });
       assert.deepEqual(await call(tools, 'plan_run', planArgs('Hidden')), {
         error: 'No project with that name or ID is available on this connection (Claude A). Use spar_list_projects to see its projects.' });
       assert.ok((await call(tools, 'plan_run', planArgs())).plan_id);
@@ -253,7 +253,7 @@ module.exports = async function testRunAccess(ok) {
     assert.equal(remote().get('spar_request_run_access').unlisted, true);
     assert.deepEqual(await call(remote(), 'request_run_access', { project: 'Spar AI', reason: 'Need runs' }), {
       error: 'Remote connections cannot request run access. Runs for them are turned on per project by the owner. ' +
-        'Ask the owner to run: spar runs grant "Web chat" "Spar AI" continuity:run' });
+        `Ask the owner to run for "Spar AI": spar runs grant "Web chat" --project-id "${sparAi}" continuity:run` });
     assert.deepEqual(prompts(), []);
     const refusedCli = spar('runs', 'everywhere', 'Web chat', 'on');
     assert.notEqual(refusedCli.status, 0);
@@ -414,11 +414,11 @@ module.exports = async function testRunAccess(ok) {
     const unusualName = 'Project "$notes"';
     const command = grantCommand('Claude A', unusualName);
     if (process.platform === 'win32') {
-      assert.equal(command, `spar runs grant "Claude A" '${unusualName}' continuity:run`);
+      assert.equal(command, `spar runs grant "Claude A" --project-id '${unusualName}' continuity:run`);
     } else {
       const parsed = spawnSync('/bin/sh', ['-c', 'spar() { printf "%s\\n" "$@"; }; ' + command],
         { encoding: 'utf8' });
-      assert.equal(parsed.stdout, ['runs', 'grant', 'Claude A', unusualName, runScope, ''].join('\n'));
+      assert.equal(parsed.stdout, ['runs', 'grant', 'Claude A', '--project-id', unusualName, runScope, ''].join('\n'));
     }
     ok('the suggested grant command preserves shell metacharacters in project names');
 
@@ -544,6 +544,235 @@ module.exports = async function testRunAccess(ok) {
     assert.equal(spar('runs', 'everywhere', 'Claude B').stdout, 'Runs everywhere is off for Claude B.\n');
     assert.equal(db.prepare('SELECT count(*) AS n FROM connector_access_prompt').get().n, 0);
     ok('closing the chat app while the run access prompt is open closes the prompt and grants nothing');
+
+    // 10. A chat sync notice that waits is in the reply of a tool made by createTools.
+    const notice = 'Chat sync for Demo is paused.';
+    const noticing = createTools(db, account(caller), { local: true, connector: { stops: new Set() }, syncNotices: () => [notice] });
+    for (const [name, args] of [['list_players', {}], ['resume_context', { project: 'Spar AI' }]]) {
+      const reply = await call(noticing, name, args);
+      assert.ok(reply.notices?.includes(notice), name + ': ' + JSON.stringify(reply));
+    }
+    ok('a waiting chat sync notice reaches the reply');
+
+    // 11. The bridge names a project this client can see, through a history grant or a permission, and
+    //     never one that only another client can see.
+    db.exec(`CREATE TABLE IF NOT EXISTS remote_checkpoint_grants (account_id TEXT NOT NULL REFERENCES provider_accounts(id),
+      project_id TEXT NOT NULL REFERENCES projects(id), PRIMARY KEY(account_id, project_id))`);
+    const { createMcpHandler } = require('../lib/remote/bridge');
+    const permit = db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)');
+    const other = addAccount(db, 'remote', 'Other chat');
+    grant(db, other, second);
+    permit.run(other, second, runScope);
+    db.prepare('DELETE FROM connector_permissions WHERE account_id = ?').run(web);
+    permit.run(web, running, historyScope);
+    const activation = { mode: 'PRIVATE', run: 'fixture', dir: root, port: 1, pid: process.pid };
+    const client = { id: web, name: 'Phone', images: false, approved: true, last_used: new Date().toISOString() };
+    const store = { state: () => activation, config: () => ({ clients: [client] }), audit: () => {}, saveConfig: () => {} };
+    const handler = createMcpHandler({ activation, db, store, checkPrivate: () => {}, checkRuns: () => {} });
+    const refusal = async (project, tool = 'spar_run') => {
+      let reply;
+      const answered = (status, body) => { reply = typeof body === 'string' ? JSON.parse(body) : body; };
+      const pending = handler.handle(client, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+        params: { name: tool, arguments: { project, task: 'x' } } }), { clients: [client] }, answered, answered,
+      undefined, undefined, undefined, () => ({}));
+      await pending?.afterLock?.();
+      assert.equal(reply.result?.isError, true, JSON.stringify(reply));
+      return reply.result.content[0].text;
+    };
+    for (const [name, id] of [['Spar AI', sparAi], ['Runs project', running]]) {
+      assert.equal(await refusal(name), `Project: "${name}". Ask the owner to run spar remote grant ${web.slice(-8)} --project-id "${id}" --run`);
+    }
+    assert.equal(await refusal('Second project'), `Ask the owner to grant run access to ${web.slice(-8)} using the project ID.`);
+    ok('the bridge finds a project through a history grant or a permission of the same client');
+
+    // 12. spar grant and spar grant revoke: an ID never wins in silence over a name.
+    const reader = addAccount(db, 'remote', 'Reader');
+    addAccount(db, 'remote', 'revoke');
+    const add = (name, id) => addProject(db, name, '', undefined, undefined, id);
+    const alpha = add('Alpha', 'alpha-id');
+    const alphaTwin = add(alpha, 'alpha-twin');
+    const chatsTwin = add(chatsId, 'chats-twin');
+    const granted = () => db.prepare('SELECT project_id FROM access_grants WHERE provider_account_id = ? ORDER BY project_id')
+      .all(reader).map(row => row.project_id);
+    const works = (args, output) => {
+      const result = spar(...args);
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(JSON.parse(result.stdout), output);
+    };
+    for (const [selector, id] of [[['--project-id', alpha], alpha], [['--project-id', alphaTwin], alphaTwin],
+      [['--project-id', chatsId], chatsId], [['--project-id', chatsTwin], chatsTwin], [['Alpha'], alpha], [['Chats'], chatsId]]) {
+      works(['grant', 'Reader', ...selector], { granted: true });
+      assert.deepEqual(granted(), [id]);
+      works(['grant', 'revoke', 'Reader', ...selector], { revoked: true });
+      assert.deepEqual(granted(), []);
+    }
+    for (const [value, name, twin] of [[alpha, 'Alpha', alphaTwin], [chatsId, 'Chats', chatsTwin]]) {
+      // With both projects granted, a revoke that picked one of them would show.
+      for (const before of [[], [value, twin].sort()]) {
+        for (const id of before) grant(db, reader, id);
+        for (const command of [['grant'], ['grant', 'revoke']]) {
+          const result = spar(...command, 'Reader', value);
+          assert.notEqual(result.status, 0, result.stdout);
+          for (const line of [`"${value}" (--project-id "${twin}")`, `"${name}" (--project-id "${value}")`]) {
+            assert.ok(result.stderr.includes(line), result.stderr);
+          }
+          assert.deepEqual(granted(), before);
+        }
+      }
+      db.prepare('DELETE FROM access_grants WHERE provider_account_id = ?').run(reader);
+    }
+    // The option takes an ID only, and never stands next to a plain value.
+    for (const args of [['--project-id', 'Alpha'], ['--project-id', ''], ['Alpha', '--project-id', alpha]]) {
+      for (const command of [['grant'], ['grant', 'revoke']]) assert.notEqual(spar(...command, 'Reader', ...args).status, 0);
+    }
+    assert.deepEqual(granted(), []);
+    // An account can be called revoke.
+    works(['grant', 'revoke', '--project-id', alpha], { granted: true });
+    works(['grant', 'revoke', 'revoke', '--project-id', alpha], { revoked: true });
+    ok('spar grant and revoke take --project-id and refuse a value that is the name of one project and the ID of another');
+
+    // Every suggested command works for a project whose name is the ID of another project.
+    // The ID of Alpha is the name of its twin, so only the command for Alpha really needs --project-id.
+    for (const id of [alpha, alphaTwin]) grant(db, web, id);
+    const runAccess = () => db.prepare('SELECT project_id FROM connector_permissions WHERE account_id = ? AND scope = ?')
+      .all(web, runScope).map(row => row.project_id);
+    // The old form without --project-id is refused for Alpha and gives no access.
+    assert.notEqual(spar('runs', 'grant', 'Web chat', alpha, runScope).status, 0);
+    assert.deepEqual(runAccess(), []);
+    for (const [id, name] of [[alphaTwin, alpha], [alpha, 'Alpha']]) {
+      const suggested = `spar runs grant "Web chat" --project-id "${id}" ${runScope}`;
+      const texts = [
+        (await call(remote(), 'list_players', { project: id })).error,
+        (await call(remote(), 'request_run_access', { project: id, reason: 'Need runs' })).error,
+        (await call(remote(), 'list_projects', {})).items.find(item => item.id === id).runs_hint
+      ];
+      for (const text of texts) assert.ok(text.endsWith(suggested), text);
+      for (const [tool, flag] of [['spar_run', '--run'], ['spar_save_conversation', '--save']]) {
+        assert.equal(await refusal(id, tool),
+          `Project: "${name}". Ask the owner to run spar remote grant ${web.slice(-8)} --project-id "${id}" ${flag}`);
+      }
+      const printed = texts[0];
+      const typed = printed.slice(printed.indexOf('spar runs grant')).match(/"[^"]*"|\S+/g).map(part => part.replace(/"/g, ''));
+      const ran = spar(...typed.slice(1));
+      assert.equal(ran.status, 0, ran.stderr);
+      assert.deepEqual(runAccess(), [id]);
+      assert.equal(spar('runs', 'ungrant', 'Web chat', '--project-id', id, runScope).status, 0);
+      assert.deepEqual(runAccess(), []);
+    }
+    ok('every suggested run and save grant uses --project-id and works when the project name is the ID of another project');
+
+    // 13. Every other command that takes a project follows the same rule.
+    const coder = addAccount(db, 'claude-code', 'Coder');
+    for (const id of [alpha, alphaTwin]) grant(db, coder, id);
+    const refused = (...args) => {
+      const result = spar(...args);
+      assert.notEqual(result.status, 0, args.join(' ') + result.stdout);
+      for (const line of [`"${alpha}" (--project-id "${alphaTwin}")`, `"Alpha" (--project-id "${alpha}")`]) {
+        assert.ok(result.stderr.includes(line), args.join(' ') + ': ' + result.stderr);
+      }
+    };
+    const passes = (...args) => {
+      const result = spar(...args);
+      assert.equal(result.status, 0, args.join(' ') + ': ' + result.stderr);
+      return result.stdout;
+    };
+    const json = (...args) => JSON.parse(passes(...args));
+
+    const runGrants = () => db.prepare('SELECT project_id FROM connector_permissions WHERE account_id = ? ORDER BY project_id')
+      .all(reader).map(row => row.project_id);
+    for (const before of [[], [alpha, alphaTwin]]) {
+      for (const id of before) permit.run(reader, id, runScope);
+      for (const command of ['grant', 'ungrant']) {
+        refused('runs', command, 'Reader', alpha, runScope);
+        assert.deepEqual(runGrants(), before);
+      }
+    }
+    db.prepare('DELETE FROM connector_permissions WHERE account_id = ?').run(reader);
+    for (const [selector, id] of [[['--project-id', alpha], alpha], [['--project-id', alphaTwin], alphaTwin],
+      [['--project-id=' + alphaTwin], alphaTwin], [['Alpha'], alpha]]) {
+      passes('runs', 'grant', 'Reader', ...selector, runScope);
+      assert.deepEqual(runGrants(), [id]);
+      passes('runs', 'ungrant', 'Reader', ...selector, runScope);
+      assert.deepEqual(runGrants(), []);
+    }
+    for (const selector of [['--project-id', 'Alpha'], ['--project-id', ''], ['Alpha', '--project-id', alpha]]) {
+      assert.notEqual(spar('runs', 'grant', 'Reader', ...selector, runScope).status, 0);
+    }
+    assert.deepEqual(runGrants(), []);
+    ok('spar runs grant and ungrant take --project-id and refuse a value that names two projects');
+
+    const notes = path.join(root, 'garden-notes');
+    fs.mkdirSync(notes);
+    const folders = () => db.prepare("SELECT project_id FROM project_folders WHERE path LIKE '%garden-notes' ORDER BY project_id").all().map(row => row.project_id);
+    refused('project', 'folder', 'add', alpha, notes);
+    assert.deepEqual(folders(), []);
+    for (const id of [alpha, alphaTwin]) json('project', 'folder', 'add', '--project-id', id, notes);
+    assert.deepEqual(folders(), [alpha, alphaTwin]);
+    refused('project', 'folder', 'list', alpha);
+    refused('project', 'folder', 'remove', alpha, notes);
+    refused('project', 'files', 'scan', alpha);
+    assert.deepEqual(folders(), [alpha, alphaTwin]);
+    json('project', 'files', 'scan', '--project-id', alphaTwin);
+    assert.deepEqual(json('project', 'folder', 'remove', '--project-id', alphaTwin, notes), { removed: true });
+    assert.deepEqual(json('project', 'folder', 'list', '--project-id', alphaTwin), []);
+    assert.equal(json('project', 'folder', 'list', 'Alpha').length, 1);
+    ok('spar project folder and files take --project-id and refuse a value that names two projects');
+
+    const config = path.join(root, 'capture-config');
+    fs.mkdirSync(path.join(config, 'projects'), { recursive: true });
+    const capture = ['history', 'capture', 'claude-code', '--as', 'Coder', '--config-dir', config];
+    const mapped = () => db.prepare('SELECT folder, project_id FROM capture_mappings WHERE account_id = ?').all(coder).map(row => ({ ...row }));
+    refused(...capture, '--map', notes + '=' + alpha);
+    for (const map of [[], ['--map', notes + '=' + alpha], ['--map', notes, '--map', root]]) {
+      assert.match(spar(...capture, ...map, '--project-id', alphaTwin).stderr, /Use one --map <folder> with --project-id <id>\./);
+    }
+    assert.deepEqual(mapped(), []);
+    passes(...capture, '--map', notes, '--project-id', alphaTwin);
+    assert.deepEqual(mapped(), [{ folder: notes, project_id: alphaTwin }]);
+    passes(...capture, '--map', notes + '=Alpha');
+    assert.deepEqual(mapped(), [{ folder: notes, project_id: alpha }]);
+    ok('spar history capture takes --project-id and refuses a mapping that names two projects');
+
+    for (const id of [alpha, alphaTwin]) {
+      db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?, ?)').run(id + '-chat', id, 'Maple chat', at, at);
+      db.prepare(`INSERT INTO conversation_segments (id, conversation_id, provider_account_id, native_id, created_at)
+        VALUES (?, ?, ?, ?, ?)`).run(id + '-segment', id + '-chat', coder, id + '-native', at);
+      db.prepare(`INSERT INTO messages (id, segment_id, position, role, content, created_at)
+        VALUES (?, ?, 0, 'user', 'maple notes', ?)`).run(id + '-message', id + '-segment', at);
+      db.prepare(`INSERT INTO memory_entries (id, scope, project_id, kind, status, content, created_at, updated_at)
+        VALUES (?, 'project', ?, 'fact', 'verified', 'maple fact', ?, ?)`).run(id + '-memory', id, at, at);
+    }
+    const saves = () => db.prepare('SELECT project_id FROM checkpoints WHERE created_by_account_id = ?').all(coder).map(row => row.project_id);
+    const save = ['checkpoint', 'save', '--as', 'Coder', '--objective', 'Water the maple'];
+    refused(...save, '--project', alpha);
+    assert.deepEqual(saves(), []);
+    json(...save, '--project-id', alphaTwin);
+    assert.deepEqual(saves(), [alphaTwin]);
+    for (const [command, field, end] of [[['history', 'search', 'maple', '--as', 'Coder'], 'conversation_id', '-chat'],
+      [['memory', 'search', 'maple', '--as', 'Coder'], 'memory_id', '-memory']]) {
+      refused(...command, '--project', alpha);
+      for (const [selector, id] of [[['--project-id', alpha], alpha], [['--project-id', alphaTwin], alphaTwin], [['--project', 'Alpha'], alpha]]) {
+        assert.deepEqual(json(...command, ...selector).map(row => row[field]), [id + end]);
+      }
+    }
+    for (const command of [['resume', '--as', 'Coder'], ['history', 'resume', 'Maple chat']]) {
+      refused(...command, '--project', alpha);
+      for (const [selector, id] of [[['--project-id', alpha], alpha], [['--project-id', alphaTwin], alphaTwin], [['--project', 'alpha'], alpha]]) {
+        assert.equal(json(...command, ...selector).conversation_id, id + '-chat');
+      }
+      assert.match(spar(...command, '--project', 'Nowhere').stderr, /Access denied or unknown project/);
+      assert.match(spar(...command, '--project', 'Alpha', '--project-id', alpha).stderr, /not both/);
+    }
+    // Losing access to Alpha must not redirect a read or write to its twin.
+    db.prepare('DELETE FROM access_grants WHERE provider_account_id = ? AND project_id = ?').run(coder, alpha);
+    for (const selector of [['--project-id', alpha], ['--project', 'Alpha']]) {
+      for (const command of [save, ['resume', '--as', 'Coder']]) {
+        const result = spar(...command, ...selector);
+        assert.match(result.stderr, /Access denied or unknown project/, result.stdout);
+      }
+    }
+    assert.deepEqual(saves(), [alphaTwin]);
+    ok('search, resume and checkpoint save take --project-id and refuse a value that names two projects');
   } finally {
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key];

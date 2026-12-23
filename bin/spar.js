@@ -156,6 +156,7 @@ const HELP = `
         --recall               let both players read this folder's hub project: a short brief
                                up front, and read-only search where the CLI allows it
         --recall-project <p>   recall from the named hub project instead
+        --project-id <id>      recall from the hub project with this ID
     -s, --save                 print the local match history location
         --no-history           skip recording this match
         --no-anim              static status line without motion
@@ -221,6 +222,7 @@ function parseArgs(argv) {
       case '--right-effort': o.efforts.right = val(); break;
       case '--recall': o.recall = true; break;
       case '--recall-project': { const v = val(); if (!v.trim()) throw new Error('--recall-project needs a project name'); o.recall = true; o.recallProject = v; break; }
+      case '--project-id': { const v = val(); if (!v.trim()) throw new Error('--project-id needs a project ID'); o.recall = true; o.recallProjectId = v; break; }
       case '-s': case '--save': o.save = true; break;
       case '--no-history': o.noHistory = true; break;
       case '--no-anim': o.noAnim = true; break;
@@ -1242,7 +1244,7 @@ async function matchWithHistory(o, task, piped) {
     // and creates no hub. A match that does recall is filed under the project it read.
     try {
       recall = await require('../lib/hub/recall').prepareRecallLimited({
-        selector: o.recallProject, repo, folder: repo || fs.realpathSync(process.cwd()), task, matchId: history?.id, code: o.code,
+        selector: o.recallProject, projectId: o.recallProjectId, repo, folder: repo || fs.realpathSync(process.cwd()), task, matchId: history?.id, code: o.code,
         players: (history || require('../lib/hub/matches').startMatch(o, task, piped)).players,
       });
     } catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }

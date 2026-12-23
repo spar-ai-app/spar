@@ -141,6 +141,42 @@ module.exports = function testRecall({ run, ok, parseCall, claudeCodeArgs, codex
       assert.ok(limited.body.includes('Grove\n  Pine\n  Elm\n  Ash\n  Fir\n  Oak'));
     } finally { memoryDb.close(); }
     ok('recall reports omitted entries and indents Unicode line breaks in selected memory');
+    // Two marks can stand side by side. A window across both keeps both.
+    const { safeExcerpt } = require('../lib/hub/recall');
+    const both = text => text.replace('AAA', '[redacted]').replace('BBB', '[redacted]');
+    assert.equal(safeExcerpt(both, 'xx AAABBB yy', 'AAB'), '[redacted][redacted]');
+    assert.equal(safeExcerpt(both, 'xx AAABBB yy', 'x AAABBB y'), 'x [redacted][redacted] y');
+    ok('recall excerpts keep every mark where two secrets touch');
+    // A second recall in one process gets its own fingerprint file and lookup notes.
+    const before_ = { hub: process.env.SPAR_HUB_DIR, key: process.env.OPENAI_API_KEY };
+    Object.assign(process.env, { SPAR_HUB_DIR: memoryHub, OPENAI_API_KEY: KEY });
+    try {
+      const { prepareRecall, callLog, readCalls } = require('../lib/hub/recall');
+      const logs = [callLog('left'), callLog('left')];
+      const files = logs.map(log => prepareRecall({ selector: 'Garden', repo: null, folder: tmp,
+        players: [{ id: 'claude', provider: 'anthropic' }], task: TASK, matchId: null, code: false })
+        .server('claude', 'left', log).args.find(arg => arg.startsWith('--redact-file=')));
+      assert.ok(files[0] && files[1] && files[0] !== files[1], String(files));
+      assert.notEqual(logs[0], logs[1]);
+      logs.forEach((log, i) => fs.appendFileSync(log, JSON.stringify({ tool: `lookup-${i}` }) + '\n'));
+      logs.forEach((log, i) => assert.deepEqual(readCalls(log, {}), [{ tool: `lookup-${i}` }]));
+    } finally {
+      for (const [name, value] of [['SPAR_HUB_DIR', before_.hub], ['OPENAI_API_KEY', before_.key]]) {
+        if (value === undefined) delete process.env[name]; else process.env[name] = value;
+      }
+    }
+    ok('two recall matches in one process each get their own private files');
+    const renamed = openHub(memoryHub);
+    try {
+      renamed.exec("UPDATE projects SET name = 'Garden password=Tulip-River-88' WHERE id = 'garden'");
+    } finally { renamed.close(); }
+    const renamedRun = run(['--auto', '--turns', '2', '--recall-project', 'garden', TASK], { env: { SPAR_HUB_DIR: memoryHub } });
+    assert.equal(renamedRun.status, 0, renamedRun.stderr);
+    for (const input of [renamedRun.prompt(1), renamedRun.prompt(2), renamedRun.stderr]) {
+      assert.ok(!input.includes('Tulip-River-88'), input);
+      assert.ok(input.includes('Garden password=[redacted]'), input);
+    }
+    ok('CLI recall masks the stored project name in both player inputs and terminal output');
     read(hub, db => {
       assert.throws(() => db.prepare("INSERT INTO projects VALUES ('x', 'x', '', 'now', 'now')").run(), /readonly|read-only/i);
       assert.throws(() => db.exec('DELETE FROM access_grants'), /readonly|read-only/i);
@@ -217,7 +253,7 @@ module.exports = function testRecall({ run, ok, parseCall, claudeCodeArgs, codex
 
     const launches = r.log.trim().split('\n').map(parseCall);
     const allowed = [...TOOLS.map(tool => `mcp__spar_recall__${tool}`), 'WebSearch'].join(',');
-    const serverArgs = (label, side) => [bin, 'mcp', '--recall=garden', `--as=${label}`, `--hub=${hub}`, `--log=LOG/${side}.jsonl`, '--redact-file=FINGERPRINTS'];
+    const serverArgs = (label, side) => [bin, 'mcp', '--project-id=garden', `--as=${label}`, `--hub=${hub}`, `--log=LOG/${side}.jsonl`, '--redact-file=FINGERPRINTS'];
     const masked = args => args.slice(args.indexOf(bin)).map(arg => arg.replace(/^--log=.*[\\/](left|right)\.jsonl$/, '--log=LOG/$1.jsonl')
       .replace(/^--redact-file=.+[\\/]fingerprints\.json$/, '--redact-file=FINGERPRINTS'));
     for (const turn of [1, 3]) {
@@ -340,15 +376,43 @@ module.exports = function testRecall({ run, ok, parseCall, claudeCodeArgs, codex
     refused(['--recall'], /this folder is not filed under one hub project\. Pass --recall-project <name>\./);
     r = refused(['--recall-project', 'Nope'], /Recall found no hub project called "Nope"\./);
     assert.ok(!/Garden|Secret/.test(r.stderr), 'an unknown name reveals no project names');
-    r = refused(['--recall-project', 'Secret'], /Recall reads "Secret" only for players whose hub account holds a grant for it\. Run: spar grant "codex" "Secret"\n/);
+    r = refused(['--recall-project', 'Secret'], /Recall reads "Secret" only for players whose hub account holds a grant for it\. Run: spar grant "codex" --project-id "secret"\n/);
     assert.ok(!r.stderr.includes('account add'));
+    // The printed command works as it stands. A plain ID that is no project's name works too.
+    for (const [args, answer] of [[['grant', 'codex', '--project-id', 'secret'], /"granted": ?true/],
+      [['grant', 'revoke', 'codex', '--project-id', 'secret'], /"revoked": ?true/],
+      [['grant', 'codex', 'secret'], /"granted": ?true/], [['grant', 'revoke', 'codex', 'secret'], /"revoked": ?true/]]) {
+      const granted = run(args, { env });
+      assert.equal(granted.status, 0, granted.stderr);
+      assert.match(granted.stdout, answer);
+    }
     refused(['--recall-project', 'Garden', '--right', 'openrouter:test/model'],
-      /Run: spar account add openrouter "openrouter:test\/model", then: spar grant "openrouter:test\/model" "Garden"\n/);
+      /Run: spar account add openrouter "openrouter:test\/model", then: spar grant "openrouter:test\/model" --project-id "garden"\n/);
     refused(['--recall-project', 'global'], /Recall found no hub project called "global"\./);
     for (const history of [false, true]) {
       refused(['--recall-project', 'Garden'], /Recall has nothing to read\. No continuity hub here yet\./, { history, env: { SPAR_HUB_DIR: absent } });
       assert.ok(!fs.existsSync(absent), 'a refused recall creates no hub');
     }
+    // This hub has a second project whose name is the ID of Garden.
+    const twinHub = path.join(tmp, 'twin');
+    seed(twinHub);
+    const twinDb = openHub(twinHub);
+    try { addProject(twinDb, 'garden', '', undefined, undefined, 'garden-twin'); } finally { twinDb.close(); }
+    const twinEnv = { env: { SPAR_HUB_DIR: twinHub } };
+    refused(['--recall-project', 'garden'],
+      /Two projects match: "garden" \(--project-id "garden-twin"\) has that name and "Garden" \(--project-id "garden"\) has that ID\./, twinEnv);
+    // The refusal about the missing grant shows which project the ID chose.
+    refused(['--project-id', 'garden-twin'], /Run: spar grant "claude" --project-id "garden-twin"/, twinEnv);
+    refused(['--project-id', 'Garden'], /Unknown project ID\./, twinEnv);
+    refused(['--recall-project', 'Garden', '--project-id', 'garden'], /not both/, twinEnv);
+    for (const chosen of [['--project-id', 'garden'], ['--recall-project', 'Garden']]) {
+      const recalled = run(['--auto', '--turns', '1', ...chosen, TASK], twinEnv);
+      assert.equal(recalled.status, 0, recalled.stderr);
+      assert.ok(block(recalled.prompt(1)), 'the first prompt has the Garden brief');
+    }
+    r = run(['--project-id'], { env });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /--project-id needs a value/);
     r = run(['--recall-project'], { env });
     assert.equal(r.status, 2);
     assert.match(r.stderr, /--recall-project needs a value/);
@@ -358,6 +422,21 @@ module.exports = function testRecall({ run, ok, parseCall, claudeCodeArgs, codex
 
     const request = (id, method, params) => JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
     const hello = request(0, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+    const shared = openHub(twinHub);
+    try {
+      grant(shared, shared.prepare("SELECT id FROM provider_accounts WHERE label = 'claude'").get().id, 'garden-twin');
+    } finally { shared.close(); }
+    const pinned = (...args) => run(['mcp', '--as', 'claude', '--hub', twinHub, ...args], { input: hello });
+    r = pinned('--recall', 'garden');
+    assert.equal(r.status, 2, r.stdout);
+    assert.match(r.stderr, /"garden" \(--project-id "garden-twin"\).*"Garden" \(--project-id "garden"\)/);
+    for (const id of ['garden', 'garden-twin']) {
+      r = pinned('--project-id', id);
+      assert.equal(r.status, 0, r.stderr);
+      assert.ok(JSON.parse(r.stdout).result);
+    }
+    assert.equal(pinned('--project-id', 'Garden').status, 2);
+    assert.equal(run(['mcp', '--as', 'codex', '--hub', twinHub, '--recall', 'garden'], { input: hello }).status, 0);
     for (const [args, pattern] of [
       [['mcp', '--as', 'claude', '--hub', hub], /--hub and --log only apply to spar mcp --recall/],
       [['mcp', '--as', 'codex', '--recall', 'secret', '--hub', hub], /Access denied or unknown project/],

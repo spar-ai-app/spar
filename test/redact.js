@@ -79,9 +79,19 @@ module.exports = function testRedact(ok) {
     DEMO_SERVICE_TOKEN: 'env-' + 'Zx9'.repeat(6), MAX_OUTPUT_TOKENS: '32000', SHORT_SECRET: 'abc',
     DEMO_TOKEN_FILE: '/tmp/demo/token-file.json', MARK_SECRET: 'redacted',
   };
+  // Every short text of this file, for the comparison with commit c36baf38 at the end.
+  const seen = [];
   const run = text => {
     const counts = {};
+    if (text.length <= 300) seen.push([text, env]);
     return { out: redactor({ env, counts })(text), counts };
+  };
+  const { redactor: oldRedactor } = require('./fixtures/redact-c36baf3');
+  // At the end of a line, commit c36baf38 masks some values with the comma or bracket after them.
+  // Those characters stay masked. Everywhere else they stay in the text.
+  const withEnd = (start, value, end) => {
+    const whole = start + MARK + end.replace(/^[,.;)\]}]+/, '');
+    return oldRedactor({ env })(start + value + end) === whole ? whole : start + MARK + end;
   };
   const synthetic = /Ab3|Synth3tic|hunter2|Zx9/;
 
@@ -195,7 +205,6 @@ module.exports = function testRedact(ok) {
 
   const ordinary = [
     'MY_TOKEN: ordinary prose\nMAX_TOKEN=32000\nAPI_KEY=process.env.API_KEY\nPRIVATE_KEY = getPrivateKey()',
-    'const config = { password: productionPassword2024, tokenPath: "/tmp/production2024/token.json" };',
     '{"tokenizer":"o200k_harmony","max_tokens":4096,"token_type":"bearer","input_tokens":1200}',
     'tokenizer: "o200k_harmony"',
     '.sk-folding-cube-wrapper-large { color: red }',
@@ -486,10 +495,250 @@ module.exports = function testRedact(ok) {
 
   ok.check('password code references and types survive redaction', () => {
     for (const input of ['connect(user=u, password=password)', 'password: string;',
-      'password = password', 'pass: passCount,', 'password: db_password_2024;']) kept(input);
+      'password = password', 'pass: passCount,']) kept(input);
+    gone('password: db_password_2024;', 'password: [redacted];');
     gone('PASSWORD="password"', 'PASSWORD="[redacted]"');
     gone('DB_PASSWORD=db_password_2024', 'DB_PASSWORD=[redacted]');
     gone('password: ' + 'data_'.repeat(500) + 'data;', 'password: [redacted]');
+  });
+
+  ok.check('a password in braces is masked, also when it can be a variable name', () => {
+    gone('db: { password: myPassword123, user: demo }', 'db: { password: [redacted], user: demo }');
+    gone('{ user: demo, password: maple42x, enabled: true }', '{ user: demo, password: [redacted], enabled: true }');
+    gone('const config = { password: productionPassword2024, tokenPath: "/tmp/production2024/token.json" };',
+      'const config = { password: [redacted], tokenPath: "/tmp/production2024/token.json" };');
+    for (const value of ['maple42x', 'maple42', 'Maple2024', 'maple_42_river', 'productionPassword2024', 'db_password_2024']) {
+      for (const [before, after] of [['{ password: ', ', user: demo }'],
+        ['- { name: app, password: ', ', state: present }'],
+        ['db: { user: demo, password: ', ', enabled: true }'],
+        ['{ user, password: ', ', enabled: true }'],
+        ['login({ "user": "Demo User", tries: 3, password: ', ', enabled: true })']]) {
+        gone(before + value + after, before + '[redacted]' + after);
+      }
+      // At the end of a line the comma stays too.
+      gone(`{\n  password: ${value},\n  user: demo\n}`, '{\n  password: [redacted],\n  user: demo\n}');
+      gone(`{\n  user: username,\n  password: ${value},\n  enabled: true\n}`, '{\n  user: username,\n  password: [redacted],\n  enabled: true\n}');
+    }
+    for (const value of ['string', 'input.value']) kept(`{ password: ${value}, user: demo }`);
+    gone('{ password: input.value2, user: demo }', '{ password: [redacted], user: demo }');
+    kept('{\n  password: string,\n  user: demo\n}');
+  });
+
+  ok.check('a dotted password with a comma, an ordinary word and a bracket are masked', () => {
+    // Commit c36baf38 masks the comma here too, so it stays masked.
+    gone('password: maple.river42,', 'password: [redacted]');
+    gone('{\n  password: input.value,\n  user: demo\n}', '{\n  password: [redacted]\n  user: demo\n}');
+    kept('password: [redacted],');
+    for (const word of ['required', 'Optional', 'protected', 'hidden', 'string']) gone('password: ' + word, 'password: [redacted]');
+    gone('{"password":"incorrect"}', '{"password":"[redacted]"}');
+    for (const value of ['maple(42x', 'maple[42x']) gone(`Use password: ${value} then go`, 'Use password: [redacted] then go');
+  });
+
+  ok.check('a password in a sentence stays masked before a comma, a dot or a bracket', () => {
+    gone('Use password: maple42x, then go', 'Use password: [redacted], then go');
+    gone('Set user: demo, password: maple42x, note: keep', 'Set user: demo, password: [redacted], note: keep');
+    gone('Open { and wait, password: maple42x, note: keep', 'Open { and wait, password: [redacted], note: keep');
+    for (const end of ['.', ')', ']', '}', ').', '),']) {
+      const { out } = run('Use (the password: maple42x' + end + ' then go');
+      assert.ok(!out.includes('maple42x'), out);
+      assert.ok(out.startsWith('Use (the password: [redacted]') && out.endsWith(' then go'), out);
+    }
+  });
+
+  ok.check('a value that is not masked keeps all its text, and a masked one keeps its comma', () => {
+    for (const input of ['password: ', 'Enter password: ', 'Enter password: , then go',
+      'Use password: ${DB_PASS2}, then go']) kept(input);
+    gone('Use password: config.db2, then go', 'Use password: [redacted], then go');
+    gone('Use password: config.db2,, then go', 'Use password: [redacted],, then go');
+    gone('{ password: maple!42xyz, enabled: true }', '{ password: [redacted], enabled: true }');
+    gone('{ user: username, password: maple!42xyz, enabled: true }', '{ user: username, password: [redacted], enabled: true }');
+  });
+
+  ok.check('a value with a letter and a digit after a password word is always masked, and counted once', () => {
+    const once = (text, expected) => {
+      assert.deepEqual(run(text), { out: expected, counts: { assignment: 1 } }, text);
+      gone(text, expected);
+    };
+    once('db: { password: maple.river42, user: demo }', 'db: { password: [redacted], user: demo }');
+    once('password: maple42x,', 'password: [redacted],');
+    once('password: obj.field1', 'password: [redacted]');
+    // Without a space between the fields the next name is masked too (DECISIONS 45).
+    once('db: {password: maple42x,user: demo}', 'db: {password: [redacted] demo}');
+    once('Use password: ' + 'a'.repeat(4096) + '1, then go', 'Use password: [redacted], then go');
+    assert.deepEqual(run('{password: maple42x,pwd: river43}'), {
+      out: '{password: [redacted] [redacted]}', counts: { assignment: 2 }
+    });
+    const ends = ['', ',', ' then go', ', then go', '}', ' }', ')', ']', '},', ')],', ', # note'];
+    for (const word of ['password', 'passwd', 'passphrase', 'pwd', 'Password']) {
+      for (const value of ['a1', 'maple42x', 'maple.river42', 'obj?.field1', 'maple/river42', './maple42', 'getMaple(42)x',
+        '$maple.river42', '${MAPLE:-river42}x', '${MAPLE1}x', '{{maple1}}x']) {
+        for (const end of ends) once(word + ': ' + value + end, withEnd(word + ': ', value, end));
+        once(`{\n  ${word}: ${value},\n  user: demo\n}`, withEnd(`{\n  ${word}: `, value, ',\n  user: demo\n}'));
+      }
+      // Only an exact variable stays, also in front of a comma or a bracket, unless c36baf38 masks it.
+      for (const value of ['${MAPLE_42}', '${MAPLE}', '$MAPLE_42', '$MAPLE', '{{maple42}}', '{{maple}}', '%s']) {
+        for (const [start, end] of [...ends.map(end => [word + ': ', end]), [`{\n  ${word}: `, ',\n  user: demo\n}']]) {
+          const text = start + value + end;
+          if (oldRedactor({ env })(text) === text) kept(text);
+          else gone(text, withEnd(start, value, end));
+        }
+      }
+    }
+  });
+
+  ok.check('a placeholder and the punctuation after a value stay where commit c36baf38 leaves them', () => {
+    const left = text => assert.equal(oldRedactor({ env })(text), text);
+    const ends = ['', ',', ';', '.', ')', ']', '}', ').', '};'];
+    for (const value of ['${MAPLE_42}', '$MAPLE_42', '<maple>', '<maple-river>', '%MAPLE_42%', '{{maple}}']) {
+      for (const end of ends) {
+        left(`Use password: ${value}${end} then go`);
+        kept(`Use password: ${value}${end} then go`);
+      }
+    }
+    for (const text of [...ends.map(end => `Use password=<maple>${end} then go`), 'Use password=$MAPLE_42, then go',
+      'password: <maple>', 'password: %MAP%', '{"password":"<maple>"}', 'login({ user, password: getPassword() })']) {
+      left(text);
+      kept(text);
+    }
+    for (const [separator, after] of [[': ', ends], ['=', ['', ',', ';', ')', ');']]]) {
+      for (const end of after) {
+        const before = 'Use password' + separator;
+        const rest = end + ' then go';
+        // Commit c36baf38 leaves this punctuation in the text.
+        assert.ok(oldRedactor({ env })(before + 'maple42x' + rest).endsWith(rest));
+        gone(before + 'maple42x' + rest, before + MARK + rest);
+      }
+    }
+    // Every place that c36baf38 masks stays masked, also where the value is only a placeholder. Its rule
+    // for a name and a value alone on a line, and for name=value anywhere, masks each value of six or more
+    // characters under a password name that is not exactly ${NAME}, $NAME, <name>, {{name}} or %s. So
+    // %NAME% does not count there, and neither does ${NAME} with a comma. In a sentence after "password: "
+    // that rule does not apply, and the rule for password words keeps every placeholder.
+    for (const value of ['${MAPLE},', '%MAPLE_42%', '%MAPLE_42%,', '%MAPLE%']) {
+      for (const [before, after] of [['password: ', ''], ['first\npassword: ', '\nlast'], ['  password: ', ''],
+        ['password=', ''], ['Use password=', ' then go']]) {
+        assert.equal(oldRedactor({ env })(before + value + after), before + MARK + after);
+        gone(before + value + after, before + MARK + after);
+      }
+      for (const text of [`Use password: ${value} then go`, `password: ${value} then go`]) {
+        left(text);
+        kept(text);
+      }
+    }
+    for (const text of ['password: ${MAPLE}', 'first\npassword: ${MAPLE}\nlast', 'Use password: ${MAPLE} then go', 'first\npassword: %MAP%\nlast']) {
+      left(text);
+      kept(text);
+    }
+    // A value of punctuation only is masked whole, behind both separators.
+    for (const separator of [': ', '=']) {
+      for (const value of [',,,,', '....', ',.,.', ')),,', '))))']) {
+        gone(`Use password${separator}${value} then go`, `Use password${separator}[redacted] then go`);
+      }
+    }
+    // What closes the text around an empty field is not a value.
+    for (const text of ['(enter your password:) then go', '{password:}', '{password: }', '{"note":"{password:},"}',
+      'password:, user', 'login({ password: }), then go']) kept(text);
+    // Commit c36baf38 masks these with the value.
+    for (const end of ['.', ']', '}']) gone(`Use password=maple42x${end} then go`, 'Use password=[redacted] then go');
+    // A bracket that opens inside the value belongs to the value.
+    gone('Use password: maple(42x), then go', 'Use password: [redacted], then go');
+    const known = { MAPLE_PASSWORD: 'maple42x' };
+    const text = 'API_KEY=maple42xriver, then go';
+    seen.push([text, known]);
+    assert.equal(oldRedactor({ env: known })(text), 'API_KEY=[redacted]river, then go');
+    assert.equal(redactor({ env: known })(text), 'API_KEY=[redacted], then go');
+  });
+
+  ok.check('known values are masked first, then the value after a password word is masked whole, each place once', () => {
+    const word1 = { assignment: 1 }, known = { environment: 1 }, none = {};
+    // A known value (or null), the text, the exact result and the exact count.
+    const table = [
+      ...['maple42<river73', "maple42'river73", 'maple42,river73', 'maple42,user:river73', 'maple42"river73', 'maple42 river73']
+        .flatMap(value => [
+          [value, 'DB_PASSWORD=' + value, 'DB_PASSWORD=[redacted]', known],
+          [value, 'password: ' + value, 'password: [redacted]', known],
+          [value, `Use password: ${value}, then go`, 'Use password: [redacted], then go', known],
+          [value, `saw ${value} twice: ${value}`, 'saw [redacted] twice: [redacted]', { environment: 2 }],
+          [value, JSON.stringify({ note: 'DB_PASSWORD=' + value }), '{"note":"DB_PASSWORD=[redacted]"}', known],
+        ]),
+      // A known value inside a longer one: one place, one count, nothing left over.
+      ['maple42x', 'password: maple42xriver', 'password: [redacted]', word1],
+      ['maple42x', 'password: maple42x,user:demo', 'password: [redacted]', word1],
+      ['maple42x', 'API_KEY=maple42xriver', 'API_KEY=[redacted]', word1],
+      [null, 'DB_PASSWORD=maple42<river73', 'DB_PASSWORD=[redacted]', word1],
+      [null, 'Use password=maple42x, then go', 'Use password=[redacted], then go', word1],
+      [null, 'password: maple42<river73', 'password: [redacted]', word1],
+      [null, 'password: maple42x,user:demo', 'password: [redacted]', word1],
+      [null, 'password: maple42x,pwd:river43', 'password: [redacted]', word1],
+      [null, '{password: maple42x,pwd:river43}', '{password: [redacted]}', word1],
+      [null, '{ password: maple42x, pwd: river43 }', '{ password: [redacted], pwd: [redacted] }', { assignment: 2 }],
+      [null, 'password: maple42x and pwd: river43', 'password: [redacted] and pwd: [redacted]', { assignment: 2 }],
+      [null, 'password: "maple 42,user:x" then go', 'password: "[redacted]" then go', { field: 1 }],
+      [null, 'password: "ab1" then go', 'password: "[redacted]" then go', word1],
+      [null, "password='maple 42<x' then go", "password='[redacted]' then go", word1],
+      [null, JSON.stringify({ note: 'password: maple42x,pwd:river43', n: 1 }), '{"note":"password: [redacted]","n":1}', word1],
+      [null, 'Use password: Xy7,ab:Q9z then go', 'Use password: [redacted] then go', word1],
+      [null, 'Use password: abc,de:f1 then go', 'Use password: [redacted] then go', word1],
+      // A masked place does not hide the rest of its line from the other rules.
+      ['maple42x9', 'Cookie: sid=maple42x9; session=river73abc', 'Cookie: [redacted]', { header: 1 }],
+      ['maple42x9', 'https://maple42x9:river73@example.com/a', 'https://[redacted]@example.com/a', { url_credentials: 1 }],
+      [null, 'Cookie: pwd=a1; session=river73abc', 'Cookie: [redacted]', { header: 1 }],
+      [null, 'Use db-password: maple42x then go', 'Use db-password: [redacted] then go', word1],
+      [null, 'Use password = 12!45 then go', 'Use password = [redacted] then go', word1],
+      [null, 'Use password: $maple then go', 'Use password: [redacted] then go', word1],
+      [null, 'Use password: "a b" then go', 'Use password: "[redacted]" then go', word1],
+      [null, 'Use password: maple then go', 'Use password: [redacted] then go', word1],
+      [null, 'password: 1234', 'password: [redacted]', word1],
+      [null, 'password: !!!', 'password: [redacted]', word1],
+      // The quoted field rule finds it at any length now, so it counts as a field, like a short one.
+      [null, 'Use password: "a1' + 'b'.repeat(4100) + '" now', 'Use password: "[redacted]" now', { field: 1 }],
+      [null, 'password: ${maple_42}', 'password: [redacted]', word1],
+      [null, 'Use password: maple then go.', 'Use password: [redacted] then go.', word1],
+      [null, '{"password":"a1"}', '{"password":"[redacted]"}', { field: 1 }],
+      [null, 'plain \ufdd0 and \ufdd1', 'plain \ufdd0 and \ufdd1', none],
+      ['maple42x', '{"password":"maple42x"}', '{"password":"[redacted]"}', known],
+      ['maple42 password:', 'plain maple42 password: river73', 'plain [redacted] river73', known],
+      [null, 'password: $ummer2024', 'password: [redacted]', word1],
+      [null, 'token: $abc123', 'token: [redacted]', word1],
+      [null, 'Use password: $ecret99, then go', 'Use password: [redacted], then go', word1],
+      ...['password: [redacted]', 'password: $MAPLE_42', 'password: ${MAPLE_42}',
+        'Use password: $MAPLE_42, then go', 'token: $MAPLE_42', 'DB_PASSWORD=$MAPLE_42',
+        'The password has 12 letters and no value here.', 'Type your password: then press key 5.',
+        'PWD=/home/demo/project2 node app.js', 'PWD="/home/demo/project2" node app.js', 'OLDPWD=/home/demo/project2',
+        '{"pwd":"/home/demo/project2"}', 'if (password == null) return;', 'password => hash(password)',
+        'PASSWORD = config.productionPassword2024',
+        'const config = { password: productionPassword, tokenPath: "/tmp/production2024/token.json" };'].map(text => [null, text, text, none]),
+    ];
+    // Every row runs, so one run names all rows that fail.
+    const wrong = [];
+    for (const [value, text, out, expected] of table) {
+      if (text.length <= 300) seen.push([text, value ? { DB_PASSWORD: value } : {}]);
+      const mask = input => {
+        const counts = {};
+        return { out: redactor({ env: value ? { DB_PASSWORD: value } : {}, counts })(input), counts };
+      };
+      try {
+        assert.deepEqual(mask(text), { out, counts: expected });
+        assert.deepEqual(mask(out), { out, counts: {} });
+      } catch { wrong.push(`${text} -> ${JSON.stringify(mask(text))}`); }
+    }
+    assert.deepEqual(wrong, []);
+  });
+
+  ok.check('the longest known value wins even when the caller knows a shorter one', () => {
+    const counts = {};
+    const mask = redactor({ env: { DB_PASSWORD: 'maple-42<river, 73' }, counts,
+      extra: text => text.replaceAll('maple-42', MARK) });
+    assert.equal(mask('plain maple-42<river, 73 then go'), 'plain [redacted] then go');
+    assert.deepEqual(counts, { environment: 1 });
+    assert.equal(mask('[redacted] maple-42 maple-42'), '[redacted] [redacted] [redacted]');
+    assert.deepEqual(counts, { environment: 3 });
+    assert.equal(redactor({ env: {}, extra: text => text.replaceAll('fir7', MARK) })('fir7'), MARK);
+  });
+
+  ok.check('a value only the caller knows is masked before any rule can cut it', () => {
+    const redact = redactor({ env: { DB_PASSWORD: 'maple-42' }, extra: text => text.replaceAll('maple-42<river, 73', MARK) });
+    assert.equal(redact('password: maple-42<river, 73 then go'), 'password: [redacted] then go');
   });
 
   ok.check('secret identifiers survive while similarly shaped passwords are removed', () => {
@@ -688,6 +937,76 @@ module.exports = function testRedact(ok) {
     kept('mode=fast&retries=3 and curl -s https://example.com/a, then curl -u "$USER:$PASS" https://example.com/b');
   });
 
+  ok.check('the password of a curl command is masked wherever -u stands in the command', () => {
+    const secret = 'Quiet-Lake-77';
+    const curl = (before, after = '') => gone(before + secret + after, before + MARK + after);
+    // The command goes on in the next line, in a shell, in cmd and in PowerShell.
+    for (const next of [' \\\n  ', ' \\\r\n  ', '\\\n ', ' \\  \n  ', ' ^\n  ', ' ^\r\n  ', ' `\n  ', ' `\r\n  ']) {
+      curl(`curl -X POST https://example.com/v1${next}-H 'Accept: text/plain'${next}-u demo:`, `${next}-s`);
+      curl(`curl https://example.com -u${next}demo:`, ' -s');
+    }
+    // What ends a command does not end it inside quotes, and no text in between is too long.
+    for (const part of ["-H 'Content-Type: text/plain; charset=utf-8'", '-H "Accept: a; q=1"', "-d 'a|b && c & d'", '-d "a \\"b; c\\" | d"',
+      "-d '{\n  \"a\": \"b; c\"\n}'", "-d 'it'\\''s; here'", '-d "' + 'lake '.repeat(600) + '"', '-d ' + 'x'.repeat(5000)]) {
+      curl(`curl ${part} -u demo:`, ' https://example.com');
+      curl(`curl https://example.com ${part} \\\n  -u "demo:`, '" -s');
+    }
+    curl('curl https://example.com/?a=1&b=2 \\\n  -u demo:');
+    // Each way to write the option.
+    for (const name of ['-u ', '--user ', '--user=', '-u', '-U ', '-U', '--proxy-user ', '--proxy-user=', '-su ', '-sSLu']) {
+      for (const [open, close] of [['demo:', ''], ['"demo:', '"'], ["'demo:", "'"], ['demo:"', '"'], [':', '']]) {
+        curl(`curl https://example.com \\\n  ${name}${open}`, close + ' -s');
+        curl(`curl -H 'A: b; c' ${name}${open}`, close);
+      }
+    }
+    curl('curl.exe -H "A: b; c" -u demo:', ' https://example.com');
+    curl("curl -H 'A: b; c' -u '$USER:", "'");
+    gone("curl -H 'A: b; c' -u 'demo:my Quiet; Lake|77' https://example.com", "curl -H 'A: b; c' -u 'demo:[redacted]' https://example.com");
+    gone(`curl -H 'A: b; c' -u demo:"${'Ab3x'.repeat(2000)}" -s`, 'curl -H \'A: b; c\' -u demo:"[redacted]" -s');
+    // Inside another string, also as JSON in a text.
+    curl('bash -c "curl -H \'A: b; c\' -u demo:', '" && echo "done"');
+    curl('run {"command":"curl -H \\"A: b; c\\" https://example.com \\\\\\n  -u demo:', '","note":"plain"} ok');
+    gone(JSON.stringify({ command: `curl https://example.com \\\n  -u demo:${secret}` }), JSON.stringify({ command: 'curl https://example.com \\\n  -u demo:[redacted]' }));
+    // A quote that never closes hides nothing, and a password behind one is masked up to the end of the line.
+    curl('curl -H "Accept: text/plain -u demo:');
+    curl("curl -d 'plain text \\\n  -u demo:", '\nnext line');
+    gone(`curl -H 'A: b; c' -u "demo:${secret} https://example.com\nnext line`, 'curl -H \'A: b; c\' -u "demo:[redacted]\nnext line');
+    // A second curl inside the quotes of the first one is a command of its own.
+    curl("curl don't; it's 'curl -H \"A: b; c\" \\\n -u demo:");
+    for (const text of ['curl https://example.com\ndocker run -u 1000:1000 image', "curl -H 'A: b; c' https://example.com; docker run -u 1000:1000 image",
+      "curl -d 'a|b' https://example.com | docker run -u 1000:1000 image", 'curl https://example.com \\\n  -s && docker run -u 1000:1000 image',
+      '"curl https://example.com"\n"docker run -u 1000:1000 image"', 'Run `curl https://example.com`\nThen docker run -u 1000:1000 image',
+      'curl https://example.com \\\n  -u "$USER:$PASS"', 'curl https://example.com `\n  -u "$env:NAME:$env:PASS"', 'curl https://example.com ^\n  -u %NAME%:%PASS%',
+      "curl -H 'A: b; c' -u '<name>:<password>' https://example.com", "curl -H 'A: b; c' -u ${NAME:-demo}:${PASS} -s", "curl -H 'A: b; c' -u demo -s",
+      'curl https://example.com \\\n  --url https://example.com --user-agent demo:1']) kept(text);
+  });
+
+  ok.check('a secret of any length in a quoted field inside other text is masked up to its closing quote', () => {
+    for (const size of [4088, 4100, 40_000]) {
+      const long = 'Ab3x'.repeat(size / 4);
+      for (const quote of ['"', "'", '`']) {
+        gone(`note {${quote === '"' ? '"client_secret"' : 'client_secret'}: ${quote}${long}${quote}, "a": "b"} ok`,
+          `note {${quote === '"' ? '"client_secret"' : 'client_secret'}: ${quote}[redacted]${quote}, "a": "b"} ok`);
+      }
+      gone(`note {\\"client_secret\\":\\"${long}\\",\\"a\\":\\"b\\"} ok`, 'note {\\"client_secret\\":\\"[redacted]\\",\\"a\\":\\"b\\"} ok');
+      // A long text around a secret does not hide it.
+      gone(`x {"note": "${'lake '.repeat(size / 5)} client_secret: 'Ab3Synth3ticKey'"} y`, `x {"note": "${'lake '.repeat(size / 5)} client_secret: '[redacted]'"} y`);
+    }
+    gone(`x {"password": "${'Ab3x'.repeat(1100)}\\"${'Ab3x'.repeat(100)}"} y`, 'x {"password": "[redacted]"} y');
+  });
+
+  ok.check('curl commands and quoted fields of many megabytes take linear time', () => {
+    for (const part of ["curl '", 'curl "', "curl '\"", 'curl \\"', "curl 'a' ", 'curl \\\n', 'curl ^\n', 'curl -u ', 'curl -u "', "curl -u 'a", 'curl `\n -u',
+      'curl \\\\\\"\\\'"', '\\', '\\"', 'a:"', "a:'", 'a:`b:"', '\\"a\\":\\"', 'a:"\\"', "client_secret:'"]) {
+      const text = part.repeat(Math.ceil(4_000_000 / part.length));
+      for (const input of [text, 'curl ' + text, `curl '${text}`, 'client_secret: "' + text]) {
+        const begun = process.cpuUsage();
+        run(input);
+        assert.ok(cpuMs(begun) < 8000, `${JSON.stringify(input.slice(0, 24))} took ${cpuMs(begun)} ms`);
+      }
+    }
+  });
+
   ok.check('texts under 8 characters are looked at too', () => {
     gone('--pw=-x', '--pw=[redacted]');
     gone('-pw=-x', '-pw=[redacted]');
@@ -700,5 +1019,222 @@ module.exports = function testRedact(ok) {
     for (const input of ['', 'a', 'Ok.', 'Hi all.', 'Ship it', 'pw: no', 'pw: yes', 'pw=open', 'pwd=/a', 'token=1',
       '--pw x', '--pw -x', '-p x', 'a@b.co', 'a://b@', 'mysql', 'mariadb', 'sk-abc', '"pw"', '{"pw":1}', '--x=-y',
       '?q=1&r=2', 'Cookie:', '12:30', 'C:\\a', '$PW', '<pw>', '{"a":"b"}']) kept(input);
+  });
+
+  ok.check('a second password in the same braces is masked, also in quotes', () => {
+    gone('{password: maple42x,pwd:"river73abc"}', '{password: [redacted]"[redacted]"}');
+    gone('{password: maple42x,pwd:"ab1"}', '{password: [redacted]"[redacted]"}');
+    // A closing quote does not open a new value.
+    gone('Use password: "maple42x pwd:" then "go"', 'Use password: "[redacted]" then "go"');
+  });
+
+  ok.check('a folder stays only in an environment listing and in the field cwd or pwd', () => {
+    gone('Use pwd: /river73 then go', 'Use pwd: [redacted] then go');
+    gone('Use pwd: /some/path then go', 'Use pwd: [redacted] then go');
+    gone('Use PWD=/river73 then go', 'Use PWD=[redacted] then go');
+    gone('{"note":"Use pwd: /river73 then go"}', '{"note":"Use pwd: [redacted] then go"}');
+    for (const text of ['HOME=/home/demo\nPWD=/river73\nOLDPWD=/river74\nSHELL=/bin/sh', 'export PWD="/river73"',
+      '{"cwd":"/river73"}', '{"pwd":"/river73"}']) kept(text);
+  });
+
+  ok.check('a mark in the text exempts only a value that is exactly the mark', () => {
+    gone('Use password: [redacted]river73 then go', 'Use password: [redacted] then go');
+    gone('curl -u demo:[redacted]river73 https://example.com', 'curl -u demo:[redacted] https://example.com');
+    gone('Cookie: Maple[redacted]', 'Cookie: [redacted]');
+    gone('Authorization: [redacted]maple river boat', 'Authorization: [redacted]');
+    for (const text of ['Use password: [redacted] then go', 'Use password: [redacted], then go', 'password: [redacted],',
+      'curl -u demo:[redacted] https://example.com', 'https://example.com/?password=[redacted]']) kept(text);
+  });
+
+  ok.check('two known values that overlap are masked as one place', () => {
+    const counts = {};
+    const mask = redactor({ env: { MAPLE_PASSWORD: 'maple42x', RIVER_PASSWORD: '42xriver73' }, counts });
+    assert.equal(mask('plain maple42xriver73'), 'plain [redacted]');
+    assert.deepEqual(counts, { environment: 1 });
+  });
+
+  ok.check('a value that one rule finds does not hide the next secret from another rule', () => {
+    gone('curl -H "Cookie: a=1; sid=Fir88Lark" -u demo:river73 https://example.com',
+      'curl -H "Cookie: [redacted]" -u demo:[redacted] https://example.com');
+    gone('tool --password "API_KEY=abc123/def456 maple42x" run', 'tool --password "[redacted]" run');
+    const pem = `-----BEGIN ${word} KEY-----\n${mixed(20)}\n-----END ${word} KEY-----`;
+    gone(pem + 'sk-' + key + ' then go', '[redacted] then go');
+  });
+
+  // Both versions with one change: each mark leads to the text it replaced. Such a mark has the length
+  // and the kind of characters of the real one, so every rule reads it the same way.
+  const marked = new Map();
+  const tag = /\[[qxz]{8}\]/g;
+  const hide = text => {
+    const mark = `[${marked.size.toString(3).padStart(8, '0').replace(/\d/g, digit => 'qxz'[digit])}]`;
+    marked.set(mark, text);
+    return mark;
+  };
+  const isMark = text => text === MARK || marked.has(text);
+  const dropMarks = text => text.replaceAll(MARK, '').replace(tag, '');
+  const withPlaces = (file, edits) => {
+    let source = require('node:fs').readFileSync(require('node:path').join(__dirname, file), 'utf8');
+    for (const [from, to] of edits) {
+      assert.ok(source.includes(from), `${file} has no ${from}`);
+      source = source.replaceAll(from, () => to);
+    }
+    const made = {};
+    new Function('module', 'hide', 'isMark', 'dropMarks', source)(made, hide, isMark, dropMarks);
+    return { source, redactor: made.exports.redactor };
+  };
+
+  // The JSON strings of a text, each with its quotes, and the text around them.
+  const jsonParts = text => text.split(/("(?:[^"\\]|\\.)*")/);
+  // Where each character of a JSON string stands in that string as written, and where the last one ends.
+  const jsonStarts = token => {
+    const starts = [];
+    let at = 1;
+    for (const part of token.slice(1, -1).match(/\\u.{4}|\\.|[^\\]/g) ?? []) {
+      starts.push(at);
+      at += part.length;
+    }
+    return [...starts, at];
+  };
+  const isJson = text => {
+    try { JSON.parse(text); } catch { return false; }
+    return /^\s*[[{"]/.test(text);
+  };
+
+  // The positions of `text` that were replaced in `out`. JSON is followed string by string, also JSON
+  // inside a string, so everything around a string that changed has to be there as it was written.
+  const placesOf = (text, out, depth = 0) => {
+    const places = new Set();
+    if (text === out) return places;
+    if (!marked.has(out) && depth < 4 && isJson(text)) {
+      const now = jsonParts(out);
+      let at = 0;
+      const parts = jsonParts(text);
+      assert.equal(now.length, parts.length, text);
+      for (const [n, part] of parts.entries()) {
+        if (n % 2 === 0) assert.equal(now[n], part, 'the text around the strings changed: ' + text);
+        else if (now[n] !== part) {
+          const inner = placesOf(JSON.parse(part), JSON.parse(now[n]), depth + 1);
+          assert.ok(inner.size, 'a string without a password was written again: ' + text);
+          const starts = jsonStarts(part);
+          for (const i of inner) for (let j = starts[i]; j < starts[i + 1]; j++) places.add(at + j);
+        }
+        at += part.length;
+      }
+      return places;
+    }
+    let at = 0;
+    const walk = (piece, inside) => {
+      for (const part of piece.split(/(\[[qxz]{8}\])/)) {
+        if (marked.has(part)) {
+          walk(marked.get(part), true);
+          continue;
+        }
+        assert.ok(text.startsWith(part, at), 'the replaced text does not fit: ' + text);
+        for (let i = 0; inside && i < part.length; i++) places.add(at + i);
+        at += part.length;
+      }
+    };
+    walk(out, false);
+    assert.equal(at, text.length, text);
+    return places;
+  };
+  const replaced = (version, text, known) => {
+    marked.clear();
+    const out = version.redactor({ env: known })(text);
+    return { out: out.replace(tag, MARK), places: placesOf(text, out) };
+  };
+
+  ok.check('every character that commit c36baf38 masks is masked now', () => {
+    const oldPlaces = withPlaces('fixtures/redact-c36baf3.js', [
+      ['value !== MARK', '!isMark(value)'],
+      ["value.replaceAll(MARK, '')", 'dropMarks(value)'],
+      ['password === MARK', 'isMark(password)'],
+      ['(quoted ?? bare).startsWith(MARK)', 'isMark((quoted ?? bare).slice(0, 10))'],
+      ['text.slice(last, match.index) + MARK', 'text.slice(last, match.index) + hide(text.slice(match.index, end))'],
+      ['prefix + MARK + value.slice(trimmed.length)', 'prefix + hide(trimmed) + value.slice(trimmed.length)'],
+      ['text.slice(copied, contentStart), MARK', 'text.slice(copied, contentStart), hide(password)'],
+      ['? prefix + MARK : match', '? prefix + hide(content) : match'],
+      ['? prefix + MARK + quote : match', '? prefix + hide(content) + quote : match'],
+      ['return prefix + MARK;', 'return prefix + hide(content);'],
+      ['prefix + quote + MARK + quote : match', 'prefix + quote + hide(double ?? single ?? template) + quote : match'],
+      ["MARK + (quote || '')", "hide(inner ?? bare) + (quote || '')"],
+      ['dashOption.lastIndex) + MARK', 'dashOption.lastIndex) + hide(value)'],
+      ['return prefix + quote + MARK + quote;', 'return prefix + quote + hide(password) + quote;'],
+      ['quotedUser + MARK', 'quotedUser + hide(quoted)'],
+      ['bareUser + MARK', 'bareUser + hide(bare)'],
+      ["scheme + MARK + '@'", "scheme + hide(match.slice(scheme.length, match.length - after.length - 1)) + '@'"],
+      ['context.known, () =>', 'context.known, match =>'],
+      ['return MARK;', 'return hide(match);'],
+      ['? MARK : redactValue(original', '? hide(original) : redactValue(original'],
+    ]);
+    const newPlaces = withPlaces('../lib/hub/redact.js', [
+      ['pieces.push(value.slice(last, start), MARK)', 'pieces.push(value.slice(last, start), hide(value.slice(start, end)))'],
+      ['redacted = MARK;', 'redacted = hide(original);'],
+    ]);
+    // The comparison itself: it follows every mark of the old version, and the positions are exact. The
+    // four other uses of the word are the constant, the known values, a whole record and the exports.
+    assert.equal(oldPlaces.source.match(/\bMARK\b/g).length, 4);
+    const span = (from, size) => Array.from({ length: size }, (_, i) => from + i);
+    for (const version of [oldPlaces, newPlaces]) {
+      assert.deepEqual([...replaced(version, 'DB_PASSWORD=maple42x maple42x', {}).places], span(12, 8));
+      assert.deepEqual([...replaced(version, JSON.stringify({ password: 'ma"ple42x' }), {}).places], span(13, 10));
+      // The escapes as written: \u0070 is one character of the password and six in the text.
+      assert.deepEqual([...replaced(version, '{"n":1.0,"pass\\u0077ord":"ma\\u0070le42x"}', {}).places], span(26, 13));
+      // Both values of a key that stands twice.
+      assert.deepEqual([...replaced(version, '{"password":"maple42x","password":"river73abc"}', {}).places], [...span(13, 8), ...span(35, 10)]);
+    }
+    const rows = [...seen];
+    for (const text of [...options.map(entry => entry[0]), ...messages.map(entry => entry[1]), ...classic, ...ordinary]) {
+      if (text.length <= 300) rows.push([text, env]);
+    }
+    const made = [];
+    const values = ['maple42x', 'Maple42river73', 'maple/river73!Lark', '/river73'];
+    for (const name of ['password', 'DB_PASSWORD', 'api_key', 'pwd', '--password']) {
+      for (const separator of [': ', '=']) {
+        for (const quote of ['', '"', "'"]) {
+          for (const neighbour of ['', ' then go', ',pwd:"river73abc"', '; sid=Fir88Lark&token=Fir88Lark42x']) {
+            for (const value of values) {
+              for (const [open, close] of [['', ''], ['{', '}']]) {
+                made.push(open + name + separator + quote + value + quote + neighbour + close);
+              }
+            }
+          }
+        }
+      }
+    }
+    // Five names, two separators, three quotes, four neighbours, four values, with and without braces.
+    assert.equal(new Set(made).size, 960);
+    for (const text of made) rows.push([text, {}], [text, { MAPLE_PASSWORD: 'maple42x', RIVER_PASSWORD: '42xriver73' }]);
+    const wrong = [];
+    let compared = 0;
+    // A second masked key in one object gets a number. The marks here differ, so they get none.
+    const unnumbered = out => out.replace(/(\[redacted\][^"]*) \d+"/g, '$1"');
+    // The text as it was written: keys that stand twice, numbers that a parser rounds, spaces and escapes.
+    const written = ['{"password":"maple42x","password":"river73abc"}', '{"note":"Use password: maple42x","note":"plain"}',
+      '{"https://demo:maple42x@example.com":1,"https://demo:maple42x@example.com":2}',
+      '{"id":12345678901234567890,"rate":1.0,"far":1e400,"password":"maple42x"}',
+      '{"pass\\u0077ord":"maple42x"}', '{"api\\u005fkey":"Fir88\\u004cark42x","n":1}', '{"password":"ma\\u0070le\\/42x","path":"a\\/b"}',
+      '{ "note" :\n  "\\u0055se password: map\\u006ce42x\\u002c then \\"go\\"" }',
+      JSON.stringify({ arguments: '{"pass\\u0077ord":"maple42x", "password":"ma\\u0070le", "n":1.0}' })];
+    for (const text of written) rows.push([text, {}], [text, { MAPLE_PASSWORD: 'maple42x' }]);
+    const unique = new Map(rows.map(row => [JSON.stringify(row), row]));
+    const checked = new Set([...unique.values()].map(([text]) => text));
+    assert.deepEqual(rows.filter(([text]) => !checked.has(text)).map(([text]) => text), [], 'compared as written');
+    for (const [text, known] of unique.values()) {
+      const old = replaced(oldPlaces, text, known);
+      const now = replaced(newPlaces, text, known);
+      assert.equal(unnumbered(old.out), unnumbered(oldRedactor({ env: known })(text)));
+      assert.equal(unnumbered(now.out), unnumbered(redactor({ env: known })(text)));
+      if (!old.places.size) continue;
+      compared++;
+      // A value that is exactly the mark stays, with the punctuation after it.
+      for (const mark of text.matchAll(/\[redacted\][,.;)\]}]*/g)) {
+        for (let i = 0; i < mark[0].length; i++) old.places.delete(mark.index + i);
+      }
+      const shown = [...old.places].filter(i => !now.places.has(i));
+      if (shown.length) wrong.push(`${text} -> ${now.out} (before: ${old.out}, shown again: ${shown})`);
+    }
+    assert.ok(compared > 300, 'only ' + compared + ' texts were compared');
+    assert.deepEqual(wrong, []);
   });
 };

@@ -1117,6 +1117,9 @@ module.exports = async function testRuns(ok) {
             return JSON.parse(text);
           }
           async function run() {
+            const denied = await call('spar_list_players', { project: 'Willow' });
+            require('node:assert/strict').match(denied.error, /project ID/);
+            require('node:assert/strict').doesNotMatch(denied.error, /spar remote grant|Willow/);
             const plan = await call('spar_plan_run', ${JSON.stringify(geminiArgs)});
             if (plan.error) return plan;
             const start = await call('spar_start_run', { plan_id: plan.plan_id, wait_seconds: 20, progress: false });
@@ -1504,7 +1507,7 @@ module.exports = async function testRuns(ok) {
         const { addFolder, scanFiles } = require('../lib/hub/files');
         const shared = path.join(root, 'shared');
         fs.mkdirSync(shared);
-        fs.writeFileSync(path.join(shared, 'invoice.txt'), 'Invoice total: 37\n' + 'x'.repeat(200_010) + ' Juniper tail');
+        fs.writeFileSync(path.join(shared, 'invoice.txt'), 'Invoice total: 37\npassword: "hunter2x"\n' + 'x'.repeat(200_010) + ' Juniper tail');
         const folder = addFolder(db, project, shared);
         const hasColon = process.platform !== 'win32';
         if (hasColon) fs.writeFileSync(path.join(shared, 'notes 10:30.txt'), 'Marble Finch appointment');
@@ -1561,6 +1564,9 @@ module.exports = async function testRuns(ok) {
           assert.doesNotMatch(prompt, /CANARY/);
           assert.ok(prompt.includes(sharedMessage));
           assert.match(prompt, /<project_files>.*Invoice total: 37/s);
+          // An attached file is masked like any other text that leaves the hub.
+          assert.ok(!prompt.includes('hunter2x'), 'a short password in an attached file reached a player');
+          assert.ok(prompt.includes('password: \\"[redacted]\\"'));
           assert.ok(prompt.includes('x'.repeat(200_010) + ' Juniper tail'));
           assert.doesNotMatch(prompt, /outside memory|outside message|unfiled message|private message|match artifact|Unrelated global memory|pending memory|superseded memory|rejected memory|replaced pending memory/);
           assert.ok(!prompt.includes(secret));
@@ -1990,6 +1996,18 @@ module.exports = async function testRuns(ok) {
       const unmasked = callTool(failing, { name: 'spar_fails' }).content[0].text;
       assert.equal(unmasked, 'The local hub database could not complete the request (ERR_SQLITE_ERROR). Details are in ~/.spar/logs/mcp-errors.log.');
       assert.match(fs.readFileSync(process.env.SPAR_ERROR_LOG, 'utf8'), /"tool":"spar_fails"/);
+      // An image error quotes what the player's CLI printed, so it is masked like any other reply.
+      const drawing = new Map([['generate_image', { richContent: true, inputSchema: { type: 'object', properties: {}, required: [] },
+        generate: async () => { throw new Error('codex stopped with an error (exit 1).\npassword=maple42x'); } }]]);
+      const drawn = await callTool(drawing, { name: 'generate_image' });
+      await guard('an image error shows a password', () => assert.deepEqual(drawn, { isError: true,
+        content: [{ type: 'text', text: 'codex stopped with an error (exit 1).\npassword=[redacted]' }] }));
+      // The text of a finished image is masked too. The image itself is passed on as it is.
+      const picture = { type: 'image', data: 'cGFzc3dvcmQ9bWFwbGU0Mng=', mimeType: 'image/png' };
+      drawing.get('generate_image').generate = async () => ({ content: [picture, { type: 'text', text: 'Saved to a.png\npassword=maple42x' }] });
+      const finished = await callTool(drawing, { name: 'generate_image' });
+      await guard('a finished image shows a password', () => assert.deepEqual(finished, {
+        content: [picture, { type: 'text', text: 'Saved to a.png\npassword=[redacted]' }] }));
       // The storage limit counts chat titles and a fixed cost per saved row, and an empty save creates nothing.
       const caller = db.prepare('SELECT * FROM provider_accounts WHERE id = ?').get(account);
       const save = (args, limit) => createTools(db, caller, { connector: { stops: new Set(), historyLimit: limit } }).get('spar_save_conversation').run({ project, ...args });

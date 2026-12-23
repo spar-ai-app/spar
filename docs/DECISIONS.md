@@ -687,3 +687,7 @@ Rule: an app, player or connector reads a piece (a segment saved by an app) only
 - **An older spar on the same hub.** Its saves make no row, so they are hidden and nothing breaks. An old `history_unclear` table stays, so that version does not mark chats again.
 - **Reading only before the upgrade.** The missing table counts as "no row" and nothing is written.
 - **Removing an account.** `saved_by.account_id` has no foreign key, so a row cannot block the removal of an unused account. The removal deletes its rows.
+
+44. **One redactor for text that leaves the hub (22 Dec 2026).** Recall and chat-app tools use the same rules as stored history (`lib/hub/redact.js`), plus the process's own credential values and fingerprints. The separate recall rules let short passwords through and are removed. Some header text that reads as prose or code is now kept, as it already is in stored history.
+
+45. **A value after a password word is masked whole (Maintainer, 23 Dec 2026).** Values known for sure are masked first, longest first. Then the value after a password word goes up to the next space, quote or line end, with no look for a next field. So in `password: maple42x,user:demo` the name is masked too, because privacy comes first. After `:`, commas and closing brackets at the very end of the value stay. Quoted values run to the matching quote. Each masked place counts once. Only `$NAME` and `${NAME}` in capitals, digits and `_` are names of variables.

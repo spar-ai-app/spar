@@ -53,6 +53,8 @@ Copying adds all grants allowed by setup, including project and global history, 
 
 To grant just one permission, use `spar remote grant <client> <project> --run` or `spar remote grant <client> <project> --save`. Without a project these use the selected project or Chats. For a previous run owned by this client, `spar remote grant <client> <run-id> --for-run` restores run access to its project. These commands also accept unique eight-character suffixes.
 
+`spar remote grant` and `spar remote ungrant` take `--project-id <id>` in place of the project, and `spar remote approve` takes it in place of `--runs <project>`. A plain value that is the name of one project and the ID of another is refused, and both projects are listed.
+
 ## Connect Gemini to the private connector
 
 1. Start the private connector using the setup below. Use `--all-projects` during setup if you want to grant global history.

@@ -393,6 +393,21 @@ if (hasSqlite) {
 }
 
 check('redaction', () => {
+const imageHome = fs.mkdtempSync(path.join(TEST_TEMP, 'review-'));
+const codexHome = path.join(imageHome, '.codex');
+fs.mkdirSync(codexHome, { mode: 0o700 });
+fs.writeFileSync(path.join(codexHome, 'auth.json'), 'fixture auth', { mode: 0o600 });
+const imageEnv = { HOME: imageHome, USERPROFILE: imageHome, CODEX_HOME: codexHome };
+const failure = run(['image', 'A blue jay'], { env: { ...imageEnv, FAKE_IMAGE_BAD_EVENT:
+  JSON.stringify({ type: 'turn.failed', error: { message: 'usage limit', resets_at: 'password=maple42x' } }) } });
+assert.notEqual(failure.status, 0);
+assert.match(failure.stderr, /password=\[redacted\]/);
+assert.ok(!failure.stderr.includes('maple42x'));
+const review = run(['image', 'You go first'], { env: { ...imageEnv, FAKE_IMAGE: 'yes', FAKE_REPLY: 'A blue jay. password=maple42x' } });
+assert.equal(review.status, 0, review.stderr);
+assert.match(review.stderr, /A blue jay\. password=\[redacted\]/);
+assert.ok(!review.stderr.includes('maple42x'));
+ok('the image review is masked before it reaches the terminal');
 // The redaction review checks run to the end, so one run names every check that fails.
 ok.failed = [];
 ok.check = (name, run) => {
@@ -1792,7 +1807,10 @@ if (hasSqlite) check('recall', () => require('./recall')({ run, ok, parseCall, c
 
 if (hasSqlite) check('quarantine', () => require('./quarantine')(ok));
 
-if (hasSqlite) check('recall-hardening', () => require('./recall-hardening')({ run, ok, parseCall }));
+if (hasSqlite) check('recall-hardening', () => {
+  require('./recall-hardening')({ run, ok, parseCall });
+  require('./recall-redaction')(ok);
+});
 
 check('profiles', () => {
 let r;

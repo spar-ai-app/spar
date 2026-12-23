@@ -107,6 +107,7 @@ All three tools require project grants and include the project ID, folder ID, re
 ```sh
 spar grant revoke Work Garden
 spar grant revoke Work global
+spar grant revoke Work --project-id <id>
 spar history delete --conversation <id>
 spar memory verify <id>
 spar memory reject <id>
@@ -119,6 +120,8 @@ spar hub redact
 spar hub export exports/hub.jsonl
 SPAR_HUB_DIR=/path/to/empty-hub spar history import exports/hub.jsonl
 ```
+
+Every command that takes a project also takes `--project-id <id>` in its place, or in place of `--project` and `--recall-project`. For `spar history capture`, use one `--map <folder>` with `--project-id <id>`. A plain value that is the name of one project and the ID of another is refused, and both projects are listed.
 
 These commands act as the local owner. Use `--as` for account-scoped imports and omit it when restoring a full export. Export takes a consistent snapshot of accounts, projects, history, attachments, memory, checkpoints and grants. It creates a new file with mode 0600 on POSIX. Create its parent folder first and keep the export private. Capture cursors, local folder mappings, import reports and source-ID mappings are local database metadata. They are outside the canonical export.
 
@@ -191,7 +194,7 @@ When a run tool (`spar_list_players`, `spar_plan_run`, `spar_start_run` or `spar
 
 - Unknown project: no project has that name or ID.
 - Runs everywhere off (local accounts only): "Runs are off for <project> on this connection (<account>). Ask to turn them on with spar_request_run_access, or run: spar runs everywhere "<account>" on". A chat with no project reads "chats with no project" in place of the project name.
-- Remote connections without a grant: "Runs are off for <project> on this connection (<account>). Ask the owner to run: spar runs grant "<account>" "<project>" continuity:run".
+- Remote connections without a grant: "Runs are off for <project> on this connection (<account>). Ask the owner to run: spar runs grant "<account>" --project-id "<project-id>" continuity:run".
 - Runs paused: `spar runs pause` is on for every project. The message names `spar runs resume`.
 - Approval waiting: `spar_start_run` returns `status: "approval_required"` with the `spar runs approve <plan-id>` command.
 

@@ -270,6 +270,21 @@ The preview hashes each project and its current grant recipients. Readers also c
 | Mark or unmark local-only | Membership in local_only_messages on the message and every file parent |
 | File edit, move, deletion or arrival | Rule D compares every file ID and revision in ID order, including files already granted. A change keeps the held parent and its files held. |
 | Checkpoint project, conversation, account and source links | fingerprintOf hashes the entire checkpoint including project_id, conversation_id, created_by_account_id and source_refs. pendingCheckpoints requires the same conversation project. release counts a still-held checkpoint that moved out of selection. filterCheckpointSources rechecks links at read time. |
+## 2026-12-22 One redactor for text that leaves the hub
+
+- Recall and the chat-app tools mask with the redactor in `lib/hub/redact.js`, the one used to store history, plus the credential values the process holds and their fingerprints. The older, looser rules in `matches.js` are gone.
+- The mask is applied to every tool `createTools` returns, run tools included, to replies and error messages. IDs pass unchanged. A masked name may not select its row, so select by ID.
+- Project files are the user's own files and are handled two ways. `read_project_file` and `search_project_files` return them as they are, to remote chat apps too. A file attached to a run is masked first.
+- Search excerpts are cut from the whole masked text (`lib/hub/excerpt.js`) for every caller.
+- Memory and checkpoints saved through the tools are masked before storage. Older rows are masked on the way out.
+- A word such as "required" is masked after `password:` and `password=`, as before this change.
+- Mid-line, `password: value` is masked when the value has letters and digits, also when it may be a variable name.
+- Not covered: any other password written in a plain sentence.
+
+## 2026-12-22 Two recall faults
+
+- One process can prepare more than one match: the private fingerprint file and lookup notes keep their names and get a random ending only when the name is taken. They are still created new, never reused.
+- Where two secrets touch, their marks are one stretch of the original, so a search excerpt that reaches into it keeps every mark. Excerpts stay slices of the redacted text.
 
 ## 2026-12-22 Windows files that disappear during permission checks
 
