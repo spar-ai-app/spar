@@ -37,6 +37,7 @@
 - Device pairing now stops on both sides after a wrong fingerprint or Ctrl C, even during a prompt, and grants only after the joining device confirms. Update both devices before pairing: a current device refuses an older one at once and says to update.
 - On Windows, stopping a turn also stops the first-time build of the connector process guard.
 - When the terminal closes while spar is writing to it, spar saves the match, stops the players and puts a scoped code turn back, even if the write fails before the hangup signal arrives. This covers macOS and Linux. Windows ends a program itself when its console closes, and that is unchanged.
+- The first open after this update no longer reads every saved message once for each match, which on a large history could take hours. Another spar that opens the history meanwhile says that it is waiting, or that spar is updating its data, in place of `database is locked`.
 - During a code match the `agy usage` reads and the reviewer's version check run without the project's folders on PATH, and usage reads without loader variables.
 - A local player's draft with a named reviewer is no longer refused as a player that cannot edit files.
 - A code match started outside a git repository is refused before any program runs.
