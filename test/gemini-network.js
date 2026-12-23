@@ -20,6 +20,10 @@ const proxy = require('../lib/egress-proxy');
 const probe = require('../lib/gemini-code-probe');
 
 const HOST = 'daily-cloudcode-pa.googleapis.com';
+// Names agy 1.6.3 also asks for and does without. They stay refused.
+const EXTRA = ['aicode.googleapis.com', 'play.googleapis.com', 'lh3.googleusercontent.com'];
+// The first TLS record agy 1.6.3 sent to HOST: public handshake bytes only.
+const AGY_HELLO = Buffer.from(fs.readFileSync(path.join(__dirname, 'fixtures', 'agy-1.6.3-client-hello.hex'), 'utf8').trim(), 'hex');
 
 function addresses() {
   for (const good of ['8.8.8.8', '172.32.0.1', '100.128.0.1', '2607:f8b0:4000::1']) assert.equal(proxy.publicAddress(good), true, good);
@@ -43,7 +47,8 @@ function ask(url, authority, headers) {
 }
 
 async function proxyRules() {
-  assert.deepEqual(proxy.manifest.gemini, [HOST, 'cloudcode-pa.googleapis.com', 'oauth2.googleapis.com']);
+  assert.deepEqual(proxy.manifest.gemini, [HOST, 'cloudcode-pa.googleapis.com', 'oauth2.googleapis.com', 'www.googleapis.com']);
+  for (const frozen of [proxy.manifest, proxy.manifest.gemini]) assert.ok(Object.isFrozen(frozen));
   let answer = [{ address: '192.168.1.20', family: 4 }];
   const asked = [], reached = [], nowhere = [], token = 'a'.repeat(48);
   const connect = net.connect;
@@ -71,7 +76,7 @@ async function proxyRules() {
       }
     }
     assert.deepEqual([asked, reached], [[], []]);
-    for (const authority of ['example.com:443', HOST + ':80', '1.1.1.1:443', 'localhost:443', '127.0.0.1:443', 'www.googleapis.com:443', 'x.' + HOST + ':443']) {
+    for (const authority of ['example.com:443', HOST + ':80', '1.1.1.1:443', 'localhost:443', '127.0.0.1:443', ...EXTRA.map(name => name + ':443'), 'x.' + HOST + ':443']) {
       const { status, socket } = await ask(server.url, authority);
       socket.destroy();
       assert.equal(status, 403, authority);
@@ -150,8 +155,12 @@ function helloRules() {
   assert.equal(seen, 2);
   assert.equal(proxy.clientHello(clientHello([sni(HOST)]), allow), HOST);
   assert.equal(proxy.clientHello(hello.subarray(0, hello.length - 1), allow), null);
-  for (const [label, bad] of Object.entries(badHellos())) assert.throws(() => { if (proxy.clientHello(bad, allow) === null) throw new Error('waits'); }, label);
+  // Each must throw. A parser that only waits for more returns null and fails here.
+  const refusal = /Refused extension|Bad |Missing SNI|One host name|Truncated|one record/;
+  for (const [label, bad] of Object.entries(badHellos())) assert.throws(() => proxy.clientHello(bad, allow), refusal, label);
   assert.equal(seen, 2, 'a refused or unfinished hello is not counted');
+  assert.equal(proxy.clientHello(AGY_HELLO, { ech: true }), HOST);
+  assert.throws(() => proxy.clientHello(AGY_HELLO), /Refused extension/);
 }
 
 // ECH through the proxy. A server on this Mac stands in for the provider and records every byte it gets.
@@ -216,6 +225,9 @@ async function echRules() {
     const hello = clientHello([sni(HOST), outer()]);
     assert.equal(await send(gemini.url, HOST, [hello.subarray(0, 3), hello.subarray(3, 60), hello.subarray(60)]), true, 'in several TCP pieces');
     marked.length = 0;
+    assert.equal(await send(gemini.url, HOST, [AGY_HELLO]), true, "agy's own hello");
+    assert.deepEqual(marked, [HOST]);
+    marked.length = 0;
     assert.equal(await send(gemini.url, HOST, [clientHello([sni(HOST)])]), true);
     assert.deepEqual(marked, [], 'a hello without ECH is not marked');
 
@@ -233,6 +245,11 @@ async function echRules() {
       assert.deepEqual([lookups, connects, received.length], before, hosts.join());
       assert.equal(await send(other.url, host, [clientHello([sni(host)])]), true, 'the same list still passes a hello without ECH');
       before.splice(0, 3, lookups, connects, received.length);
+    }
+    // agy's own hello gets through neither the Claude list, nor that list with its host added.
+    for (const [hosts, host] of [[proxy.manifest.claude, 'api.anthropic.com'], [[...proxy.manifest.claude, HOST], HOST]]) {
+      assert.equal(await send((await open(hosts)).url, host, [AGY_HELLO]), false, hosts.join());
+      assert.deepEqual([lookups, connects, received.length], before, hosts.join());
     }
     assert.deepEqual(marked, []);
     // A tunnel that is not passed on is not marked.
@@ -267,6 +284,8 @@ async function echRules() {
     for (let i = 0; i < 200 && !network.ech().length; i++) await new Promise(resolve => setTimeout(resolve, 10));
     assert.deepEqual([network.asked(), network.ech()], [[HOST + ':443'], [HOST]]);
     socket.destroy();
+    for (const name of EXTRA) (await ask(network.url, name + ':443')).socket.destroy();
+    assert.deepEqual(network.refused(), EXTRA.map(name => name + ':443'));
   } finally {
     net.connect = connect;
     dns.lookup = real;
