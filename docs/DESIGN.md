@@ -2846,7 +2846,7 @@ Keep launcher locks in agy's state folder. Unsandboxed launches publish one shar
 ## 2026-12-05 Player usage
 
 - Observe allowlisted usage fields at the shared headless launch boundary. Keep the latest observation per player and serialize private JSON updates. No-history matches read saved limits and permissions but keep new observations in memory.
-- Check Claude before every turn launch and stop the match, connector run or probe after a turn signals paid overage. Honor the player's explicit setting and the provider reset time.
+- Check Claude before every turn launch. A turn that signals paid overage and was started without a dollar limit ends at once, with its partial text kept, and the match, connector run or probe stops. A missing or zero cost on a paid turn uses the full hold. With permission and money left, the run still ends (`paidStop` on the turn's result), and a turn of the next run may start with a limit. Honor the provider reset time.
 - Share usage formatting across diagnostics and discovery, and rank players by their most depleted window. Keep Codex session fallback scoped to the selected account.
 - Test recorded stream shapes, reset and override behavior, no-history, terminal notices and diagnostics. Cover missing data and concurrent settings updates without changing launch arguments or credentials.
 

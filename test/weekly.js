@@ -71,6 +71,20 @@ async function weekly(ok, run, claudeConfig, concurrency = 4) {
     });
   }
 
+  if (mac) group('paid code turn', 10, async ({ cwd, launch, reset }) => {
+    const paid = { type: 'rate_limit_event', rate_limit_info: {
+      status: 'rejected', rateLimitType: 'five_hour', isUsingOverage: true, resetsAt: reset } };
+    const flags = ['--auto', '--turns', '2', 'Write a note'];
+    const first = await launch(['--code', '--keep-keys', ...flags], { cwd,
+      env: { FAKE_CLAUDE_ORG: '', FAKE_CLAUDE_MOVE: JSON.stringify(paid) } });
+    assert.match(first.log, /^claude /m, first.stderr);
+    assert.match(first.stderr, /plan limit is used up/);
+    const next = await launch(flags, { cwd, history: true });
+    assert.equal(next.status, 1, next.stderr);
+    assert.match(next.stderr, /plan limit is used up/);
+    assert.doesNotMatch(next.log, /^claude /m);
+    ok('terminal --keep-keys code turn with an unnamed block prevents the next plain launch');
+  });
   group('accounts and cap', 85, accounts);
   group('API keys', 85, keys);
   for (const percent of [79, 80, 85]) {
@@ -149,7 +163,9 @@ async function weekly(ok, run, claudeConfig, concurrency = 4) {
         assert.doesNotMatch(result.stderr, /Available now:.*codex/i);
       });
     }
-    for (const flags of [['--swap'], ['--keep-keys']]) {
+    // Only code matches take --keep-keys. A chat needs --use-api-keys to spend on shell keys.
+    const keepKeys = mode.length ? '--keep-keys' : '--use-api-keys';
+    for (const flags of [['--swap'], [keepKeys]]) {
       check([...mode, ...flags], { FAKE_SIGNED_OUT_CONFIG: '' }, result => {
         assert.equal(result.status, 0, result.stderr);
         assert.doesNotMatch(result.log, /^claude /m);
@@ -157,16 +173,25 @@ async function weekly(ok, run, claudeConfig, concurrency = 4) {
         assert.match(result.stderr, mode.length ? /Playing: .*codex@work/i : /Playing: .*gemini/i);
       });
     }
-    check([...mode, '--keep-keys'], { FAKE_CLAUDE_AUTH_METHOD: 'api_key' }, result => {
+    check([...mode, keepKeys], { FAKE_CLAUDE_AUTH_METHOD: 'api_key', ANTHROPIC_API_KEY: 'fixture' }, result => {
       assert.equal(result.status, 0, result.stderr);
       assert.match(result.log, /^claude /m);
+      assert.equal(fs.readFileSync(path.join(result.state, 'keys-claude'), 'utf8').includes('"ANTHROPIC_API_KEY"'), !mode.length, 'code matches strip shell keys');
+    });
+  }
+  for (const flags of [['--keep-keys'], ['--keep-keys', '--save'], ['--players', 'claude,codex', '--keep-keys']]) {
+    check(flags, { FAKE_CLAUDE_AUTH_METHOD: 'api_key', ANTHROPIC_API_KEY: 'fixture' }, result => {
+      assert.equal(result.status, 2, result.stderr);
+      assert.equal(result.log, '');
+      assert.deepEqual(fs.readdirSync(result.state), [], 'no player and no sign-in check starts');
+      assert.equal(result.stderr.trim(), '--keep-keys is for code matches. To let a chat match use API keys from your shell, which can cost money, pass --use-api-keys.');
     });
   }
   async function worker() {
     while (groups.length) await withAccounts(groups.shift());
   }
   await Promise.all(Array.from({ length: concurrency }, worker));
-  const expected = mac ? 69 : 54;
+  const expected = mac ? 74 : 57;
   if (starts !== expected) failures.push(`Expected ${expected} weekly starts, got ${starts}`);
   if (failures.length) assert.fail(failures.join('\n'));
   ok('weekly subscription gate across terminal picks, plans, account changes, reset and later turns');

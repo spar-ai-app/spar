@@ -84,7 +84,9 @@ const HELP = `
     spar keys remove <provider> <alias> [--yes]
     spar keys budget <provider>[@alias] [--amount <usd> --expires <date>]
     spar players weekly-cap <1-100>         set the Claude subscription stop percentage
-    spar players overage <claude player> on|off   control paid extra usage
+    spar players overage <claude player> on [--amount <usd>]|off   allow paid extra usage
+                                            up to an amount in total (default $5)
+    spar players overage <claude player> clear   forget a used-up plan limit that Claude has reset early
     spar usage                             show player usage and reading ages
     spar players list                       show player IDs, sign-in status and usage
     spar players add <claude|codex> <profile>   set up a separate sign-in
@@ -154,8 +156,8 @@ const HELP = `
         --no-history           skip recording this match
         --no-anim              static status line without motion
         --allow-dirty          code match with uncommitted changes
-        --keep-keys            keep CLI authentication (code still strips shell keys)
-        --use-api-keys         let chat matches use API keys from your shell
+        --keep-keys            code match on the sign-in each CLI saved (shell API keys are never used)
+        --use-api-keys         chat match may use API keys from your shell, which can cost money
         --allow-managed-claude code match even though your organisation manages Claude Code
     -v, --version
     -h, --help
@@ -249,7 +251,9 @@ function parseArgs(argv) {
     if (!o.code) throw new Error('--write-scope requires --code.');
     require('../lib/write-scope').writeScope(o.writeScope);
   }
-  if (o.keepCliKeys && !o.code) o.keepKeys = true;
+  if (o.keepCliKeys && !o.code && !o.keepKeys) {
+    throw new Error('--keep-keys is for code matches. To let a chat match use API keys from your shell, which can cost money, pass --use-api-keys.');
+  }
   if (o.web === null) o.web = !o.code;   // web is off by default in code matches
   for (const side of ['left', 'right']) {
     const { id, model } = subscriptionChoice(codexAlias(o[side]));
@@ -1646,7 +1650,8 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   // Signed out is the most common first-run problem: catch it before the match, not halfway through.
   // In code mode the checks run from "/", so nothing starts in the checkout or a temp folder.
   {
-    const checkBilling = o.keepKeys && require('../lib/usage').createUsage().hasWeeklyCap();
+    const readings = o.keepKeys && require('../lib/usage').createUsage();
+    const checkBilling = readings && (readings.hasWeeklyCap() || readings.hasPaidBlock());
     const cli = [L, R].filter((a, i, all) => a.signedIn && (!o.keepKeys || a.id === 'gemini' || (checkBilling && a.bin === 'claude')) && all.findIndex(b => b.id === a.id) === i);
     const signed = await Promise.all(cli.map(a => a.signedIn(o.keepKeys, o.code ? '/' : undefined, top, method => {
       for (const side of history?.players || []) if (side.id === a.id) side.sign_in = method;
@@ -1654,7 +1659,8 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     const out = cli.filter((a, i) => signed[i] === false && (!o.keepKeys || a.id === 'gemini'));
     if (out.length) { for (const a of out) ui.say(c.red(`  ${a.name} isn't signed in.`) + c.dim(` Run: ${a.login}  (uses your ${a.bin === 'claude' ? 'Claude' : a.id === 'gemini' ? 'Google AI' : 'ChatGPT'} plan)`)); return refuse(`signed_out:${out.map(agent => agent.id).join(',')}`); }
   }
-  const meters = require('../lib/usage').createUsage();
+  // The model check below reads usage too. The match goes on with the same readings, saved or not.
+  const meters = require('../lib/usage').createUsage({ memoryOnly: o.noHistory });
   for (const agent of [L, R]) {
     const limit = meters.limit(agent.id);
     if (!limit) continue;
@@ -1689,7 +1695,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     task, materials, hasFiles: o.files.length > 0, left: o.left, right: o.right, leftAgent: L, rightAgent: R, code: o.code, web: o.web, webExplicit: o.webExplicit, turns: o.turns,
     interactive,
     models: o.models, efforts: o.efforts, keepKeys: o.keepKeys, allowDirty: o.allowDirty, writeScope: o.writeScope, allowManagedClaude: o.allowManagedClaude,
-    user: USER, cwd: process.cwd(), spar: SPAR, history, persistHistory, noHistory: o.noHistory,
+    user: USER, cwd: process.cwd(), spar: SPAR, history, persistHistory, noHistory: o.noHistory, usage: meters,
     rosterNotices: o.rosterNotices, alternatives: usage => workingPlayers(usage, top, undefined, o.keepKeys),
     solo: o.solo, clean: o.clean, recall: live, quiet: Boolean(o.quiet), noAnim: Boolean(o.noAnim),
     codeTurn: o.codeTurn, onStep: o.onStep, onText: o.onText, onTurnStart: o.onTurnStart, onTurnEnd: o.onTurnEnd,

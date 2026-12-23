@@ -165,6 +165,37 @@ module.exports = async function (ok) {
     assert.equal(ledger.settle(db, pending.reservation_id, { requests: 0 }).state, 'released');
     ok('ledger: lowering a cap below use refuses new holds and lets earlier holds settle; removal with a hold and late child end refused; usage after release refused');
 
+    // A call that names one unit still uses the others, so a capped unit that is already over its cap refuses
+    // the call on every scope of the chain. Exactly at the cap is not over it.
+    ledger.addScope(db, { id: 'union', caps: { tokens: 100, requests: 10 }, untilMs: until });
+    ledger.addScope(db, { id: 'union-kid', parent: 'union', caps: { requests: 10 }, untilMs: until - DAY });
+    const refusal = work => {
+      try { work(); } catch (error) { return error; }
+      return assert.fail('expected a refusal');
+    };
+    const ask = (chain, amounts = { requests: 1 }) => ledger.reserve(db, { chain, amounts, ctx: { run_id: 'u' }, expiresMs: expires });
+    const heldTokens = ask(['union'], { tokens: 80 });
+    for (const settle of [false, true]) {
+      if (settle) ledger.settle(db, heldTokens.reservation_id, { tokens: 80 });
+      ledger.editScope(db, { id: 'union', setCaps: { tokens: 50 } });
+      const before = [ledger.show(db, 'union').units, ledger.show(db, 'union-kid').units];
+      for (const chain of [['union'], ['union', 'union-kid']]) {
+        const error = refusal(() => ask(chain));
+        assert.deepEqual([error.code, error.scope, error.unit, error.cap, error.used, error.needed], ['budget_exceeded', 'union', 'tokens', 50, 80, 0]);
+        assert.equal(error.message, 'Budget scope union is over its tokens cap (50; 80 used).');
+      }
+      assert.deepEqual([ledger.show(db, 'union').units, ledger.show(db, 'union-kid').units], before, 'a refusal writes nothing');
+      ledger.editScope(db, { id: 'union', setCaps: { tokens: 80 } });
+      ledger.release(db, ask(['union', 'union-kid']).reservation_id);
+    }
+    // The same cap lowered by another process between two calls.
+    const other = ledger.open(dir);
+    try { ledger.editScope(other, { id: 'union', setCaps: { tokens: 79 } }); } finally { other.close(); }
+    code('budget_exceeded', () => ask(['union', 'union-kid']));
+    ledger.editScope(db, { id: 'union', removeCaps: ['tokens'] });
+    ask(['union', 'union-kid']);
+    ok('ledger: a unit over its cap refuses calls that do not name it, on every scope of the chain');
+
     // Expiry counts the hold as spent; a late settle adds only a positive difference, once.
     const late = ledger.reserve(db, { chain: a, amounts: { tokens: 10 }, ctx: { run_id: 'r6' }, expiresMs: now + 1000 }, now);
     ledger.reserve(db, { chain: a, amounts: { usd: 1 }, ctx: { run_id: 'r7' }, expiresMs: expires }, now + 2000);
@@ -182,6 +213,52 @@ module.exports = async function (ok) {
     ledger.unfreezeScope(db, 'owner-1');
     ledger.unfreezeScope(db, 'agent-a');
     ok('ledger: an expired hold counts as spent; a late settle adds only the positive difference, once, and never refunds');
+
+    // The time is read once, after the write lock: a call that waited for another process is judged by when
+    // it got the lock. Each wait here moves the clock 10 s while BEGIN IMMEDIATE blocks.
+    const realNow = Date.now;
+    const T = now + DAY / 2;
+    let clock = T, reads = 0;
+    const waiting = { prepare: sql => db.prepare(sql), exec(sql) { if (sql === 'BEGIN IMMEDIATE') clock += 10000; return db.exec(sql); } };
+    ledger.addScope(db, { id: 'clock', caps: { tokens: 100 }, untilMs: until });
+    const hold = expiresMs => ledger.reserve(db, { chain: ['clock'], amounts: { tokens: 10 }, ctx: { run_id: 'c' }, expiresMs }, T);
+    const toRelease = hold(T + 5000), toSettle = hold(T + 5000);
+    const spent = () => ledger.show(db, 'clock').units.tokens;
+    Date.now = () => { reads++; return clock; };
+    try {
+      const after = work => { clock = T; reads = 0; try { return work(); } finally { assert.equal(reads, 1, 'one reading per call'); } };
+      code('invalid_time', () => after(() => ledger.reserve(waiting, { chain: ['clock'], amounts: { tokens: 1 }, ctx: { run_id: 'c' }, expiresMs: T + 5000 })));
+      assert.deepEqual(spent(), { cap: 100, spent: 0, held: 20, left: 80 }, 'the refusal wrote nothing');
+      code('reservation_not_held', () => after(() => ledger.release(waiting, toRelease.reservation_id)));
+      assert.equal(after(() => ledger.settle(waiting, toSettle.reservation_id, { tokens: 4 })).spent.tokens, 10, 'expired while waiting, so no refund');
+      ledger.settle(db, toRelease.reservation_id, {}, T + 10000);
+      assert.deepEqual(spent(), { cap: 100, spent: 20, held: 0, left: 80 });
+      code('invalid_time', () => after(() => ledger.addScope(waiting, { id: 'clock-late', untilMs: T + 5000 })));
+      code('invalid_time', () => after(() => ledger.editScope(waiting, { id: 'clock', untilMs: T + 5000 })));
+      assert.equal(ledger.show(db, 'clock').until_ms, until);
+      assert.equal(after(() => ledger.freezeScope(waiting, 'clock')).frozen_ms, T + 10000);
+      assert.equal(after(() => ledger.unfreezeScope(waiting, 'clock')).unfrozen_ms, T + 10000);
+      after(() => ledger.grant(waiting, { connection: 'client-clock', scope: 'clock' }));
+      assert.equal(db.prepare("SELECT created_ms FROM ledger_grants WHERE connection = 'client-clock'").get().created_ms, T + 10000);
+      // A scope that ends during the wait refuses too.
+      ledger.addScope(db, { id: 'clock-ends', untilMs: T + 5000 }, T);
+      code('scope_expired', () => after(() => ledger.reserve(waiting, { chain: ['clock-ends'], amounts: { tokens: 1 }, ctx: { run_id: 'c' }, expiresMs: T + 20000 })));
+    } finally { Date.now = realNow; }
+    // The same with a real second process holding the lock past the expiry.
+    const blocker = spawn(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'), '-e', `
+const db = require(process.argv[1]).open(process.argv[2]);
+db.exec('BEGIN IMMEDIATE');
+const end = Date.now() + 3000;
+process.stdout.write(String(end), () => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(1, end - Date.now()));
+  db.exec('COMMIT');
+});`, path.join(__dirname, '..', 'lib', 'ledger.js'), dir], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const exited = new Promise(resolve => blocker.on('close', resolve));
+    const end = Number(await new Promise((resolve, reject) => { blocker.stdout.once('data', resolve); blocker.on('error', reject); }));
+    code('invalid_time', () => ledger.reserve(db, { chain: ['clock'], amounts: { tokens: 1 }, ctx: { run_id: 'c' }, expiresMs: end - 500 }));
+    assert.equal(await exited, 0);
+    assert.equal(spent().held, 0);
+    ok('ledger: the clock is read once after the write lock, so a call that waited past an expiry is refused');
 
     // Removal and grants.
     code('scope_in_use', () => ledger.removeScope(db, 'owner-1'));

@@ -741,7 +741,8 @@ module.exports = async function testRuns(ok) {
     usageEvent.rate_limit_info.unifiedWindows.seven_day.utilization = 0.79;
     usage.observe('claude', usageEvent);
     const below = (await tool('list_players', { project })).items.find(item => item.id === 'claude');
-    assert.equal(below.available, canRunClaude, 'a paused listing cannot verify a cached overage');
+    assert.equal(below.available, false, 'a paused listing does not check the sign-in, so a used-up plan limit counts');
+    if (canRunClaude) assert.match(below.reason, /plan limit is used up until/);
     usageEvent.rate_limit_info.unifiedWindows.seven_day.utilization = 1;
     usage.observe('claude', usageEvent);
     const paid = (await tool('list_players', { project })).items.find(item => item.id === 'claude');
@@ -771,6 +772,21 @@ module.exports = async function testRuns(ok) {
       players = await tool('list_players', { project });
       if (players.items.find(item => item.id === 'claude').signed_in === true) break;
       await delay(30);
+    }
+    if (canRunClaude) {
+      // A terminal match without history found the plan limit used up 3 hours ago. A chat or phone run knows it.
+      usageEvent.rate_limit_info.unifiedWindows.seven_day.utilization = 0.5;
+      require('../lib/usage').createUsage({ home: root, memoryOnly: true }).observe('claude', usageEvent, Date.now() - 3 * 3600000);
+      let used;
+      for (let tries = 0; tries < 100; tries++) {
+        used = (await tool('list_players', { project })).items.find(item => item.id === 'claude');
+        if (!used.available) break;
+        await delay(30);
+      }
+      assert.equal(used.available, false);
+      assert.match(JSON.stringify(used), /plan limit is used up until/);
+      fs.unlinkSync(path.join(root, '.spar', 'usage.json'));
+      ok('a chat or phone run refuses Claude on a plan limit that a match without history found hours ago');
     }
     assert.deepEqual(players.items.filter(item => item.id.startsWith('anthropic:')).map(item => [item.id, item.available]),
       [['anthropic:claude-fable-5-2', false], ['anthropic:claude-opus-5-5', false],

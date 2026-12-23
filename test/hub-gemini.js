@@ -88,6 +88,21 @@ module.exports = function testGemini(ok) {
       await signIn();
       assert.deepEqual(store.rank(['gemini', 'codex']), ['gemini', 'codex']);
       ok('Gemini usage affects ranking only for the verified account that reported it');
+      // Another process that looks right after the reading is saved must not read again.
+      {
+        const shared = path.join(root, 'shared-home'), file = path.join(shared, '.spar', 'usage.json');
+        const process = () => createUsage({ home: shared, now: () => clock });
+        let own = 0, second;
+        const count = async () => { own++; return { type: 'agy_usage', text: good }; };
+        const rename = fs.renameSync;
+        fs.renameSync = (from, to) => {
+          rename(from, to);
+          if (to === file) second ??= new Promise(resolve => resolve(process().refresh('gemini', count)));
+        };
+        try { await process().refresh('gemini', count); await second; } finally { fs.renameSync = rename; }
+        assert.ok(second);
+        assert.equal(own, 1, 'the reading and its check time are saved together');
+      }
       const memory = createUsage({ home: path.join(root, 'memory-home'), memoryOnly: true, now: () => clock });
       await memory.refresh('gemini', read);
       await memory.refresh('gemini', read);

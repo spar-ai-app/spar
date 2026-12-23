@@ -394,6 +394,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Five-minute reset drift can overlap across three readings. Keep candidates near the furthest reset so merging in a different order cannot lose the eventual winner.
 - A run with one named player always answers once. Use two players and count the closing turn when testing fast mode.
 - Track which seats the caller named. When a roster shrinks to one player, test with history on so metadata cannot target a missing second seat.
+- Order usage events within their own account. One player ID can hold two subscriptions, and a good reading of one must never clear or replace what is known of the other.
 - Keep owner settings separate from usage readings. Check which players can be suggested separately from which can start automatically.
 - Check named seats for sign-in and usage limits before counting workers. Keep the list of available players separate from the players spar may start automatically.
 - Test swapped defaults and both Claude authentication methods in fresh processes. Code matches strip shell keys even when chat can keep them.
