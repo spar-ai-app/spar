@@ -21,7 +21,8 @@ module.exports = async function testWindowsConnectorJob(ok) {
   const readyLimit = job.limits.ready;
   const checks = [];
   const spawns = [];
-  let refuse, guardReady = true, buildStatus = 0;
+  let refuse, guardReady = true, buildStatus = 0, stopStatus = 0;
+  const shutdownLimit = job.limits.shutdown;
   players.privateWindowsAcl = (entry, created, options) => {
     checks.push({ entry, created, options });
     if (refuse?.(entry)) throw new Error('ACL refused');
@@ -41,7 +42,8 @@ module.exports = async function testWindowsConnectorJob(ok) {
     }
     proc.stdout = new PassThrough();
     proc.stdin = new Writable({ write(chunk, encoding, callback) { callback(); } });
-    proc.stdin.on('finish', () => setImmediate(() => close(0)));
+    proc.stdin.on('finish', () => { if (stopStatus !== 'hang') setImmediate(() => close(stopStatus)); });
+    proc.die = close;
     if (guardReady) setImmediate(() => proc.stdout.write('ready\r\n'));
     return proc;
   };
@@ -144,7 +146,58 @@ module.exports = async function testWindowsConnectorJob(ok) {
     assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.dll')), []);
     ok('Windows connector guard compiles once into private spar data, loads per turn and refuses ACL, build and ready failures');
 
+    // Only "ready" and then exit 0 prove that everything in the job ended.
+    const started = async () => {
+      spawns.length = 0;
+      const child = fakeChild();
+      const guard = job.guardWindowsConnector(child, home, 1, 2);
+      await waitFor(() => child.sent.length > 0);
+      return { child, guard, proc: spawns.at(-1).proc };
+    };
+    fs.writeFileSync(dll, 'fixture assembly');
+    for (const code of [0xC000013A, 1, null, 0 /* left on its own, without a stop */]) {
+      const { guard, proc, child } = await started();
+      proc.die(code);
+      assert.equal(await guard.done, code === 0, `guard ended with ${code}`);
+      assert.equal(child.kills, code === 0 ? 0 : 1);
+    }
+    stopStatus = 1;
+    let turn = await started();
+    turn.guard.stop();
+    assert.equal(await turn.guard.done, false);
+    stopStatus = 'hang';
+    job.limits.shutdown = 20;
+    turn = await started();
+    const keep = setTimeout(() => {}, 5000);
+    turn.guard.stop();
+    assert.equal(await turn.guard.done, false);
+    clearTimeout(keep);
+    assert.equal(turn.proc.killed, true);
+    job.limits.shutdown = shutdownLimit;
+    // Stopped before "ready" from a guard that never gets there.
+    stopStatus = 1;
+    guardReady = false;
+    spawns.length = 0;
+    const early = job.guardWindowsConnector(fakeChild(), home, 1, 2);
+    early.stop();
+    assert.equal(await early.done, false);
+    stopStatus = 0;
+    guardReady = true;
+    ok('Windows connector guard counts no end as proven without "ready" and exit 0');
+
+    // The C# only runs on Windows. Its order of work is checked as text.
+    assert.match(source, /SetConsoleCtrlHandler\(ignoreConsole, true\)/);
+    const body = source.slice(source.indexOf('public static void Run('));
+    let at = -1;
+    for (const step of ['Console.Out.Flush()', 'Console.In.ReadToEnd()', 'Hold(job, handles)', 'TerminateJobObject(job, 1)',
+      'Hold(job, handles)', 'WaitForSingleObject(', 'QueryInformationJobObject(job, 1,', 'CloseHandle(']) {
+      at = body.indexOf(step, at + 1);
+      assert.ok(at >= 0, 'missing or out of order: ' + step);
+    }
+    ok('Windows connector guard holds every process of the job before it ends the job, and waits for each');
+
     // A build that is still running when the turn stops is killed.
+    fs.rmSync(dll);
     spawns.length = 0;
     buildStatus = null;
     const stopped = fakeChild();
@@ -156,6 +209,7 @@ module.exports = async function testWindowsConnectorJob(ok) {
     ok('Windows connector guard kills a build that is still running when the turn stops');
   } finally {
     job.limits.ready = readyLimit;
+    job.limits.shutdown = shutdownLimit;
     players.privateWindowsAcl = acl;
     cp.spawn = spawn;
     for (const [name, value] of Object.entries(saved)) {
