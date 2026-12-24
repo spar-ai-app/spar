@@ -304,6 +304,32 @@ function desktop(args, env) {
     await player.end();
     ok('a recall server searches apart and stays on its one project');
 
+    // The join with password masking: a search excerpt that SQLite cuts inside a credential of the
+    // match, which only the match's fingerprints know, is masked in the child too.
+    await point('an excerpt from a recall server search hides a credential the window cuts', async () => {
+      const secret = Array.from({ length: 40 }, (_, i) => 'quartz' + i).join(' ');
+      process.env.SPAR_TEST_SECRET_TOKEN = secret;
+      let file;
+      try {
+        file = recall.prepareRecall({ selector: 'Garden', folder: root, players: [{ id: 'Reader', provider: 'local' }], task: 'x' })
+          .server('Reader', 'k').args.find(arg => arg.startsWith('--redact-file='));
+      } finally { delete process.env.SPAR_TEST_SECRET_TOKEN; }
+      assert.ok(file);
+      db.prepare("INSERT INTO messages (id, segment_id, position, role, content, created_at) VALUES ('cut', 'garden-0', 1, 'user', ?, ?)")
+        .run('zebrafinch ' + secret, date);
+      db.prepare("INSERT OR REPLACE INTO history_trust VALUES ('cut', 'synthetic', 'released')").run();
+      const server = desktop([`--recall=${garden}`, '--as=Reader', file], {});
+      try {
+        await server.ready();
+        const { items } = (await server.tool('search_history', { query: 'zebrafinch' })).result;
+        assert.equal(items.length, 1);
+        assert.ok(!/quartz\d/.test(items[0].excerpt), items[0].excerpt);
+      } finally {
+        await server.end();
+        db.prepare("DELETE FROM messages WHERE id = 'cut'").run();
+      }
+    });
+
     // Terminal search.
     const cli = (args, env = {}) => spawnSync(process.execPath, [...flags, '--require', HOOK, BIN, ...args],
       { encoding: 'utf8', env: { ...process.env, SPAR_HUB_DIR: hub, SPAR_TEST_GATE: gate, ...env } });
