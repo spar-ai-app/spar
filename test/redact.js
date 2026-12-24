@@ -1036,15 +1036,24 @@ module.exports = function testRedact(ok) {
     ]) kept(text);
   });
 
-  ok.check('text that only names a token is kept, and key shapes in the same places are redacted', () => {
-    for (const text of [
-      'token = "csrf-token-2024"', 'token: sessionTokenV2Value', '  api_key: "YOUR_API_KEY_1"', 'API_KEY=your-api-key-2',
-      'TOKEN_HEADER = "X-Session-Token-V2"', 'token="SET_TOKEN_123"', 'tool --token YOUR_TOKEN_1',
-      'https://example.com/v1?token=YOUR_TOKEN_1&page=2', '{"tokenName":"oauth2_access_token_v2"}',
-      'Authorization: Bearer YOUR_TOKEN_HERE', 'Authorization: Bearer token', 'Authorization: X-Api-Key',
-      'curl -H "Authorization: Bearer your-access-token-here" https://example.com', 'Send Bearer your-access-token-here.',
-      'auth: requireAuthToken',
-    ]) kept(text);
+  ok.check('text that only names a token is redacted too, and so are key shapes in the same places', () => {
+    for (const [text, expected] of [
+      ['token = "csrf-token-2024"', 'token = "[redacted]"'],
+      ['token: sessionTokenV2Value', 'token: [redacted]'],
+      ['  api_key: "YOUR_API_KEY_1"', '  api_key: "[redacted]"'],
+      ['API_KEY=your-api-key-2', 'API_KEY=[redacted]'],
+      ['TOKEN_HEADER = "X-Session-Token-V2"', 'TOKEN_HEADER = "[redacted]"'],
+      ['token="SET_TOKEN_123"', 'token="[redacted]"'],
+      ['tool --token YOUR_TOKEN_1', 'tool --token [redacted]'],
+      ['https://example.com/v1?token=YOUR_TOKEN_1&page=2', 'https://example.com/v1?token=[redacted]&page=2'],
+      ['{"tokenName":"oauth2_access_token_v2"}', '{"tokenName":"[redacted]"}'],
+      ['Authorization: Bearer YOUR_TOKEN_HERE', 'Authorization: [redacted]'],
+      ['Authorization: Bearer token', 'Authorization: [redacted]'],
+      ['Authorization: X-Api-Key', 'Authorization: [redacted]'],
+      ['curl -H "Authorization: Bearer your-access-token-here" https://example.com', 'curl -H "Authorization: [redacted]" https://example.com'],
+      ['Send Bearer your-access-token-here.', 'Send [redacted]'],
+      ['auth: requireAuthToken', 'auth: [redacted]'],
+    ]) gone(text, expected);
     for (const [text, expected] of [
       [`token = "${key}"`, 'token = "[redacted]"'],
       [`token = "token-${token}"`, 'token = "[redacted]"'],

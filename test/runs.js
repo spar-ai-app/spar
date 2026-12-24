@@ -518,11 +518,11 @@ module.exports = async function testRuns(ok) {
     assert.equal(refusedAudit.status, 0, refusedAudit.stderr);
     assert.equal(refusedAudit.stdout, '');
     assert.equal((await planPhone('phonetest')).error, invalidPlayers);
-    // A task that only names a token passes the key check and reaches the next one.
+    // A task that only names a token is refused by the key check, like a key.
     for (const task of ['Fix this header:\nAuthorization: Bearer YOUR_TOKEN_HERE', 'Fix this line:\ntoken = "csrf-token-2024"']) {
-      assert.equal((await planPhone('phonetest', task)).error, invalidPlayers, task);
+      assert.match((await planPhone('phonetest', task)).error, /^Keep API keys out of chat\./, task);
     }
-    ok('stdio connector accepts code that only names a token and still refuses a key');
+    ok('stdio connector refuses code that only names a token, and a key');
     grantLookup(sameName);
     assert.equal((await readPhone('PhoneTest')).error, ambiguous);
     assert.equal((await planPhone('PhoneTest')).error, ambiguous);
