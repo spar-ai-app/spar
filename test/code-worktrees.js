@@ -2012,6 +2012,25 @@ const windows = process.platform === 'win32';
 // the Windows helper, which can take longer than the stop itself.
 if (windows) require('../lib/players').privateWindowsStorage(path.join(home, '.spar'));
 const writerPolls = windows ? 1200 : 200;
+// The writer must be gone as soon as spar has exited. A failure names what holds its pid.
+function assertWriterEnded(pid) {
+  try { assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }); }
+  catch (error) {
+    if (windows) {
+      const found = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        `Get-Process -Id ${Number(pid)} | Format-List ProcessName, StartTime, Path`],
+      { encoding: 'utf8', timeout: 20000, windowsHide: true });
+      error.message += `\npid ${pid}, looked up at ${new Date().toISOString()}: ${(found.stdout || found.stderr || String(found.error)).trim()}`;
+    }
+    throw error;
+  }
+}
+// A writer that lived on would make the file again, so look once more after a second.
+function assertNotWritten(file, message) {
+  assert.equal(fs.existsSync(file), false, message);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+  assert.equal(fs.existsSync(file), false, message);
+}
 if (windows) for (const event of ['Ctrl-Break', 'Ctrl-C']) {
   test('scoped stop Windows console receives ' + event, { timeout: 110000 }, t => {
     const { main, root } = fixture(t);
@@ -2080,10 +2099,82 @@ try {
     // Node handles both events and explicitly exits 130. An unhandled Ctrl-C is 0xC000013A.
     assert.equal(result.status, 130, result.stderr);
     assert.ok(fs.existsSync(ready));
-    assert.throws(() => process.kill(Number(fs.readFileSync(ready)), 0), { code: 'ESRCH' });
-    assert.ok(!fs.existsSync(path.join(main, 'notes.txt')));
+    assertWriterEnded(Number(fs.readFileSync(ready)));
+    assertNotWritten(path.join(main, 'notes.txt'));
   });
 }
+
+// Takes the Windows job path of lib/run.js on macOS and Linux, with a guard that stands in for PowerShell.
+// Only how spar acts on the guard's answer is shown here, not Windows itself.
+function standInGuard(root) {
+  const preload = path.join(root, 'stand-in-guard.cjs');
+  fs.writeFileSync(preload, `
+    const fs = require('fs'), Module = require('module');
+    const run = ${JSON.stringify(require.resolve('../lib/run'))};
+    const load = Module._extensions['.js'];
+    Module._extensions['.js'] = (module, file) => {
+      if (file !== run) return load(module, file);
+      const source = fs.readFileSync(file, 'utf8');
+      const changed = source.replace('const windowsJob = IS_WIN && (', 'const windowsJob = (');
+      if (changed === source) throw new Error('the job condition moved');
+      module._compile(changed, file);
+    };
+    require(${JSON.stringify(require.resolve('../lib/windows-connector-job'))}).guardWindowsConnector = child => {
+      const end = process.env.STAND_IN_END;
+      let resolve, stopped = false;
+      const done = new Promise(answer => { resolve = answer; });
+      setTimeout(() => { if (!stopped && child.connected) child.send({ start: true }, () => {}); }, 200);
+      const stop = () => {
+        if (stopped) return;
+        stopped = true;
+        if (end === 'error') child.emit('error', new Error('made-up child error'));
+        // Like a job, end the whole tree: here the supervisor's process group.
+        try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+        child.kill('SIGKILL');
+        resolve(end === 'proven');
+      };
+      child.once('exit', stop);
+      return { stop, done };
+    };
+  `);
+  return preload;
+}
+
+if (!windows) for (const [name, end, status] of [
+  ['a proven end is rolled back', 'proven', 130],
+  ['an unproven end is not rolled back', 'unproven', 1],
+  ['a child error with no proof is not rolled back', 'error', 1],
+]) test('Windows job stand-in: ' + name + ' (POSIX only because it sends SIGINT)', { timeout: 30000 }, async t => {
+  const { main, root } = fixture(t);
+  const ready = path.join(root, 'writer');
+  const notes = path.join(main, 'notes.txt');
+  const delay = require('node:timers/promises').setTimeout;
+  fs.writeFileSync(path.join(main, 'edit'), 'mine');
+  const args = [...fixtureArgs(path.resolve(__dirname, '../bin/spar.js'), root), '--code', '--auto', '--no-history',
+    '--allow-dirty', '--turns', '2', '--write-scope', 'BUGS.md', 'edit'];
+  const child = spawn(process.execPath, ['--require', standInGuard(root), ...args], { cwd: main,
+    stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, STAND_IN_END: end, FAKE_STATE: root,
+      PATH: path.join(__dirname, 'fakes/bin') + path.delimiter + process.env.PATH,
+      FAKE_STREAM_THEN_HANG: 'claude', FAKE_SCOPE_WRITER: ready } });
+  let output = '';
+  child.stderr.on('data', data => { output += data; });
+  const exited = require('node:events').once(child, 'close');
+  try {
+    for (let i = 0; i < writerPolls && !(fs.existsSync(ready) && fs.existsSync(notes)) && child.exitCode === null; i++) await delay(50);
+    assert.ok(fs.existsSync(notes), output);
+    child.kill('SIGINT');
+    assert.deepEqual(await exited, [status, null], output);
+    if (end === 'proven') assert.equal(fs.existsSync(notes), false, output);
+    else {
+      assert.ok(fs.existsSync(notes), 'nothing may be rolled back: ' + output);
+      assert.match(output, /Files outside the allowed paths may have been left/, output);
+    }
+    assert.match(output, end === 'proven' ? /putting back files/ : /could not verify Windows connector process cleanup/, output);
+  } finally {
+    child.kill('SIGKILL');
+    try { process.kill(Number(fs.readFileSync(ready)), 'SIGKILL'); } catch { /* gone */ }
+  }
+});
 
 if (!windows) for (const failed of [false, true]) test('scoped stop during successful commit after ' +
   (failed ? 'failed' : 'normal') + ' turn (POSIX only because it sends SIGTERM)', t => {
@@ -2426,14 +2517,14 @@ for (const [signal, code, scenario = 'outside'] of [
         }
       } else if (scenario === 'allowed') assert.match(notes(), /writing\n/, output);
       else {
-        assert.equal(fs.existsSync(path.join(main, 'notes.txt')), false, output);
+        assertNotWritten(path.join(main, 'notes.txt'), output);
         assert.match(output, /outside --write-scope: .*notes.txt/);
       }
       if (scenario === 'write error') assert.match(output, /unexpected output failure/);
       if (signal === 'SIGINT') assert.match(output, /Please wait/);
       if (process.platform === 'linux' && fs.existsSync('/proc/' + writer + '/stat')) {
         assert.match(fs.readFileSync('/proc/' + writer + '/stat', 'utf8'), /\) Z /);
-      } else assert.throws(() => process.kill(writer, 0), { code: 'ESRCH' });
+      } else assertWriterEnded(writer);
       assert.match(output, /putting back files outside the allowed paths/);
       assert.equal(fs.readFileSync(path.join(main, 'edit'), 'utf8'), scenario === 'guards' ? 'changed by player' : 'mine');
     } catch (error) {
