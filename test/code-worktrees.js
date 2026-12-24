@@ -4,7 +4,8 @@ const assert = require('assert/strict');
 const fs = require('fs'), path = require('path'), os = require('os');
 const { execFileSync, spawn, spawnSync } = require('child_process');
 const { test } = require('node:test');
-const { startProbe } = require('./writer-probe');
+const { script: probeScript, startProbe } = require('./writer-probe');
+const { budgets, consoleScript, consoleFailure } = require('./console-stop');
 const { play, report } = require('../lib/match');
 const { checkRepoConfig, runUnderProfile } = require('../lib/run');
 const { claudeCodeSettings, geminiCodeProfile, sbplString } = require('../lib/agents');
@@ -2026,88 +2027,73 @@ function assertNotWritten(file, message) {
   assert.equal(fs.existsSync(file), false, message);
 }
 if (windows) for (const event of ['Ctrl-Break', 'Ctrl-C']) {
-  test('scoped stop Windows console receives ' + event, { timeout: 110000 }, t => {
+  test('scoped stop Windows console receives ' + event, { timeout: budgets.test * 1000 }, t => {
     const { main, root } = fixture(t);
     const ready = path.join(root, 'writer');
+    const steps = path.join(root, 'console-steps');
     const args = [...fixtureArgs(path.resolve(__dirname, '../bin/spar.js'), root),
       '--code', '--auto', '--no-history', '--turns', '2', '--write-scope', 'BUGS.md', 'edit'];
     // Ctrl-C cannot target a process group. Use a private console for the broadcast,
     // with the default group since CREATE_NEW_PROCESS_GROUP disables Ctrl-C.
-    const script = `
-$ErrorActionPreference = 'Stop'
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public class ConsoleEvent {
-  [DllImport("kernel32")] public static extern bool FreeConsole();
-  [DllImport("kernel32")] public static extern bool AllocConsole();
-  [DllImport("kernel32")] public static extern bool SetConsoleCtrlHandler(IntPtr handler, bool ignore);
-  [DllImport("kernel32")] public static extern bool GetExitCodeProcess(IntPtr handle, out uint code);
-  [DllImport("kernel32")] public static extern bool GenerateConsoleCtrlEvent(uint kind, uint group);
-  [StructLayout(LayoutKind.Sequential)] public struct ProcessInfo {
-    public IntPtr process, thread;
-    public uint pid, tid;
-  }
-  [DllImport("kernel32", CharSet=CharSet.Unicode, SetLastError=true)]
-  static extern bool CreateProcess(string app, System.Text.StringBuilder cmd, IntPtr pa, IntPtr ta,
-    bool inherit, uint flags, IntPtr env, string cwd, byte[] startup, out ProcessInfo info);
-  public static ProcessInfo Start(string app, string command, string cwd, uint flags) {
-    byte[] startup = new byte[IntPtr.Size == 8 ? 104 : 68];
-    startup[0] = (byte)startup.Length;
-    ProcessInfo info;
-    if (!CreateProcess(app, new System.Text.StringBuilder(command), IntPtr.Zero, IntPtr.Zero,
-        false, flags, IntPtr.Zero, cwd, startup, out info)) {
-      int code = Marshal.GetLastWin32Error();
-      throw new System.ComponentModel.Win32Exception(code, "CreateProcess failed with Windows error " + code);
-    }
-    return info;
-  }
-}
-'@
-[void][ConsoleEvent]::FreeConsole()
-if (![ConsoleEvent]::AllocConsole()) { throw 'Cannot allocate private console' }
-$info = [ConsoleEvent]::Start($env:SPAR_TEST_NODE,$env:SPAR_TEST_CMD,$env:SPAR_TEST_CWD,${event === 'Ctrl-Break' ? 512 : 0})
-$child = Get-Process -Id $info.pid
-Set-Content -LiteralPath $env:SPAR_PROBE_SPAR -Value $info.pid
-try {
-  for ($i=0; $i -lt ${writerPolls} -and !(Test-Path $env:FAKE_SCOPE_WRITER); $i++) {
-    if ($child.HasExited) { throw 'Match exited before the writer started' }
-    Start-Sleep -Milliseconds 50
-  }
-  if (!(Test-Path $env:FAKE_SCOPE_WRITER)) { throw 'Writer did not start' }
-  for ($i=0; $i -lt 600 -and !(Select-String -Quiet -Pattern '^(held|error) ' -Path $env:SPAR_PROBE_REPORT -ErrorAction SilentlyContinue); $i++) {
-    Start-Sleep -Milliseconds 50
-  }
-  if (!(Select-String -Quiet -Pattern '^held ' -Path $env:SPAR_PROBE_REPORT -ErrorAction SilentlyContinue)) {
-    throw ('The writer probe did not hold the writer: ' + (Get-Content -Raw -Path $env:SPAR_PROBE_REPORT -ErrorAction SilentlyContinue))
-  }
-  if (![ConsoleEvent]::SetConsoleCtrlHandler([IntPtr]::Zero,$true)) { throw 'Cannot isolate sender' }
-  if (![ConsoleEvent]::GenerateConsoleCtrlEvent(${event === 'Ctrl-Break' ? '1,$info.pid' : '0,0'})) { throw 'Console event failed' }
-  if (!$child.WaitForExit(15000)) { throw 'Stop timed out' }
-  [uint32]$code = 0
-  if (![ConsoleEvent]::GetExitCodeProcess($info.process,[ref]$code)) { throw 'Cannot read exit code' }
-  exit $code
-} finally {
-  if (!$child.HasExited) { taskkill /T /F /PID $info.pid }
-}`;
+    const script = consoleScript(event);
     // Running before the stop: it takes a handle to the writer as soon as the writer says who it is.
     const probe = startProbe(root, ready);
     t.after(() => probe.stop());
+    const started = Date.now();
     const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-      cwd: main, encoding: 'utf8', timeout: 100000, env: { ...process.env,
+      cwd: main, encoding: 'utf8', timeout: budgets.spawn * 1000, env: { ...process.env,
         SPAR_TEST_NODE: process.execPath,
         PATH: path.join(__dirname, 'fakes/bin') + path.delimiter + process.env.PATH,
         SPAR_TEST_CMD: [process.execPath, ...args].map(a => '"' + a + '"').join(' '), SPAR_TEST_CWD: main,
         FAKE_STATE: root, FAKE_STREAM_THEN_HANG: 'claude', FAKE_SCOPE_WRITER: ready,
-        SPAR_PROBE_SPAR: probe.sparFile, SPAR_PROBE_REPORT: probe.report },
+        SPAR_PROBE_SPAR: probe.sparFile, SPAR_PROBE_REPORT: probe.report, SPAR_TEST_STEPS: steps },
     });
     // Node handles both events and explicitly exits 130. An unhandled Ctrl-C is 0xC000013A.
-    assert.equal(result.status, 130, result.stderr);
+    assert.equal(result.status, 130, consoleFailure(result, Date.now() - started, steps, probe.report));
     assert.ok(fs.existsSync(ready));
     assertWriterEnded(Number(fs.readFileSync(ready)), probe);
     assertNotWritten(path.join(main, 'notes.txt'));
   });
 }
+
+for (const event of ['Ctrl-Break', 'Ctrl-C']) test('Windows console sender stand-in: the reason of a ' + event +
+  ' failure comes before the cleanup, and no wait outlasts spawnSync', () => {
+  const script = consoleScript(event);
+  const { ready, writer, held, exit, kill, gone, spawn: outer, test: whole } = budgets;
+  // PowerShell's own start and two compiles come on top of the waits.
+  assert.ok(ready + writer + held + exit + kill + gone + 30 <= outer, 'the waits can outlast spawnSync');
+  assert.ok(outer + 30 <= whole, 'spawnSync can outlast the test');
+  // Every wait has a clock: no count of polls, whose length depends on the machine.
+  assert.doesNotMatch(script, /\$i -lt/);
+  for (const reason of ['The writer probe was not ready', 'Writer did not start', 'The writer probe did not hold the writer',
+    'Console event failed', 'Stop timed out']) assert.ok(script.includes(reason), reason);
+  const said = script.indexOf('$stderr.WriteLine($reason)'), cleanup = script.indexOf('} finally {', said);
+  assert.ok(said > 0 && cleanup > said, 'the reason is not written before the cleanup');
+  // A program that PowerShell starts itself asks the console, which the script has replaced.
+  assert.doesNotMatch(script, /^\s*(if .*\{ )?taskkill /m);
+  assert.match(script.slice(cleanup), /RedirectStandardOutput = \$true[\s\S]*catch \{\s+Note \('cleanup failed: '/);
+  // The probe says it is ready before it waits for any number, and the sender waits for that before spar starts.
+  const said_ = probeScript.indexOf('Say(report, "ready")');
+  assert.ok(said_ > 0 && said_ < probeScript.indexOf('Number(writerFile)'));
+  assert.ok(script.indexOf("Said '^(ready|error)'") < script.indexOf('[ConsoleEvent]::Start('));
+});
+test('Windows console sender stand-in: a failure shows the steps and the probe report (POSIX only because Windows runs the real one)',
+  { skip: windows }, t => {
+    const root = temp();
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const steps = path.join(root, 'steps'), report = path.join(root, 'report');
+    // As on GitHub: a sender that ends with 1 and leaves a process behind that holds its output.
+    const sender = `require('fs').writeFileSync(process.argv[1], '1.0s FAILED while starting spar: made-up reason\\n');
+      require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 8000)'],
+        { stdio: 'inherit', detached: true }).unref();
+      process.exitCode = 1;`;
+    const result = spawnSync(process.execPath, ['-e', sender, steps], { encoding: 'utf8', timeout: 5000 });
+    assert.equal(result.status, 1);
+    const said = consoleFailure(result, 5000, steps, report);
+    assert.match(said, /exit code 1, signal null, spawn error ETIMEDOUT, 5000 ms/);
+    assert.match(said, /FAILED while starting spar: made-up reason/);
+    assert.match(said, /writer probe:\nnothing/);
+  });
 
 // Takes the Windows job path of lib/run.js on macOS and Linux, with a guard that stands in for PowerShell.
 // Only how spar acts on the guard's answer is shown here, not Windows itself.

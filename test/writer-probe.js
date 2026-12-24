@@ -48,6 +48,8 @@ public static class SparWriterProbe {
   }
 
   public static void Watch(string writerFile, string sparFile, string report) {
+    // Compiled and waiting: its start is over before the match starts.
+    Say(report, "ready");
     int pid = Number(writerFile);
     // SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
     IntPtr writer = Open(0x101000, pid, "writer");
@@ -116,4 +118,4 @@ function startProbe(root, writerFile, { command = powershell(), limit = 15000 } 
   };
 }
 
-module.exports = { startProbe };
+module.exports = { script, startProbe };
