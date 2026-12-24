@@ -143,12 +143,37 @@ assert.throws(() => codexConnectorHome(account, account), /EEXIST/);
 assert.equal(fs.readFileSync(auth, 'utf8'), signIn('owner', 1));
 ok('a Codex home is always a new folder, never one that is already there');
 
-// A spar with one copy and a Codex that keeps writing a refreshed sign-in into it.
+// A made-up Codex that keeps writing a refreshed sign-in into the copy. It says that it started before
+// it touches the copy, and says when the first refresh is in place.
+const fake = path.join(temp, 'fake-codex.js');
+fs.writeFileSync(fake, `'use strict';
+const fs = require('node:fs');
+const [copy, pidFile, text] = process.argv.slice(2);
+process.on('uncaughtException', error => { fs.writeFileSync(pidFile + '.error', String(error.stack)); process.exit(1); });
+fs.writeFileSync(pidFile, String(process.pid));
+let ready = false;
+function write() {
+  try {
+    fs.writeFileSync(copy + '.new', text);
+    fs.renameSync(copy + '.new', copy);
+  } catch (error) {
+    // Windows refuses for a moment while something else has the file open. Try again on the next tick.
+    if (['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) return;
+    throw error;
+  }
+  if (!ready) fs.writeFileSync(pidFile + '.ready', 'ready');
+  ready = true;
+}
+write();
+setInterval(write, 1);
+`);
+
+// A spar with one copy and that Codex.
 const spar = path.join(temp, 'spar.js');
 fs.writeFileSync(spar, `'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const [lib, account, home, pidFile, signal, how, owner, refreshed] = process.argv.slice(2);
+const [lib, account, home, pidFile, signal, how, owner, refreshed, fake] = process.argv.slice(2);
 const { codexConnectorHome } = require(path.join(lib, 'connector-recipes'));
 const { returnCodexAuth } = require(path.join(lib, 'codex-auth'));
 const { runCli } = require(path.join(lib, 'run'));
@@ -169,12 +194,14 @@ fs.rmSync = (file, options) => {
 if (owner === 'owner') process.on(signal, () => {
   const early = removals;
   setImmediate(() => {
-  const kept = early === 0 && removals === 0 && fs.existsSync(copy);
+  const untouched = early === 0 && removals === 0;
   process.kill(Number(fs.readFileSync(pidFile)), 0);
   require(path.join(lib, 'run')).killRunning();
+  // Looked at once Codex has stopped: Windows can hide a file for a moment while it is being replaced.
+  const kept = untouched && fs.existsSync(copy);
   returnCodexAuth(home);
   setImmediate(() => setImmediate(() => {
-    console.log('kept=' + kept + ' handlers=' + process.listenerCount(signal));
+    fs.writeSync(1, 'kept=' + kept + ' handlers=' + process.listenerCount(signal) + '\\n');
     process.exit(7);
   }));
   });
@@ -182,12 +209,18 @@ if (owner === 'owner') process.on(signal, () => {
 codexConnectorHome(home, account);
 // What a Codex stopped while saving can leave behind.
 fs.writeFileSync(path.join(home, 'auth.json.partial'), refreshed);
-const codex = 'const fs = require("node:fs"); const [copy, pid, text] = process.argv.slice(1);' +
-  'const write = () => { fs.writeFileSync(copy + ".new", text); fs.renameSync(copy + ".new", copy); };' +
-  'write(); fs.writeFileSync(pid, String(process.pid)); setInterval(write, 1);';
-runCli(process.execPath, ['-e', codex, copy, pidFile, refreshed]).catch(() => {});
+// The launch is given: by name, Windows would look for this program on PATH with an extension added.
+// Once the refresh is written, spar ends it itself. Written at once, so that the exit cannot lose it.
+const over = why => {
+  if (fs.existsSync(pidFile + '.ready')) return;
+  fs.writeSync(1, why + '\\n');
+  process.exit(1);
+};
+runCli('codex', [fake, copy, pidFile, refreshed], { launch: { command: process.execPath, prefix: [] } }).then(
+  result => over('the made-up Codex ended: ' + result.code + ' ' + result.stderr),
+  error => over('the made-up Codex did not start: ' + error.message));
 const poll = setInterval(() => {
-  if (!fs.existsSync(pidFile) || !fs.readFileSync(pidFile, 'utf8')) return;
+  if (!fs.existsSync(pidFile + '.ready')) return;
   clearInterval(poll);
   setInterval(() => {}, 1000);
   console.log('ready');
@@ -203,33 +236,39 @@ function ended(signal, owner) {
   // Windows has no kill() that delivers a signal, and no system delivers SIGBREAK through it.
   const how = platform.value === 'win32' || signal === 'SIGBREAK' ? 'emit' : 'kill';
   const command = [process.execPath, spar, path.join(__dirname, '..', 'lib'), account, home, pidFile,
-    signal, how, owner, signIn('owner', 2)];
+    signal, how, owner, signIn('owner', 2), fake];
   let result;
   if (how === 'kill') result = signalWhenReady(command, { env: process.env, readyPattern: 'ready', signal });
   else {
     const run = spawnSync(command[0], command.slice(1), { encoding: 'utf8', timeout: 30000 });
     result = { code: run.status, output: run.stdout + run.stderr };
   }
-  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  // What every failure shows.
+  const read = file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  const pid = Number(read(pidFile));
+  const seen = [signal + ' ' + owner + ': exit ' + result.code, 'Codex ' + (pid ? 'started as ' + pid : 'never started') +
+    (read(pidFile + '.ready') ? ', refresh written' : ', no refresh written'), 'Codex error: ' + (read(pidFile + '.error') || 'none'),
+    'output: ' + result.output].join('\n');
+  assert.ok(pid && read(pidFile + '.ready'), seen);
   const until = Date.now() + 5000;
   while (alive(pid) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-  assert.ok(!alive(pid), 'Codex is stopped');
-  assert.ok(!fs.existsSync(path.join(home, 'auth.json')), signal + ' leaves no copy: ' + result.output);
-  if (owner === 'alone') assert.ok(!fs.existsSync(home), signal + ' leaves nothing of the private home: ' + result.output);
-  assert.equal(fs.readFileSync(auth, 'utf8'), signIn('owner', 2), 'the refresh is saved');
-  return result;
+  assert.ok(!alive(pid), 'Codex is stopped\n' + seen);
+  assert.ok(!fs.existsSync(path.join(home, 'auth.json')), 'no copy is left\n' + seen);
+  if (owner === 'alone') assert.ok(!fs.existsSync(home), 'nothing of the private home is left\n' + seen);
+  assert.equal(fs.readFileSync(auth, 'utf8'), signIn('owner', 2), 'the refresh is saved\n' + seen);
+  return { ...result, seen };
 }
 
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129], ['SIGBREAK', 130]]) {
   const result = ended(signal, 'alone');
-  assert.equal(result.code, code, result.output);
+  assert.equal(result.code, code, result.seen);
 }
 ok('Ctrl-C and the other stop signals stop Codex, save the refresh, delete the copy and end spar');
 
 for (const signal of signals) {
   const result = ended(signal, 'owner');
-  assert.equal(result.code, 7, result.output);
-  assert.match(result.output, /kept=true handlers=1/);
+  assert.equal(result.code, 7, result.seen);
+  assert.match(result.output, /kept=true handlers=1/, result.seen);
 }
 ok('where another part of spar handles the signal, the copy stays until that turn gives it back');
 
