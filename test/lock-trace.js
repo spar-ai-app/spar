@@ -50,7 +50,7 @@ try {
   const { inside, sparCodes } = require('../scripts/lock-trace');
   const hub = path.resolve(__dirname, '../lib/hub');
   const codes = new Set();
-  const settings = new Set(['SPAR_HUB_DIR', 'SPAR_MCP_CHECK_MS', 'SPAR_MCP_START_MS']);
+  const settings = new Set(['SPAR_HUB_DIR', 'SPAR_MCP_CHECK_MS', 'SPAR_MCP_START_MS', 'SPAR_MCP_UPGRADE_MS', 'SPAR_MCP_RETIRE_MS']);
   for (const file of fs.readdirSync(hub).filter(name => name.endsWith('.js'))) {
     const source = fs.readFileSync(path.join(hub, file), 'utf8');
     for (const [, code] of source.matchAll(/['"`](SPAR_[A-Z0-9_]+)['"`]/g)) {
