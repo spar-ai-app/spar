@@ -729,7 +729,10 @@ function desktop(args, env) {
     await point('a search that starts from the readable rows answers as asking every match did', () => {
       const made = path.join(root, 'made-up');
       const readable = require('./search-readable');
-      readable.compare(made, readable.build(made, 3000));
+      const accounts = readable.build(made, 3000);
+      readable.compare(made, accounts);
+      readable.covered(made, accounts);
+      readable.unindexed(made, accounts);
     });
     assert.deepEqual(failures, []);
   } finally {

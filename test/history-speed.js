@@ -416,8 +416,8 @@ exports.accountRelease = ok => {
 };
 
 const indexes = db => db.prepare(`SELECT name FROM sqlite_schema WHERE type = 'index'
-  AND name IN ('import_local', 'history_activity', 'segments_by_conversation') ORDER BY name`).all().map(row => row.name);
-const all = ['history_activity', 'import_local', 'segments_by_conversation'];
+  AND name IN ('import_local', 'history_activity', 'messages_readable', 'segments_by_conversation') ORDER BY name`).all().map(row => row.name);
+const all = ['history_activity', 'import_local', 'messages_readable', 'segments_by_conversation'];
 
 // Another writer holds the lock just for the separate index step, the first time the indexes are made.
 function busyIndexStep(work) {
