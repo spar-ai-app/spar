@@ -998,6 +998,47 @@ async function cutLineAcrossPromotion(ok) {
   ok('a worker that takes over in the middle of a cut line shows none of the rest of it');
 }
 
+// The old worker ends while the new one upgrades, and that upgrade then passes the limit. The crash
+// restart must not run the stopped upgrade again.
+async function crashWhileUpgradePastTheLimit(ok) {
+  const { root, install } = makeInstall();
+  const workers = fakeWorkers(number => number === 2 ? 'upgrading' : 'ready');
+  let now = 1_000_000;
+  const env = { SPAR_REMOTE_CHECK_MS: '0', SPAR_REMOTE_START_MS: '100', SPAR_REMOTE_UPGRADE_MS: '400' };
+  await withFront(workers.spawn, env, async ({ createRemoteFront }) => {
+    const { options, logs, db } = frontOptions(root, install, { clock: () => now });
+    const front = createRemoteFront(options);
+    try {
+      await front.start();
+      edit(install, 'lib/hub/quarantine.js', append('// made-up update'));
+      const reload = check(front);
+      for (let waited = 0; workers.children.length < 2 && waited < 2000; waited += 10) await delay(10);
+      await delay(50);
+      workers.children[0].kill();
+      await reload;
+      await delay(300);
+      assert.equal(workers.children.length, 2, 'the stopped upgrade was started again');
+      assert.equal((await front.dispatch({})).unavailable, 'front_no_worker');
+      for (let i = 0; i < 5; i++) {
+        now += 3600_000;
+        await front.checkNow();
+      }
+      assert.equal(workers.children.length, 2, 'the stopped upgrade was started again');
+      assert.equal(logs.length, 1, logs.join('\n'));
+      assert.match(logs[0], /the remote worker stopped\..*still updating its data.*not tried again/);
+      edit(install, 'lib/hub/quarantine.js', append('// a later update'));
+      await check(front);
+      assert.equal(workers.children.length, 3, 'new files are tried');
+      assert.equal((await front.dispatch({})).body, String(workers.children[2].pid));
+    } finally {
+      await front.stop();
+      db.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+  ok('a stopped upgrade is not started again when the old worker has crashed meanwhile');
+}
+
 // The swap is done before anything is said about it, and saying it cannot fail.
 async function logFailureAfterSwap(ok) {
   const matches = require('../lib/hub/matches');
@@ -1068,11 +1109,12 @@ module.exports = async function testRemoteUpdate(ok = console.log) {
   await cutLineIsDropped(ok);
   await logFailureAfterSwap(ok);
   await cutLineAcrossPromotion(ok);
+  await crashWhileUpgradePastTheLimit(ok);
 };
 module.exports.withoutSqlite = registryAlone;
 module.exports.cases = {
   newFunctionUsedAtLoad, newFunctionUsedLater, generationsStayApart, failsForGood, passingFault, crashedAndCannotStart,
   slowUpgradeFinishes, upgradeBeyondTheLimit, failingUpgradeKeepsOneCopy, hangWithoutUpgrade, storeReportsUpgrades,
   recoveryPastTheLimit, backupRule, diagnosisIsSafe, unreadableFailure, failureLoadsNothing, upgradeStepOnWindows, registryAlone,
-  hangInsideOpenHub, hangAfterOpenHub, twoPiecesOfWork, upgradeSaidWhileBlocked, cutLineIsDropped, logFailureAfterSwap, cutLineAcrossPromotion
+  hangInsideOpenHub, hangAfterOpenHub, twoPiecesOfWork, upgradeSaidWhileBlocked, cutLineIsDropped, logFailureAfterSwap, cutLineAcrossPromotion, crashWhileUpgradePastTheLimit
 };
