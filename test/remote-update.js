@@ -814,8 +814,9 @@ const forever = 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);';
 // A quick upgrade, then a start that hangs: only work that was cut off keeps a version from being tried.
 async function hangAfterUpgrade(where, file, before) {
   const change = install => {
-    slowUpgrade(install, 200);
+    const from = slowUpgrade(install, 200);
     edit(install, file, swap(before, `${forever}\n${before}`));
+    return from;
   };
   await realWorkers({ startLimit: 3000, upgradeLimit: 60_000, change }, async context => {
     const { front, children, logs, version, from, advance } = context;
