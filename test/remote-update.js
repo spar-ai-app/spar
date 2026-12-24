@@ -64,7 +64,8 @@ async function withFront(spawn, env, work) {
   });
 }
 
-// behave(child) says what a worker does with its init message: 'ready' or 'exit'.
+// behave(number) says what a worker does with its init message: 'ready', 'exit', 'hang', 'upgrading'
+// (says so and never gets ready), or text to write to stderr before it exits.
 function fakeWorkers(behave = () => 'ready') {
   const children = [];
   const spawn = () => {
@@ -73,7 +74,8 @@ function fakeWorkers(behave = () => 'ready') {
     child.pid = 5000 + children.length;
     child.connected = true;
     child.requests = 0;
-    child.stderr = { setEncoding() { return this; }, on() {} };
+    child.stderr = new EventEmitter();
+    child.stderr.setEncoding = () => child.stderr;
     const close = () => {
       if (!child.connected) return;
       child.connected = false;
@@ -84,8 +86,11 @@ function fakeWorkers(behave = () => 'ready') {
       queueMicrotask(() => callback?.());
       const say = reply => queueMicrotask(() => child.emit('message', reply));
       if (message.type === 'init') {
-        if (behave(children.length) === 'exit') queueMicrotask(close);
-        else say({ type: 'ready', version: '1.0.0', pid: child.pid, tracksWork: true });
+        const does = behave(children.length);
+        if (does === 'ready') say({ type: 'ready', version: '1.0.0', pid: child.pid, tracksWork: true });
+        else if (does === 'upgrading') say({ type: 'upgrading' });
+        else if (does === 'exit') queueMicrotask(close);
+        else if (does !== 'hang') queueMicrotask(() => { child.stderr.emit('data', does); close(); });
       } else if (message.type === 'runs') say({ type: 'runs', count: 0 });
       else if (message.type === 'request') {
         say({ type: 'response', reqId: message.reqId, status: 200, body: String(child.pid) });
@@ -352,22 +357,27 @@ async function passingFault(ok) {
   ok('a new version that failed in passing is used on a later try without new files');
 }
 
-// A made-up next version of the data: one more step, which takes slow milliseconds.
+// A made-up next version of the data: one more step, which takes slow milliseconds. A checkout on
+// Windows may end its lines with CR LF, and a step that was not put in would test nothing.
 function slowUpgrade(install, slow, failure = '') {
   const { schemaVersion } = require('../lib/hub/store');
-  edit(install, 'lib/hub/store.js', before => before
-    .replace(`schemaVersion = ${schemaVersion}`, `schemaVersion = ${schemaVersion + 1}`)
-    .replace('          migrate(db, from);\n', `          migrate(db, from);
+  edit(install, 'lib/hub/store.js', before => {
+    const bumped = before.replace(`schemaVersion = ${schemaVersion}`, `schemaVersion = ${schemaVersion + 1}`);
+    assert.notEqual(bumped, before, 'the schema version was not found');
+    const stepped = bumped.replace(/^ *migrate\(db, from\);\r?$/m, line => `${line}
           if (from === ${schemaVersion}) {
             Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${slow});
             ${failure}
             db.prepare('INSERT INTO migrations VALUES (${schemaVersion + 1}, ?)').run(now());
-          }
-`));
+          }`);
+    assert.notEqual(stepped, bumped, 'the migration step was not put in');
+    return stepped;
+  });
   return schemaVersion;
 }
 
-async function upgradeCase({ startLimit, upgradeLimit, slow, failure }, work) {
+// Real worker processes on a made-up install, after change(install) made the update.
+async function realWorkers({ startLimit, upgradeLimit, change, env: extra = {} }, work) {
   const { root, install } = makeInstall();
   const home = path.join(root, 'home');
   fs.mkdirSync(home, { mode: 0o700 });
@@ -380,7 +390,7 @@ async function upgradeCase({ startLimit, upgradeLimit, slow, failure }, work) {
   };
   const env = {
     HOME: home, USERPROFILE: home, SPAR_REMOTE_CHECK_MS: '0', SPAR_REMOTE_START_MS: String(startLimit),
-    SPAR_REMOTE_UPGRADE_MS: String(upgradeLimit)
+    SPAR_REMOTE_UPGRADE_MS: String(upgradeLimit), ...extra
   };
   await withFront(spawn, env, async ({ createRemoteFront }) => {
     let now = 1_000_000;
@@ -389,9 +399,9 @@ async function upgradeCase({ startLimit, upgradeLimit, slow, failure }, work) {
     const version = () => db.prepare('SELECT max(version) AS version FROM migrations').get().version;
     try {
       await front.start();
-      const from = slowUpgrade(install, slow, failure);
+      const from = change(install);
       await front.checkNow();
-      await work({ front, children, logs, details, dir, version, from, advance: ms => { now += ms; } });
+      await work({ front, children, logs, details, dir, version, from, home, advance: ms => { now += ms; } });
     } finally {
       await front.stop();
       db.close();
@@ -400,8 +410,11 @@ async function upgradeCase({ startLimit, upgradeLimit, slow, failure }, work) {
   });
 }
 
+const upgradeCase = ({ slow, failure, ...limits }, work) =>
+  realWorkers({ ...limits, change: install => slowUpgrade(install, slow, failure) }, work);
+
 async function slowUpgradeFinishes(ok) {
-  await upgradeCase({ startLimit: 4000, upgradeLimit: 60_000, slow: 6000 }, async context => {
+  await upgradeCase({ startLimit: 4000, upgradeLimit: 60_000, slow: 10_000 }, async context => {
     const { front, children, logs, details, version, from } = context;
     const reload = front.checkNow();
     // A request does not wait out the whole upgrade: after the start limit the running worker answers.
@@ -411,6 +424,11 @@ async function slowUpgradeFinishes(ok) {
     assert.ok(performance.now() - began < 5500, 'a request waited for the whole upgrade');
     assert.equal(children[0].exitCode, null);
     assert.equal(front.generation, 1);
+    // Later requests do not wait again: there is one deadline for this candidate.
+    const second = performance.now();
+    await front.prepare();
+    assert.equal((await front.dispatch({ clientId: 'made-up' })).status, 503);
+    assert.ok(performance.now() - second < 1000, 'a later request waited again');
     await reload;
     assert.deepEqual(logs, ['switched to updated server.'], details.join(''));
     assert.equal(front.generation, 2);
@@ -459,6 +477,314 @@ async function failingUpgradeKeepsOneCopy(ok) {
   ok('automatic tries of an upgrade that fails keep one backup copy, not one each');
 }
 
+// A worker that hangs before it got to any upgrade is stopped after the short limit and tried again.
+async function hangWithoutUpgrade(ok) {
+  const change = install => edit(install, 'lib/remote/worker.js', swap('store = storage();',
+    'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);\n  store = storage();'));
+  await realWorkers({ startLimit: 3000, upgradeLimit: 60_000, change }, async ({ front, children, logs, advance }) => {
+    const began = performance.now();
+    await front.checkNow();
+    assert.ok(performance.now() - began < 10_000, 'a hang got the upgrade limit');
+    assert.match(logs.join('\n'), /did not start.*tried again/);
+    advance(3600_000);
+    await front.checkNow();
+    assert.equal(children.length, 3, 'it is tried again');
+    assert.equal(logs.length, 1, logs.join('\n'));
+  });
+  ok('a start that hangs without an upgrade is stopped after the short limit and tried again');
+}
+
+// The store says when it really upgrades, so that only then a worker gets the longer limit.
+function storeReportsUpgrades(ok) {
+  const { root, install } = makeInstall();
+  try {
+    const { openHub } = require(path.join(install, 'lib', 'hub', 'store'));
+    const dir = path.join(root, 'hub');
+    let reports = 0;
+    const open = () => {
+      reports = 0;
+      const db = openHub(dir, { onUpgrade: () => { reports++; } });
+      return db;
+    };
+    open().close();
+    assert.equal(reports, 0, 'a new hub is not an upgrade');
+    open().close();
+    assert.equal(reports, 0, 'a current hub is not an upgrade');
+    for (const missing of ['DROP INDEX history_activity', 'DROP TABLE saved_by']) {
+      const db = open();
+      db.exec(missing);
+      db.close();
+      open().close();
+      assert.equal(reports, 1, missing);
+    }
+    let db = open();
+    db.exec('DELETE FROM migrations WHERE version = (SELECT max(version) FROM migrations)');
+    db.close();
+    try { db = open(); db.close(); }
+    catch { /* the made-up older version need not migrate cleanly */ }
+    assert.equal(reports, 1, 'an older version');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  ok('the hub reports a real upgrade or index build, and nothing else');
+}
+
+// Recovery after a crash meets an upgrade past the limit: it is not tried again and does not say so.
+async function recoveryPastTheLimit(ok) {
+  const { root, install } = makeInstall();
+  const workers = fakeWorkers(number => number > 1 ? 'upgrading' : 'ready');
+  let now = 1_000_000;
+  const env = { SPAR_REMOTE_CHECK_MS: '0', SPAR_REMOTE_START_MS: '100', SPAR_REMOTE_UPGRADE_MS: '300' };
+  await withFront(workers.spawn, env, async ({ createRemoteFront }) => {
+    const { options, logs, db } = frontOptions(root, install, { clock: () => now });
+    const front = createRemoteFront(options);
+    try {
+      await front.start();
+      workers.children[0].kill();
+      await delay(800);
+      assert.equal(workers.children.length, 2);
+      assert.equal(logs.length, 2, logs.join('\n'));
+      assert.match(logs[1], /still updating its data.*not tried again/);
+      assert.equal(logs.join('\n').includes('tried again by itself'), false, logs.join('\n'));
+      now += 3600_000;
+      await front.checkNow();
+      assert.equal(workers.children.length, 2);
+      // New files get one try; past the limit again, with nothing running to fall back to.
+      edit(install, 'lib/hub/quarantine.js', append('// made-up update'));
+      await check(front);
+      assert.equal(workers.children.length, 3);
+      assert.match(logs.at(-1), /still updating its data.*nothing is serving.*not tried again/);
+    } finally {
+      await front.stop();
+      db.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+  ok('recovery that stops an upgrade past the limit does not promise another try');
+}
+
+// The backup rule, on made-up hubs whose upgrade fails.
+function backupRule(ok) {
+  const { root, install } = makeInstall();
+  const saved = process.env.SPAR_HUB_RETRY;
+  try {
+    const real = require('../lib/hub/store');
+    slowUpgrade(install, 0, "throw new Error('made-up upgrade failure');");
+    const { openHub } = require(path.join(install, 'lib', 'hub', 'store'));
+    let number = 0;
+    const hub = () => {
+      const dir = path.join(root, 'hub ' + ++number);
+      real.openHub(dir).close();
+      return dir;
+    };
+    const copies = dir => fs.readdirSync(dir).filter(name => /\.(bak|partial)/.test(name)).sort();
+    const fail = (dir, options) => {
+      let error;
+      try { openHub(dir, options).close(); }
+      catch (caught) { error = caught; }
+      assert.match(error?.message ?? '', /^Hub migration failed\. /);
+      assert.equal(error.cause.message, 'made-up upgrade failure');
+      return error.message;
+    };
+    // The first try failed before it made a copy: the first retry keeps its own, later ones add none.
+    let dir = hub();
+    let since = Date.now();
+    fail(dir, { retrySince: since });
+    assert.equal(copies(dir).length, 1);
+    const kept = copies(dir)[0];
+    for (let i = 0; i < 3; i++) assert.ok(fail(dir, { retrySince: since }).includes(kept));
+    assert.deepEqual(copies(dir), [kept]);
+    // Only a whole copy of this version, made since the first try, stands in for the new one.
+    for (const [name, content] of [
+      ['spar.db.pre-v' + real.schemaVersion + '-2020-01-01T00-00-00.000Z.bak', fs.readFileSync(path.join(dir, kept))],
+      ['spar.db.pre-v' + real.schemaVersion + '-2999-01-01T00-00-00.000Z.bak', 'made-up half a copy']
+    ]) {
+      dir = hub();
+      fs.writeFileSync(path.join(dir, name), content, { mode: 0o600 });
+      fail(dir, { retrySince: Date.now() });
+      assert.equal(copies(dir).length, 2, name);
+    }
+    // A delete that Windows refuses does not hide why the upgrade failed.
+    dir = hub();
+    since = Date.now();
+    fail(dir, {});
+    const remove = fs.rmSync;
+    let refused = 0;
+    fs.rmSync = (file, options) => {
+      if (String(file).endsWith('.bak')) {
+        refused++;
+        throw Object.assign(new Error('made-up refusal'), { code: 'EPERM' });
+      }
+      return remove(file, options);
+    };
+    try { fail(dir, { retrySince: since }); }
+    finally { fs.rmSync = remove; }
+    assert.equal(refused, 1);
+    assert.equal(copies(dir).length, 2);
+    // No variable in the environment turns this on.
+    process.env.SPAR_HUB_RETRY = '1';
+    dir = hub();
+    fail(dir, {});
+    fail(dir, {});
+    assert.equal(copies(dir).length, 2);
+  } finally {
+    if (saved === undefined) delete process.env.SPAR_HUB_RETRY;
+    else process.env.SPAR_HUB_RETRY = saved;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  ok('a failed retry drops its backup only when a whole copy from an earlier try is there');
+}
+
+// What a candidate wrote reaches the log as one line, with no secret and no home folder.
+async function diagnosisIsSafe(ok) {
+  const made = 'made-up-secret-value-1234';
+  const token = 'ghp_' + 'A1b2'.repeat(9);
+  const change = install => edit(install, 'lib/remote/worker.js', swap('store = storage();',
+    `throw new Error('refused ' + process.env.MADE_UP_API_KEY + ' ${token} in ' + require('node:os').homedir() + '/notes');`));
+  const limits = { startLimit: 20_000, upgradeLimit: 60_000, env: { MADE_UP_API_KEY: made } };
+  await realWorkers({ ...limits, change }, async ({ front, logs, details, home }) => {
+    await front.checkNow();
+    const text = logs.join('\n') + details.join('');
+    assert.match(text, /Error: refused .* in ~\/notes \| at /);
+    for (const hidden of [made, token, home]) assert.equal(text.includes(hidden), false, text);
+    assert.equal(details.join('').trim().split('\n').length, 1, text);
+  });
+  ok('what a failing worker wrote is logged as one line, without secrets or the home folder');
+}
+
+// An error that cannot even be read still ends the candidate and keeps the pause.
+async function unreadableFailure(ok) {
+  const { root, install } = makeInstall();
+  const workers = fakeWorkers();
+  await withFront(workers.spawn, { SPAR_REMOTE_CHECK_MS: '0' }, async ({ createRemoteFront }) => {
+    const { options, logs, db } = frontOptions(root, install, { clock: () => 1_000_000 });
+    const front = createRemoteFront(options);
+    try {
+      await front.start();
+      edit(install, 'lib/remote/oauth.js', append(
+        "throw Object.defineProperty(new Error(), 'message', { get() { throw new Error('unreadable'); } });"));
+      await check(front);
+      for (let i = 0; i < 5; i++) await front.checkNow();
+      assert.equal(workers.children.length, 2, logs.join('\n'));
+      assert.equal(workers.children[1].connected, false, 'the candidate was stopped');
+      assert.match(logs.join('\n'), /^the updated server did not start/);
+      assert.equal(logs.length, 1, logs.join('\n'));
+    } finally {
+      await front.stop();
+      db.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+  ok('a failure that cannot be described still stops the candidate and keeps the pause');
+}
+
+// The front says why a candidate failed without reading any further file of the changed install.
+function failureLoadsNothing(ok) {
+  const { root, install } = makeInstall();
+  try {
+    const script = path.join(root, 'loads.js');
+    fs.writeFileSync(script, `'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const childProcess = require('node:child_process');
+const { EventEmitter } = require('node:events');
+const install = process.argv[2];
+let spawned = 0;
+childProcess.spawn = () => {
+  const child = new EventEmitter();
+  const number = ++spawned;
+  child.connected = true;
+  child.stderr = new EventEmitter();
+  child.stderr.setEncoding = () => child.stderr;
+  const close = () => { child.connected = false; child.emit('close', 0); };
+  child.kill = () => queueMicrotask(close);
+  child.send = message => {
+    if (message.type === 'stop') queueMicrotask(close);
+    if (message.type === 'runs') queueMicrotask(() => child.emit('message', { type: 'runs', count: 0 }));
+    if (message.type === 'init') queueMicrotask(() => child.emit('message', { type: 'ready' }));
+    return true;
+  };
+  return child;
+};
+process.env.SPAR_REMOTE_CHECK_MS = '0';
+const { createRemoteFront } = require(${JSON.stringify(frontPath)});
+(async () => {
+  const details = [];
+  const front = createRemoteFront({
+    root: install, initPayload: { activation: { dir: path.join(install, '..', 'hub'), mode: 'RUNS' } },
+    oauthOptions: { db: {}, store: {}, issuer: 'https://meadow.example.invalid', mode: 'RUNS', print: () => {} },
+    onLog: () => {}, onDetail: text => details.push(text)
+  });
+  await front.start();
+  const before = Object.keys(require.cache);
+  fs.appendFileSync(path.join(install, 'lib', 'remote', 'oauth.js'), '\\nthrow new Error("made-up");\\n');
+  await front.checkNow();
+  await front.checkNow();
+  assert.equal(spawned, 2);
+  assert.match(details.join(''), /made-up/);
+  assert.deepEqual(Object.keys(require.cache).filter(file => !before.includes(file)), []);
+  await front.stop();
+})().catch(error => { console.error(error); process.exit(1); });
+`);
+    const flags = process.execArgv.filter(flag => flag === '--experimental-sqlite');
+    const result = childProcess.spawnSync(process.execPath, [...flags, script, install], { encoding: 'utf8', timeout: 60_000 });
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  ok('describing a failed candidate loads no file after the install');
+}
+
+// The made-up step goes into a checkout with CR LF line ends too.
+function upgradeStepOnWindows(ok) {
+  const { root, install } = makeInstall();
+  try {
+    const file = path.join(install, 'lib', 'hub', 'store.js');
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/\r?\n/g, '\r\n'));
+    slowUpgrade(install, 0, '/* made-up step */');
+    assert.ok(fs.readFileSync(file, 'utf8').includes('/* made-up step */'));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  ok('the made-up upgrade step is put into a Windows checkout too');
+}
+
+// The registry alone, on a made-up install with no database: it also runs where Node has no SQLite.
+function registryAlone(ok = console.log) {
+  const { loadGeneration } = require('../lib/remote/generation');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-registry-'));
+  try {
+    fs.mkdirSync(path.join(root, 'lib'));
+    const write = (name, text) => fs.writeFileSync(path.join(root, name), text);
+    write('package.json', '{"version":"1.0.0"}');
+    write('lib/a.js', "exports.late = () => require('./b'); exports.version = require('../package.json').version;");
+    write('lib/b.js', "module.exports = 'first';");
+    const cached = Object.keys(require.cache).sort();
+    const listeners = process.listenerCount('exit');
+    const first = loadGeneration(root);
+    const a = first.require('./lib/a');
+    write('lib/b.js', "module.exports = 'second';");
+    write('lib/c.js', 'module.exports = 3;');
+    const second = loadGeneration(root);
+    assert.equal(a.late(), 'first');
+    assert.equal(second.require('./lib/a').late(), 'second');
+    assert.equal(a.version, '1.0.0');
+    assert.throws(() => first.require('./lib/c'), { code: 'MODULE_NOT_FOUND' });
+    write('lib/d.js', "process.on('exit', () => {}); require('./broken');");
+    write('lib/broken.js', "throw new Error('made-up broken file');");
+    const third = loadGeneration(root);
+    assert.throws(() => third.require('./lib/d'), /made-up broken file/);
+    assert.throws(() => third.require('./lib/d'), /made-up broken file/, 'a failed file is not kept half loaded');
+    third.dispose();
+    assert.equal(process.listenerCount('exit'), listeners);
+    assert.deepEqual(Object.keys(require.cache).sort(), cached);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  ok('a generation reads its own files, without a database');
+}
+
 module.exports = async function testRemoteUpdate(ok = console.log) {
   await newFunctionUsedAtLoad(ok);
   await newFunctionUsedLater(ok);
@@ -469,8 +795,18 @@ module.exports = async function testRemoteUpdate(ok = console.log) {
   await slowUpgradeFinishes(ok);
   await upgradeBeyondTheLimit(ok);
   await failingUpgradeKeepsOneCopy(ok);
+  await hangWithoutUpgrade(ok);
+  storeReportsUpgrades(ok);
+  await recoveryPastTheLimit(ok);
+  backupRule(ok);
+  await diagnosisIsSafe(ok);
+  await unreadableFailure(ok);
+  failureLoadsNothing(ok);
+  upgradeStepOnWindows(ok);
 };
+module.exports.withoutSqlite = registryAlone;
 module.exports.cases = {
   newFunctionUsedAtLoad, newFunctionUsedLater, generationsStayApart, failsForGood, passingFault, crashedAndCannotStart,
-  slowUpgradeFinishes, upgradeBeyondTheLimit, failingUpgradeKeepsOneCopy
+  slowUpgradeFinishes, upgradeBeyondTheLimit, failingUpgradeKeepsOneCopy, hangWithoutUpgrade, storeReportsUpgrades,
+  recoveryPastTheLimit, backupRule, diagnosisIsSafe, unreadableFailure, failureLoadsNothing, upgradeStepOnWindows, registryAlone
 };
