@@ -314,6 +314,7 @@ function alone(ok, start, { home, work, sqlite }) {
     } finally { db.close(); }
   }
   errorText(ok, start, sqlite, path.join(home, 'hub'));
+  limitAfterText(ok, start, sqlite, path.join(home, 'hub'));
   // Codex names its usage limit in the code of the error and may give no text.
   const thread = { type: 'thread.started', thread_id: 'thread-solo' };
   for (const [error, code, status] of [[{ code: 'usage_limit', message: 'Stopped' }, 0, 40], [{ code: 'usage_limit', message: 'Stopped' }, 1, 40],
@@ -371,6 +372,28 @@ function errorText(ok, start, sqlite, dir) {
     }
   }
   ok('a failed solo turn saves the newest text of the player, never the text of the error');
+}
+
+// The text before a usage limit is kept, and the cause is the limit.
+function limitAfterText(ok, start, sqlite, dir) {
+  const thread = { type: 'thread.started', thread_id: 'thread-solo' };
+  const wrote = { type: 'item.completed', item: { type: 'agent_message', text: 'Half' } };
+  const stopped = { type: 'turn.failed', error: { code: 'usage_limit', message: 'Stopped' } };
+  const reject = { type: 'rate_limit_event', rate_limit_info: { status: 'rejected' } };
+  for (const [player, events, codes] of [['codex', [thread, wrote, stopped], [0, 1]], ['claude', [init, reject, says('Half')], [1]]]) {
+    for (const code of codes) {
+      for (const stream of [false, true]) {
+        const label = player + ' ' + code + (stream ? ' with --stream' : '');
+        const limited = start(['--solo', player, ...(player === 'codex' ? ['--no-web'] : []), ...(stream ? ['--stream'] : []), 'Name a boat'],
+          live(events, { code }), { history: true });
+        assert.equal(limited.status, 40, label + ': ' + limited.stderr);
+        assert.equal(limited.stdout.trim(), 'Half', label);
+        if (sqlite) assert.equal(savedReply(dir)?.trim(), 'Half', label);
+        fs.rmSync(path.join(path.dirname(dir), '.spar', 'usage.json'), { force: true });
+      }
+    }
+  }
+  ok('a usage limit after some text keeps the text and names the limit');
 }
 
 function streaming(ok, start, sqlite, dir) {

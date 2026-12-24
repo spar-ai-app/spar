@@ -184,14 +184,16 @@ module.exports = async function testTerminalModelCheck(ok) {
     const wrote = { event: 'step_update', step_update: { step_index: 1, step_type: 'agent_response', text_delta: 'Half' } };
     const ended = more => ({ event: 'result', result: { status: 'SUCCESS', response: 'Half', ...more } });
     const alone = () => recipes.recipes.gemini.play({ id: 'gemini', bin: 'agy' }, { prompt: 'fixture', web: true, solo: true });
-    for (const [events, code, incomplete] of [[[wrote, ended()], 0, undefined], [[wrote], 0, true], [[wrote], 1, true],
+    for (const [events, code, incomplete, text = 'Half'] of [[[wrote, ended()], 0, undefined], [[wrote], 0, true], [[wrote], 1, true],
       [[wrote, ended({ finished_reason: 'MAX_TOKENS' })], 0, true],
       // A result that names no status reports no success.
-      [[wrote, ended({ status: undefined })], 0, true], [[ended({ status: undefined })], 0, true]]) {
+      [[wrote, ended({ status: undefined })], 0, true], [[ended({ status: undefined })], 0, true],
+      // The newest text of a part that was cut off wins over the pieces collected before it.
+      [[wrote, ended({ status: undefined, response: 'Half finished' })], 0, true, 'Half finished']]) {
       replies.agy = events;
       failure = { code, stderr: '' };
       const answer = await alone();
-      assert.deepEqual([answer.text, answer.incomplete], ['Half', incomplete], JSON.stringify(events) + ' ' + code);
+      assert.deepEqual([answer.text, answer.incomplete], [text, incomplete], JSON.stringify(events) + ' ' + code);
     }
     // The time limit stops Codex while it writes a newer message. That message is kept, not the finished one.
     const message = (type, text) => ({ type, item: { type: 'agent_message', text } });
