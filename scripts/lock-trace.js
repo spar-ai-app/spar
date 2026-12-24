@@ -503,6 +503,12 @@ function safeCode(code) {
   return safeCodes.has(code) ? code : 'other';
 }
 
+// ERR_SQLITE_ERROR says nothing by itself. SQLite's result code and its fixed text for that code name the
+// cause, and hold no path or data. The error's message is never shown.
+function sqliteReason({ errcode, errstr }) {
+  return Number.isInteger(errcode) && /^[a-z0-9 /,'-]{1,60}$/i.test(errstr) ? `SQLite ${errcode} ${errstr}` : undefined;
+}
+
 // An error without a code is named by its type and the first line of spar's own code
 // in its stack. Only the names of files that exist in this copy get through, never the message.
 function safePlace(error) {
@@ -600,15 +606,15 @@ async function wave(sites, options, rows) {
     child.once('close', () => activeWorkers.delete(child));
     child.stdout.resume();
     child.stderr.resume();
-    let answered = false, failure, waiting, place;
+    let answered = false, failure, waiting, place, sqlite;
     const done = once(child, 'close').then(([code]) => {
       if (code !== 0 || !answered || failure || waiting) {
         if (waiting) throw Object.assign(new ReplayWait(waiting, failure), { worker: site });
-        throw Object.assign(Error(), { worker: site, code: failure, place, exit: code });
+        throw Object.assign(Error(), { worker: site, code: failure, place, sqlite, exit: code });
       }
     });
     const ready = once(child, 'message').then(([value]) => {
-      if (value !== 'ready') throw Object.assign(Error(), { worker: site, code: value.failure, place: value.place });
+      if (value !== 'ready') throw Object.assign(Error(), { worker: site, code: value.failure, place: value.place, sqlite: value.sqlite });
     });
     let completedHere = 0;
     function advance(count) {
@@ -623,6 +629,7 @@ async function wave(sites, options, rows) {
       if (value.waiting) waiting = value.waiting;
       if (value.failure) failure = value.failure;
       if (value.place) place = value.place;
+      if (value.sqlite) sqlite = value.sqlite;
       if (value.rows) {
         answered = true;
         Object.assign(options.retries, value.retries);
@@ -779,14 +786,15 @@ if (require.main === module) {
     worker(options).catch(error => {
       process.exitCode = 1;
       const failure = safeCode(error.code);
-      process.send({ failure, place: failure ? undefined : safePlace(error),
+      process.send({ failure, place: failure ? undefined : safePlace(error), sqlite: sqliteReason(error),
         waiting: error instanceof ReplayWait ? error.waiting : undefined });
     }).finally(() => process.disconnect());
   });
   else main().catch(error => {
     if (interrupted) return;
     const code = safeCode(error.code) ?? error.place ?? (Number.isInteger(error.exit) ? error.exit : 'unknown');
-    const detail = error instanceof ReplayWait ? ', ' + error.reason() : ' ' + code;
+    const sqlite = error.sqlite ?? sqliteReason(error);
+    const detail = error instanceof ReplayWait ? ', ' + error.reason() : ' ' + code + (sqlite ? ', ' + sqlite : '');
     console.error(`Replay refused or failed (${error.worker ? 'worker ' + error.worker : step}${detail}). Use a stopped local hub copy without links or --size <messages>.`);
     process.exitCode = 1;
   }).finally(() => {
