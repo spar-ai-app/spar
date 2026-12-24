@@ -1188,6 +1188,7 @@ async function testRemoteReload(ok = console.log) {
   const early = await retireWithFakeWorkers(false);
   assert.ok(early.some(line => line.includes('IPC disconnected while retiring a remote worker')), early.join('\n'));
   ok('a retired worker that disconnects before acknowledging is still reported');
+  require('./remote-update').withoutSqlite(ok);
   const [major, minor] = process.versions.node.split('.').map(Number);
   if (major < 22 || (major === 22 && minor < 5)) return;
   const { sqlite } = require('../lib/hub/store');
