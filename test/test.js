@@ -4304,6 +4304,7 @@ if (hasSqlite) {
   check('runs', () => require('./runs')(ok));
   check('one-call', () => require('./one-call')(ok));
   check('mcp-reload', () => require('./mcp-reload')(ok));
+  check('mcp-upgrade', () => require('./mcp-upgrade')(ok));
   check('mcp-errors', () => require('./mcp-errors')(ok, run));
   check('run-engine', () => require('./run-engine')(ok));
   check('run-result-paging', () => require('./run-result-paging')(ok));
