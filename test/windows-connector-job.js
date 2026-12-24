@@ -205,14 +205,20 @@ module.exports = async function testWindowsConnectorJob(ok) {
     assert.match(source, /SetConsoleCtrlHandler\(ignoreConsole, true\)/);
     const body = source.slice(source.indexOf('public static void Run('));
     let at = -1;
-    for (const step of ['Console.Out.Flush()', 'Console.In.ReadToEnd()', 'Marshal.WriteInt32(info, 16, 0x2008)',
-      'Marshal.WriteInt32(info, IntPtr.Size == 8 ? 40 : 28, 1)', 'SetInformationJobObject(job, 9, info, size)',
-      'Hold(job, handles, false)', 'Within("first list")', 'TerminateJobObject(job, 1)', 'Hold(job, handles, true)',
-      'Within("second list")', 'WaitForSingleObject(', 'QueryInformationJobObject(job, 1,', 'CloseHandle(',
+    for (const step of ['Console.WriteLine("ready")', 'Console.Out.Flush()', 'Console.In.ReadToEnd()',
+      'Marshal.WriteInt32(info, 16, 0x2008)', 'Marshal.WriteInt32(info, IntPtr.Size == 8 ? 40 : 28, 1)',
+      'SetInformationJobObject(job, 9, info, size)', 'Hold(job, handles, denied)', 'Within("first list")',
+      'TerminateJobObject(job, 1)', 'Hold(job, handles, denied)', 'Within("second list")', 'while (denied.Count > 0)',
+      'if (!Open(job, handles, denied[i])) denied.RemoveAt(i)', 'Note("access denied, process " + denied[0] + " listed", 5)',
+      'Thread.Sleep(10)', 'WaitForSingleObject(', 'QueryInformationJobObject(job, 1,', 'CloseHandle(',
       'Within("end")', 'Console.WriteLine("ended")']) {
       at = body.indexOf(step, at + 1);
       assert.ok(at >= 0, 'missing or out of order: ' + step);
     }
+    // Access denied settles nothing on either list: only "no such ID", another process or a held handle does.
+    assert.match(source, /if \(why == 5\) return true;/);
+    assert.doesNotMatch(source, /why != 5|!last/);
+    assert.match(body, /e\.Message\.Replace\('\\r', ' '\)\.Replace\('\\n', ' '\)/);
     ok('Windows connector guard holds every process of the job before it ends the job, and waits for each');
 
     // A build that is still running when the turn stops is killed.
