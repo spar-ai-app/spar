@@ -98,7 +98,7 @@ async function withMcp({ env: extra = {}, prepare } = {}, work) {
   db.close();
   const env = {
     ...process.env, HOME: root, USERPROFILE: root, SPAR_HUB_DIR: hub, FIXTURE_GATE: path.join(root, 'gate'),
-    FIXTURE_CLOCK: path.join(root, 'clock'), SPAR_MCP_CHECK_MS: '0', SPAR_MCP_START_MS: '3000', ...extra
+    FIXTURE_CLOCK: path.join(root, 'clock'), FIXTURE_PIDS: path.join(root, 'pids'), SPAR_MCP_CHECK_MS: '0', SPAR_MCP_START_MS: '3000', ...extra
   };
   delete env.SPAR_MCP_NO_RELOAD;
   delete env.SPAR_MCP_WORKER;
@@ -187,6 +187,15 @@ async function withMcp({ env: extra = {}, prepare } = {}, work) {
       child.stdout.destroy();
       child.stderr.destroy();
     }
+    // The folder goes only when every process of the case has ended: on Windows one that is still ending
+    // holds its files. One that does not end by itself is one of this case's own, and is stopped.
+    const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const running = () => (fs.existsSync(env.FIXTURE_PIDS) ? fs.readFileSync(env.FIXTURE_PIDS, 'utf8') : '')
+      .split('\n').filter(Boolean).map(Number).filter(alive);
+    for (let i = 0; i < 500 && running().length; i++) await delay(20);
+    for (const pid of running()) { try { process.kill(pid, 'SIGKILL'); } catch { /* it just ended */ } }
+    for (let i = 0; i < 500 && running().length; i++) await delay(20);
+    assert.deepEqual(running(), [], 'processes of this case have not ended');
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
@@ -380,6 +389,65 @@ async function oldWorkerGoneAndPastTheLimit(ok) {
   ok('an upgrade stopped at the limit is not started again when the old worker is gone too');
 }
 
+// The crash restart fails while newer files land: no worker is left, and every request still gets an answer.
+async function restartFailsAsFilesChange(ok) {
+  await withMcp({}, async ({ connect, edit }) => {
+    const session = connect();
+    await session.hello();
+    const old = await session.pid();
+    atStart(edit, `{ const fs = require('node:fs');
+      const once = process.env.FIXTURE_GATE + '.once';
+      if (!fs.existsSync(once)) {
+        fs.writeFileSync(once, '');
+        fs.appendFileSync(require('node:path').join(__dirname, 'lines.js'), '// changed meanwhile\\n');
+        throw new Error('made-up failure');
+      } }`);
+    process.kill(old, 'SIGKILL');
+    await delay(1500);
+    let pid;
+    for (let i = 0; i < 10 && !pid; i++) {
+      const id = session.tool('spar_fixture_pid');
+      const answer = await session.reply(id, 8000);
+      if (answer.error) assert.match(answer.error.message, /Restart the app/);
+      else pid = JSON.parse(answer.result.content[0].text).pid;
+    }
+    assert.ok(pid && pid !== old, 'the newer files were not taken: ' + session.stderr);
+    session.answeredOnce();
+    await session.close();
+  });
+  ok('a crash restart that fails as newer files land leaves no request without an answer');
+}
+
+// Requests sent along with initialize, while the first start upgrades.
+async function requestsWithInitialize(ok) {
+  await withMcp({ prepare: ({ edit }) => nextSchema(edit) }, async ({ connect, open }) => {
+    const session = connect();
+    const early = session.send('ping');
+    const first = session.send('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+    const ids = [early, first, session.send('ping'), session.send('tools/list'), session.tool('spar_fixture_pid'),
+      session.send('ping')];
+    for (const id of ids) await session.reply(id, 9000);
+    assert.ok((await session.reply(first)).result);
+    assert.equal((await session.reply(ids[4])).result.content[0].text, upgradingText);
+    open('migrate');
+    let text = upgradingText;
+    for (let i = 0; i < 100 && text === upgradingText; i++) {
+      await delay(100);
+      text = await session.text(session.tool('spar_fixture_pid'));
+    }
+    assert.ok(JSON.parse(text).pid, text);
+    await delay(500);
+    session.answeredOnce();
+    // A later request may carry the id initialize had.
+    const before = session.received.length;
+    session.send('ping', {}, first);
+    for (let i = 0; i < 300 && !session.received.slice(before).some(message => message.id === first); i++) await delay(20);
+    assert.ok(session.received.slice(before).some(message => message.id === first), 'the answer was swallowed');
+    await session.close();
+  });
+  ok('every request sent along with initialize gets exactly one answer during a first upgrade');
+}
+
 // The client starts spar mcp right after an update: there is no old worker to answer.
 async function firstStartUpgrade(ok) {
   await withMcp({ prepare: ({ edit }) => nextSchema(edit) }, async ({ connect, open, version }) => {
@@ -455,7 +523,7 @@ async function firstStartHang(ok) {
 const cases = {
   upgradeWhileOldServes, writeAtTheSwitch, runBegunDuringUpgrade, hangIsStoppedAndTriedAgain,
   failureIsBoundedAndSaidOnce, upgradePastTheLimit, oldWorkerGoneAndPastTheLimit,
-  firstStartUpgrade, firstStartHang
+  firstStartUpgrade, firstStartHang, restartFailsAsFilesChange, requestsWithInitialize
 };
 module.exports = async function testMcpUpgrade(ok = console.log) {
   for (const run of Object.values(cases)) await run(ok);
