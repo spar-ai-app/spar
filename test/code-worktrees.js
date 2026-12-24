@@ -2018,7 +2018,7 @@ const writerPolls = windows ? 1200 : 200;
 // bare PID check there can answer for another process that got the number (test/writer-probe.js).
 function assertWriterEnded(pid, probe) {
   if (!windows) return assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
-  probe.assertEnded(pid);
+  return probe.assertEnded(pid);
 }
 // A writer that lived on would make the file again, so look once more after a second.
 function assertNotWritten(file, message) {
@@ -2027,7 +2027,7 @@ function assertNotWritten(file, message) {
   assert.equal(fs.existsSync(file), false, message);
 }
 if (windows) for (const event of ['Ctrl-Break', 'Ctrl-C']) {
-  test('scoped stop Windows console receives ' + event, { timeout: budgets.test * 1000 }, t => {
+  test('scoped stop Windows console receives ' + event, { timeout: budgets.test * 1000 }, async t => {
     const { main, root } = fixture(t);
     const ready = path.join(root, 'writer');
     const steps = path.join(root, 'console-steps');
@@ -2049,9 +2049,12 @@ if (windows) for (const event of ['Ctrl-Break', 'Ctrl-C']) {
         SPAR_PROBE_SPAR: probe.sparFile, SPAR_PROBE_REPORT: probe.report, SPAR_TEST_STEPS: steps },
     });
     // Node handles both events and explicitly exits 130. An unhandled Ctrl-C is 0xC000013A.
-    assert.equal(result.status, 130, consoleFailure(result, Date.now() - started, steps, probe.report));
+    const failure = consoleFailure(result, Date.now() - started, steps, probe.report);
+    assert.equal(result.status, 130, failure);
+    // A status can come with an error: ETIMEDOUT when something the sender left behind held its output.
+    assert.equal(result.error, undefined, failure);
     assert.ok(fs.existsSync(ready));
-    assertWriterEnded(Number(fs.readFileSync(ready)), probe);
+    await assertWriterEnded(Number(fs.readFileSync(ready)), probe);
     assertNotWritten(path.join(main, 'notes.txt'));
   });
 }
@@ -2072,6 +2075,11 @@ for (const event of ['Ctrl-Break', 'Ctrl-C']) test('Windows console sender stand
   // A program that PowerShell starts itself asks the console, which the script has replaced.
   assert.doesNotMatch(script, /^\s*(if .*\{ )?taskkill /m);
   assert.match(script.slice(cleanup), /RedirectStandardOutput = \$true[\s\S]*catch \{\s+Note \('cleanup failed: '/);
+  // Cleanup goes by the started process, also when Get-Process failed, and no read of taskkill's output is open-ended.
+  assert.match(script.slice(cleanup), /if \(\$info -and !\(\$child -and \$child\.HasExited\)\)/);
+  assert.match(script.slice(cleanup), /if \(\$child -and !\$child\.WaitForExit/);
+  assert.match(script.slice(cleanup), /if \(\$out\.Status -eq 'RanToCompletion'\)[\s\S]*if \(\$problems\.Status -eq 'RanToCompletion'\)/);
+  assert.equal(script.match(/\.Result\b/g).length, 2);
   // The probe says it is ready before it waits for any number, and the sender waits for that before spar starts.
   const said_ = probeScript.indexOf('Say(report, "ready")');
   assert.ok(said_ > 0 && said_ < probeScript.indexOf('Number(writerFile)'));
@@ -2210,7 +2218,7 @@ if (!windows) for (const [name, answer, refused] of [
   ['refuses a held writer with no result', "say('held ' + pid + ' created 1');", /gave no result/],
   ['refuses an answer about another process', "say('held 1' + pid + ' created 1'); say('result signaled=True exit=1');",
     /did not hold writer/],
-]) test('Windows writer probe stand-in ' + name + ' (POSIX only because Windows runs the real one)', t => {
+]) test('Windows writer probe stand-in ' + name + ' (POSIX only because Windows runs the real one)', async t => {
   const root = temp();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   // A process that has ended: its number answers the bare PID check with ESRCH.
@@ -2223,8 +2231,23 @@ if (!windows) for (const [name, answer, refused] of [
     ${answer}`);
   const probe = startProbe(root, writer, { command: [process.execPath, [helper]], limit: 2000 });
   t.after(() => probe.stop());
-  if (refused) assert.throws(() => probe.assertEnded(pid), refused);
-  else probe.assertEnded(pid);
+  if (refused) await assert.rejects(probe.assertEnded(pid), refused);
+  else await probe.assertEnded(pid);
+});
+test('Windows writer probe stand-in is waited for after its result (POSIX only because Windows runs the real one)', async t => {
+  const root = temp();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const pid = spawnSync(process.execPath, ['-e', '']).pid;
+  const writer = path.join(root, 'writer'), helper = path.join(root, 'helper.js'), gone = path.join(root, 'gone');
+  fs.writeFileSync(writer, String(pid));
+  // Still running for a moment after its result, as PowerShell is.
+  fs.writeFileSync(helper, `const fs = require('fs');
+    fs.appendFileSync(process.env.SPAR_PROBE_OUT, 'held ${pid} created 1\\nresult signaled=True exit=0 created=1\\n');
+    setTimeout(() => fs.writeFileSync(${JSON.stringify(gone)}, ''), 500);`);
+  const probe = startProbe(root, writer, { command: [process.execPath, [helper]] });
+  t.after(() => probe.stop());
+  await probe.assertEnded(pid);
+  assert.ok(fs.existsSync(gone), 'the probe was still running, with files of the folder open');
 });
 
 if (!windows) for (const failed of [false, true]) test('scoped stop during successful commit after ' +
@@ -2533,13 +2556,14 @@ for (const [signal, code, scenario = 'outside'] of [
     const launched = Date.now();
     const child = spawn(process.execPath, [...args, '--write-scope', scope, 'edit'],
       { cwd: main, env, stdio: ['ignore', 'ignore', 'pipe'] });
-    probe?.spar(child.pid);
     let output = '';
     child.stderr.on('data', data => { output += data; });
     const exited = require('node:events').once(child, 'close');
     const reportState = () => t.diagnostic(`writer started=${fs.existsSync(ready)}, exit code=${child.exitCode}, signal=${child.signalCode}, elapsed=${Date.now() - launched}ms\n${output}`);
     t.signal.addEventListener('abort', reportState, { once: true });
     try {
+      // Inside the try: should this write fail, the finally still ends spar and the writer.
+      probe?.spar(child.pid);
       for (let i = 0; i < writerPolls && !fs.existsSync(ready) && child.exitCode === null; i++) await delay(50);
       assert.ok(fs.existsSync(ready), output);
       const writer = Number(fs.readFileSync(ready));
@@ -2581,7 +2605,7 @@ for (const [signal, code, scenario = 'outside'] of [
       if (signal === 'SIGINT') assert.match(output, /Please wait/);
       if (process.platform === 'linux' && fs.existsSync('/proc/' + writer + '/stat')) {
         assert.match(fs.readFileSync('/proc/' + writer + '/stat', 'utf8'), /\) Z /);
-      } else assertWriterEnded(writer, probe);
+      } else await assertWriterEnded(writer, probe);
       assert.match(output, /putting back files outside the allowed paths/);
       assert.equal(fs.readFileSync(path.join(main, 'edit'), 'utf8'), scenario === 'guards' ? 'changed by player' : 'mine');
     } catch (error) {
