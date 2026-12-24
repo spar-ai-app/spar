@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A match with web on no longer stops at ChatGPT's turn with "Codex reported no web_search items". Current ChatGPT models can search only through a Codex part that spar keeps off for safety, on every system. ChatGPT now plays that turn without web search and says so. Other players still search.
+- On Windows, `spar runs probe codex` and ChatGPT in runs started from a chat no longer need Developer Mode or admin rights. When Windows refuses the link to your Codex sign-in, spar uses a private copy for that turn, saves a refreshed sign-in and deletes the copy.
 - A running `spar remote start` picks up an update whole: the new sign-in handler loads every file it needs from the new install, and says why if it cannot. An update that needs a long data upgrade is let finish, and a new version that did not start is tried again by itself.
 - A remote connector that is already running needs one restart to get this, because the old handling is in its running process.
 - The desktop connector (`spar mcp`) no longer stops a new version in the middle of a data upgrade. The running one answers meanwhile, a new version that did not start is tried again by itself, and a replaced one that still owns a run is left to finish it. Restart each app that is already running once to get this.

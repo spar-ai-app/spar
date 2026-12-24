@@ -231,6 +231,12 @@ if (process.platform !== 'win32') check('terminal-close', () => {
   ok('a closed terminal ends spar by SIGHUP even when a write fails first');
 });
 
+check('codex-auth', () => {
+  const auth = spawnSync(process.execPath, [path.join(__dirname, 'codex-auth.js')], { encoding: 'utf8', timeout: 60000 });
+  assert.equal(auth.status, 0, auth.stdout + auth.stderr);
+  ok('isolated Codex turns get the sign-in on Windows without file links, and refreshes are kept');
+});
+
 check('image-version', () => {
   const image = spawnSync(process.execPath, [path.join(__dirname, 'image-version.js')], { encoding: 'utf8', timeout: 60000 });
   assert.equal(image.status, 0, image.stderr || String(image.error));
@@ -1058,6 +1064,38 @@ for (const [env, reason, web = true] of [
   }
 }
 ok('Web-on chat keeps the web-search instruction and Codex keeps unrelated tools off');
+
+{
+  // Real Codex 0.166 and 0.180 with gpt-5.6 and later: the host is off, so nothing can search.
+  const hostOff = JSON.stringify([{ type: 'item.completed', item: { type: 'error',
+    message: 'Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; enable `features.code_mode_host` and install `codex-code-mode-host`.' } }]);
+  const offline = run(['--auto', '--swap', '--web', '--turns', '3', 'x'], { env: { FAKE_CODEX_NO_SEARCH: '1', FAKE_CODEX_WEB_EVENTS: hostOff } });
+  assert.equal(offline.status, 0, offline.stderr);
+  const launches = offline.log.trim().split('\n').filter(line => line.startsWith('codex') && line.includes('"exec"') && !line.includes('"--help"'));
+  assert.deepEqual(launches.map(line => line.includes('"--search"')), [true, false, false], 'one try with web, then web stays off');
+  for (const line of launches) assert.match(line, /"--disable","code_mode_host"/, 'the safety setting stays on in every launch');
+  assert.match(launches[1], /web_search=disabled/);
+  assert.equal((offline.stdout + offline.stderr).match(/played without web search/g)?.length, 2, 'said on each turn it holds for');
+  const resumed = spawnSync(process.execPath, ['-e', `(async () => {
+    const assert = require('node:assert/strict');
+    const codex = Object.create(require(${JSON.stringify(path.join(__dirname, '..', 'lib', 'agents.js'))}).AGENTS.codex);
+    const webs = [];
+    codex.runTurn = async options => {
+      webs.push(options.web);
+      if (options.web) throw Object.assign(new Error('no search'), { webUnavailable: true });
+      return { text: 'answer' };
+    };
+    await assert.rejects(codex.play({ web: true, resume: 'thread', prompt: 'x' }), error => error.lostSession === true);
+    const fresh = await codex.play({ web: true, prompt: 'everything so far' });
+    assert.deepEqual([fresh.text, fresh.warningKeys, webs], ['answer', ['codex-offline'], [true, false]]);
+    const now = Date.now;
+    Date.now = () => now() + 61 * 60 * 1000;
+    await codex.play({ web: true, prompt: 'x' });
+    assert.deepEqual(webs.slice(2), [true, false], 'search is tried again after an hour');
+  })().catch(error => { console.error(error); process.exit(1); })`], { encoding: 'utf8' });
+  assert.equal(resumed.status, 0, resumed.stderr);
+  ok('A ChatGPT model that cannot search plays without web and says so, with the safety settings unchanged');
+}
 
 {
   // Terminal Codex chat turns ignore the user's config.toml (so none of their MCP servers load) and keep

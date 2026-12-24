@@ -821,6 +821,14 @@ Keep subscription work below the owner's weekly limit. Use only applicable(id) i
 - Terminal argv in bin/spar.js accepts both PowerShell splits for all players. Test that flags and the task stay separate and errors show quoting.
 - Terminal key removal in lib/api-key-cli.js accepts one trailing --yes for any provider. Test refusal, deletion and stderr with a disposable local alias. Keep the ID check and interactive prompt. Remote clients gain no deletion command.
 - No storage changes. Reverting restores previous behavior. Removed keys must be added again.
+## 2026-12-24 Codex on Windows without file links, and web turns that cannot search
+
+- Isolated Codex homes still link auth.json. Only when Windows refuses the link with EPERM does spar copy it, after closing the folder to other users. Hard links are out: Codex 0.180 refuses to save through them.
+- After the turn, save the copy back only if it is a refresh of the same account and the original is unchanged. Delete the copy also after errors. Remove copies older than a day whose spar no longer runs.
+- Two turns that refresh at the same moment can still cost one of them its refresh, as with two Codex programs.
+- Codex 0.166 and 0.180 offer gpt-5.6 and later only the code-mode exec tool, so recipe 6's rule leaves no way to search. Keep that rule. In terminal chat, when Codex reports the host as off and no search, discard the reply, play the turn again with web off and warn on each such turn. A resumed conversation starts a new thread for it. Look for search again after an hour. This replaces "direct terminal chat still requires search evidence" for that case only. Connector runs still refuse web for such a Codex.
+- Test with a stubbed EPERM on every system. Reverting needs no data change.
+
 ## 2026-12-20 Codex 0.179 refusal evidence
 
 - Recipe codex-exec-readonly-7 replaces the earlier exec rules below. Existing passes expire. Keep the lockdown switches and web capability checks.
