@@ -215,10 +215,10 @@ module.exports = async function testRunAccess(ok) {
     process.env.FAKE_STATE = root;
     process.env.SPAR_TEST_RUN_ACCESS_PROMPT = '1';
     process.env.FAKE_RUN_ACCESS_ANSWER = 'allow';
-    const remoteOff = `Runs are off for Spar AI on this connection (Web chat). Ask the owner to run: spar runs grant "Web chat" --project-id "${sparAi}" continuity:run`;
+    const remoteOff = `Ask the owner to run: spar runs grant "Web chat" --project-id "${sparAi}" continuity:run\nRuns are off for Spar AI on this connection (Web chat).`;
     assert.deepEqual(await call(remote(), 'list_players', { project: 'Spar AI' }), { error: remoteOff });
     assert.deepEqual(await call(remote(), 'plan_run', planArgs('Spar AI')), { error: remoteOff });
-    const remoteUnknown = { error: 'No project with that name or ID is available on this connection (Web chat). Use spar_list_projects to see its projects.' };
+    const remoteUnknown = { error: 'No project with that name or ID is available. Use spar_list_projects to see the projects of this connection.\nConnection: Web chat.' };
     assert.deepEqual(await call(remote(), 'list_players', { project: 'Hidden' }), remoteUnknown);
     // With no project named, a remote account with exactly one run grant runs there, never in Chats.
     assert.ok((await call(remote(), 'plan_run', planArgs())).plan_id);
@@ -241,10 +241,10 @@ module.exports = async function testRunAccess(ok) {
     for (const options of [{ remote: true }, {}, { remote: true, local: true }]) {
       const tools = createTools(db, account(caller), { ...options, connector: { stops: new Set(), runAccessPrompt }, runAccess: 'local' });
       assert.ok(!tools.has('spar_request_run_access'));
-      assert.deepEqual(await call(tools, 'plan_run', planArgs('Spar AI')), { error: 'Runs are off for Spar AI on this connection (Claude A). ' +
-        `Ask the owner to run: spar runs grant "Claude A" --project-id "${sparAi}" continuity:run` });
+      assert.deepEqual(await call(tools, 'plan_run', planArgs('Spar AI')), { error:
+        `Ask the owner to run: spar runs grant "Claude A" --project-id "${sparAi}" continuity:run\nRuns are off for Spar AI on this connection (Claude A).` });
       assert.deepEqual(await call(tools, 'plan_run', planArgs('Hidden')), {
-        error: 'No project with that name or ID is available on this connection (Claude A). Use spar_list_projects to see its projects.' });
+        error: 'No project with that name or ID is available. Use spar_list_projects to see the projects of this connection.\nConnection: Claude A.' });
       assert.ok((await call(tools, 'plan_run', planArgs())).plan_id);
       assert.equal(plans().at(-1), running);
       assert.ok((await call(tools, 'plan_run', planArgs('Runs project'))).plan_id);
@@ -253,7 +253,7 @@ module.exports = async function testRunAccess(ok) {
     assert.equal(remote().get('spar_request_run_access').unlisted, true);
     assert.deepEqual(await call(remote(), 'request_run_access', { project: 'Spar AI', reason: 'Need runs' }), {
       error: 'Remote connections cannot request run access. Runs for them are turned on per project by the owner. ' +
-        `Ask the owner to run for "Spar AI": spar runs grant "Web chat" --project-id "${sparAi}" continuity:run` });
+        `Ask the owner to run: spar runs grant "Web chat" --project-id "${sparAi}" continuity:run\nProject: "Spar AI"` });
     assert.deepEqual(prompts(), []);
     const refusedCli = spar('runs', 'everywhere', 'Web chat', 'on');
     assert.notEqual(refusedCli.status, 0);
@@ -284,8 +284,8 @@ module.exports = async function testRunAccess(ok) {
     assert.ok(!db.prepare('SELECT 1 FROM access_grants WHERE provider_account_id = ? AND project_id = ?').get(unknownProvider, chatsId));
     assert.ok(!local(unknownProvider).has('spar_request_run_access'));
     assert.deepEqual(await call(local(unknownProvider), 'plan_run', planArgs('Hidden')), {
-      error: 'No project with that name or ID is available on this connection (Unknown app). Use spar_list_projects to see its projects.' });
-    assert.match((await call(local(unknownProvider), 'plan_run', planArgs())).error, /^Name a project for runs on this connection/);
+      error: 'No project with that name or ID is available. Use spar_list_projects to see the projects of this connection.\nConnection: Unknown app.' });
+    assert.match((await call(local(unknownProvider), 'plan_run', planArgs())).error, /^Name a project for runs\./);
     assert.match((await call(local(unknownProvider), 'get_project', { project: 'Chats' })).error, /Access denied/);
     ok('an account whose provider is not on the local allowlist gets remote rules and no Chats history');
 
@@ -382,8 +382,8 @@ module.exports = async function testRunAccess(ok) {
     assert.equal(shownOff.status, 0, shownOff.stderr);
     assert.equal(shownOff.stdout, 'Runs everywhere is off for Claude A.\n');
     assert.equal(spar('runs', 'everywhere', 'Web chat').stdout, 'Runs everywhere is off for Web chat.\n');
-    const runsOff = 'Runs are off for Spar AI on this connection (Claude A). Ask to turn them on with spar_request_run_access, ' +
-      'or run: spar runs everywhere "Claude A" on';
+    const runsOff = 'Ask to turn runs on with spar_request_run_access, or run: spar runs everywhere "Claude A" on\n' +
+      'Runs are off for Spar AI on this connection (Claude A).';
     for (const [name, args] of [['list_players', { project: 'Spar AI' }], ['plan_run', planArgs('spar ai')],
       ['consult', { project: sparAi, player: 'claude', question: 'x' }]]) {
       assert.deepEqual(await call(local(), name, args), { error: runsOff }, name);
@@ -392,7 +392,7 @@ module.exports = async function testRunAccess(ok) {
     assert.ok((await call(local(), 'plan_run', planArgs())).plan_id);
     assert.equal(plans().at(-1), running);
     assert.match((await call(local(), 'start_run', { plan_id: chatPlan.plan_id })).error,
-      /^Runs are off for Chats on this connection \(Claude A\)\. Ask to turn them on with spar_request_run_access, or run: spar runs everywhere "Claude A" on$/);
+      /^Ask to turn runs on with spar_request_run_access, or run: spar runs everywhere "Claude A" on\nRuns are off for Chats on this connection \(Claude A\)\.$/);
     assert.ok((await call(local(), 'plan_run', planArgs('Runs project'))).plan_id);
     assert.ok(!(await call(local(), 'list_players', {})).error);
     assert.deepEqual((await call(local(), 'list_projects', {})).items.map(({ name, runs, runs_hint }) => ({ name, runs, runs_hint })), [
@@ -646,12 +646,13 @@ module.exports = async function testRunAccess(ok) {
         (await call(remote(), 'request_run_access', { project: id, reason: 'Need runs' })).error,
         (await call(remote(), 'list_projects', {})).items.find(item => item.id === id).runs_hint
       ];
-      for (const text of texts) assert.ok(text.endsWith(suggested), text);
+      // The command ends its line. Names follow on the next one.
+      for (const text of texts) assert.ok(text.split('\n')[0].endsWith(suggested), text);
       for (const [tool, flag] of [['spar_run', '--run'], ['spar_save_conversation', '--save']]) {
         assert.equal(await refusal(id, tool),
           `Project: "${name}". Ask the owner to run spar remote grant ${web.slice(-8)} --project-id "${id}" ${flag}`);
       }
-      const printed = texts[0];
+      const printed = texts[0].split('\n')[0];
       const typed = printed.slice(printed.indexOf('spar runs grant')).match(/"[^"]*"|\S+/g).map(part => part.replace(/"/g, ''));
       const ran = spar(...typed.slice(1));
       assert.equal(ran.status, 0, ran.stderr);

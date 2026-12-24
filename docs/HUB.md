@@ -193,12 +193,12 @@ Chats is never part of a remote account's history. A remote account's global his
 When a run tool (`spar_list_players`, `spar_plan_run`, `spar_start_run` or `spar_consult`) cannot run, the refusal says why and what to do:
 
 - Unknown project: no project has that name or ID.
-- Runs everywhere off (local accounts only): "Runs are off for <project> on this connection (<account>). Ask to turn them on with spar_request_run_access, or run: spar runs everywhere "<account>" on". A chat with no project reads "chats with no project" in place of the project name.
-- Remote connections without a grant: "Runs are off for <project> on this connection (<account>). Ask the owner to run: spar runs grant "<account>" --project-id "<project-id>" continuity:run".
+- Runs everywhere off (local accounts only): "Ask to turn runs on with spar_request_run_access, or run: spar runs everywhere "<account>" on", then on its own line "Runs are off for <project> on this connection (<account>).". A chat with no project reads "chats with no project" in place of the project name.
+- Remote connections without a grant: "Ask the owner to run: spar runs grant "<account>" --project-id "<project-id>" continuity:run", then on its own line "Runs are off for <project> on this connection (<account>).".
 - Runs paused: `spar runs pause` is on for every project. The message names `spar runs resume`.
 - Approval waiting: `spar_start_run` returns `status: "approval_required"` with the `spar runs approve <plan-id>` command.
 
-Except for a local account over `spar mcp`, an unknown project and one the connection cannot read get the same message: "No project with that name or ID is available on this connection". Names of other projects are not confirmed.
+Except for a local account over `spar mcp`, an unknown project and one the connection cannot read get the same message: "No project with that name or ID is available". Names of other projects are not confirmed. In every refusal the command or instruction comes first and the names of projects and connections last, because the whole message is masked and the mask can hide the rest of a line.
 
 `spar_list_projects` lists every project with `runs: true` for a local account that runs everywhere. Otherwise it adds a short `runs_hint` to each readable project where runs are off, with the command to run.
 

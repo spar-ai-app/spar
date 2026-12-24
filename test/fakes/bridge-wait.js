@@ -206,7 +206,7 @@ const within = (promise, ms, what) => Promise.race([promise, delay(ms).then(() =
     db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run('openrouter:test/model', 'test-provider', 2);
     const plan = { task: 'Question', players: ['openrouter:test/model'], turns: 1 };
     const refused = text(await rpc(call, 'plan_run', plan));
-    assert.equal(refused.error, 'Name a project for runs on this connection (Phone). Projects it can run in: "Bound project", "Phone project".');
+    assert.equal(refused.error, 'Name a project for runs. Projects it can run in: "Bound project", "Phone project".\nConnection: Phone.');
     const bound = bridge({ db, boundProject: other });
     const planned = text(await rpc(bound, 'plan_run', plan));
     assert.equal(db.prepare('SELECT project_id FROM connector_runs WHERE id = ?').get(planned.plan_id).project_id, other);
