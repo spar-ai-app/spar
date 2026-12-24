@@ -441,34 +441,33 @@ try {
   assert.ok(Math.abs(slow.elapsed - explained - slow['not explained']) < 10);
   const small = run('--size', '25');
   assert.equal(small.status, 0, why(small));
-  // The save starts 3 s late, as on a slow computer. The hold then counts from its first busy try.
-  const late = path.join(home, 'late-save.cjs'), busy = path.join(home, 'save-busy');
+  // The save starts 3 s late, as on a slow computer. The holder keeps the lock until it gave up.
+  const late = path.join(home, 'late-save.cjs'), gaveUp = path.join(home, 'save-gave-up');
   fs.writeFileSync(late, `
     const cp = require('node:child_process'), fs = require('node:fs'), wait = Atomics.wait;
     if (!process.argv.includes('--worker')) {
       const fork = cp.fork;
       cp.fork = (file, args, options) => fork(file, args, { ...options, execArgv: [...options.execArgv, '-r', __filename] });
     } else process.once('message', ({ site, hold }) => {
-      // The holder is blocked and reads no messages, so a file tells it. It waits 30 s for that at most.
+      // The holder is blocked and reads no messages, so a file tells it. It keeps the lock 60 s at most.
       if (hold) Atomics.wait = (array, index, value, ms) => {
-        for (let i = 0; ms === hold && i < 3000 && !fs.existsSync(${JSON.stringify(busy)}); i++) wait(array, index, value, 10);
-        return wait(array, index, value, ms);
+        const end = Date.now() + 60000, result = wait(array, index, value, ms);
+        while (ms === hold && Date.now() < end && !fs.existsSync(${JSON.stringify(gaveUp)})) wait(array, index, value, 10);
+        return result;
       };
       if (site !== 'save') return;
       process.on('message', value => { if (value === 'start') wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000); });
-      const { prototype } = require('node:sqlite').DatabaseSync, exec = prototype.exec;
-      prototype.exec = function (sql) {
-        try { return exec.call(this, sql); }
-        catch (error) {
-          if (sql === 'BEGIN IMMEDIATE') fs.writeFileSync(${JSON.stringify(busy)}, '');
-          throw error;
-        }
+      const { push } = Array.prototype;
+      Array.prototype.push = function (...items) { // The saver's 'gave up' mark is a row it pushes.
+        if (items[0]?.event === 'gave up') fs.writeFileSync(${JSON.stringify(gaveUp)}, '');
+        return push.apply(this, items);
       };
     });
   `);
   const timeout = spawnSync(process.execPath, [...process.execArgv, '-r', preload, '-r', late,
     require.resolve('../scripts/lock-trace'), '--size', '0', '--hold-ms', '16500', '--saves', '2'],
-  { encoding: 'utf8', timeout: 60000 });
+  { encoding: 'utf8', timeout: 90000 });
+  assert.ok(fs.existsSync(gaveUp), 'the save did not give up while the lock was held for up to 60 s: ' + why(timeout));
   assert.equal(timeout.status, 0, why(timeout));
   const timed = readReport(timeout.stderr);
   assert.equal(timed.saves.gaveUp, 1);
