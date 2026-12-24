@@ -76,7 +76,7 @@
 - A code match started in a subfolder runs Claude where the test command was found, so the command works there. Without a Claude player that edits the folder, the match says that `--test-command` is not used.
 - In a code match Claude can run a test file from an earlier turn on its own, not only files that were there at the start. A `--test-command` over 200 characters is refused.
 - In a code match Claude can run the project's own test command, such as `python3 -m unittest` or one Node test file. spar finds it in the project files, or you name it with `--test-command`. If there is none, the match says so at the start and tells the players.
-- A chat task or npm setting that only names a token, such as `Bearer YOUR_TOKEN_HERE`, a header name or `${NPM_TOKEN}`, is no longer refused as a key, and saved history keeps such names readable.
+- An npm setting that only names a token, such as a header name or `${NPM_TOKEN}`, is no longer refused as a key. Known limit: a chat task that holds an example such as `Bearer YOUR_TOKEN_HERE` is still refused like a key, and saved history hides it.
 - A model check that fails now says when the plan limit is used up (with the window and reset), when a sign-in is needed, or when the hub is busy.
 - Usage resets show how long it is until then, and the clock time follows the computer's own time zone rules on macOS and Linux (elsewhere it names the UTC offset).
 - Chat sync last-run times follow the same clock rules.
