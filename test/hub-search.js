@@ -422,7 +422,7 @@ module.exports = function testSearch(db, cli, mcp, reader, date, ok, dir) {
       return new Proxy(statement, {
         get(target, method) {
           const value = target[method];
-          if (method !== 'all' && method !== 'get') return value;
+          if (method !== 'all' && method !== 'get' && method !== 'run') return value;
           return (...params) => {
             usedFts ||= fts;
             if (!checked.has(sql)) {
