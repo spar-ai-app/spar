@@ -46,6 +46,7 @@ const durations = {
   'lint': 6982,
   'mcp-errors': 6382,
   'mcp-reload': 3803,
+  'no-tools': 20000,
   'one-call': 12748,
   'openai-api': 7157,
   'plan': 22799,

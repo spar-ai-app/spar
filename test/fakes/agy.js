@@ -17,6 +17,10 @@ if (args.includes('--version')) {
   process.exit(0);
 }
 fs.appendFileSync(path.join(state, 'keys-agy'), JSON.stringify(Object.keys(process.env)) + '\n');
+if (args[0] !== 'usage' && args[0] !== 'acp') {
+  fs.appendFileSync(path.join(state, 'agy-launches.log'),
+    JSON.stringify({ args, home: process.env.HOME, cwd: process.cwd(), files: fs.readdirSync('.') }) + '\n');
+}
 if (args[0] === 'usage') {
   // Plain `agy usage` runs are logged, signed in or not.
   if (!args.includes('--json')) fs.appendFileSync(path.join(state, 'agy-usage.log'), 'usage\n');

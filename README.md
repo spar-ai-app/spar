@@ -110,6 +110,19 @@ When whatever reads stdout goes away, spar stops the player. On Linux it needs `
 
 A signal ends spar with 128 plus its number, such as 143 for SIGTERM. Matches without `--solo` keep their exit codes.
 
+### Conversation only
+
+`--no-tools` gives no player a file, shell, connector or SPAR tool, in a match or with `--solo`:
+
+```sh
+spar --solo claude --no-tools "..."
+spar --no-tools --players claude,codex "..."
+```
+
+Claude Code, Codex and Gemini are started the way connector runs start them, so each needs its lockdown pass on this computer (`spar runs probe claude`, `codex` or `gemini`). Without one, or with managed Claude settings, spar says why and sends nothing (exit code 42 with `--solo`). No pass is available on Windows or Linux unless that command succeeds there, so those players are refused. API and local players are sent no tools, and an OpenRouter model that always searches is refused.
+
+Web search is off for every player but Gemini, which cannot turn it off: its search queries can include text from your prompt. Text from a turn is shown only after the player's start report passed where the CLI sends one (Claude Code). Codex and Gemini send no start report, so spar holds their whole answer until the turn passed. A turn that uses anything else is stopped, its text is not kept and the exit code is not 0. Attached files go in as text, so a file that is not text is refused. `--code`, `--web`, `--use-api-keys` and `spar image` cannot be used with it.
+
 To choose subscription models, use `spar --players 'claude:<model>,codex:<model>' "Review this"` or pass the same IDs in the connector's `players` array. Replace each `<model>` with a name your CLI accepts. Named accounts use `codex@work:<model>` or `claude@work:<model>`. For Gemini, use `gemini:<model>` or `agy:<model>`. Existing Gemini API catalog names and `gemini:<model>@<alias>` stay on the API budget. Use `agy:<model>` to select the subscription for a catalog name.
 
 Two different models of one account can sit in one chat match, debate or plan, for example `claude@work:claude-opus-5-6,claude@work:claude-fable-5-2`. Name both models. They share the account's usage limits. The same model twice is refused, and so is a code match with only those two seats, because one would review the other's changes.
