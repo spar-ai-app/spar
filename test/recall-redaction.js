@@ -329,6 +329,34 @@ module.exports = function testRecallRedaction(ok) {
     setRunsEverywhere(db, account, true);
     ok('a refusal keeps its command when a project or connection name looks like a password');
 
+    // Short password words, more option names and a table that does not open the text, through the brief
+    // and the search tools.
+    const made = 'Qx7' + 'made-up' + '93Lm';
+    const listing = ['hello', 'Name                           Value', '----                           -----',
+      'DB_PASSWORD                    ' + made, ''].join('\r\n');
+    addProject(db, 'Quince', '', at, at, 'quince');
+    grant(db, account, 'quince');
+    db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?, ?)').run('quince-chat', 'quince', 'Quince notes', at, at);
+    db.prepare(`INSERT INTO conversation_segments (id, conversation_id, provider_account_id, native_id, imported_from, created_at)
+      VALUES ('quince-segment', 'quince-chat', ?, 'quince', 'synthetic', ?)`).run(account, at);
+    [`Quincunx tool --secret-key ${made} and DB_PASS=${made}`, `Quincunx user_pw=${made} {"ADMIN_PWD":"${made}"}`,
+      'Quincunx ' + listing, 'Quincunx compass=north_west_1'].forEach((content, i) => db.prepare(`INSERT INTO messages
+      (id, segment_id, native_id, position, role, content, created_at) VALUES (?, 'quince-segment', ?, ?, 'user', ?, ?)`)
+      .run('quince-' + i, 'q' + i, i, content, at));
+    require('../lib/hub/quarantine').release(db, 'quince-chat');
+    const recalled = brief(db, { id: 'quince', name: 'Quince' }, account, 'quincunx', null, { connector: true });
+    assert.equal(recalled.items.message_ids.length, 3, recalled.body);
+    assert.ok(!recalled.body.includes(made), recalled.body);
+    for (const remote of [false, true]) {
+      const tools = createTools(db, { id: account, label: 'claude' }, { remote });
+      const found = tools.get('spar_search_history').run({ query: 'quincunx', project: 'quince' });
+      const read = tools.get('spar_get_messages').run({ conversation: 'quince-chat' });
+      assert.equal(found.items.length, 4);
+      for (const reply of [found, read]) assert.ok(!JSON.stringify(reply).includes(made), JSON.stringify(reply));
+      assert.ok(JSON.stringify(read).includes('compass=north_west_1'));
+    }
+    ok('brief and search hide short password names, more option names and a later environment table');
+
     // This project's name is another project's ID, so a command with the name would grant the other one.
     addProject(db, 'lake', '', at, at, 'reed');
     grant(db, phone, 'reed');
