@@ -1192,6 +1192,7 @@ async function testRemoteReload(ok = console.log) {
   if (major < 22 || (major === 22 && minor < 5)) return;
   const { sqlite } = require('../lib/hub/store');
   if (!sqlite()) return;
+  await require('./remote-update')(ok);
 
   // Worker command runs without a shell and strips inspector flags on POSIX and Windows.
   const posix = workerCommand('/opt/spar install', {
