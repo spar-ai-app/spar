@@ -9,7 +9,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
-const { openHub, addAccount, schemaVersion, restarting } = require('../lib/hub/store');
+const { openHub, addAccount, schemaVersion, restarting, updating } = require('../lib/hub/store');
+const { startDeadline } = require('../lib/hub/front-common');
+const { openWhenFree } = require('../lib/hub/mcp');
 
 const source = path.join(__dirname, '..');
 const sqliteArgs = process.execArgv.filter(arg => arg === '--experimental-sqlite');
@@ -23,6 +25,15 @@ const fixtureTools = `'use strict';
 const fs = require('node:fs');
 const schema = { type: 'object', properties: {}, required: [], additionalProperties: false };
 module.exports = (tools, stops) => {
+  tools.set('spar_fixture_exit', { description: 'End, output held open.', inputSchema: schema, run: () => {
+    const holder = require('node:child_process').spawn(process.execPath, ['-e',
+      'const fs = require("node:fs"); setInterval(() => { if (fs.existsSync(process.env.FIXTURE_GATE + ".release")) process.exit(0); }, 20);'],
+    { stdio: ['ignore', 'inherit', 'ignore'], detached: true, windowsHide: true });
+    fs.appendFileSync(process.env.FIXTURE_PIDS, holder.pid + '\\n');
+    holder.unref();
+    setTimeout(() => process.exit(3), 100);
+    return { pid: process.pid };
+  } });
   tools.set('spar_fixture_pid', { description: 'Worker pid.', inputSchema: schema, run: () => ({ pid: process.pid }) });
   // A tool that writes: each run adds a line, then waits, so that it is under way while things change.
   tools.set('spar_fixture_write', { description: 'Write once.', inputSchema: schema, run: () => {
@@ -150,7 +161,7 @@ async function withMcp({ env: extra = {}, prepare } = {}, work) {
     session.changes = () => session.received.filter(message => message.method === 'notifications/tools/list_changed').length;
     // Every request has one answer, and no answer was made twice.
     session.answeredOnce = () => assert.deepEqual(
-      session.received.filter(message => !message.method).map(message => message.id).toSorted((a, b) => a - b),
+      session.received.filter(message => !message.method).map(message => message.id).sort((a, b) => a - b),
       Array.from({ length: session.sent }, (_, i) => i + 1));
     // Calls until another worker than old answers.
     session.until = async old => {
@@ -335,6 +346,7 @@ async function failureIsBoundedAndSaidOnce(ok) {
     assert.ok(tries >= 5 && tries <= 10, String(tries));
     assert.equal(count(session.stderr, /did not start/g), 1, session.stderr);
     assert.equal(count(session.stderr, /made-up failure/g), 1, session.stderr);
+    assert.match(session.stderr, /did not start.*made-up failure/);
     assert.doesNotMatch(session.stderr, /Ab3Ab3/);
     assert.ok(!session.stderr.includes(root), session.stderr);
     assert.match(session.stderr, /made-up failure with .* in ~\/notes/);
@@ -587,7 +599,134 @@ async function closeDuringUpgrade(ok) {
   ok('spar mcp ends within the upgrade limit when the app closes during an upgrade, and leaves no process');
 }
 
+// A server that starts and then crashes is not started again at once because an older failed start of the
+// same files has had its pause.
+async function crashesAfterRevivalPause(ok) {
+  const prepare = ({ edit }) => atStart(edit, `{ const fs = require('node:fs');
+      fs.appendFileSync(process.env.FIXTURE_GATE + '.launches', '1');
+      if (fs.existsSync(process.env.FIXTURE_GATE + '.fail')) throw new Error('made-up failure'); }`);
+  await withMcp({ prepare }, async ({ connect, open, read, advance, root }) => {
+    const session = connect();
+    await session.hello();
+    const revived = async () => {
+      for (let i = 0; i < 50; i++) {
+        const answer = await session.reply(session.tool('spar_fixture_pid'));
+        if (answer.result) return JSON.parse(answer.result.content[0].text).pid;
+        await delay(100);
+      }
+      throw new Error('never started again: ' + session.stderr);
+    };
+    const kill = async pid => {
+      process.kill(pid, 'SIGKILL');
+      await delay(1500);
+    };
+    const refused = async () => {
+      const launches = read('launches');
+      for (let i = 0; i < 3; i++) assert.match(await session.text(session.tool('spar_fixture_pid')), /Restart the app/);
+      assert.equal(read('launches'), launches, 'started again before the pause was over');
+    };
+    open('fail');
+    await kill(await session.pid());
+    await refused();
+    fs.rmSync(path.join(root, 'gate.fail'));
+    advance(31_000);
+    await kill(await revived());
+    await kill(await revived());
+    await refused();
+    // The second failure of these files has the longer pause.
+    advance(31_000);
+    await refused();
+    advance(31_000);
+    await revived();
+    session.answeredOnce();
+    await session.close();
+  });
+  ok('a revived server that keeps crashing goes back into the growing pause');
+}
+
+async function requestAfterExitBeforeClose(ok) {
+  await withMcp({}, async ({ connect, open }) => {
+    const session = connect();
+    await session.hello();
+    const old = JSON.parse(await session.text(session.tool('spar_fixture_exit'))).pid;
+    await delay(1000);
+    assert.throws(() => process.kill(old, 0), 'the worker did not end');
+    const answer = await session.reply(session.tool('spar_fixture_pid'), 5000);
+    assert.match(answer.error?.message ?? '', /stopped before it answered/);
+    // Its output closes: that is the crash, and the server is started again.
+    open('release');
+    await session.until(old);
+    session.answeredOnce();
+    await session.close();
+  });
+  ok('a request after the server has ended is answered at once, also while its output is still open');
+}
+
+// Only the wait for another process's upgrade is long. An ordinary busy database afterwards is not.
+async function ordinaryBusyAfterUpgrade(ok) {
+  const busy = message => () => { throw Object.assign(new Error(message), { errcode: 5 }); };
+  let tries = 0;
+  const open = () => (tries++ < 2 ? busy(updating) : busy('database is locked'))();
+  const told = [];
+  const before = process.env.SPAR_MCP_UPGRADE_MS;
+  process.env.SPAR_MCP_UPGRADE_MS = '6000';
+  const began = Date.now();
+  try {
+    await assert.rejects(openWhenFree(open, 500, state => told.push(state)), { message: 'database is locked' });
+  } finally {
+    if (before === undefined) delete process.env.SPAR_MCP_UPGRADE_MS;
+    else process.env.SPAR_MCP_UPGRADE_MS = before;
+  }
+  assert.ok(Date.now() - began < 4000, 'an ordinary busy database got the time of an upgrade');
+  assert.deepEqual(told, [true, true, false]);
+  ok('after another process has upgraded, a busy database gets the ordinary wait again');
+}
+
+async function repeatedReportsDoNotExtend(ok) {
+  let expired;
+  const deadline = startDeadline(300, 1500, overran => { expired = overran; });
+  try {
+    for (let i = 0; i < 12 && expired === undefined; i++) {
+      deadline.report(true);
+      await delay(200);
+    }
+    assert.equal(expired, true, 'the same piece of work was given its time again and again');
+  } finally { deadline.stop(); }
+  // Two pieces, each with its own start and end, have their own time.
+  let cut = false;
+  const pieces = startDeadline(5000, 1500, () => { cut = true; });
+  try {
+    for (let i = 0; i < 2; i++) {
+      pieces.report(true);
+      await delay(1000);
+      pieces.report(false);
+    }
+    assert.equal(cut, false);
+  } finally { pieces.stop(); }
+  ok('a repeated report of the same upgrade work does not start its time again, a new piece does');
+}
+
+// The app closes while the first start upgrades, and the server then stays although its input has ended.
+async function readyAfterClose(ok) {
+  const prepare = ({ edit }) => {
+    nextSchema(edit);
+    edit('lib/hub/mcp.js', before => before.replace(/^ *front\.send\(\{ type: 'ready', version \}.*$/m,
+      line => `${line}\n      setInterval(() => {}, 1000);`));
+  };
+  await withMcp({ prepare }, async ({ connect, open, running }) => {
+    const session = connect();
+    session.send('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+    await delay(1000);
+    session.child.stdin.end();
+    await delay(6000);
+    open('migrate');
+    await ended(session, running, 12_000);
+  });
+  ok('a server that is ready only after the app has closed is ended too');
+}
+
 const cases = {
+  crashesAfterRevivalPause, requestAfterExitBeforeClose, ordinaryBusyAfterUpgrade, repeatedReportsDoNotExtend, readyAfterClose,
   upgradeWhileOldServes, writeAtTheSwitch, runBegunDuringUpgrade, hangIsStoppedAndTriedAgain,
   failureIsBoundedAndSaidOnce, upgradePastTheLimit, oldWorkerGoneAndPastTheLimit,
   restartFailsAsFilesChange, requestsWithInitialize, runInRetiredWorker, cancelDuringLaunch, closeDuringUpgrade
