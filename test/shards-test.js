@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { isWorker, suite, verify, workers, longestFirst } = require('./shards');
+const { ORDER_SHARES, orderCases, orderShare } = require('./history-orders');
 
 const limit = Math.max(1, workers(process.env.SPAR_TEST_WORKERS) - Number(isWorker()));
 if (require.main === module && process.env.SHARD_FIXTURE) {
@@ -78,6 +79,23 @@ module.exports = () => {
   assert.throws(() => workers('0'));
   assert.throws(() => workers('-2'));
   assert.throws(() => workers('abc'));
+  // The quarantine-orders parts together run every order exactly once.
+  const shares = Array.from({ length: ORDER_SHARES }, (_, share) => orderShare(share));
+  assert.equal(orderCases().length, 305);
+  assert.equal(shares.reduce((sum, share) => sum + share.length, 0), 305);
+  assert.deepEqual(shares.flat().map(String).sort(), orderCases().map(String).sort());
+  // Each share has a part of its own.
+  const registered = spawnSync(process.execPath, ['-e', `
+    require(${JSON.stringify(require.resolve('../lib/hub/store'))}).sqlite = () => ({});
+    const shards = require(${JSON.stringify(path.join(__dirname, 'shards.js'))});
+    const names = [];
+    shards.suite = () => ({ check: n => names.push(n), start: () => { console.log(JSON.stringify(names)); process.exit(0); }, ok: () => {} });
+    require(${JSON.stringify(path.join(__dirname, 'test.js'))});
+  `], { encoding: 'utf8', timeout: 15000 });
+  assert.equal(registered.status, 0, registered.stderr);
+  assert.deepEqual(JSON.parse(registered.stdout.trim()).filter(name => name.startsWith('quarantine-orders-')),
+    shares.map((_, share) => 'quarantine-orders-' + (share + 1)));
+
   verify(['a', 'b'], ['b', 'a']);
   assert.throws(() => verify(['a', 'a'], ['a']), /duplicate registration/);
   assert.throws(() => verify(['a', 'b'], ['a']), /missing checks: b/);

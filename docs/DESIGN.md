@@ -515,7 +515,7 @@ Set SPAR_TEST_NAMES to a file to save sorted names, one per line, after success.
 
 Registration follows origin/main for all platforms and Node versions.
 
-- The store SQLite probe gates hub-sync and all hub-sync-* parts, hub, autocapture, chat-capture, recall, quarantine, recall-hardening, history, ledger, connector-leases, runs, one-call, mcp-reload, mcp-errors, run-engine, run-result-paging, deadline-partial, run-access, remote-private, remote-oauth, remote-reload, remote-unavailable, hub-gemini and anthropic-connector. Only hub-redact within redaction requires SQLite.
+- The store SQLite probe gates hub-sync and all hub-sync-* parts, hub, autocapture, chat-capture, recall, quarantine and all quarantine-orders-* parts, recall-hardening, history, ledger, connector-leases, runs, one-call, mcp-reload, mcp-errors, run-engine, run-result-paging, deadline-partial, run-access, remote-private, remote-oauth, remote-reload, remote-unavailable, hub-gemini and anthropic-connector. Only hub-redact within redaction requires SQLite.
 - Gemini runs off Windows. Worktrees and code require CODE_OK (platform in CODE_PLATFORMS). Gemini-code also requires macOS.
 - All other parts register everywhere. Remote checks its own Node 22.5 minimum and SQLite availability. Anthropic-reservation runs inside anthropic and returns without getuid. Gemini-reprobe returns on Windows but gemini-windows still runs.
 - Keep checks inside parts conditional as on main, including Linux with script and explicit SPAR_REAL_CLI=1 outside CI in terminal.

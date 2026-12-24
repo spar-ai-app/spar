@@ -1808,6 +1808,10 @@ if (hasSqlite) check('recall', () => require('./recall')({ run, ok, parseCall, c
 
 if (hasSqlite) check('quarantine', () => require('./quarantine')(ok));
 
+if (hasSqlite) for (let share = 0; share < require('./history-orders').ORDER_SHARES; share++) {
+  check('quarantine-orders-' + (share + 1), () => require('./history-header').orderCheck(ok, share));
+}
+
 if (hasSqlite) check('recall-hardening', () => {
   require('./recall-hardening')({ run, ok, parseCall });
   require('./recall-redaction')(ok);

@@ -11,6 +11,7 @@ const { spawnSync } = require('node:child_process');
 const { openHub, openHubReadOnly, addProject, addAccount, grant } = require('../lib/hub/store');
 const q = require('../lib/hub/quarantine');
 const matches = require('../lib/hub/matches');
+const { ORDER_SHARES, orderCases, orderShare } = require('./history-orders');
 
 const bin = path.resolve(__dirname, '../bin/spar.js');
 
@@ -197,9 +198,6 @@ function appChats({ db: first, account, project, reopen }) {
     close: () => fs.rmSync(nest, { recursive: true, force: true })
   });
 }
-
-const orders = steps => steps.length ? steps.flatMap((step, index) =>
-  orders(steps.filter((_, other) => other !== index)).map(rest => [step, ...rest])) : [[]];
 
 // spar in a process of its own, as the owner: no player and no AI session.
 function ownerCli(hub) {
@@ -1031,170 +1029,6 @@ const proofs = {
       assert.deepEqual(save(), { conversation_id: fresh, saved: 0 });
     } finally { chats.close(); }
   },
-  // Every order of a move, the renames (one account takes the old name of the first), a local write and a
-  // new save by the first app. Try every upgrade position and no upgrade.
-  // All orders with syncIn and renameOne too would be 12960. For these two a fixed rule picks the orders:
-  // start the list at each step in turn, and read it forwards and backwards.
-  async 'No order of steps lets an account read a chat that another account saved'() {
-    const actions = ['move', 'rename', 'publish', 'save'];
-    const turns = steps => steps.flatMap((_, at) => {
-      const turned = [...steps.slice(at), ...steps.slice(0, at)];
-      return [turned, [...turned].reverse()];
-    });
-    const cases = [...orders(actions), ...orders([...actions, 'upgrade']),
-      ...turns([...actions, 'syncIn', 'renameOne']), ...turns([...actions, 'upgrade', 'syncIn', 'renameOne'])];
-    // A newer piece exists only when the move or upgrade came before the save.
-    for (const order of cases.slice()) {
-      const save = order.indexOf('save');
-      if (!order.slice(0, save).some(step => step === 'move' || step === 'upgrade')) continue;
-      for (let at = save + 1; at < order.length; at++) {
-        cases.push([...order.slice(0, at), 'remove', ...order.slice(at)]);
-      }
-    }
-    // Every pair of steps runs in both orders. Only a remove before the save cannot be.
-    const names = [...actions, 'upgrade', 'syncIn', 'renameOne', 'remove'];
-    for (const one of names) {
-      for (const two of names) {
-        if (one === two || (one === 'remove' && two === 'save')) continue;
-        assert.ok(cases.some(order => order.includes(one) && order.indexOf(one) < order.indexOf(two)), `${one} before ${two}`);
-      }
-    }
-    for (const order of cases) {
-      await fixture(async hub => {
-        const chats = appChats(hub);
-        try {
-          const birch = addAccount(chats.db, 'codex', 'Birch');
-          grant(chats.db, birch, hub.project);
-          chats.start();
-          // Every chat has a title of its own, so a title in an answer names its chat.
-          chats.title = 'Heron grove';
-          const first = chats.save('sedge');
-          // A chat of the second account, and whether that account can prove that it saved it.
-          chats.title = 'Plover grove';
-          const { conversation_id: grove } = chats.saveAs(chats.other, 'grove', 'Fern');
-          let groveProven = true;
-          // The chat the second account makes at the end, under the ID the first app uses for its own chat.
-          let theirs = null, theirsProven = false;
-          // Each rename is newer than the one before.
-          let clock = 50;
-          chats.tick();
-          // Every chat an account may see now. The third account may see none.
-          const visible = reader => reader === hub.account ? [...held.keys()].filter(chat => held.get(chat))
-            : reader === chats.other ? [groveProven && grove, theirsProven && theirs].filter(Boolean) : [];
-          // No account reads a word that the paired computer sent. Only the account that saved a chat reads it.
-          // Any other account gets an error from each direct read, and no answer names the chat.
-          const checkTools = async (chat, name) => {
-            const facts = chats.facts(chat);
-            for (const reader of [hub.account, chats.other, birch]) {
-              const found = await chats.each(reader, chat);
-              const seen = JSON.stringify(found.map(entry => entry.answer));
-              const allowed = visible(reader);
-              for (const { name: tool, remote, answer } of found) {
-                const where = `${name}: ${remote ? 'remote' : 'local'} ${tool}`;
-                const { text } = answer.content[0];
-                const list = tool === 'list_conversations' || tool === 'search_history';
-                if (!allowed.includes(chat)) {
-                  for (const fact of facts) assert.ok(!text.includes(fact), `${where} shows ${fact}`);
-                  if (!list) {
-                    assert.equal(answer.isError, true, where);
-                    assert.doesNotMatch(text, /(Sedge|Fern|Reed) words/, where);
-                  }
-                }
-                if (!list) continue;
-                // A list holds the chats of this account and nothing else, and its total counts no other chat.
-                assert.notEqual(answer.isError, true, where);
-                const { items, total } = JSON.parse(text);
-                assert.deepEqual(new Set(items.map(item => item.conversation_id ?? item.id)), new Set(allowed), where);
-                assert.equal(total, items.length, where);
-              }
-              assert.doesNotMatch(seen, /(Thistle|Bramble|Clove) words/, name);
-              // The first account reads its words only while it can prove that it saved a chat.
-              if (reader !== hub.account || !allowed.length) assert.doesNotMatch(seen, /Sedge words/, name);
-              if (reader !== chats.other || !groveProven) assert.doesNotMatch(seen, /Fern words/, name);
-              if (reader !== chats.other || !theirsProven) assert.doesNotMatch(seen, /Reed words/, name);
-              if (reader === chats.other && allowed.includes(chat)) {
-                for (const { name: tool, remote, answer } of found) {
-                  const where = `${name}: ${remote ? 'remote' : 'local'} ${tool}`;
-                  assert.notEqual(answer.isError, true, where);
-                  // These two tools give no message text, so they must show the chat itself.
-                  if (tool === 'get_conversation' || tool === 'list_conversations') assert.ok(answer.content[0].text.includes(chat), where);
-                  else assert.match(answer.content[0].text, chat === grove ? /Fern words/ : /Reed words/, where);
-                }
-              }
-            }
-          };
-          // The chats the first account holds, and whether it can prove that it saved them.
-          const held = new Map([[first, true]]);
-          const steps = {
-            move() {
-              chats.move(first);
-              held.delete(first);
-            },
-            rename() {
-              clock++;
-              chats.rename(hub.account, 'Alder', clock);
-              chats.rename(chats.other, 'Fern', clock);
-              chats.rename(birch, 'Codex', clock);
-            },
-            renameOne() { chats.rename(hub.account, 'Oak', ++clock); },
-            syncIn() { chats.syncIn(first, grove); },
-            publish() {
-              chats.db.prepare("UPDATE conversation_segments SET native_title = 'Sedge' WHERE id = ?").run(chats.segment(first).id);
-              chats.tick();
-            },
-            save() {
-              chats.title = 'Osprey grove'; // only a new chat takes it
-              held.set(chats.save('sedge'), true);
-              chats.tick();
-            },
-            remove() {
-              const newer = [...held.keys()].find(chat => chat !== first);
-              require('../lib/hub/owner').deleteConversation(chats.db, newer);
-              held.delete(newer);
-              chats.tick();
-            },
-            upgrade() {
-              chats.firstUpgrade();
-              for (const chat of held.keys()) held.set(chat, false);
-              groveProven = false;
-            }
-          };
-          for (const step of order) {
-            steps[step]();
-            const name = `${order.join(', ')}: after ${step}`;
-            for (const [chat, proven] of held) await chats.readable(hub.account, chat, proven, name);
-            for (const chat of new Set([first, ...held.keys()])) {
-              for (const reader of [chats.other, birch]) await chats.readable(reader, chat, false, name);
-            }
-            // held also has every chat that save made in place of the first one.
-            for (const chat of new Set([first, grove, ...held.keys()])) await checkTools(chat, name);
-          }
-          chats.title = 'Bittern grove';
-          theirs = chats.saveAs(chats.other, 'sedge', 'Reed').conversation_id;
-          theirsProven = true;
-          chats.tick();
-          const name = order.join(', ');
-          for (const chat of new Set([first, grove, theirs, ...held.keys()])) await checkTools(chat, name + ': the second account saved');
-          const seen = await chats.everything(chats.other, theirs);
-          assert.match(seen, /Reed words/, name);
-          assert.doesNotMatch(seen, /Sedge words/, name);
-          for (const reader of [hub.account, birch]) assert.doesNotMatch(await chats.everything(reader, theirs), /Reed words/, name);
-          // The newer copies of the first app go. A later open and an upgrade then open nothing either.
-          for (const chat of held.keys()) if (chat !== first) require('../lib/hub/owner').deleteConversation(chats.db, chat);
-          chats.tick();
-          for (const open of ['upgrade', 'firstUpgrade']) {
-            chats[open]();
-            for (const reader of [chats.other, birch]) await chats.readable(reader, first, false, `${name}: newer copy deleted, ${open}`);
-          }
-          // The last upgrade hid every chat from every account.
-          groveProven = theirsProven = false;
-          held.clear();
-          for (const chat of [first, grove, theirs]) await checkTools(chat, name + ': at the end');
-        } finally { chats.close(); }
-      });
-    }
-    return cases.length + ' orders';
-  },
   async 'A chat that moves away and back holds nothing of the other account for its first app'(hub) {
     const chats = appChats(hub);
     try {
@@ -1805,10 +1639,154 @@ const proofs = {
   }
 };
 
+// One share of the orders in history-orders.js. The runner part checks that the shares hold every order once.
+async function orderCheck(ok, share) {
+  const cases = orderShare(share);
+  let ran = 0;
+  for (const order of cases) {
+    await fixture(async hub => {
+      const chats = appChats(hub);
+      try {
+        const birch = addAccount(chats.db, 'codex', 'Birch');
+        grant(chats.db, birch, hub.project);
+        chats.start();
+        // Every chat has a title of its own, so a title in an answer names its chat.
+        chats.title = 'Heron grove';
+        const first = chats.save('sedge');
+        // A chat of the second account, and whether that account can prove that it saved it.
+        chats.title = 'Plover grove';
+        const { conversation_id: grove } = chats.saveAs(chats.other, 'grove', 'Fern');
+        let groveProven = true;
+        // The chat the second account makes at the end, under the ID the first app uses for its own chat.
+        let theirs = null, theirsProven = false;
+        // Each rename is newer than the one before.
+        let clock = 50;
+        chats.tick();
+        // Every chat an account may see now. The third account may see none.
+        const visible = reader => reader === hub.account ? [...held.keys()].filter(chat => held.get(chat))
+          : reader === chats.other ? [groveProven && grove, theirsProven && theirs].filter(Boolean) : [];
+        // No account reads a word that the paired computer sent. Only the account that saved a chat reads it.
+        // Any other account gets an error from each direct read, and no answer names the chat.
+        const checkTools = async (chat, name) => {
+          const facts = chats.facts(chat);
+          for (const reader of [hub.account, chats.other, birch]) {
+            const found = await chats.each(reader, chat);
+            const seen = JSON.stringify(found.map(entry => entry.answer));
+            const allowed = visible(reader);
+            for (const { name: tool, remote, answer } of found) {
+              const where = `${name}: ${remote ? 'remote' : 'local'} ${tool}`;
+              const { text } = answer.content[0];
+              const list = tool === 'list_conversations' || tool === 'search_history';
+              if (!allowed.includes(chat)) {
+                for (const fact of facts) assert.ok(!text.includes(fact), `${where} shows ${fact}`);
+                if (!list) {
+                  assert.equal(answer.isError, true, where);
+                  assert.doesNotMatch(text, /(Sedge|Fern|Reed) words/, where);
+                }
+              }
+              if (!list) continue;
+              // A list holds the chats of this account and nothing else, and its total counts no other chat.
+              assert.notEqual(answer.isError, true, where);
+              const { items, total } = JSON.parse(text);
+              assert.deepEqual(new Set(items.map(item => item.conversation_id ?? item.id)), new Set(allowed), where);
+              assert.equal(total, items.length, where);
+            }
+            assert.doesNotMatch(seen, /(Thistle|Bramble|Clove) words/, name);
+            // The first account reads its words only while it can prove that it saved a chat.
+            if (reader !== hub.account || !allowed.length) assert.doesNotMatch(seen, /Sedge words/, name);
+            if (reader !== chats.other || !groveProven) assert.doesNotMatch(seen, /Fern words/, name);
+            if (reader !== chats.other || !theirsProven) assert.doesNotMatch(seen, /Reed words/, name);
+            if (reader === chats.other && allowed.includes(chat)) {
+              for (const { name: tool, remote, answer } of found) {
+                const where = `${name}: ${remote ? 'remote' : 'local'} ${tool}`;
+                assert.notEqual(answer.isError, true, where);
+                // These two tools give no message text, so they must show the chat itself.
+                if (tool === 'get_conversation' || tool === 'list_conversations') assert.ok(answer.content[0].text.includes(chat), where);
+                else assert.match(answer.content[0].text, chat === grove ? /Fern words/ : /Reed words/, where);
+              }
+            }
+          }
+        };
+        // The chats the first account holds, and whether it can prove that it saved them.
+        const held = new Map([[first, true]]);
+        const steps = {
+          move() {
+            chats.move(first);
+            held.delete(first);
+          },
+          rename() {
+            clock++;
+            chats.rename(hub.account, 'Alder', clock);
+            chats.rename(chats.other, 'Fern', clock);
+            chats.rename(birch, 'Codex', clock);
+          },
+          renameOne() { chats.rename(hub.account, 'Oak', ++clock); },
+          syncIn() { chats.syncIn(first, grove); },
+          publish() {
+            chats.db.prepare("UPDATE conversation_segments SET native_title = 'Sedge' WHERE id = ?").run(chats.segment(first).id);
+            chats.tick();
+          },
+          save() {
+            chats.title = 'Osprey grove'; // only a new chat takes it
+            held.set(chats.save('sedge'), true);
+            chats.tick();
+          },
+          remove() {
+            const newer = [...held.keys()].find(chat => chat !== first);
+            require('../lib/hub/owner').deleteConversation(chats.db, newer);
+            held.delete(newer);
+            chats.tick();
+          },
+          upgrade() {
+            chats.firstUpgrade();
+            for (const chat of held.keys()) held.set(chat, false);
+            groveProven = false;
+          }
+        };
+        for (const step of order) {
+          steps[step]();
+          const name = `${order.join(', ')}: after ${step}`;
+          for (const [chat, proven] of held) await chats.readable(hub.account, chat, proven, name);
+          for (const chat of new Set([first, ...held.keys()])) {
+            for (const reader of [chats.other, birch]) await chats.readable(reader, chat, false, name);
+          }
+          // held also has every chat that save made in place of the first one.
+          for (const chat of new Set([first, grove, ...held.keys()])) await checkTools(chat, name);
+        }
+        chats.title = 'Bittern grove';
+        theirs = chats.saveAs(chats.other, 'sedge', 'Reed').conversation_id;
+        theirsProven = true;
+        chats.tick();
+        const name = order.join(', ');
+        for (const chat of new Set([first, grove, theirs, ...held.keys()])) await checkTools(chat, name + ': the second account saved');
+        const seen = await chats.everything(chats.other, theirs);
+        assert.match(seen, /Reed words/, name);
+        assert.doesNotMatch(seen, /Sedge words/, name);
+        for (const reader of [hub.account, birch]) assert.doesNotMatch(await chats.everything(reader, theirs), /Reed words/, name);
+        // The newer copies of the first app go. A later open and an upgrade then open nothing either.
+        for (const chat of held.keys()) if (chat !== first) require('../lib/hub/owner').deleteConversation(chats.db, chat);
+        chats.tick();
+        for (const open of ['upgrade', 'firstUpgrade']) {
+          chats[open]();
+          for (const reader of [chats.other, birch]) await chats.readable(reader, first, false, `${name}: newer copy deleted, ${open}`);
+        }
+        // The last upgrade hid every chat from every account.
+        groveProven = theirsProven = false;
+        held.clear();
+        for (const chat of [first, grove, theirs]) await checkTools(chat, name + ': at the end');
+      } finally { chats.close(); }
+    });
+    ran++;
+  }
+  assert.equal(ran, cases.length);
+  ok(`No order of steps lets an account read a chat that another account saved (share ${share + 1} of ${ORDER_SHARES}: ` +
+    `${ran} of ${orderCases().length} orders)`);
+}
+
 module.exports = async function historyHeader(ok) {
   for (const [name, check] of Object.entries(proofs)) {
-    const note = await fixture(check);
-    ok(note ? `${name} (${note})` : name);
+    await fixture(check);
+    ok(name);
   }
   const table = {};
   const leaks = [];
@@ -1842,3 +1820,5 @@ module.exports = async function historyHeader(ok) {
   assert.deepEqual(hidden, [], 'a local player still reads the released reply');
   ok('No reader but the owner gets an unreleased word from any kind of match record');
 };
+
+module.exports.orderCheck = orderCheck;
