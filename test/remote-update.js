@@ -965,7 +965,8 @@ async function logFailureAfterSwap(ok) {
           }
           assert.equal(swaps, 1, logs.join('\n'));
           assert.equal(front.generation, 2);
-          if (!revive) assert.equal(workers.children[0].connected, false, 'the old worker was not retired');
+          for (let waited = 0; workers.children[0].connected && waited < 2000; waited += 20) await delay(20);
+          assert.equal(workers.children[0].connected, false, 'the old worker was not retired');
           assert.match(logs.at(-1), revive ? /the updated server started/ : /switched to updated server/);
           assert.equal((await front.dispatch({})).body, String(workers.children.at(-1).pid));
         } finally {
