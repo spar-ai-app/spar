@@ -733,6 +733,8 @@ function desktop(args, env) {
       readable.compare(made, accounts);
       readable.covered(made, accounts);
       readable.unindexed(made, accounts);
+      readable.full(made);
+      readable.scoped(made, accounts);
     });
     assert.deepEqual(failures, []);
   } finally {

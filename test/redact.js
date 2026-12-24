@@ -959,6 +959,23 @@ module.exports = function testRedact(ok) {
     for (const text of ['pass: sunflower99', '{"pass": "sunflower99"}', 'pass=sunflower99']) masked(text, 'sunflower99');
   });
 
+  ok.check('a number of any length or shape is taken whole, and the JSON stays valid', () => {
+    const redact = redactor({ env: {} });
+    for (const digits of ['1'.repeat(64), '1'.repeat(65), '7'.repeat(5000)]) {
+      const out = redact(`{"api_key":${digits},"port":${digits}}`);
+      assert.equal(out, `{"api_key":"[redacted]","port":${digits}}`);
+      JSON.parse(out);
+      assert.equal(redact(`it sent {"api_key": ${digits}} back`), 'it sent {"api_key": [redacted]} back');
+    }
+    // A decimal or an exponent is no bare number of digits. It stays, whole.
+    const long = '1'.repeat(70);
+    for (const number of [`${long}.5`, `${long}e10`, `${long}E+10`, `-${long}`, `123456789.${long}`, `1.${long}e-7`]) {
+      const text = `{"api_key":${number},"next":"ok"}`;
+      JSON.parse(text);
+      assert.equal(redact(text), text);
+    }
+  });
+
   ok.check('the whole file review rules stay linear on long input', () => {
     const redact = redactor({ env: {} });
     for (const [label, text] of [

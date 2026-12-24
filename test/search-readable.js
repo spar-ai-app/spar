@@ -4,6 +4,7 @@
 // messages are released, it answers exactly what asking the rule for every match answers, and asks it far
 // less often. All data is made up.
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 const { openHub, openHubReadOnly, addAccount, addProject, grant, transaction } = require('../lib/hub/store');
 const search = require('../lib/hub/search');
@@ -148,12 +149,113 @@ function compare(dir, accounts, ok = () => {}) {
   }
 }
 
+// Two projects of which each connection may see one: a private bridge narrowed by its temporary views, a
+// recall server, and the owner's app with its own chats and no grant for the second. Some chats are held
+// whole. Rows, count, has_more and the second page are those of asking every match.
+function scoped(dir, accounts, ok = () => {}) {
+  const writer = openHub(dir);
+  writer.prepare("DELETE FROM access_grants WHERE provider_account_id = ? AND project_id = 'orchard'").run(accounts.app);
+  const heldChats = [4, 14, 22].map(c => 'c' + c);
+  for (const c of [4, 14, 22]) writer.prepare("UPDATE history_trust SET trust = 'quarantined' WHERE message_id LIKE ?").run(`m${c}-%`);
+  writer.close();
+  // The private bridge opens only the hub named as the real one.
+  const { storage } = require('../lib/remote/state');
+  const named = process.env.SPAR_HUB_DIR;
+  process.env.SPAR_HUB_DIR = fs.realpathSync(dir);
+  let bridge;
+  try { bridge = storage().openPrivate(process.env.SPAR_HUB_DIR, 'garden', false, true, false).db; }
+  finally {
+    if (named === undefined) delete process.env.SPAR_HUB_DIR;
+    else process.env.SPAR_HUB_DIR = named;
+  }
+  const app = openHubReadOnly(dir);
+  const server = openHubReadOnly(dir);
+  const truth = openHubReadOnly(dir);
+  try {
+    recall.pinRecall(server, { id: accounts.coder, label: 'Coder' }, 'garden');
+    const released = truth.prepare("SELECT 1 FROM history_trust WHERE message_id = ? AND trust = 'released'");
+    const foreign = truth.prepare(`SELECT 1 FROM import_keys WHERE type = 'message' AND local_id = ?
+      UNION SELECT 1 FROM sync_versions WHERE entity = 'messages' AND id = ?`);
+    const remote = { releasedOnly: true, artifacts: false, excludeLocalOnly: true };
+    const connections = [
+      ['a narrowed bridge', bridge, accounts.phone, remote],
+      ['a recall server', server, accounts.coder, { ...remote, excludePlans: true }],
+      ['an app with its own chats', app, accounts.app, { releasedOnly: true, ownChats: true, excludePlans: true }]
+    ];
+    for (const [who, db, account, rules] of connections) {
+      let rows = 0, second = 0, own = 0;
+      for (const query of ['water', 'garden water', 'gardne watr compost', 'Where is Blue Lake', 'harvest trellis']) {
+        for (const more of [{ limit: 5 }, { limit: 5, offset: 5 }, { limit: 100 }, { count: true }, { project: 'Orchard' }]) {
+          const options = { includeAttachments: false, ...rules, ...more };
+          const [fast, slow] = [true, false].map(on => {
+            search.settings.readableFirst = on;
+            const found = search.searchMessages(db, account, query, options);
+            return options.count ? found : { found, more: found.more };
+          });
+          const what = `${who}: ${query} ${JSON.stringify(more)}`;
+          assert.deepEqual(fast, slow, what);
+          if (options.count) continue;
+          if (more.project) assert.deepEqual(fast.found, [], what);
+          if (more.offset) second += fast.found.length;
+          for (const hit of fast.found) {
+            rows++;
+            assert.notEqual(hit.project, 'Orchard', what);
+            assert.ok(!heldChats.includes(hit.conversation_id), what + ' shows a held chat');
+            if (released.get(hit.message_id)) continue;
+            // Unreleased: only the app's own chats, and nothing in them that came from elsewhere.
+            assert.ok(rules.ownChats && Number(hit.conversation_id.slice(1)) % 10 === 0 &&
+              !foreign.get(hit.message_id, hit.message_id), what + ' shows ' + hit.message_id);
+            own++;
+          }
+        }
+      }
+      assert.ok(rows > 50 && second > 5, `${who} finds rows on both pages: ${rows}, ${second}`);
+      assert.equal(own > 0, Boolean(rules.ownChats), who);
+    }
+    ok('narrowed connections answer as asking every match did, and show no held or unreleased chat');
+  } finally {
+    search.settings.readableFirst = true;
+    for (const db of [bridge, app, server, truth]) db.close();
+  }
+}
+
+// A disk too full for the index: the hub opens without it, and the error SQLite gave is the one seen.
+function full(dir, ok = () => {}) {
+  const { DatabaseSync } = require('node:sqlite');
+  const quarantine = require('../lib/hub/quarantine');
+  const writer = new DatabaseSync(path.join(dir, 'spar.db'));
+  // No free page is left for the index to reuse.
+  writer.exec('DROP INDEX messages_readable; VACUUM');
+  writer.close();
+  const install = quarantine.installIndex;
+  const errors = [];
+  quarantine.installIndex = db => {
+    const { page_count } = db.prepare('PRAGMA page_count').get();
+    db.exec('PRAGMA max_page_count = ' + page_count);
+    try { install(db); } catch (error) {
+      errors.push(error.errcode);
+      throw error;
+    } finally { db.exec('PRAGMA max_page_count = 1073741823'); }
+  };
+  const indexed = db => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'messages_readable'").get());
+  try {
+    const db = openHub(dir);
+    assert.deepEqual(errors.map(code => code & 255), [13], 'SQLITE_FULL');
+    assert.ok(!indexed(db));
+    db.close();
+  } finally { quarantine.installIndex = install; }
+  const db = openHub(dir);
+  assert.ok(indexed(db), 'the next open with room adds it');
+  db.close();
+  ok('a disk too full for the index leaves the hub open without it');
+}
+
 // Every statement that builds or uses the readable rows, asked for its plan. A table read of messages
 // there reads each message whole, since created_at stands behind its content.
 function covered(dir, accounts, ok = () => {}) {
   const messageReads = plan => plan.filter(line => /^(SCAN|SEARCH) m(essages)?( |$)/.test(line));
   const seen = { built: 0, used: 0 };
-  const watch = db => {
+  const watch = (db, builtFrom = /./) => {
     const prepare = db.prepare.bind(db);
     db.prepare = sql => {
       const statement = prepare(sql);
@@ -169,6 +271,11 @@ function covered(dir, accounts, ok = () => {}) {
         } else seen.used++;
         for (const line of reads) assert.match(line, builds ? /USING COVERING INDEX/ : /^$/, plan.join(' | '));
       };
+      // messageSource is rewritten by its text. A change to it that the rewrite misses shows here.
+      if (builds) {
+        assert.doesNotMatch(sql, /^\s*JOIN /m, 'every join of the set is a CROSS JOIN');
+        assert.match(sql, builtFrom);
+      }
       return { run: (...args) => { check(args); return statement.run(...args); },
         get: (...args) => { check(args); return statement.get(...args); },
         all: (...args) => { check(args); return statement.all(...args); } };
@@ -176,6 +283,8 @@ function covered(dir, accounts, ok = () => {}) {
     return db;
   };
   const db = watch(openHubReadOnly(dir));
+  // The set is held in memory, so a search needs no temporary folder.
+  assert.equal(db.prepare('PRAGMA temp_store').get().temp_store, 2, 'temporary tables of a search are kept in memory');
   const server = openHubReadOnly(dir);
   try {
     for (const [, account, rules] of readers(accounts)) {
@@ -188,7 +297,7 @@ function covered(dir, accounts, ok = () => {}) {
       recall.brief(db, { id: 'garden', name: 'Garden' }, account, 'water the blue lake garden harvest', null, how);
     }
     const pinned = recall.pinRecall(server, { id: accounts.coder, label: 'Coder' }, 'garden');
-    watch(server);
+    watch(server, /CROSS JOIN main\.conversations c\b/);
     const elsewhere = seen.built;
     assert.ok(pinned.tools.get('spar_search_history').run({ query: 'garden water' }).items.length);
     assert.ok(seen.built > elsewhere, 'the recall server builds the set too');
@@ -223,4 +332,4 @@ function unindexed(dir, accounts, ok = () => {}) {
   ok('a hub without the covering index still searches, and the next writer adds it');
 }
 
-module.exports = { covered, unindexed, build, compare, readers, searches };
+module.exports = { scoped, full, covered, unindexed, build, compare, readers, searches };
