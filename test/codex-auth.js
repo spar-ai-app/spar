@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { signalWhenReady } = require('./fakes/signal-runner');
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-codex-auth-'));
 process.on('exit', () => fs.rmSync(temp, { recursive: true, force: true }));
@@ -100,6 +101,9 @@ try {
     fs.mkdirSync(path.join(dir, 'codex'));
     fs.writeFileSync(path.join(dir, 'codex', 'auth.json'), 'synthetic fixture');
   }
+  // Looks like a refresh of the saved sign-in. A leftover is deleted all the same, never saved back.
+  for (const dir of [old, busy]) fs.writeFileSync(path.join(dir, 'codex', 'auth.json'), signIn('owner', 99));
+  fs.writeFileSync(auth, signIn('owner', 8));
   const before = new Date(Date.now() - 25 * 60 * 60 * 1000);
   fs.utimesSync(path.join(old, 'codex', 'auth.json'), before, before);
   fs.utimesSync(path.join(busy, 'codex', 'auth.json'), before, before);
@@ -115,5 +119,143 @@ try {
   assert.ok(!fs.existsSync(path.join(busy, 'codex', 'auth.json')), 'the copy of a spar that ended is removed');
   assert.ok(!fs.existsSync(path.join(old, 'codex', 'auth.json')));
   assert.ok(fs.existsSync(path.join(recent, 'codex', 'auth.json')));
+  assert.equal(fs.readFileSync(auth, 'utf8'), signIn('owner', 8), 'a sweep never writes a copy back');
 } finally { for (const dir of [old, recent, busy]) fs.rmSync(dir, { recursive: true, force: true }); }
 ok('a copy left by a killed spar is removed after a day, and a running turn keeps its own');
+
+const signals = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'];
+// A spar with one copy and a Codex that keeps writing a refreshed sign-in into it.
+const spar = path.join(temp, 'spar.js');
+fs.writeFileSync(spar, `'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const [lib, account, home, pidFile, signal, how, owner, refreshed] = process.argv.slice(2);
+const { codexConnectorHome } = require(path.join(lib, 'connector-recipes'));
+const { returnCodexAuth } = require(path.join(lib, 'codex-auth'));
+const { runCli } = require(path.join(lib, 'run'));
+if (process.platform !== 'win32') require(path.join(lib, 'players')).privateWindowsAcl = () => {};
+fs.symlinkSync = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); };
+Object.defineProperty(process, 'platform', { value: 'win32' });
+const copy = path.join(home, 'auth.json');
+// Another part of spar that handles the signal and gives the copy back once its turn has stopped.
+if (owner === 'owner') process.on(signal, () => setImmediate(() => {
+  const kept = fs.existsSync(copy);
+  process.kill(Number(fs.readFileSync(pidFile)), 0);
+  require(path.join(lib, 'run')).killRunning();
+  returnCodexAuth(home);
+  setImmediate(() => setImmediate(() => {
+    console.log('kept=' + kept + ' handlers=' + process.listenerCount(signal));
+    process.exit(7);
+  }));
+}));
+codexConnectorHome(home, account);
+const codex = 'const fs = require("node:fs"); const [copy, pid, text] = process.argv.slice(1);' +
+  'const write = () => { fs.writeFileSync(copy + ".new", text); fs.renameSync(copy + ".new", copy); };' +
+  'write(); fs.writeFileSync(pid, String(process.pid)); setInterval(write, 1);';
+runCli(process.execPath, ['-e', codex, copy, pidFile, refreshed]).catch(() => {});
+const poll = setInterval(() => {
+  if (!fs.existsSync(pidFile) || !fs.readFileSync(pidFile, 'utf8')) return;
+  clearInterval(poll);
+  setInterval(() => {}, 1000);
+  console.log('ready');
+  if (how === 'emit') process.emit(signal);
+}, 5);
+`);
+
+const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+function ended(signal, owner) {
+  const home = path.join(temp, 'signal-' + count++);
+  const pidFile = home + '.pid';
+  fs.writeFileSync(auth, signIn('owner', 1));
+  // Windows has no kill() that delivers a signal, and no system delivers SIGBREAK through it.
+  const how = platform.value === 'win32' || signal === 'SIGBREAK' ? 'emit' : 'kill';
+  const command = [process.execPath, spar, path.join(__dirname, '..', 'lib'), account, home, pidFile,
+    signal, how, owner, signIn('owner', 2)];
+  let result;
+  if (how === 'kill') result = signalWhenReady(command, { env: process.env, readyPattern: 'ready', signal });
+  else {
+    const run = spawnSync(command[0], command.slice(1), { encoding: 'utf8', timeout: 30000 });
+    result = { code: run.status, output: run.stdout + run.stderr };
+  }
+  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  const until = Date.now() + 5000;
+  while (alive(pid) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  assert.ok(!alive(pid), 'Codex is stopped');
+  assert.ok(!fs.existsSync(path.join(home, 'auth.json')), signal + ' leaves no copy: ' + result.output);
+  assert.equal(fs.readFileSync(auth, 'utf8'), signIn('owner', 2), 'the refresh is saved');
+  return result;
+}
+
+for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129], ['SIGBREAK', 130]]) {
+  const result = ended(signal, 'alone');
+  assert.equal(result.code, code, result.output);
+}
+ok('Ctrl-C and the other stop signals stop Codex, save the refresh, delete the copy and end spar');
+
+for (const signal of signals) {
+  const result = ended(signal, 'owner');
+  assert.equal(result.code, 7, result.output);
+  assert.match(result.output, /kept=true handlers=1/);
+}
+ok('where another part of spar handles the signal, the copy stays until that turn gives it back');
+
+// A real signal that lands while a finally block is giving the copy back. Windows cannot send one.
+if (platform.value !== 'win32') {
+  const during = path.join(temp, 'during.js');
+  fs.writeFileSync(during, `'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const [lib, account, home, signal] = process.argv.slice(2);
+const { codexConnectorHome } = require(path.join(lib, 'connector-recipes'));
+const { returnCodexAuth } = require(path.join(lib, 'codex-auth'));
+require(path.join(lib, 'players')).privateWindowsAcl = () => {};
+fs.symlinkSync = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); };
+Object.defineProperty(process, 'platform', { value: 'win32' });
+codexConnectorHome(home, account);
+const copy = path.join(home, 'auth.json');
+fs.writeFileSync(copy, fs.readFileSync(copy, 'utf8').replace(/-1"/g, '-2"'));
+let saves = 0, removals = 0;
+const rename = fs.renameSync, remove = fs.rmSync;
+fs.renameSync = (from, to) => {
+  if (to === fs.realpathSync(path.join(account, 'auth.json'))) { saves++; process.kill(process.pid, signal); }
+  return rename(from, to);
+};
+fs.rmSync = (file, options) => { if (file === copy) removals++; return remove(file, options); };
+process.on('exit', () => console.log('saves=' + saves + ' removals=' + removals));
+try {} finally { returnCodexAuth(home); }
+`);
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+    const home = path.join(temp, 'during-' + count++);
+    fs.writeFileSync(auth, signIn('owner', 1));
+    const run = spawnSync(process.execPath, [during, path.join(__dirname, '..', 'lib'), account, home, signal], { encoding: 'utf8', timeout: 30000 });
+    assert.match(run.stdout, /saves=1 removals=1/, run.stdout + run.stderr);
+    assert.equal(run.status, code, signal + ' still ends spar: ' + run.status + ' ' + run.signal + run.stderr);
+    assert.ok(!fs.existsSync(path.join(home, 'auth.json')));
+    assert.equal(fs.readFileSync(auth, 'utf8'), signIn('owner', 2));
+  }
+  ok('a signal during the give-back leaves it done exactly once, and still ends spar');
+}
+
+// The listeners go one turn of the event loop after the last copy.
+const later = () => new Promise(resolve => setImmediate(() => setImmediate(resolve)));
+(async () => {
+  await later();
+  const listeners = () => signals.map(signal => process.listenerCount(signal));
+  const none = listeners();
+  const held = signals.map((signal, i) => none[i] + 1);
+  turn(() => {
+    assert.deepEqual(listeners(), held);
+    turn(() => assert.deepEqual(listeners(), held, 'two copies share the handlers'));
+    assert.deepEqual(listeners(), held, 'kept while a copy is left');
+  });
+  turn(() => {});
+  await later();
+  assert.deepEqual(listeners(), none, 'removed with the last copy');
+  if (platform.value !== 'win32') {
+    const home = path.join(temp, 'linked-quiet');
+    codexConnectorHome(home, account);
+    assert.deepEqual(listeners(), none, 'a linked sign-in adds no handler');
+    returnCodexAuth(home);
+  }
+  ok('signal handlers are there only while a copy exists');
+})().catch(error => { console.error(error); process.exitCode = 1; });
