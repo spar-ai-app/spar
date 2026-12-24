@@ -148,4 +148,79 @@ function compare(dir, accounts, ok = () => {}) {
   }
 }
 
-module.exports = { build, compare, readers, searches };
+// Every statement that builds or uses the readable rows, asked for its plan. A table read of messages
+// there reads each message whole, since created_at stands behind its content.
+function covered(dir, accounts, ok = () => {}) {
+  const messageReads = plan => plan.filter(line => /^(SCAN|SEARCH) m(essages)?( |$)/.test(line));
+  const seen = { built: 0, used: 0 };
+  const watch = db => {
+    const prepare = db.prepare.bind(db);
+    db.prepare = sql => {
+      const statement = prepare(sql);
+      const builds = /INSERT INTO temp\.search_readable/.test(sql);
+      // The page query reads the few rows it shows, so it is not one of these.
+      if (!builds && (!/temp\.search_readable/.test(sql) || /snippet\(/.test(sql))) return statement;
+      const check = args => {
+        const plan = prepare('EXPLAIN QUERY PLAN ' + sql).all(...args).map(row => row.detail);
+        const reads = messageReads(plan);
+        if (builds) {
+          assert.ok(reads.length, 'the set reads messages: ' + plan.join(' | '));
+          seen.built++;
+        } else seen.used++;
+        for (const line of reads) assert.match(line, builds ? /USING COVERING INDEX/ : /^$/, plan.join(' | '));
+      };
+      return { run: (...args) => { check(args); return statement.run(...args); },
+        get: (...args) => { check(args); return statement.get(...args); },
+        all: (...args) => { check(args); return statement.all(...args); } };
+    };
+    return db;
+  };
+  const db = watch(openHubReadOnly(dir));
+  const server = openHubReadOnly(dir);
+  try {
+    for (const [, account, rules] of readers(accounts)) {
+      for (const [query, more] of [...searches, ['garden water', { since: at(10), until: at(2000) }]]) {
+        search.searchMessages(db, account, query, { includeAttachments: false, ...rules, ...more });
+      }
+    }
+    for (const [account, how] of [[accounts.coder, {}], [accounts.coder, { connector: true }],
+      [accounts.phone, { connector: true, remote: true }], [accounts.app, { connector: true, scope: { wide: true } }]]) {
+      recall.brief(db, { id: 'garden', name: 'Garden' }, account, 'water the blue lake garden harvest', null, how);
+    }
+    const pinned = recall.pinRecall(server, { id: accounts.coder, label: 'Coder' }, 'garden');
+    watch(server);
+    const elsewhere = seen.built;
+    assert.ok(pinned.tools.get('spar_search_history').run({ query: 'garden water' }).items.length);
+    assert.ok(seen.built > elsewhere, 'the recall server builds the set too');
+    assert.ok(seen.built > 30 && seen.used > 30, JSON.stringify(seen));
+    ok('the readable rows are built from indexes alone and no step on the way reads a message');
+  } finally {
+    server.close();
+    db.close();
+  }
+}
+
+// A hub without the index, as a read-only open finds one before a writer added it, answers the same.
+function unindexed(dir, accounts, ok = () => {}) {
+  const ask = () => {
+    const db = openHubReadOnly(dir);
+    try {
+      return readers(accounts).flatMap(([, account, rules]) => searches.map(([query, more]) =>
+        search.searchMessages(db, account, query, { includeAttachments: false, ...rules, ...more })));
+    } finally { db.close(); }
+  };
+  const indexed = ask();
+  const { DatabaseSync } = require('node:sqlite');
+  const writer = new DatabaseSync(path.join(dir, 'spar.db'));
+  writer.exec('DROP INDEX messages_readable');
+  writer.close();
+  assert.deepEqual(ask(), indexed);
+  openHub(dir).close();
+  const db = openHubReadOnly(dir);
+  try {
+    assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'messages_readable'").get(), 'a writer adds it again');
+  } finally { db.close(); }
+  ok('a hub without the covering index still searches, and the next writer adds it');
+}
+
+module.exports = { covered, unindexed, build, compare, readers, searches };
