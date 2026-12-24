@@ -271,6 +271,8 @@ function inventory(transform = source => source) {
   }
   const other = (file, calls, reason) => classify(file, calls, 'non-player', reason);
   const player = (file, calls, reason, options) => classify(file, calls, 'player', reason, options);
+  // spar's own code in its own process, which keeps the whole environment. Its options are pinned.
+  const own = (file, calls, reason, options) => classify(file, calls, 'own', reason, options);
   other('active', 'spawnSync:shell', 'PowerShell registry checks');
   other('agents', "spawnSync:'/bin/ps'", 'process inspection');
   other('api-key-store', "spawnSync:'/usr/bin/security'", 'Keychain');
@@ -284,6 +286,10 @@ function inventory(transform = source => source) {
   player('hub/capture-gemini', 'spawnSync:process.execPath', 'ACP helper',
     "process.execPath, [helper], { input: JSON.stringify({ launch, known, exclude, callMs, overallMs }), env: playerEnv(geminiEnv()), cwd: os.homedir(), encoding: 'utf8', shell: false, windowsHide: true, timeout: overallMs + 10000, killSignal: 'SIGTERM', maxBuffer: 256 * 1024 * 1024 })");
   other('hub/image-tool', "execFile:'/usr/bin/sips'", 'image conversion');
+  // It masks the values of this environment's secret variables in what it returns, and SPAR_PLAYER decides
+  // whose chats it shows, so a narrower environment would show more (test/search-apart.js).
+  own('hub/search-process', 'fork:__filename', 'search child',
+    "__filename, [], { execPath: settings.execPath, execArgv: [...flags, '--no-warnings', ...settings.execArgv], stdio: ['ignore', 'ignore', 'inherit', 'ipc'], serialization: 'advanced', windowsHide: true })");
   other('hub/mcp-front', 'spawn:file', 'MCP worker');
   other('hub/run-access', 'spawn:command', 'permission dialog');
   other('hub/runs', "spawn:'/usr/bin/osascript'", 'AppleScript');
@@ -325,6 +331,10 @@ function inventory(transform = source => source) {
           const key = file + ' ' + name + ':' + arg;
           const site = expected.get(key)?.shift();
           assert.ok(site?.reason, 'unclassified spawn ' + key);
+          if (site.kind === 'own') {
+            const args = source.slice(match.index + match[0].length - arg.length);
+            assert.ok(args.replace(/\s+/g, ' ').startsWith(site.options), 'own process options for ' + site.reason);
+          }
           if (site.kind === 'player') {
             const args = source.slice(match.index + match[0].length - arg.length);
             // Pin the complete options so a later env or spread cannot override the filter.

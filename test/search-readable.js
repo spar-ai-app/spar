@@ -219,6 +219,40 @@ function scoped(dir, accounts, ok = () => {}) {
   }
 }
 
+// The child masks what the parent would: the values of secret variables in its environment, in a search
+// and in a brief. The value has no shape that any other rule knows.
+async function masked(dir, accounts, ok = () => {}) {
+  const value = 'harvest-moon-over-the-shed';
+  const writer = openHub(dir);
+  writer.prepare("UPDATE messages SET content = 'quince ' || ? WHERE id = 'm4-1'").run(value);
+  writer.prepare("INSERT OR REPLACE INTO history_trust VALUES ('m4-1', 'synthetic', 'released')").run();
+  writer.close();
+  const searchProcess = require('../lib/hub/search-process');
+  const db = openHubReadOnly(dir);
+  const ask = () => searchProcess.apart(db, { kind: 'search', name: 'spar_search_history', args: { query: 'quince' },
+    accountId: accounts.coder, remote: false });
+  const named = process.env.FIXTURE_API_TOKEN;
+  // Its own limit and no hook: a caller that tests slow searches leaves those set.
+  const before = { ...searchProcess.settings };
+  Object.assign(searchProcess.settings, { ms: 10_000, execArgv: [], execPath: process.execPath });
+  try {
+    delete process.env.FIXTURE_API_TOKEN;
+    assert.ok(JSON.stringify(await ask()).includes(value), 'without the variable the value is ordinary text');
+    process.env.FIXTURE_API_TOKEN = value;
+    const found = JSON.stringify(await ask());
+    assert.ok(found.includes('[redacted]') && !found.includes(value), found);
+    const brief = await searchProcess.apart(db, { kind: 'brief',
+      args: [{ id: 'garden', name: 'Garden' }, accounts.coder, 'quince', null] });
+    assert.ok(brief.body.includes('[redacted]') && !brief.body.includes(value), brief.body);
+    ok('the search child masks the secrets of its environment');
+  } finally {
+    Object.assign(searchProcess.settings, before);
+    if (named === undefined) delete process.env.FIXTURE_API_TOKEN;
+    else process.env.FIXTURE_API_TOKEN = named;
+    db.close();
+  }
+}
+
 // A disk too full for the index: the hub opens without it, and the error SQLite gave is the one seen.
 function full(dir, ok = () => {}) {
   const { DatabaseSync } = require('node:sqlite');
@@ -332,4 +366,4 @@ function unindexed(dir, accounts, ok = () => {}) {
   ok('a hub without the covering index still searches, and the next writer adds it');
 }
 
-module.exports = { scoped, full, covered, unindexed, build, compare, readers, searches };
+module.exports = { masked, scoped, full, covered, unindexed, build, compare, readers, searches };
