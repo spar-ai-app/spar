@@ -313,6 +313,7 @@ function alone(ok, start, { home, work, sqlite }) {
       assert.equal(attempts[1].reply?.trim() ?? '', text);
     } finally { db.close(); }
   }
+  errorText(ok, start, sqlite, path.join(home, 'hub'));
   // Codex names its usage limit in the code of the error and may give no text.
   const thread = { type: 'thread.started', thread_id: 'thread-solo' };
   for (const [error, code, status] of [[{ code: 'usage_limit', message: 'Stopped' }, 0, 40], [{ code: 'usage_limit', message: 'Stopped' }, 1, 40],
@@ -338,6 +339,38 @@ function alone(ok, start, { home, work, sqlite }) {
   assert.doesNotMatch(capped.stderr, /Available now/);
   fs.unlinkSync(path.join(home, '.spar', 'usage.json'));
   ok('--solo runs one named player once, records that nobody checked it, and exits 0 only with a complete answer');
+}
+
+const savedReply = dir => {
+  const db = require('../lib/hub/store').openHub(dir);
+  try {
+    const row = db.prepare('SELECT * FROM matches ORDER BY rowid DESC LIMIT 1').get();
+    return require('../lib/hub/matches').matchDetails(db, row, -1, 0, false).turns[0].attempts[0].reply;
+  } finally { db.close(); }
+};
+
+// Claude can stream the text of an error before the error result. It is never saved as an answer. The newest
+// message of a failed turn is the answer, and no text is printed twice.
+function errorText(ok, start, sqlite, dir) {
+  const failure = [says('Overloaded'), broke('Overloaded')];
+  // saved: without --stream. With it, everything that was printed is saved, without the text of the error.
+  for (const [name, events, saved, printed, kept = saved] of [
+    ['only the error text', [init, ...failure], undefined, 'Overloaded'],
+    ['text, then the error text', [init, says('Half'), ...failure], 'Half', 'HalfOverloaded'],
+    ['text, a tool, then the error text', [init, says('Old'), tool, ...failure], 'Old', 'Old\n\nOverloaded'],
+    ['a newer message that did not stream', [init, says('Old'), tool, block('Newer')], 'Newer', 'Old\n\nNewer', 'Old\n\nNewer'],
+    ['nothing after the tool', [init, says('Old'), tool], 'Old', 'Old'],
+  ]) {
+    for (const stream of [false, true]) {
+      const label = name + (stream ? ' with --stream' : '');
+      const failed = start(['--solo', 'claude', ...(stream ? ['--stream'] : []), 'Name a boat'], live(events, { code: 1 }), { history: true });
+      assert.equal(failed.status, saved ? 43 : 1, label + ': ' + failed.stderr);
+      // With --stream, what was written is already on the screen.
+      assert.equal(failed.stdout.trim(), stream ? printed : saved ?? '', label);
+      if (sqlite) assert.equal(savedReply(dir)?.trim(), stream ? kept : saved, label);
+    }
+  }
+  ok('a failed solo turn saves the newest text of the player, never the text of the error');
 }
 
 function streaming(ok, start, sqlite, dir) {
