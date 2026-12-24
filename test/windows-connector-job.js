@@ -21,7 +21,7 @@ module.exports = async function testWindowsConnectorJob(ok) {
   const readyLimit = job.limits.ready;
   const checks = [];
   const spawns = [];
-  let refuse, guardReady = true, buildStatus = 0, stopStatus = 0;
+  let refuse, guardReady = true, buildStatus = 0, stopStatus = 0, says = 'ended\r\n';
   const shutdownLimit = job.limits.shutdown;
   players.privateWindowsAcl = (entry, created, options) => {
     checks.push({ entry, created, options });
@@ -42,7 +42,11 @@ module.exports = async function testWindowsConnectorJob(ok) {
     }
     proc.stdout = new PassThrough();
     proc.stdin = new Writable({ write(chunk, encoding, callback) { callback(); } });
-    proc.stdin.on('finish', () => { if (stopStatus !== 'hang') setImmediate(() => close(stopStatus)); });
+    proc.stdin.on('finish', () => {
+      if (stopStatus === 'hang') return;
+      if (says) proc.stdout.write(says);
+      setImmediate(() => close(stopStatus));
+    });
     proc.die = close;
     if (guardReady) setImmediate(() => proc.stdout.write('ready\r\n'));
     return proc;
@@ -146,7 +150,7 @@ module.exports = async function testWindowsConnectorJob(ok) {
     assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.dll')), []);
     ok('Windows connector guard compiles once into private spar data, loads per turn and refuses ACL, build and ready failures');
 
-    // Only "ready" and then exit 0 prove that everything in the job ended.
+    // Only "ready", "ended" and then exit 0 prove that everything in the job ended.
     const started = async () => {
       spawns.length = 0;
       const child = fakeChild();
@@ -155,16 +159,28 @@ module.exports = async function testWindowsConnectorJob(ok) {
       return { child, guard, proc: spawns.at(-1).proc };
     };
     fs.writeFileSync(dll, 'fixture assembly');
-    for (const code of [0xC000013A, 1, null, 0 /* left on its own, without a stop */]) {
+    for (const code of [0xC000013A, 1, null, 0 /* left on its own, without "ended" */]) {
       const { guard, proc, child } = await started();
       proc.die(code);
-      assert.equal(await guard.done, code === 0, `guard ended with ${code}`);
-      assert.equal(child.kills, code === 0 ? 0 : 1);
+      assert.equal(await guard.done, false, `guard ended with ${code}`);
+      assert.equal(child.kills, 1);
+      assert.match(guard.reason, new RegExp(`^Guard: exit ${code} after \\d+ ms`));
     }
+    let turn;
+    const stopped_ = async () => {
+      turn = await started();
+      turn.guard.stop();
+      return turn.guard.done;
+    };
+    says = '';
+    assert.equal(await stopped_(), false, 'exit 0 without "ended"');
+    says = 'ended\r\n';
     stopStatus = 1;
-    let turn = await started();
-    turn.guard.stop();
-    assert.equal(await turn.guard.done, false);
+    assert.equal(await stopped_(), false, '"ended" and then a failed exit');
+    says = 'failed: hold-2, Windows error 5, after 12 ms\r\n';
+    assert.equal(await stopped_(), false);
+    assert.match(turn.guard.reason, /^Guard: exit 1 after \d+ ms, hold-2, Windows error 5, after 12 ms$/);
+    says = 'ended\r\n';
     stopStatus = 'hang';
     job.limits.shutdown = 20;
     turn = await started();
@@ -189,8 +205,11 @@ module.exports = async function testWindowsConnectorJob(ok) {
     assert.match(source, /SetConsoleCtrlHandler\(ignoreConsole, true\)/);
     const body = source.slice(source.indexOf('public static void Run('));
     let at = -1;
-    for (const step of ['Console.Out.Flush()', 'Console.In.ReadToEnd()', 'Hold(job, handles)', 'TerminateJobObject(job, 1)',
-      'Hold(job, handles)', 'WaitForSingleObject(', 'QueryInformationJobObject(job, 1,', 'CloseHandle(']) {
+    for (const step of ['Console.Out.Flush()', 'Console.In.ReadToEnd()', 'Marshal.WriteInt32(info, 16, 0x2008)',
+      'Marshal.WriteInt32(info, IntPtr.Size == 8 ? 40 : 28, 1)', 'SetInformationJobObject(job, 9, info, size)',
+      'Hold(job, handles, false)', 'Within("first list")', 'TerminateJobObject(job, 1)', 'Hold(job, handles, true)',
+      'Within("second list")', 'WaitForSingleObject(', 'QueryInformationJobObject(job, 1,', 'CloseHandle(',
+      'Within("end")', 'Console.WriteLine("ended")']) {
       at = body.indexOf(step, at + 1);
       assert.ok(at >= 0, 'missing or out of order: ' + step);
     }
