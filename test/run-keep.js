@@ -598,7 +598,8 @@ async function testSync(root, ok) {
     // (SYNC-REJOIN-STALLS, also without a clean-up), so only that nothing is lost is checked.
     two.rejoin(mac);
     for (let round = 0; round < 3; round++) {
-      for (const db of [mac, pc]) { try { two.tick(db); } catch { /* the known stall */ } }
+      for (const db of [mac, pc]) { try { two.tick(db); }
+        catch (error) { if (!/Could not apply journal batch/.test(error.message)) throw error; } }
     }
     assert.equal(copyOf(pc, id), copy, 'the other computer keeps its copy');
     assert.deepEqual(links(pc), { memory: copy, checkpoint: copy });
