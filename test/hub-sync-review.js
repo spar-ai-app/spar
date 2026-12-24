@@ -1628,7 +1628,99 @@ async function testSyncReview(ok) {
     }
   }
 
+  // A hub that is set up and closed, and a way to hold it exclusively.
+  function closedHub(setUp = true) {
+    const g = group();
+    const a = g.hub('a');
+    if (setUp) { history(a); g.init(a); }
+    const folder = sync.dbFolder(a);
+    g.close();
+    const DatabaseSync = require('../lib/hub/store').sqlite();
+    const connect = sql => {
+      const db = new DatabaseSync(path.join(folder, 'spar.db'));
+      db.exec('PRAGMA busy_timeout = 0; ' + sql);
+      return db;
+    };
+    return { folder, DatabaseSync, lock: () => connect('PRAGMA locking_mode = EXCLUSIVE; BEGIN IMMEDIATE; COMMIT'),
+      writer: () => connect('BEGIN IMMEDIATE') };
+  }
+
+  // The hub is already locked when the tick starts, so the check that comes before the opening meets the lock.
+  async function lockedAtStart(release, limit) {
+    const hub = closedHub();
+    let holder = hub.lock();
+    const timer = release && setTimeout(() => { holder.close(); holder = null; }, release);
+    const started = Date.now();
+    try {
+      const result = await sync.workerTick(hub.folder, { keystore, deadline: started + limit })
+        .then(state => ({ state }), error => ({ error }));
+      return { ...result, took: Date.now() - started };
+    } finally {
+      clearTimeout(timer);
+      holder?.close();
+    }
+  }
+
   cases.push(
+    ['a hub already locked for longer than five seconds is still waited for', async () => {
+      const { state, error } = await lockedAtStart(5800, 60000);
+      assert.ifError(error);
+      assert.equal(state.enabled, true);
+    }],
+    ['a hub already locked past a short deadline ends the tick soon after that deadline', async () => {
+      const { error, took } = await lockedAtStart(0, 1000);
+      assert.equal(error?.errcode & 255, 5, String(error));
+      assert.ok(took >= 1000 && took < 3000, `took ${took} ms`);
+    }],
+    ['with a cap, the opening, the settings read and the lease share one budget', async () => {
+      const hub = closedHub();
+      const prototype = hub.DatabaseSync.prototype, exec = prototype.exec;
+      let holder, writer, timer;
+      prototype.exec = function (sql) {
+        if (sql.startsWith('PRAGMA busy_timeout = 0; PRAGMA foreign_keys')) {
+          prototype.exec = exec;
+          // The opening waits 3 of the 4 seconds. Then another writer keeps the lease out of reach.
+          holder = hub.lock();
+          timer = setTimeout(() => { holder.close(); holder = null; writer = hub.writer(); }, 3000);
+        }
+        return exec.call(this, sql);
+      };
+      try {
+        const started = Date.now();
+        const error = await sync.workerTick(hub.folder, { keystore, budget: 4000, cap: started + 30000 })
+          .then(() => null, caught => caught);
+        const took = Date.now() - started;
+        assert.equal(error?.errcode & 255, 5, String(error));
+        assert.ok(took >= 4000 && took < 6000, `took ${took} ms, and a second budget would end after 7000`);
+      } finally {
+        prototype.exec = exec;
+        clearTimeout(timer);
+        holder?.close();
+        writer?.close();
+      }
+    }],
+    ['a tick without options still works', async () => {
+      const state = await sync.workerTick(closedHub(false).folder);
+      assert.equal(state.enabled, false);
+    }],
+    ['a hub file that vanishes after a busy try is reported and not made again', async () => {
+      const hub = closedHub();
+      const file = path.join(hub.folder, 'spar.db');
+      const prototype = hub.DatabaseSync.prototype, exec = prototype.exec;
+      prototype.exec = function (sql) {
+        if (sql.startsWith('PRAGMA busy_timeout = 0; PRAGMA foreign_keys')) {
+          prototype.exec = exec;
+          // Runs in the pause before the next try, once this try has closed its connection.
+          setTimeout(() => fs.renameSync(file, file + '.moved'), 0);
+          throw Object.assign(new Error('database is locked'), { code: 'ERR_SQLITE_ERROR', errcode: 5 });
+        }
+        return exec.call(this, sql);
+      };
+      try {
+        await assert.rejects(sync.workerTick(hub.folder, { keystore, deadline: Date.now() + 10000 }), /No continuity hub here yet/);
+        assert.ok(!fs.existsSync(file), 'no empty hub was made');
+      } finally { prototype.exec = exec; }
+    }],
     ['a worker waits for a hub that another program is just closing', async () => {
       const { state, error, lockedAt, ended } = await lockedOpening(300, Date.now() + 60000);
       assert.ifError(error);
