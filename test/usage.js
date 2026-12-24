@@ -77,8 +77,8 @@ module.exports = function testUsage(ok) {
         local: local.applicable('claude@local').windows.find(w => w.name === 'seven_day')?.used,
         late: step(undefined, undefined, 'claude@late')
       }, {
-        shared: { seven_day: 85, five_hour: 10 },
-        own: { seven_day: 85, five_hour: 10 }, other: { seven_day: 20 },
+        shared: { seven_day: 20, five_hour: 10 },
+        own: { seven_day: 85, five_hour: 10 }, other: { seven_day: 85, five_hour: 10 },
         local: 85, late: { seven_day: 85, five_hour: 10 }
       });
       fs.unlinkSync(file);
@@ -101,25 +101,29 @@ module.exports = function testUsage(ok) {
       }
       const weekly = (used, offset) => event('seven_day', used, offset == null ? null : 1700000100 + offset);
       const events = [weekly(95, 0), weekly(85, 300), weekly(20, 600), weekly(40), event('five_hour', 10, 1700000050)];
+      // The 85% is the newest weekly reading, whichever is saved first.
+      const seenAt = item => time - [1, 0, 2, 3, 4][events.indexOf(item)];
       for (const order of permutations(events)) {
         const store = createUsage({ home, memoryOnly: true, now: () => time });
-        for (const item of order) store.observe('claude', item);
+        for (const item of order) store.observe('claude', item, seenAt(item));
         const reading = store.applicable('claude');
         assert.deepEqual(reading.windows, [
-          { name: 'five_hour', used: 10, reset: 1700000050 },
-          { name: 'seven_day', used: 85, reset: 1700000400 }
+          { name: 'five_hour', used: 10, reset: 1700000050, at: seenAt(events[4]) },
+          { name: 'seven_day', used: 85, reset: 1700000400, at: seenAt(events[1]) }
         ]);
-        store.observe('claude', order[0]);
+        store.observe('claude', order[0], seenAt(order[0]));
         assert.deepEqual(store.applicable('claude'), reading);
       }
       const cycle = createUsage({ home, memoryOnly: true, now: () => time });
       cycle.observe('claude', weekly(85, 0));
       assert.match(cycle.weekly('claude'), /85%/);
+      time++;
       cycle.observe('claude', weekly(10, 604800));
       assert.equal(cycle.weekly('claude'), undefined);
       assert.equal(cycle.applicable('claude').windows[0].used, 10);
+      time++;
       cycle.observe('claude', weekly(20));
-      assert.deepEqual(cycle.applicable('claude').windows, [{ name: 'seven_day', used: 20, reset: null }]);
+      assert.deepEqual(cycle.applicable('claude').windows, [{ name: 'seven_day', used: 20, reset: null, at: time }]);
       ok('Claude window merges are independent of order and duplicates and honor real resets');
       time = 1700000000000;
       const memory = createUsage({ home, memoryOnly: true });

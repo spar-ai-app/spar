@@ -2376,7 +2376,8 @@ module.exports = async function testRuns(ok) {
       const savedUsage = fs.existsSync(usageFile) && fs.readFileSync(usageFile);
       const fourth = path.join(root, '.spar', 'profiles', 'claude-fourth');
       fs.mkdirSync(fourth, { mode: 0o700 });
-      require('./weekly').seed(root, 85, 'claude@third');
+      // Another subscription: a reading of the same one would be the newest for claude too.
+      require('./weekly').seed(root, 85, 'claude@third', undefined, 'red-cliff');
       const fifth = path.join(root, '.spar', 'profiles', 'claude-spare');
       fs.mkdirSync(fifth, { mode: 0o700 });
       const fresh = startClient('Caller', { FAKE_CLAUDE_ORG: '' });

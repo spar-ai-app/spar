@@ -836,7 +836,7 @@ module.exports = async function testRunEngine(ok) {
       const windows = id => savedUsage.claudeAccounts[accountId(id)].windows.map(window => [window.name, window.used]);
       assert.notEqual(accountId('claude'), accountId('claude@second'));
       assert.deepEqual(Object.keys(savedUsage.claudeAccounts).sort(), [accountId('claude'), accountId('claude@second')].sort());
-      assert.deepEqual(windows('claude'), [['five_hour', 50]]);
+      assert.deepEqual(windows('claude'), [['five_hour', 25]]);
       assert.deepEqual(windows('claude@second'), [['seven_day', 100]]);
       claudeAccount('claude', signIn);
     }
