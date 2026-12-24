@@ -1116,7 +1116,8 @@ async function badInitializeAndPassingFailure(ok) {
       const id = ++session.sent;
       session.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'initialize', params }) + '\n');
       assert.equal((await session.reply(id, 9000)).error?.code, -32602);
-      // The front goes on: a proper initialize is answered, also while every server fails.
+      // The front goes on: a ping and a proper initialize are answered, also while every server fails.
+      await session.reply(session.send('ping'), 8000);
       assert.ok((await session.hello(9000)).result, session.stderr);
       await session.close();
       assert.doesNotMatch(session.stderr, /TypeError/);
@@ -1337,8 +1338,70 @@ async function olderPassingReport(ok) {
   ok('a failure an older server reports as passing is taken as passing');
 }
 
+// Before the connection is open, what a server would refuse is refused at once, in every state.
+const refusedMessages = [
+  { id: 91, method: 'initialize' },
+  { jsonrpc: '2.0', id: {}, method: 'initialize', params: hello },
+  { jsonrpc: '2.0', id: 92, method: 'initialize' },
+  { jsonrpc: '2.0', id: 93, method: 'initialize', params: {} },
+  { jsonrpc: '2.0', id: 94, method: 'initialize', params: { protocolVersion: 3 } },
+  { jsonrpc: '2.0', id: 95, method: 'initialize', params: [] },
+  'not JSON'
+];
+
+// Sends each and gives back its answer: the one line that follows it.
+async function refusals(session) {
+  const answers = [];
+  for (const message of refusedMessages) {
+    const before = session.received.length;
+    session.child.stdin.write((typeof message === 'string' ? message : JSON.stringify(message)) + '\n');
+    for (let i = 0; i < 300 && session.received.length === before; i++) await delay(10);
+    assert.equal(session.received.length, before + 1, `no answer for ${JSON.stringify(message)}: ${session.stderr}`);
+    answers.push(session.received[before]);
+  }
+  return answers;
+}
+
+async function refusedBeforeOpen(ok) {
+  let ready;
+  await withMcp({ env: { SPAR_MCP_NO_RELOAD: '1' } }, async ({ connect }) => {
+    const session = connect();
+    ready = await refusals(session);
+    await session.close();
+  });
+  assert.deepEqual(ready.map(answer => answer.error.code), [-32600, -32600, -32602, -32602, -32602, -32602, -32700]);
+  const states = {
+    starting: { prepare: ({ edit }) => atStart(edit, gate('pass')) },
+    upgrading: { prepare: ({ edit }) => nextSchema(edit) },
+    broken: { prepare: busyUntilReleased() }
+  };
+  for (const [state, { prepare }] of Object.entries(states)) {
+    await withMcp({ prepare }, async ({ connect, open, read, advance }) => {
+      const session = connect();
+      if (state === 'broken') {
+        for (let i = 0; i < 300 && read('launches') !== '11'; i++) await delay(10);
+        await delay(1000);
+      }
+      assert.deepEqual(await refusals(session), ready, state);
+      if (state === 'broken') {
+        open('release');
+        advance(31_000);
+      }
+      assert.ok((await session.hello(9000)).result, `${state}: ${session.stderr}`);
+      const listed = await session.reply(session.send('tools/list'), 9000);
+      assert.ok(listed.result?.tools.length, `${state}: ${JSON.stringify(listed)} ${session.stderr}`);
+      for (const name of ['pass', 'migrate']) open(name);
+      await liveWorker(session);
+      // Nothing more came for the refused messages.
+      assert.equal(session.received.filter(message => !message.method).length, refusedMessages.length + session.sent, state);
+      await session.close();
+    });
+  }
+  ok('before the connection is open, what a server refuses is refused at once, and changes nothing');
+}
+
 const cases = {
-  badInitializeWhileUpgrading, errorWithoutAnyList, firstServerNotStarted, olderPassingReport, badInitializeAndPassingFailure, halfInstalledAfterStart, toldAcrossFailures, uncertainLook, refusedBeforeTheDeadline,
+  refusedBeforeOpen, badInitializeWhileUpgrading, errorWithoutAnyList, firstServerNotStarted, olderPassingReport, badInitializeAndPassingFailure, halfInstalledAfterStart, toldAcrossFailures, uncertainLook, refusedBeforeTheDeadline,
   unreportedPassingFailure, frontThatDoesNotRead, machineNames, firstStartDuringUpgrade, lookChangesNothing, firstStartWithoutTheExactList, firstStartExactlyOnce, firstStartRefusals,
   fastStartUnchanged, crashKeepsTheOtherHold, firstWorkerEndsWithOutputHeld, crashWording,
   crashesAfterRevivalPause, requestAfterExitBeforeClose, ordinaryBusyAfterUpgrade, repeatedReportsDoNotExtend, readyAfterClose,
