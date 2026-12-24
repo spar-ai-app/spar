@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Background history sync no longer stops with "database is locked" when another spar program opens or closes the hub at that moment.
 - Gemini code turns no longer fail at start with agy 1.6.3. In the version before, every one failed with "Eligibility check failed ... EOF" because spar refused the Encrypted Client Hello extension that agy sends. The failure was closed and nothing leaked. spar now accepts it for Gemini only, so it checks only the clear outer server name there. It also allows a fourth Google host, `www.googleapis.com`, where agy checks your account. That host serves Google Drive and other upload services too: see the README for the added risk. Run `spar runs probe gemini-code` again.
 - On Windows, saving usage or spending no longer fails when another spar process reads the file at that moment.
 - When the record of your paid extra usage is missing, for example because `overage.json` was removed, nothing is left and no paid turn starts until you allow a new total. Before, it became a new $5.

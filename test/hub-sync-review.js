@@ -1592,6 +1592,60 @@ async function testSyncReview(ok) {
     }]
   ];
 
+  // A worker's tick on a hub that no one else has open, while another connection takes an exclusive lock just
+  // as the worker makes its first read: what the last connection does while it closes.
+  async function lockedOpening(release, deadline) {
+    const g = group();
+    const a = g.hub('a');
+    history(a);
+    g.init(a);
+    const folder = sync.dbFolder(a);
+    g.close();
+    const prototype = require('../lib/hub/store').sqlite().prototype, exec = prototype.exec;
+    let holder, lockedAt, timer, guard;
+    prototype.exec = function (sql) {
+      if (sql.startsWith('PRAGMA busy_timeout = 0; PRAGMA foreign_keys')) {
+        prototype.exec = exec;
+        holder = new (require('../lib/hub/store').sqlite())(path.join(folder, 'spar.db'));
+        // Throws here unless the lock is really held, so the case cannot pass or fail for the wrong reason.
+        holder.exec('PRAGMA busy_timeout = 0; PRAGMA locking_mode = EXCLUSIVE; BEGIN IMMEDIATE; COMMIT');
+        lockedAt = Date.now();
+        if (release) timer = setTimeout(() => { holder.close(); holder = null; }, release);
+      }
+      return exec.call(this, sql);
+    };
+    try {
+      const hung = new Promise((_, reject) => { guard = setTimeout(() => reject(new Error('the tick did not end')), 20000); });
+      const result = await Promise.race([sync.workerTick(folder, { keystore, deadline }), hung])
+        .then(state => ({ state }), error => ({ error }));
+      assert.ok(lockedAt, 'the lock was taken');
+      return { ...result, lockedAt, ended: Date.now() };
+    } finally {
+      prototype.exec = exec;
+      clearTimeout(timer);
+      clearTimeout(guard);
+      holder?.close();
+    }
+  }
+
+  cases.push(
+    ['a worker waits for a hub that another program is just closing', async () => {
+      const { state, error, lockedAt, ended } = await lockedOpening(300, Date.now() + 60000);
+      assert.ifError(error);
+      assert.equal(state.enabled, true);
+      assert.ok(ended - lockedAt >= 250, 'the tick waited for the lock');
+    }],
+    ['a hub locked past the deadline ends the tick with the busy error, soon after the deadline', async () => {
+      const deadline = Date.now() + 3000;
+      const { error, lockedAt, ended } = await lockedOpening(0, deadline);
+      assert.equal(error?.errcode & 255, 5, String(error));
+      assert.match(error.message, /database is locked/);
+      assert.ok(ended >= deadline, `ended ${deadline - ended} ms before the deadline`);
+      // One retry step is at most 250 ms. The rest allows for a slow machine.
+      assert.ok(ended - Math.max(deadline, lockedAt) < 1250, `ended ${ended - deadline} ms after the deadline`);
+    }]
+  );
+
   const failures = [];
   try {
     for (const [name, run] of [...cases, ...workerCases]) {
