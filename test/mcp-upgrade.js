@@ -66,7 +66,8 @@ function makeInstall() {
 }
 
 // One more step for the data, held at the gate "migrate" (and then failing, if failure says so).
-function nextSchema(edit, { failure = '', hold = gate('migrate') } = {}) {
+// The empty hub the front makes to list the tools is left out: a real new hub has no step to run.
+function nextSchema(edit, { failure = '', hold = `if (!dir.includes('spar-mcp-list-')) ${gate('migrate')}` } = {}) {
   edit('lib/hub/store.js', before => {
     const bumped = before.replace(`schemaVersion = ${schemaVersion}`, `schemaVersion = ${schemaVersion + 1}`);
     assert.notEqual(bumped, before, 'the schema version was not found');
@@ -355,6 +356,30 @@ async function upgradePastTheLimit(ok) {
   ok('spar mcp stops an upgrade past the upper limit once and does not repeat it');
 }
 
+// The old worker ends while the new one is upgrading, and the upgrade then runs past its limit.
+async function oldWorkerGoneAndPastTheLimit(ok) {
+  await withMcp({ env: { SPAR_MCP_UPGRADE_MS: '2500' } }, async ({ connect, read, edit }) => {
+    const session = connect();
+    await session.hello();
+    const old = await session.pid();
+    nextSchema(edit);
+    atStart(edit, "require('node:fs').appendFileSync(process.env.FIXTURE_GATE + '.launches', '1');");
+    await session.pid();
+    assert.equal(await session.pid(), old);
+    process.kill(old, 'SIGKILL');
+    await delay(300);
+    assert.equal(await session.text(session.tool('spar_fixture_pid')), upgradingText);
+    await delay(3500);
+    assert.match(await session.text(session.tool('spar_fixture_pid')), /Restart the app/);
+    assert.match(session.stderr, /still updating its data/);
+    await delay(500);
+    assert.equal(read('launches'), '1', 'the upgrade was started and cut short again');
+    session.answeredOnce();
+    await session.close();
+  });
+  ok('an upgrade stopped at the limit is not started again when the old worker is gone too');
+}
+
 // The client starts spar mcp right after an update: there is no old worker to answer.
 async function firstStartUpgrade(ok) {
   await withMcp({ prepare: ({ edit }) => nextSchema(edit) }, async ({ connect, open, version }) => {
@@ -365,7 +390,7 @@ async function firstStartUpgrade(ok) {
     assert.equal(hello.result.serverInfo.name, 'spar');
     assert.equal(hello.result.capabilities.tools.listChanged, true);
     const listed = (await session.request('tools/list')).result.tools.map(tool => tool.name);
-    for (const name of ['spar_list_projects', 'spar_save_conversation', 'spar_run', 'spar_fixture_pid']) {
+    for (const name of ['spar_list_projects', 'spar_search_history', 'spar_run', 'spar_fixture_pid']) {
       assert.ok(listed.includes(name), name);
     }
     assert.deepEqual((await session.request('ping')).result, {});
@@ -390,6 +415,8 @@ async function firstStartUpgrade(ok) {
       }
       assert.ok(JSON.parse(text).pid, text);
       assert.equal(each.changes(), 1);
+      // What the front listed by itself is what the server lists.
+      assert.deepEqual((await each.request('tools/list')).result.tools.map(tool => tool.name), listed);
       assert.doesNotMatch(each.stderr, /did not start/);
       each.answeredOnce();
       await each.close();
@@ -427,7 +454,8 @@ async function firstStartHang(ok) {
 
 const cases = {
   upgradeWhileOldServes, writeAtTheSwitch, runBegunDuringUpgrade, hangIsStoppedAndTriedAgain,
-  failureIsBoundedAndSaidOnce, upgradePastTheLimit, firstStartUpgrade, firstStartHang
+  failureIsBoundedAndSaidOnce, upgradePastTheLimit, oldWorkerGoneAndPastTheLimit,
+  firstStartUpgrade, firstStartHang
 };
 module.exports = async function testMcpUpgrade(ok = console.log) {
   for (const run of Object.values(cases)) await run(ok);
