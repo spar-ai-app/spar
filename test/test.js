@@ -484,6 +484,7 @@ check('player-env', () => {
   inventory();
   assert.throws(() => inventory(source => source.replace('spawn(plan.command, plan.args, plan.options)', 'spawn(file, args, {})')), /unclassified spawn/);
   assert.throws(() => inventory(source => source.replace('spawn(plan.command, plan.args, plan.options)', 'spawn(plan.command, plan.args, {})')), /player options/);
+  assert.throws(() => inventory(source => source.replace("serialization: 'advanced', windowsHide: true });", "serialization: 'advanced', windowsHide: true, env: {} });")), /own process options/);
   require('./player-env').directProbe();
   require('./player-env').regressions();
   const { spawnPlan } = require('../lib/run');

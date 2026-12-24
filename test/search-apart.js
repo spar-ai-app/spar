@@ -726,7 +726,7 @@ function desktop(args, env) {
     ok('with no history no search process is started');
 
     // Readable rows are worked out once per search: the same answers, far fewer rule checks.
-    await point('a search that starts from the readable rows answers as asking every match did', () => {
+    await point('a search that starts from the readable rows answers as asking every match did', async () => {
       const made = path.join(root, 'made-up');
       const readable = require('./search-readable');
       const accounts = readable.build(made, 3000);
@@ -735,6 +735,7 @@ function desktop(args, env) {
       readable.unindexed(made, accounts);
       readable.full(made);
       readable.scoped(made, accounts);
+      await readable.masked(made, accounts);
     });
     assert.deepEqual(failures, []);
   } finally {
