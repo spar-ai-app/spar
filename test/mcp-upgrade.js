@@ -1383,6 +1383,10 @@ async function refusedBeforeOpen(ok) {
         await delay(1000);
       }
       assert.deepEqual(await refusals(session), ready, state);
+      // What a server takes on passes: a ping with a string or a null id, and a notification.
+      for (const message of [{ id: 'early', method: 'ping' }, { id: null, method: 'ping' }, { method: 'notifications/made-up' }]) {
+        session.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+      }
       if (state === 'broken') {
         open('release');
         advance(31_000);
@@ -1393,15 +1397,44 @@ async function refusedBeforeOpen(ok) {
       for (const name of ['pass', 'migrate']) open(name);
       await liveWorker(session);
       // Nothing more came for the refused messages.
-      assert.equal(session.received.filter(message => !message.method).length, refusedMessages.length + session.sent, state);
+      assert.equal(session.received.filter(message => !message.method).length, refusedMessages.length + 2 + session.sent, state);
+      for (const id of ['early', null]) {
+        const found = session.received.filter(message => message.id === id && !(message.error?.code < -32000 && message.error.code !== -32603));
+        assert.equal(found.length, 1, `${state}: ping ${id}: ${JSON.stringify(session.received.filter(message => message.id === id))}`);
+        if (state !== 'broken') assert.deepEqual(found[0].result, {}, state);
+      }
       await session.close();
     });
   }
   ok('before the connection is open, what a server refuses is refused at once, and changes nothing');
 }
 
+// A line that would be refused is refused when it arrives, also behind a request that waits.
+async function refusedBehindAWaitingRequest(ok) {
+  await withMcp({ prepare: ({ edit }) => nextSchema(edit) }, async ({ connect, open }) => {
+    const session = connect();
+    const started = session.send('initialize', hello);
+    const listed = session.send('tools/list');
+    const bad = [{ id: 81, method: 'ping', params: [] }, { id: 82, method: 'tools/list', params: [] }, { id: {}, method: 'tools/list' }];
+    for (const message of bad) session.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+    await delay(2000);
+    assert.deepEqual(session.received.map(message => [message.id, message.error?.code]),
+      [[81, -32602], [82, -32602], [null, -32600]], session.stderr);
+    await session.reply(started, 9000);
+    assert.ok((await session.reply(listed, 9000)).result.tools.length);
+    session.send('notifications/initialized', {}, null);
+    open('migrate');
+    await liveWorker(session);
+    await delay(500);
+    assert.equal(session.changes(), 0);
+    assert.equal(session.received.filter(message => !message.method).length, bad.length + session.sent);
+    await session.close();
+  });
+  ok('a line a server would refuse is refused at once behind a waiting request, which is still answered');
+}
+
 const cases = {
-  refusedBeforeOpen, badInitializeWhileUpgrading, errorWithoutAnyList, firstServerNotStarted, olderPassingReport, badInitializeAndPassingFailure, halfInstalledAfterStart, toldAcrossFailures, uncertainLook, refusedBeforeTheDeadline,
+  refusedBehindAWaitingRequest, refusedBeforeOpen, badInitializeWhileUpgrading, errorWithoutAnyList, firstServerNotStarted, olderPassingReport, badInitializeAndPassingFailure, halfInstalledAfterStart, toldAcrossFailures, uncertainLook, refusedBeforeTheDeadline,
   unreportedPassingFailure, frontThatDoesNotRead, machineNames, firstStartDuringUpgrade, lookChangesNothing, firstStartWithoutTheExactList, firstStartExactlyOnce, firstStartRefusals,
   fastStartUnchanged, crashKeepsTheOtherHold, firstWorkerEndsWithOutputHeld, crashWording,
   crashesAfterRevivalPause, requestAfterExitBeforeClose, ordinaryBusyAfterUpgrade, repeatedReportsDoNotExtend, readyAfterClose,
