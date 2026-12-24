@@ -146,6 +146,7 @@ process.stdin.on('end', async () => {
     const pause = require('node:timers/promises').setTimeout;
     fs.writeFileSync(path.join(state, 'live-pid'), String(process.pid));
     for (const event of live.events) { fs.writeSync(1, JSON.stringify(event) + '\n'); await pause(30); }
+    fs.writeFileSync(path.join(state, 'live-said'), ''); // the events are written
     const message = live.events.find(e => e.type === 'item.completed' && e.item?.type === 'agent_message');
     if (message && args.includes('-o')) fs.writeFileSync(args[args.indexOf('-o') + 1], message.item.text);
     await pause(live.wait || 0);

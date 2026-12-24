@@ -278,7 +278,7 @@ With a number of days set, `spar mcp` and `spar remote start` remove older runs 
 
 - runs that are running or waiting to start,
 - matches you started in a terminal, imported chats, memory and checkpoints,
-- a run that another record still points to: a memory or checkpoint made from it or naming the ID of the run or of one of its messages, a plan that is waiting to start and names it, imported history, or any other table with a reference to it,
+- a run that another record still points to: a memory or checkpoint made from it or naming the ID of the run or of one of its messages, a waiting or running plan that names it, imported history, or any other table with a reference to it,
 - runs that a connector run guard still counts, if you set a guard window longer than the days you keep.
 
 Each run goes in one short step with a rest after it. If another process is using the hub, the clean-up waits and lets it go first. A clean-up that is cut off never leaves half a run, and a later one finishes it. While hub sync with another computer is set up, even if it is turned off, the command refuses to switch this on and no run is cleaned up, because a memory or checkpoint made there could be lost; run `spar hub sync leave` on this computer first. The setting itself is not synced, so each computer cleans up only the runs that started on it. See [What deleting means](#what-deleting-means) for copies that can remain in backups.

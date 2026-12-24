@@ -482,7 +482,8 @@ function computers(dir) {
       sync.configure(pc, shared, { group, key, keystore });
       tick(mac); tick(pc); tick(mac);
     },
-    settle() { for (let i = 0; i < 3; i++) { tick(mac); tick(pc); } }
+    settle() { for (let i = 0; i < 3; i++) { tick(mac); tick(pc); } },
+    rejoin(db) { sync.configure(db, shared, { group, key, keystore }); }
   };
 }
 
@@ -592,6 +593,14 @@ async function testSync(root, ok) {
     two.tick(mac);
     assert.equal(present(mac, id), false);
     assert.equal(copyOf(pc, id), copy);
+    assert.deepEqual(links(pc), { memory: copy, checkpoint: copy });
+    // Back in the same group, nothing is taken from the other computer. Its sync from this one can stall
+    // (SYNC-REJOIN-STALLS, also without a clean-up), so only that nothing is lost is checked.
+    two.rejoin(mac);
+    for (let round = 0; round < 3; round++) {
+      for (const db of [mac, pc]) { try { two.tick(db); } catch { /* the known stall */ } }
+    }
+    assert.equal(copyOf(pc, id), copy, 'the other computer keeps its copy');
     assert.deepEqual(links(pc), { memory: copy, checkpoint: copy });
   } finally { mac.close(); pc.close(); }
   ok('after sync is removed the clean-up works again and touches no other computer');

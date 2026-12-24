@@ -1523,9 +1523,9 @@ async function matchWithHistory(o, task, piped) {
     } else if (!o.quiet) ui.say(`  Interrupted after ${Math.round((endedAt - startedAt) / 1000)}s`);
     // A stopped player alone keeps its newest text. Without --stream none of it is printed yet.
     const newest = o.answer?.held();
-    if (newest) o.answer.finish(newest);
+    if (newest) o.answer.finish(newest, true);
     const text = o.answer?.text();
-    if (text && !o.stream && !process.stdout.destroyed && !process.stdout.errored) process.stdout.write(forTerminal(text) + '\n');
+    if (text && !o.stream && !process.stdout.destroyed && !process.stdout.errored) writeWhole(forTerminal(text) + '\n');
     if (text) ui.say(`  ${unfinished}`);
     finish(endedAt);
     hangup.exit(code);
@@ -1868,6 +1868,20 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   // A match spar stopped for safety (disallowed config, a branch switch, .git/hooks changed), or one
   // where no turn finished, exits with an error.
   return res.refused || !res.turns || (o.localAgents && res.ended === 'error') ? 1 : 0;
+}
+
+// Writes to stdout before the process is ended. A full pipe can be non-blocking (Linux), and what a stream
+// still holds is lost at the end. A reader that takes nothing for 5 seconds ends the wait.
+function writeWhole(text) {
+  const bytes = Buffer.from(text), pause = new Int32Array(new SharedArrayBuffer(4));
+  let at = 0;
+  for (let last = Date.now(); at < bytes.length && Date.now() - last < 5000;) {
+    try { at += require('fs').writeSync(1, bytes, at); last = Date.now(); }
+    catch (error) {
+      if (error.code !== 'EAGAIN') return; // nobody reads any more
+      Atomics.wait(pause, 0, 0, 20);
+    }
+  }
 }
 
 // A terminal gets the filtered answer, tabs kept. A file or a pipe gets it exactly.
