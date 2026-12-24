@@ -1116,8 +1116,8 @@ async function badInitializeAndPassingFailure(ok) {
       const id = ++session.sent;
       session.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'initialize', params }) + '\n');
       assert.equal((await session.reply(id, 9000)).error?.code, -32602);
-      // The front goes on: the next request is answered too.
-      await session.reply(session.send('ping'), 8000);
+      // The front goes on: a proper initialize is answered, also while every server fails.
+      assert.ok((await session.hello(9000)).result, session.stderr);
       await session.close();
       assert.doesNotMatch(session.stderr, /TypeError/);
     }
@@ -1260,8 +1260,85 @@ async function machineNames(ok) {
   ok('with --machine the early list is the list of the server');
 }
 
+// A malformed initialize is answered once, also when the server lives and is ready only later.
+async function badInitializeWhileUpgrading(ok) {
+  await withMcp({ prepare: ({ edit }) => nextSchema(edit) }, async ({ connect, open }) => {
+    const session = connect();
+    const bad = ++session.sent;
+    session.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: bad, method: 'initialize', params: {} }) + '\n');
+    assert.equal((await session.reply(bad, 9000)).error?.code, -32602);
+    assert.ok((await session.hello(9000)).result);
+    open('migrate');
+    await liveWorker(session);
+    session.answeredOnce();
+    await session.close();
+  });
+  ok('a malformed initialize has one answer, also when the server is ready later');
+}
+
+// Neither an early list nor one of its own: the client gets an error, and hears of the list once it is there.
+async function errorWithoutAnyList(ok) {
+  await withMcp({ prepare: ({ edit }) => atStart(edit, gate('pass')) }, async ({ connect, open, root }) => {
+    const none = path.join(root, 'none.js');
+    fs.writeFileSync(none, `if (process.env.SPAR_MCP_WORKER !== '1') {
+      const Module = require('node:module');
+      const load = Module._load;
+      Module._load = function (request, ...rest) {
+        if (request === './mcp') throw new SyntaxError('made-up half install');
+        return load.call(this, request, ...rest);
+      };
+    }`);
+    const session = connect({ preload: [none] });
+    await session.hello(9000);
+    assert.match((await session.reply(session.send('tools/list'))).error?.message ?? '', /upgrading/);
+    open('pass');
+    await delay(2000);
+    assert.equal(session.changes(), 1, session.stderr);
+    await session.close();
+  });
+  ok('after an error for want of any list, the client hears once that there is one');
+}
+
+// The first server cannot be started at all.
+async function firstServerNotStarted(ok) {
+  await withMcp({}, async ({ connect, root }) => {
+    const missing = path.join(root, 'missing.js');
+    fs.writeFileSync(missing, `if (process.env.SPAR_MCP_WORKER !== '1') {
+      const processes = require('node:child_process');
+      const spawn = processes.spawn;
+      let started = 0;
+      processes.spawn = (file, ...rest) => spawn(started++ ? file : file + '-missing', ...rest);
+    }`);
+    const session = connect({ preload: [missing] });
+    assert.ok((await session.hello(9000)).result, session.stderr);
+    await liveWorker(session);
+    session.answeredOnce();
+    await session.close();
+  });
+  ok('a server that could not be started is tried again, and the connector stays');
+}
+
+// A worker from older files says that its failure may pass.
+async function olderPassingReport(ok) {
+  const prepare = ({ edit }) => atStart(edit, `{ const fs = require('node:fs');
+    if (!fs.existsSync(process.env.FIXTURE_GATE + '.failed')) {
+      fs.writeFileSync(process.env.FIXTURE_GATE + '.failed', '');
+      process.send({ type: 'refused', passing: true, reason: 'made-up busy' });
+      process.disconnect();
+      throw new Error('made-up busy');
+    } }`);
+  await withMcp({ prepare }, async ({ connect }) => {
+    const session = connect();
+    assert.ok((await session.hello(9000)).result, session.stderr);
+    await liveWorker(session);
+    session.answeredOnce();
+    await session.close();
+  });
+  ok('a failure an older server reports as passing is taken as passing');
+}
+
 const cases = {
-  badInitializeAndPassingFailure, halfInstalledAfterStart, toldAcrossFailures, uncertainLook, refusedBeforeTheDeadline,
+  badInitializeWhileUpgrading, errorWithoutAnyList, firstServerNotStarted, olderPassingReport, badInitializeAndPassingFailure, halfInstalledAfterStart, toldAcrossFailures, uncertainLook, refusedBeforeTheDeadline,
   unreportedPassingFailure, frontThatDoesNotRead, machineNames, firstStartDuringUpgrade, lookChangesNothing, firstStartWithoutTheExactList, firstStartExactlyOnce, firstStartRefusals,
   fastStartUnchanged, crashKeepsTheOtherHold, firstWorkerEndsWithOutputHeld, crashWording,
   crashesAfterRevivalPause, requestAfterExitBeforeClose, ordinaryBusyAfterUpgrade, repeatedReportsDoNotExtend, readyAfterClose,
