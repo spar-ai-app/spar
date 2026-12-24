@@ -846,6 +846,69 @@ module.exports = function testRedact(ok) {
     assert.deepEqual(redactBytes(redactor({ env: {} }), encode(table)), encode(table.replace('Summer2024', MARK)));
   });
 
+  ok.check('more option names, names that end in a short password word, and a later PowerShell table', () => {
+    const value = 'Qx7' + 'made-up' + '93Lm';
+    const redact = redactor({ env: {} });
+    const hidden = text => assert.ok(!redact(text).includes(value), text + ' => ' + redact(text));
+    for (const option of ['--secret-key', '--secret_key', '--access-key', '--access_key', '--private-key', '--private_key',
+      '--api-secret', '--api_secret', '--auth-token', '--auth_token', '--pass', '--db_pass', '--user_pw', '--client-secret']) {
+      for (const text of [`tool ${option} ${value}`, `tool ${option}=${value}`, `tool ${option} "${value}" --verbose`]) hidden(text);
+    }
+    for (const name of ['DB_PASS', 'db_pass', 'Db_Pass', 'user_pw', 'USER_PW', 'ADMIN_PWD', 'ROOT_PASSWD', 'KEY_PASSPHRASE']) {
+      for (const text of [`${name}=${value}`, `export ${name}="${value}"`, `${name}: ${value}`, `  ${name.toLowerCase()}: ${value}`,
+        `docker run -e ${name}=${value} image`, `the log said ${name}: ${value} and stopped`, JSON.stringify({ [name]: value }),
+        'sent ' + JSON.stringify(JSON.stringify({ [name]: value }))]) hidden(text);
+    }
+    const table = (rows, end = '\n') => ['Name                           Value', '----                           -----', ...rows, ''].join(end);
+    const row = 'DB_PASSWORD                    ' + value;
+    const path = 'PATH                           C:\\bin';
+    for (const end of ['\n', '\r\n']) {
+      const listed = table([row, path], end);
+      for (const text of [listed, 'hello' + end + listed, 'hello' + end + end + '  ' + listed + end + 'done',
+        listed + end + 'and on the other computer:' + end + listed, listed + listed]) {
+        hidden(text);
+        assert.ok(redact(text).includes(path), redact(text));
+      }
+      // The table ends at a blank line or at the first line that is no row.
+      for (const stop of ['', '- a note']) {
+        const after = 'hello' + end + table([path, stop, 'DB_PASSWORD   is set on the server'], end);
+        assert.equal(redact(after), after);
+      }
+    }
+    for (const text of ['compass=north_west_1', 'bypass=enabled12345', 'passed=Summer2024x', 'pass: 12', '12 pass: 0 fail',
+      'tool --pass-through output.txt', 'tool --bypass cache12345', 'tests_pass: 12', 'all_pass: true', 'first_pass: completed',
+      'the second_pass: finished cleanly', 'INIT_PWD=/home/demo/project', 'the compass: north_west_1', 'a surpass=Value12345',
+      'Name the file and its Value in one line', 'hello\nName   Value\nno dashes here']) {
+      assert.equal(redact(text), text, text);
+    }
+    // A password that is one plain word is still one.
+    for (const text of ['DB_PASS=sunflowers', 'DB_PASS: sunflowers', 'the log said user_pw: sunflowers']) {
+      assert.ok(!redact(text).includes('sunflowers'), text);
+    }
+  });
+
+  ok.check('the new names and tables stay linear on long input', () => {
+    const redact = redactor({ env: {} });
+    const took = text => {
+      const begun = process.cpuUsage();
+      redact(text);
+      const { user, system } = process.cpuUsage(begun);
+      return (user + system) / 1000;
+    };
+    const table = 'Name    Value\n----    -----\n';
+    for (const [label, text] of [
+      ['one long line of names', 'a_pass_pw_pass='.repeat(20_000) + ' x_pw: '.repeat(20_000)],
+      ['one long line of spaces', 'Name' + ' '.repeat(500_000) + 'Valu'],
+      ['one long option line', 'tool ' + '--secret-key --db_pass '.repeat(20_000)],
+      ['a long text of headings', 'hello\n' + table.repeat(10_000)],
+      ['a long text of rows', 'hello\n' + table + 'MODE    normal\n'.repeat(40_000)],
+      ['a long text of blank lines', '\n'.repeat(500_000) + 'Name x']
+    ]) {
+      const ms = took(text);
+      assert.ok(ms < 8000, `${label} took ${ms} ms`);
+    }
+  });
+
   // Second review of 4 Dec 2026: five findings, then the same two problems in the other patterns.
   const basic = 'Basic ' + 'QWIz'.repeat(4);
   const within = (limit, text) => {
