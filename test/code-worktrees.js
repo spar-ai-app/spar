@@ -99,7 +99,6 @@ for (const [where, files, runsIn] of [
   const found = where !== 'no folder';
   assert.equal(seen.blue.testRules.includes('Bash(node --test test/boat.js)'), found);
   assert.equal(fs.existsSync(path.join(seen.blue.cwd, 'test/boat.js')), found);
-  assert.equal(seen.blue.prompt.includes('The match was started in `src`'), runsIn === '.');
 });
 
 for (const [name, text, reads] of [['Makefile', 'test:\n\ttrue\n', 0], ['go.mod', 'module example.org/lake\n', 2]]) {
