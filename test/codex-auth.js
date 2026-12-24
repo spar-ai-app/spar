@@ -181,14 +181,31 @@ if (process.platform !== 'win32') require(path.join(lib, 'players')).privateWind
 fs.symlinkSync = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); };
 Object.defineProperty(process, 'platform', { value: 'win32' });
 const copy = path.join(home, 'auth.json');
+// Codex counts as stopped once a call of killRunning has returned. Its process ID would not show that:
+// a killed child that is not reaped yet still looks alive on Mac and Linux.
+const run = require(path.join(lib, 'run'));
+const { killRunning } = run;
+let stopped = false;
+run.killRunning = () => { killRunning(); stopped = true; };
+// Whether Codex was stopped at the first save and at the first deletion, and how often each was done. A
+// give-back ends with the deletion of the copy, so a completed deletion of the copy counts one.
+let savedAfter, deletedAfter, saves = 0, returns = 0;
+const rename = fs.renameSync;
+fs.renameSync = (from, to) => {
+  const saving = to === fs.realpathSync(path.join(account, 'auth.json'));
+  if (saving) savedAfter ??= stopped;
+  rename(from, to);
+  if (saving) saves++;
+};
 // Record every deletion of the copy: Codex writes it again, so finding the file proves nothing.
 let removals = 0, refused = false;
 const remove = fs.rmSync;
 fs.rmSync = (file, options) => {
-  if (file === copy || file === home) removals++;
+  if (file === copy || file === home) { removals++; deletedAfter ??= stopped; }
   // On the way out, Windows refuses the first deletion of the folder for a moment.
   if (file === home && !refused) { refused = true; throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' }); }
-  return remove(file, options);
+  remove(file, options);
+  if (file === copy) returns++;
 };
 // Another part of spar that handles the signal and gives the copy back once its turn has stopped.
 if (owner === 'owner') process.on(signal, () => {
@@ -196,7 +213,7 @@ if (owner === 'owner') process.on(signal, () => {
   setImmediate(() => {
   const untouched = early === 0 && removals === 0;
   process.kill(Number(fs.readFileSync(pidFile)), 0);
-  require(path.join(lib, 'run')).killRunning();
+  run.killRunning();
   // Looked at once Codex has stopped: Windows can hide a file for a moment while it is being replaced.
   const kept = untouched && fs.existsSync(copy);
   returnCodexAuth(home);
@@ -207,6 +224,9 @@ if (owner === 'owner') process.on(signal, () => {
   });
 });
 codexConnectorHome(home, account);
+// Added after the sign-in code's own exit listener, so it runs once that has given back what was left.
+process.on('exit', () => fs.writeSync(1, 'stopped-before-save=' + savedAfter + ' stopped-before-delete=' + deletedAfter +
+  ' saves=' + saves + ' returns=' + returns + '\\n'));
 // What a Codex stopped while saving can leave behind.
 fs.writeFileSync(path.join(home, 'auth.json.partial'), refreshed);
 // The launch is given: by name, Windows would look for this program on PATH with an extension added.
@@ -256,6 +276,9 @@ function ended(signal, owner) {
   assert.ok(!fs.existsSync(path.join(home, 'auth.json')), 'no copy is left\n' + seen);
   if (owner === 'alone') assert.ok(!fs.existsSync(home), 'nothing of the private home is left\n' + seen);
   assert.equal(fs.readFileSync(auth, 'utf8'), signIn('owner', 2), 'the refresh is saved\n' + seen);
+  assert.match(result.output, /stopped-before-save=true stopped-before-delete=true /, 'Codex is stopped first\n' + seen);
+  assert.match(result.output, / saves=1 returns=1\b/, 'the copy is given back once\n' + seen);
+  assert.equal(read(pidFile + '.error'), '', 'Codex was stopped, it did not fail\n' + seen);
   return { ...result, seen };
 }
 
