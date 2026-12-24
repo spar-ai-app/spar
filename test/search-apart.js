@@ -46,7 +46,11 @@ async function idle() {
   searchProcess.settings.execPath = process.execPath;
   searchProcess.settings.ms = 10_000;
   for (;;) {
-    try { return void await searchProcess.apart(idle.db, idle.job); }
+    // The slot is freed just after the answer, so give that one more turn.
+    try {
+      await searchProcess.apart(idle.db, idle.job);
+      return new Promise(setImmediate);
+    }
     catch (error) { if (error.message !== searchProcess.busy) throw error; await delay(20); }
   }
 }
@@ -286,9 +290,17 @@ function desktop(args, env) {
     assert.ok(found.items.length && found.items.every(item => item.project === 'Garden' && item.excerpt.includes('marigold')));
     assert.ok((await player.tool('search_memory', query)).result.items.length);
     const key = 'sk-ant-api03-' + 'q'.repeat(80);
-    db.prepare("UPDATE conversations SET title = ? WHERE id = 'garden-1'").run('Key ' + key);
-    assert.ok(!JSON.stringify(await player.tool('search_history', query)).includes(key));
-    db.prepare("UPDATE conversations SET title = 'Title garden-1' WHERE id = 'garden-1'").run();
+    const hit = (await player.tool('search_history', query)).result.items[0].conversation_id;
+    // A new title takes the chat's release away, so release it again.
+    const retitle = title => {
+      db.prepare('UPDATE conversations SET title = ? WHERE id = ?').run(title, hit);
+      db.prepare('INSERT OR REPLACE INTO history_trust VALUES (?, ?, ?)').run(hit, 'synthetic', 'released');
+    };
+    retitle('Key ' + key);
+    const titled = (await player.tool('search_history', query)).result;
+    assert.ok(!JSON.stringify(titled).includes(key));
+    assert.equal(titled.items.find(item => item.conversation_id === hit)?.conversation, 'Key [redacted]');
+    retitle('Title ' + hit);
     await player.end();
     ok('a recall server searches apart and stays on its one project');
 
@@ -339,6 +351,8 @@ function desktop(args, env) {
         PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH });
       await runs.ready();
       const plan = () => runs.tool('plan_run', { project: 'Garden', task: 'marigold garden notes', players: ['claude', 'claude@second'], turns: 2, recall: true });
+      // This test starts the same task more often than the loop guard allows.
+      require('../lib/hub/run-guards').configure(db, ['loop', '50']);
       const ended = async id => {
         for (let i = 0; i < 20; i++) {
           if ((await runs.tool('get_run', { run_id: id, wait_seconds: 50, progress: false })).status !== 'running') return;
@@ -369,6 +383,39 @@ function desktop(args, env) {
           assert.ok(!sent.includes('marigold notes garden-') && !sent.includes('marigold fact'), 'old recalled text reached a player');
         }
       });
+      const prompts = () => fs.readdirSync(root).filter(name => /^prompt-\d+\.md$/.test(name));
+      const sentSince = before => prompts().filter(name => !before.includes(name)).map(name => fs.readFileSync(path.join(root, name), 'utf8')).join('\n');
+      const quoted = /marigold (notes garden-|fact)/;
+      await point('a good brief is kept and reaches the player', async () => {
+        const mine = await plan();
+        const before = prompts();
+        open();
+        const started = await runs.tool('start_run', { plan_id: mine.plan_id, progress: false });
+        assert.ok(started.run_id, JSON.stringify(started));
+        await ended(started.run_id);
+        assert.ok(started.notices.some(notice => notice.startsWith('Used ')), JSON.stringify(started.notices));
+        assert.match(sentSince(before), quoted);
+      });
+      const unfiled = () => db.prepare('INSERT INTO access_grants VALUES (?, NULL, ?)').run(reader, date);
+      const filed = () => db.prepare('DELETE FROM access_grants WHERE provider_account_id = ? AND project_id IS NULL').run(reader);
+      for (const [name, prepare, change] of [['widened', filed, unfiled], ['narrowed', unfiled, filed]]) {
+        await point(`a scope that ${name} while the brief was built drops it and the run still starts`, async () => {
+          prepare();
+          const mine = await plan();
+          const before = prompts();
+          closed();
+          const starting = runs.tool('start_run', { plan_id: mine.plan_id, progress: false });
+          await blocked();
+          change();
+          open();
+          const started = await starting;
+          assert.ok(started.run_id, JSON.stringify(started));
+          await ended(started.run_id);
+          assert.ok(started.notices.includes(recall.droppedNotice), JSON.stringify(started.notices));
+          assert.doesNotMatch(sentSince(before), quoted);
+        });
+        filed();
+      }
       closed();
       const begun = await runs.tool('start_run', { plan_id: planned.plan_id, progress: false });
       assert.ok(begun.run_id, JSON.stringify(begun));
@@ -479,6 +526,57 @@ function desktop(args, env) {
       busyFor(2500);
       assert.equal(await late, searchProcess.timedOut);
     });
+    await point('a slow next search does not time out the finished one', async () => {
+      searchProcess.settings.ms = 2000;
+      closed();
+      const first = ends(run());
+      await blocked();
+      const second = ends(searchProcess.apart({ prepare: sql => { busyFor(1500); return db.prepare(sql); } }, job));
+      open();
+      assert.equal(await first, 'answered');
+      await second;
+    });
+    await point('a search whose preparation used up the limit starts no process', async () => {
+      const { ChildProcess } = require('node:child_process');
+      const spawn = ChildProcess.prototype.spawn;
+      let started = 0;
+      ChildProcess.prototype.spawn = function (...args) { started++; return spawn.apply(this, args); };
+      try {
+        searchProcess.settings.ms = 400;
+        assert.equal(await ends(searchProcess.apart({ prepare: sql => { busyFor(500); return db.prepare(sql); } }, job)), searchProcess.timedOut);
+        assert.equal(started, 0);
+      } finally { ChildProcess.prototype.spawn = spawn; }
+    });
+    const { DatabaseSync } = require('node:sqlite');
+    const prepare = DatabaseSync.prototype.prepare;
+    const patched = async (patch, work) => {
+      DatabaseSync.prototype.prepare = function (sql) { patch(); return prepare.call(this, sql); };
+      try { return await work(); } finally { DatabaseSync.prototype.prepare = prepare; }
+    };
+    await point('the terminal limit counts from the start, before the hub is first opened', async () => {
+      searchProcess.settings.ms = 3000;
+      open();
+      let slowed = false;
+      const late = await patched(() => { if (!slowed) busyFor(3200); slowed = true; }, () => recall.prepareRecallLimited(two));
+      assert.deepEqual([late.body, late.timedOut], ['', true]);
+    });
+    await point('a brief that was left out is not checked again', async () => {
+      searchProcess.settings.ms = 1000;
+      closed();
+      const skipped = await recall.prepareRecallLimited(two);
+      assert.equal(skipped.timedOut, true);
+      let reads = 0;
+      await patched(() => { reads++; throw new Error('unreadable'); }, () => assert.equal(skipped.recheck(), false));
+      assert.equal(reads, 0);
+    });
+    await point('a hub that cannot be read at the last check drops the brief and lets the match go on', async () => {
+      searchProcess.settings.ms = 10_000;
+      open();
+      const kept = await recall.prepareRecallLimited(two);
+      assert.ok(kept.body.includes('marigold'));
+      await patched(() => { throw new Error('unreadable'); }, () => assert.equal(kept.recheck(), true));
+      assert.deepEqual([kept.body, kept.dropped], ['', true]);
+    });
     await point('a child that cannot start frees only its own slot', async () => {
       searchProcess.settings.execPath = path.join(root, 'no-node-here');
       const failing = ends(run());
@@ -495,7 +593,6 @@ function desktop(args, env) {
       await Promise.all(others);
     });
     await point('an empty file name is refused', async () => {
-      const { DatabaseSync } = require('node:sqlite');
       const memory = new DatabaseSync(':memory:');
       assert.match(await ends(searchProcess.apart(memory, job)), /needs a hub file/);
       memory.close();
