@@ -4,6 +4,7 @@
 
 - A running `spar remote start` picks up an update whole: the new sign-in handler loads every file it needs from the new install, and says why if it cannot. An update that needs a long data upgrade is let finish, and a new version that did not start is tried again by itself.
 - A remote connector that is already running needs one restart to get this, because the old handling is in its running process.
+- The desktop connector (`spar mcp`) no longer stops a new version in the middle of a data upgrade. The running one answers meanwhile, a new version that did not start is tried again by itself, and right after an update the connector connects at once and says that spar is upgrading your history until it is ready. Restart each app that is already running once to get this.
 - On Windows, stopping a match now waits for every process of the turn to end before spar puts files back.
 - On Windows, `spar history import` could refuse a file although it was fine.
 - Background history sync no longer stops with "database is locked" when another spar program opens or closes the hub at that moment.
