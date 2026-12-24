@@ -937,6 +937,42 @@ async function cutLineIsDropped(ok) {
   ok('a line cut off by the size limit is dropped whole, and later lines are shown');
 }
 
+// A candidate becomes the current worker in the middle of a cut line: the rest of that line stays dropped.
+async function cutLineAcrossPromotion(ok) {
+  const rest = 'Ab3'.repeat(20);
+  for (const [name, before, after, expected] of [
+    ['cut line', ['x'.repeat(20_000) + 'sk-ant-made-up-'], ['w'.repeat(40), rest + '\nError: a made-up later line\n'],
+      ['Error: a made-up later line\n']],
+    ['no cut line', [], ['a made-up part of a line', ' and its end\n'], ['a made-up part of a line', ' and its end\n']]
+  ]) {
+    const { root, install } = makeInstall();
+    const workers = fakeWorkers(number => number > 1 ? 'hang' : 'ready');
+    await withFront(workers.spawn, { SPAR_REMOTE_CHECK_MS: '0' }, async ({ createRemoteFront }) => {
+      const { options, logs, details, db } = frontOptions(root, install);
+      const front = createRemoteFront(options);
+      try {
+        await front.start();
+        edit(install, 'lib/hub/quarantine.js', append('// made-up update'));
+        await front.checkNow();
+        const reload = front.checkNow();
+        for (let waited = 0; workers.children.length < 2 && waited < 2000; waited += 10) await delay(10);
+        const next = workers.children[1];
+        for (const chunk of before) next.stderr.emit('data', chunk);
+        next.emit('message', { type: 'ready', version: '1.0.0', pid: next.pid, tracksWork: true });
+        await reload;
+        assert.equal(front.generation, 2, logs.join('\n'));
+        for (const chunk of after) next.stderr.emit('data', chunk);
+        assert.deepEqual(details, expected, name);
+      } finally {
+        await front.stop();
+        db.close();
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+  }
+  ok('a worker that takes over in the middle of a cut line shows none of the rest of it');
+}
+
 // The swap is done before anything is said about it, and saying it cannot fail.
 async function logFailureAfterSwap(ok) {
   const matches = require('../lib/hub/matches');
@@ -1006,11 +1042,12 @@ module.exports = async function testRemoteUpdate(ok = console.log) {
   await upgradeSaidWhileBlocked(ok);
   await cutLineIsDropped(ok);
   await logFailureAfterSwap(ok);
+  await cutLineAcrossPromotion(ok);
 };
 module.exports.withoutSqlite = registryAlone;
 module.exports.cases = {
   newFunctionUsedAtLoad, newFunctionUsedLater, generationsStayApart, failsForGood, passingFault, crashedAndCannotStart,
   slowUpgradeFinishes, upgradeBeyondTheLimit, failingUpgradeKeepsOneCopy, hangWithoutUpgrade, storeReportsUpgrades,
   recoveryPastTheLimit, backupRule, diagnosisIsSafe, unreadableFailure, failureLoadsNothing, upgradeStepOnWindows, registryAlone,
-  hangInsideOpenHub, hangAfterOpenHub, twoPiecesOfWork, upgradeSaidWhileBlocked, cutLineIsDropped, logFailureAfterSwap
+  hangInsideOpenHub, hangAfterOpenHub, twoPiecesOfWork, upgradeSaidWhileBlocked, cutLineIsDropped, logFailureAfterSwap, cutLineAcrossPromotion
 };
