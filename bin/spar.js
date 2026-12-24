@@ -13,7 +13,7 @@ const { runCli, cliLaunch, cliVersion, which, agentEnv, geminiEnv, CODE_PLATFORM
 const { probeStatus } = require('../lib/connector-recipes');
 const { play, report, matchSchedule } = require('../lib/match');
 const { registerMatch, activeSummary } = require('../lib/active');
-const { soloExit, soloCause, historyProblem } = require('../lib/solo-result');
+const { soloExit, soloCause, failureCause, historyProblem } = require('../lib/solo-result');
 const ui = require('../lib/ui');
 const { json } = require('../lib/clean');
 const { c } = ui;
@@ -1496,7 +1496,7 @@ async function matchWithHistory(o, task, piped) {
           attempt.duration_ms = Date.parse(history.ended_at) - Date.parse(attempt.started_at);
           turn.duration_ms = Date.parse(history.ended_at) - Date.parse(turn.started_at);
           attempt.error = 'Interrupted';
-          if (o.stream && o.answer?.text()) attempt.reply = o.answer.text();
+          if (o.answer?.text()) attempt.reply = o.answer.text();
           // What the turn's player looked up before the match was stopped still goes on the record.
           if (attempt.recall?.search && recall?.lookups) require('../lib/hub/recall').noteLookups(attempt, recall.lookups(turn.side));
           ledger.attemptProvenance(attempt, history.players.find(player => player.side === turn.side));
@@ -1520,7 +1520,12 @@ async function matchWithHistory(o, task, piped) {
       if (history && stopped.brief) history.outcome.error = stopped.brief;
       console.error(ui.clean(stopped.message));
     } else if (!o.quiet) ui.say(`  Interrupted after ${Math.round((endedAt - startedAt) / 1000)}s`);
-    if (o.stream && o.answer?.text()) ui.say(`  ${unfinished}`);
+    // A stopped player alone keeps its newest text. Without --stream none of it is printed yet.
+    const newest = o.answer?.held();
+    if (newest) o.answer.finish(newest);
+    const text = o.answer?.text();
+    if (text && !o.stream && !process.stdout.destroyed && !process.stdout.errored) process.stdout.write(forTerminal(text) + '\n');
+    if (text) ui.say(`  ${unfinished}`);
     finish(endedAt);
     hangup.exit(code);
   };
@@ -1844,7 +1849,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     });
     ui.say(c.red(`  ${ui.clean(terminalReason(e)).split('\n').join('\n  ')}`));
     if (o.stream && o.answer.text()) ui.say(c.red(`  ${unfinished}`));
-    return o.alone ? soloExit[o.answer.text() ? 'cut_off' : soloCause(e)] : 1;
+    return o.alone ? soloExit[failureCause(e, o.answer.text())] : 1;
   } finally {
     registration?.release();
   }
