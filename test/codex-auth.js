@@ -124,6 +124,25 @@ try {
 ok('a copy left by a killed spar is removed after a day, and a running turn keeps its own');
 
 const signals = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'];
+const refusals = fs.rmSync;
+let tries = 0;
+const gone = turn(file => {
+  fs.rmSync = (target, options) => {
+    if (target === file && !tries++) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    return refusals(target, options);
+  };
+});
+fs.rmSync = refusals;
+assert.equal(tries, 2);
+assert.ok(!fs.existsSync(gone));
+ok('a deletion that Windows refuses for a moment is tried again');
+
+// The way out removes the whole home, so it must only ever be a folder spar made for the turn.
+fs.writeFileSync(auth, signIn('owner', 1));
+assert.throws(() => codexConnectorHome(account, account), /EEXIST/);
+assert.equal(fs.readFileSync(auth, 'utf8'), signIn('owner', 1));
+ok('a Codex home is always a new folder, never one that is already there');
+
 // A spar with one copy and a Codex that keeps writing a refreshed sign-in into it.
 const spar = path.join(temp, 'spar.js');
 fs.writeFileSync(spar, `'use strict';
@@ -137,9 +156,20 @@ if (process.platform !== 'win32') require(path.join(lib, 'players')).privateWind
 fs.symlinkSync = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); };
 Object.defineProperty(process, 'platform', { value: 'win32' });
 const copy = path.join(home, 'auth.json');
+// Record every deletion of the copy: Codex writes it again, so finding the file proves nothing.
+let removals = 0, refused = false;
+const remove = fs.rmSync;
+fs.rmSync = (file, options) => {
+  if (file === copy || file === home) removals++;
+  // On the way out, Windows refuses the first deletion of the folder for a moment.
+  if (file === home && !refused) { refused = true; throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' }); }
+  return remove(file, options);
+};
 // Another part of spar that handles the signal and gives the copy back once its turn has stopped.
-if (owner === 'owner') process.on(signal, () => setImmediate(() => {
-  const kept = fs.existsSync(copy);
+if (owner === 'owner') process.on(signal, () => {
+  const early = removals;
+  setImmediate(() => {
+  const kept = early === 0 && removals === 0 && fs.existsSync(copy);
   process.kill(Number(fs.readFileSync(pidFile)), 0);
   require(path.join(lib, 'run')).killRunning();
   returnCodexAuth(home);
@@ -147,8 +177,11 @@ if (owner === 'owner') process.on(signal, () => setImmediate(() => {
     console.log('kept=' + kept + ' handlers=' + process.listenerCount(signal));
     process.exit(7);
   }));
-}));
+  });
+});
 codexConnectorHome(home, account);
+// What a Codex stopped while saving can leave behind.
+fs.writeFileSync(path.join(home, 'auth.json.partial'), refreshed);
 const codex = 'const fs = require("node:fs"); const [copy, pid, text] = process.argv.slice(1);' +
   'const write = () => { fs.writeFileSync(copy + ".new", text); fs.renameSync(copy + ".new", copy); };' +
   'write(); fs.writeFileSync(pid, String(process.pid)); setInterval(write, 1);';
@@ -182,6 +215,7 @@ function ended(signal, owner) {
   while (alive(pid) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
   assert.ok(!alive(pid), 'Codex is stopped');
   assert.ok(!fs.existsSync(path.join(home, 'auth.json')), signal + ' leaves no copy: ' + result.output);
+  if (owner === 'alone') assert.ok(!fs.existsSync(home), signal + ' leaves nothing of the private home: ' + result.output);
   assert.equal(fs.readFileSync(auth, 'utf8'), signIn('owner', 2), 'the refresh is saved');
   return result;
 }
@@ -205,15 +239,21 @@ if (platform.value !== 'win32') {
   fs.writeFileSync(during, `'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const [lib, account, home, signal] = process.argv.slice(2);
+const [lib, account, home, signal, order] = process.argv.slice(2);
+// Loaded before the sign-in code, as a match does.
+require(path.join(lib, 'active'));
 const { codexConnectorHome } = require(path.join(lib, 'connector-recipes'));
 const { returnCodexAuth } = require(path.join(lib, 'codex-auth'));
 require(path.join(lib, 'players')).privateWindowsAcl = () => {};
 fs.symlinkSync = () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); };
 Object.defineProperty(process, 'platform', { value: 'win32' });
-codexConnectorHome(home, account);
-const copy = path.join(home, 'auth.json');
-fs.writeFileSync(copy, fs.readFileSync(copy, 'utf8').replace(/-1"/g, '-2"'));
+let copy;
+function made(dir) {
+  codexConnectorHome(dir, account);
+  copy = path.join(dir, 'auth.json');
+  removals = 0;
+}
+const refresh = () => fs.writeFileSync(copy, fs.readFileSync(copy, 'utf8').replace(/-1"/g, '-2"'));
 let saves = 0, removals = 0;
 const rename = fs.renameSync, remove = fs.rmSync;
 fs.renameSync = (from, to) => {
@@ -222,14 +262,29 @@ fs.renameSync = (from, to) => {
 };
 fs.rmSync = (file, options) => { if (file === copy) removals++; return remove(file, options); };
 process.on('exit', () => console.log('saves=' + saves + ' removals=' + removals));
-try {} finally { returnCodexAuth(home); }
+if (order === 'alone') {
+  made(home);
+  refresh();
+  try {} finally { returnCodexAuth(home); }
+} else {
+  // A second copy comes and goes while the first one's listeners are about to be removed. Queued before
+  // that return, so it runs just ahead of the removal, in the same turn of the event loop.
+  made(home + '-a');
+  setImmediate(() => setImmediate(() => {
+    made(home);
+    refresh();
+    returnCodexAuth(home);
+  }));
+  returnCodexAuth(home + '-a');
+}
 `);
-  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+  for (const [signal, code, order] of [['SIGINT', 130, 'alone'], ['SIGTERM', 143, 'alone'], ['SIGHUP', 129, 'alone'],
+    ['SIGINT', 130, 'second'], ['SIGTERM', 143, 'second'], ['SIGHUP', 129, 'second']]) {
     const home = path.join(temp, 'during-' + count++);
     fs.writeFileSync(auth, signIn('owner', 1));
-    const run = spawnSync(process.execPath, [during, path.join(__dirname, '..', 'lib'), account, home, signal], { encoding: 'utf8', timeout: 30000 });
+    const run = spawnSync(process.execPath, [during, path.join(__dirname, '..', 'lib'), account, home, signal, order], { encoding: 'utf8', timeout: 30000 });
     assert.match(run.stdout, /saves=1 removals=1/, run.stdout + run.stderr);
-    assert.equal(run.status, code, signal + ' still ends spar: ' + run.status + ' ' + run.signal + run.stderr);
+    assert.equal(run.status, code, signal + ' still ends spar (' + order + '): ' + run.status + ' ' + run.signal + run.stderr);
     assert.ok(!fs.existsSync(path.join(home, 'auth.json')));
     assert.equal(fs.readFileSync(auth, 'utf8'), signIn('owner', 2));
   }
