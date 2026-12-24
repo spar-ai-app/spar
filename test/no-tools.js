@@ -37,6 +37,10 @@ const passes = providers => providers.map(provider => ({ provider, platform: pro
 const setPasses = (providers = ['claude', 'codex', 'gemini']) => fs.writeFileSync(probeFile(), JSON.stringify(passes(providers)));
 setPasses();
 
+// Older Node has no SQLite, so it keeps no hub to look into.
+let sqlite = true;
+try { require('node:sqlite'); } catch { sqlite = false; }
+const needsHub = { skip: launches.skip || (!sqlite && 'this Node has no SQLite, so there is no hub') };
 const spar = path.resolve(__dirname, '../bin/spar.js');
 const state = () => fs.mkdtempSync(path.join(root, 'run-'));
 function run(args, { dir = state(), cwd = dir, env = {}, input } = {}) {
@@ -56,7 +60,7 @@ const without = (args, flag) => args.filter((value, i) => value !== flag && args
 function stored(dir) {
   if (!fs.existsSync(dir)) return '';
   return fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
-    .map(entry => fs.readFileSync(path.join(entry.parentPath, entry.name), 'latin1')).join('\n');
+    .map(entry => fs.readFileSync(path.join(entry.parentPath ?? entry.path, entry.name), 'latin1')).join('\n');
 }
 
 const header = 'No tools: conversation only';
@@ -141,7 +145,7 @@ test('a later turn of one player is a fresh locked turn with its question in the
   assert.equal(argsOf(result.dir, 'claude').length, 2);
 });
 
-test('the record says no tools, and which player may search', launches, () => {
+test('the record says no tools, and which player may search', needsHub, () => {
   const result = run(['--no-tools', '--auto', '--turns', '2', '--save', '--left', 'gemini', '--right', 'claude', 'Name a tree']);
   assert.equal(result.status, 0, result.out);
   assert.match(result.stderr, new RegExp(geminiHeader.replaceAll('.', '\\.')));
@@ -337,7 +341,7 @@ test('without --no-tools the launches are as before', () => {
   assert.ok(!result.out.includes(header));
 });
 
-test('the connector: plan_run, run and consult take tools: false', launches, async () => {
+test('the connector: plan_run, run and consult take tools: false', needsHub, async () => {
   const { openHub, addProject, addAccount, grant } = require('../lib/hub/store');
   const { initialize } = require('../lib/hub/runs');
   const dir = state();

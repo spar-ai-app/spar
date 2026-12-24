@@ -584,7 +584,7 @@ check('chat-lockdown', () => {
 });
 
 check('no-tools', () => {
-  const checks = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(__dirname, 'no-tools.js')], { encoding: 'utf8' });
+  const checks = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'), path.join(__dirname, 'no-tools.js')], { encoding: 'utf8' });
   assert.equal(checks.status, 0, checks.stderr + checks.stdout);
   ok('--no-tools gives no player a file, shell, connector or spar tool, or refuses the turn');
 });
