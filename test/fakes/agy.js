@@ -250,6 +250,14 @@ if (value('--mode') === 'accept-edits') {
   }
 }
 
+// A test can write the exact events of a turn, also one that stops without its end mark.
+if (process.env.FAKE_AGY_LIVE) {
+  const { events, code } = JSON.parse(process.env.FAKE_AGY_LIVE);
+  fs.readFileSync(0, 'utf8');
+  for (const event of events) fs.writeSync(1, JSON.stringify(event) + '\n');
+  process.exit(code || 0);
+}
+
 if (args[0] === '-p' || args.includes('--sandbox') || process.env.FAKE_AGY_WINDOWS_FIXTURE) {
   const prompt = args[0] === '-p' ? args[1] : JSON.parse(fs.readFileSync(0, 'utf8')).message.content;
   fs.writeFileSync(path.join(state, 'agy-connector-prompt.txt'), prompt);

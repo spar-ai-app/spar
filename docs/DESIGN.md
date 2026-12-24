@@ -9,6 +9,99 @@ When the answer comes back, the parent checks every hit again by key, and the re
 A search of released history, and the brief's history search, first work out the rows the reader may read into a temporary table, and every count and page query starts from it. Only released messages and the reader's own app chats can be readable, so only those are asked the rule. Asking it again for every match took over 30 seconds on a large hub where few messages are released. The rows are found through the index `messages_readable`, which holds every message column the rules and the brief ask for, so building the set reads no message: `created_at` stands behind the content in a row, and reading it read the whole message. A writer adds the index on open; a read-only hub without it still searches, only slower. The recall server joins the chats directly, since a row its rules allow already makes its chat one the server shows. The set is built for each search and dropped with it; the parent's check by key still runs the full rule, so a stale set can only drop a hit.
 No search counts its hits. A total is given only when the page shows where the results end; otherwise it is null and `has_more` says so.
 A match or run whose recall is too slow starts without it and says so. A thread in the child ends it if the parent is gone.
+## 2026-12-23 Unused players and one player alone (UNUSED-PLAYER-GATE, SOLO-START)
+
+### Acceptance criteria
+
+- Terminal chat and code (macOS, Linux and Windows where code matches run), `spar plan`, the desktop connector, phone and web (remote). Every player kind: Claude, Codex, Gemini, OpenRouter, API players, local players, named accounts.
+- A player that gets no turn never stops a match, whatever its sign-in, limit, model, version, probe or program. One report line says it was not checked.
+- A player that can only step in for a lost one is checked right before its first turn. Every other player that plays is checked before the start, as before.
+- `spar plan` checks the model of the planner only.
+- `--solo <player[:model]>` and connector `solo: true`: one player, one turn, no other player checked or used. The record says nobody checked the answer.
+- `--solo --stream`: stdout gets the answer only, appended, and it equals the saved answer.
+
+### Who plays
+
+- `matchSchedule` in lib/match.js decides from IDs alone, before anything about a player is looked up. It returns seat numbers: `playing`, `standby` (chat, one turn, the opener is a local player spar picked, so the other seat serves if its PC goes away) and `idle`. More than one turn, or no fixed limit, makes both seats play. The terminal has no way to add turns to a one-turn match: retry and questions keep the same seat, and a new match checks its own players.
+- bin/spar.js builds an idle seat from its ID only. No profile folder, key, program or health check. The same `checkSeats` serves the start and the late check of a standby seat, so neither can skip a check the other has.
+- Kept for both seats: the same-account refusal in code matches (a writer never reviews itself), the check that your settings folders are outside what a turn can write, and the folders a Gemini code turn may not read.
+- With one turn, a capped default Claude is replaced only when it is the one that plays.
+- Connector relay plans (lib/hub/runs.js) use `relayOrder`. An idle player still needs a known name, but gets no sign-in, limit, model, key, web, busy or health check, no lease and no disclosure, because nothing is sent to it. The start works this out again from the stored order. Fast runs are unchanged: every player answers.
+- `spar_consult` and a one-name `spar_run` already ran one player. `solo: true` adds the plain refusals and the notice.
+
+### One player alone
+
+- The prompt is new, because the match prompt names an opponent and asks for `<answer>` tags that would show up in a stream.
+
+| Before (one player in a two-seat prompt) | After (`--solo`) |
+| --- | --- |
+| You are Claude, sparring with Claude to give the user the best possible answer. You serve first; Claude will look for every weakness. ... Put your complete answer inside `<answer></answer>`. | You are Claude. Give the user your own complete answer. Nobody else will check it, so check it yourself. ... Reply with the answer only. |
+
+- The answer is the whole reply without control characters (line breaks and tabs stay). Exit 0 needs a complete answer. A refusal, limit, timeout, stop, empty reply or cut-off reply exits with another code and the reason on stderr. A cut-off reply is still printed. A refusal written as ordinary text cannot be told from an answer.
+- An answer is complete only with the end mark of its provider. Exit code 0 alone is not enough. Text without the mark is kept as a cut-off reply.
+
+| Player | End mark |
+| --- | --- |
+| Codex | `turn.completed` |
+| Claude | the `result` event, without an error |
+| Gemini | the `result` event with status `SUCCESS` and no `finished_reason` |
+| OpenRouter | `finish_reason` is `stop` |
+| Local | `finish_reason` is `stop`, then `[DONE]` |
+| Claude API | `stop_reason` is `end_turn` or `stop_sequence` |
+| OpenAI API | `response.completed` |
+| Gemini API | `finishReason` is `STOP` |
+
+- With `--solo` the whole text is the question and is never read as a command.
+- lib/solo-stream.js only ever appends. Claude and Codex report where a message ends, so text after a tool is a new paragraph even when it repeats. At the end only the part not yet printed is added. Trailing spaces and half a character are held back until more text comes.
+- Claude, Codex, Gemini, OpenRouter and local players stream. Codex text from before its web search is held back, because a turn without a search is discarded. The Claude, OpenAI and Gemini API players report text only when done, so they print at the end.
+- After the first printed text nothing is retried, because a second try would repeat it. A lost check then ends with an error, and stderr says the text is not complete.
+- Stored history still masks credentials, as for every match, so a masked secret is the one place where the record differs from stdout.
+- lib/solo-result.js names why an answer is not complete, from error codes and flags only. The terminal turns the cause into an exit code (README), the connector returns it as `cause` on a run and on a refusal. Connector runs are always recorded, so the cause `history` exists in the terminal only.
+- `--no-history` passes `--no-session-persistence` to Claude and `--ephemeral` to Codex. The CLI's help is read first, and a player without such an option, such as Gemini, is refused before anything is sent.
+- lib/output-watch.js notices a closed pipe while the player is silent. Every 200 ms it writes nothing to stdout, which fails on a closed socket and on a closed macOS pipe. On Linux, GNU tail watches the pipe. Windows, and Linux without GNU tail, notice it at the next write. Next change: a Windows watch, which needs a native call.
+
+### Review checks
+
+- On desktop, phone and web, limit weekly account probes to speakers when a relay has idle seats. A solo run with an empty, refused or partial reply fails and keeps any partial text with a warning.
+- On the terminal, keep the reason for a provider refusal and verify the answer file that Codex writes.
+
+### Tests and rollback
+
+- test/unused-player.js (terminal, plan, writer) and test/fakes/unused-connector.js (desktop and remote, run by test/one-call.js). Linux and the Windows closed-pipe code use the stand-in test/fakes/solo-platform.js. No stored data changes. Revert the commit to roll back.
+
+## 2026-12-23 Connector recovery and retention review
+
+- On Mac and Windows across accounts and providers, desktop, phone and web calls during a timed retry must get an immediate UTC retry answer. Keep the existing install change handshake and never replay a run. Check stalled starts in test/restarts.js.
+- Superseded when this work joined main: spar mcp and spar remote keep main's own crash and update handling (lib/hub/front-common.js). There is no timed `server_restarting` answer, and lib/hub/restarts.js and test/restarts.js were not brought over.
+- Terminal previews and connector cleanup must protect plan references, history release logs and staged files. Run background scans in a child process so connector saves can proceed. Check references and thread isolation in test/run-keep.js. Keep daily claims and transactions. Stopping cleanup cannot undo a committed removal.
+
+## 2026-12-23 Proposed connector code grant
+
+Acceptance criteria for desktop chat over stdio and phone and web over the remote bridge, for every account and supported code player on the host
+
+- Existing chat and legacy grants cannot start code matches. Only the owner can bind a connector account and project to a checkout. The client cannot choose a host path.
+- In lib/hub/runs.js expose code and test_command on spar_plan_run and spar_run for authorized accounts. Reject test_command in chat. Use the terminal parser, including the 200 character limit before normalization. When omitted, discover the commands once in the approved checkout.
+- Show the exact commands in the preview and result. Save them with the normal connector_runs plan. Bind approval to the checkout, players, task and commands. On spar_start_run accept only a matching command. Recheck the grant before launch and on resume. Keep the saved selection even if project files change.
+- Use the terminal code match checks and player sandbox. Pass only exact test rules to Claude. No host test process. Refuse unsupported hosts, unavailable sandboxes and conflicting runs on the same checkout.
+- Test named and discovered commands, changes after approval, revocation, resume and sandbox arguments through both transports in test/code-worktrees.js. Keep the legacy denial test intact. Use stand-ins for Linux and Windows. Removing the separate grant must disable code access.
+
+## 2026-12-23 Test files a turn creates
+
+- Terminal code matches with a Claude player, every Claude account. The commands stay the ones chosen before turn 1. Before each turn lib/match.js lists HEAD with `git ls-tree` and works out the single-file rules from those paths. File contents are not read again, so a changed package.json or a new go.mod adds no command. Links, submodules, ignored and uncommitted files get no rule. Neither does a path starting with `@`, because pytest reads more arguments from such a file. If Git cannot read the commit, only the whole command is allowed.
+- A test command is limited to 200 characters.
+- Claude starts in the folder where the command was found, so a match started in a subfolder can start Claude in the repository's top folder. Its sandbox can then write in the whole repository, not only in the subfolder. The prompt names the starting folder. The other player keeps its folder.
+- HEAD is listed only for a command that can take a test file. At most 20,000 possible test files are kept.
+- PC chat, phone and web start no code matches (DECISIONS, Local proposal review), so their start tools still have no test command field. They refuse one as an unknown argument before a plan is stored. DAYWALKER-CODE-CONNECTOR must add it with the terminal rules, show it in the plan and result, store it with the run, cover it in the owner's grant and pass it only as `testRules` to the sandboxed player.
+- Tests: terminal turns and the connector refusals (local and remote) in test/code-worktrees.js, paths, limits and Linux and Windows stand-ins in test/test-command.js. No storage change. Revert to roll back.
+
+## 2026-12-23 Own test command and plain token names
+
+- Terminal code matches with a Claude player, every Claude account. lib/test-command.js reads project files once before the first turn, so no player can change what is allowed. Starting folder first, then the repo root. `--test-command` replaces what was found. Keep Git inspection rules separate. Replace the default test permissions on every launch. The sandbox settings stay the same.
+- Use exact commands and exact variants for committed test files, at any depth of the project. Skip installed and built folders. Go gets `./...` and one folder at a time, Cargo gets `--test <name>`. Bound discovery and argument size. Test fresh and resumed launches with and without a command in test/test-command.js. Make gets the exact command only, because more words there name targets or settings. Refuse shells, wrappers, bare interpreters and shell signs. A test command runs project code, so the sandbox stays the boundary, not the rule.
+- Prompt example. Before: nothing about tests. After: "Tests: Claude may run `python3 -m unittest` in this match, whole or for one existing test file, such as `python3 -m unittest test_lake.py`."
+- Code matches run on macOS only. Linux and Windows cover the finder, the flag and its refusals. Connectors (PC, phone, web) start no code matches, so their start tool has nothing to pass the command to. Add the field together with DAYWALKER-CODE-CONNECTOR.
+- The key check on chat tasks is the shared redaction in lib/hub/redact.js. A value made of readable words, a version or one short number that names a credential is not a key. Known prefixes, mixed letters and digits, long numbers, Basic headers and password fields stay strict. The npm settings check in lib/local-code.js lets `${NAME}` values pass.
+- Tests: test/test-command.js, test/redact.js, test/runs.js (stdio), test/run-access.js (remote and local tools), test/code-worktrees.js (npm settings). No storage change. Revert to roll back.
 
 ## 2026-12-22 How spar checks files Git did not track before a match
 
@@ -299,6 +392,21 @@ The last rule of `lib/hub/redact.js`. It only adds hiding.
 
 - One process can prepare more than one match: the private fingerprint file and lookup notes keep their names and get a random ending only when the name is taken. They are still created new, never reused.
 - Where two secrets touch, their marks are one stretch of the original, so a search excerpt that reaches into it keeps every mark. Excerpts stay slices of the redacted text.
+## 2026-12-22 Two models of one account in one match
+
+- Before: terminal chat seated any pair without a check and called the second one "Claude 2". Terminal code (bin/spar.js, lib/match.js) and connector runs (lib/hub/runs.js) compared accounts only, through checkProfiles in lib/players.js. The plan refused a second model with "Choose one model".
+- Terminal, plan, chat connector on this computer, remote connector and phone, for Claude, Codex and Gemini accounts on macOS, Linux and Windows. API and local players are refused only when both terminal seats have the same ID. Two snapshots with different dates count as different models. The model check compares what the CLI reports. It reads no user settings file, so a remap set only there is not seen.
+- checkProfiles lets two seats share an account only in a debate, and only when both models are named and differ. A missing model, a family alias such as opus next to claude-opus-5-6, or a context suffix counts as the same model. Code always refuses, before a branch is made.
+- A shared account gives each seat a name with its model, such as claude@work:claude-opus-5-6. Replies, the closer, history and plan pieces use it. The terminal shows claude@work (claude-opus-5-6). seatAccount maps it back for sign-in, usage, leases, the active match list and hub accounts, so limits and recall grants count once. A single seat keeps its plain ID and existing records do not change.
+- In the plan a review never goes to the writer's account. With only two such seats it says no reviewer, and a third player can take the review.
+- Tests: test/same-account.js covers each surface, with the connectors in test/fakes/same-account-connector.js. No schema change. Revert the change to roll back.
+
+### Next change: three seats in the terminal
+
+- A terminal match has two seats, in --players, the score line, the turn loop and the report. Three seats with a third player work in the connectors and the plan. Give terminal chat p3 and p4 seats first, with names, scores and history for each.
+- Then allow a code match with two models of one account and a third player from another account. The third player must review every change either model writes. Neither may approve the other. Today a code match with three players is refused by its two-seat rule (test/test.js, S4 fix 3).
+- Say in the spar_run players description that two models of one account can debate. spar_list_players says it now. The description is part of the snapshot in test/hub.js, so update both together.
+- Check two parallel turns on one account with the real Claude Code, Codex and Antigravity CLIs. The tests use stand-ins.
 
 ## 2026-12-22 Windows files that disappear during permission checks
 
@@ -954,6 +1062,13 @@ Changes to the spec found while building, for review:
 - The owner types `release` on a terminal to confirm a conversation or source. Record the release and its content-free audit event in one transaction. New arrivals and edits require fresh review. No release tool on player or connector connections.
 - Check normal and deep fake-player prompts, scoped search, sparse migration and reopen, local runs and release. Check markers on terminal, local chat, remote and phone through shared hub queries for all accounts and providers on Mac, Linux and Windows. Doctor counts messages by source.
 - A failed migration rolls back. Restart older services at upgrade. Check the version on each recall and refuse stale readers. Filter resume messages and files before budgeting. Use the same import and sync guards on live writes and migration. Older read-only hubs require a writable upgrade first.
+
+## 2026-12-19 F5 selected reply paging
+
+- Pass when Claude web, phone and Desktop, ChatGPT, Gemini (PRIVATE and RUNS) and PC stdio can follow selected reply cursors to the exact end.
+- Test run-result-paging with one 4,000, 12,000 and 60,000 character run, offset 5,000, Unicode boundaries and oversized metadata. Check serialized RPC bodies.
+- In runs.js mirror selected cursors, explain continuation and reserve remote space for reply text before optional details. Keep the 38,000 byte escaped payload budget within the 40,000 byte bridge ceiling. Dense text must page if it cannot fit.
+- No storage change. Revert the patch to roll back.
 
 ## 2026-12-18 Paused sync notices
 

@@ -5,7 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { AGENTS, agyContention, waitForGemini, geminiCodeRefusal, geminiCodePreflight, geminiCodeExtraDeny, GEMINI_AGENTAPI, ensureAgentapi, sweepGeminiTurns } = require('../lib/agents');
-const { otherWorkingPlayers, profileAccount, keyAccount, checkProfiles, subscriptionChoice, validPlayer, isNamedPlayer, player, playerIds, listedPlayerIds, skippedPlayer, playerUsageFallback, runPlayers } = require('../lib/players');
+const { otherWorkingPlayers, profileAccount, keyAccount, checkProfiles, seatAccount, seatName, seatNames, subscriptionChoice, validPlayer, isNamedPlayer, player, playerIds, listedPlayerIds, skippedPlayer, playerUsageFallback, runPlayers } = require('../lib/players');
 const openrouter = require('../lib/openrouter');
 const anthropicBudget = require('../lib/anthropic-budget');
 const apiKeys = require('../lib/api-keys');
@@ -13,6 +13,7 @@ const { runCli, cliLaunch, cliVersion, which, agentEnv, geminiEnv, CODE_PLATFORM
 const { probeStatus } = require('../lib/connector-recipes');
 const { play, report, matchSchedule } = require('../lib/match');
 const { registerMatch, activeSummary } = require('../lib/active');
+const { soloExit, soloCause, historyProblem } = require('../lib/solo-result');
 const ui = require('../lib/ui');
 const { json } = require('../lib/clean');
 const { c } = ui;
@@ -96,8 +97,9 @@ const HELP = `
     spar remote setup [--tailscale] [--all-projects]
                                             guide private remote connector setup
     spar remote watch                       watch remote connector activity
-    spar status                             show connector run guard trips
+    spar status                             show connector run guard trips and how long runs are kept
     spar runs guards                        view or change connector run guards
+    spar runs keep <days>|forever [--yes]   remove connector runs that ended longer ago (default forever)
     spar runs always-player <id>|off   set a connector always-player (default off)
     spar hub sync init|join <shared-folder>  set up encrypted history sync
     spar hub sync pair <request-id>        approve a device in a terminal
@@ -134,6 +136,7 @@ const HELP = `
     -f, --file <path>          give them a file to work with (repeatable)
         --players a,b          choose both sides, e.g. claude:<model>,codex:<model>
                                use codex@work:<model> for a profile
+                               two different models of one account can play a chat match
                                use agy:<model> for a Gemini API catalog name on subscription
     -l, --left <player>        who serves first (default: claude)
     -r, --right <player>       who returns (default: the other one of claude/codex)
@@ -145,6 +148,8 @@ const HELP = `
         --swap                 ChatGPT serves, Claude returns
         --code                 code match in the current git repo
         --write-scope <globs>  limit edits to repo paths, e.g. "src/**,*.md"
+        --test-command <cmd>   the test command Claude may run in a code match, e.g.
+                               "python3 -m unittest" (found by itself in most projects)
     -a, --auto                 no pauses: play until someone concedes
     -t, --turns <n>            stop after n turns (default with --auto: 6)
         --no-web               no web search except Gemini, which may still search
@@ -159,13 +164,27 @@ const HELP = `
         --project-id <id>      recall from the hub project with this ID
     -s, --save                 print the local match history location
         --no-history           skip recording this match
-        --no-anim              static status line without motion
+                               with --solo: the player keeps no copy either, or spar refuses
+        --no-anim             static status line without motion
         --allow-dirty          code match with uncommitted changes
         --keep-keys            code match on the sign-in each CLI saved (shell API keys are never used)
         --use-api-keys         chat match may use API keys from your shell, which can cost money
         --allow-managed-claude code match even though your organisation manages Claude Code
+        --solo <player[:model]>  one player, one turn, nobody checks the answer
+                               exit code 0 only with a complete answer
+        --stream               with --solo: print the answer as it comes
     -v, --version
     -h, --help
+
+  ${c.bold('Exit codes of --solo')}
+    0          the answer is complete, as far as the player reports it
+    2          the command was wrong, or a file could not be read; nothing was sent
+    ${soloExit.limit}         a limit was reached
+    ${soloExit.sign_in}         a sign-in or a key is needed
+    ${soloExit.unavailable}         the player or model is unknown or not available
+    ${soloExit.cut_off}         the answer was cut off; the text on stdout is not complete
+    ${soloExit.history}         --no-history cannot be kept for this player; nothing was sent
+    ${soloExit.other}          everything else
 
   ${c.bold('While they play')}
     ↵          send it to the other side
@@ -180,10 +199,28 @@ const HELP = `
 
 const codexAlias = id => ['openai', 'chatgpt', 'gpt'].includes(id) ? 'codex' : id;
 
+// Flags that need a second player, more turns or a code match. Each gets its own plain error.
+const SOLO_CONFLICTS = [['--left', '-l'], ['--right', '-r'], ['--players'], ['--swap'], ['--auto', '-a'], ['--code'],
+  ['--right-model'], ['--right-effort']];
+
+// --solo: one named player answers once. used: the flags as they were typed.
+function checkSolo(o, used) {
+  if (o.stream && o.solo === undefined) throw new Error('--stream needs --solo <player>.');
+  if (o.solo === undefined) return;
+  for (const names of SOLO_CONFLICTS) {
+    if (names.some(name => used.has(name))) throw new Error(`--solo plays one player alone, so it cannot be used with ${names[0]}.`);
+  }
+  if (o.turns > 1) throw new Error('--solo plays one turn, so it cannot be used with --turns above 1.');
+  if (!o.solo.trim() || o.solo.includes(',')) throw new Error('--solo needs the name of one player.');
+  Object.assign(o, { alone: true, left: o.solo.trim(), turns: 1, solo: true });
+}
+
 function parseArgs(argv) {
   const o = { named: {}, files: [], left: null, right: null, web: null, webExplicit: false, code: false, auto: false, turns: 0, save: false, models: {}, efforts: {}, rest: [] };
+  const used = new Set();
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    used.add(a);
     const val = () => { const v = argv[++i]; if (v === undefined) throw new Error(`${a} needs a value`); return v; };
     switch (a) {
       case '--quiet': o.noTypoPrompt = true; break;
@@ -212,6 +249,12 @@ function parseArgs(argv) {
       case '--no-wait-for-busy': o.waitForBusy = false; break;
       case '--code': o.code = true; break;
       case '--write-scope': o.writeScope = val(); break;
+      case '--test-command': o.testCommand = val(); break;
+      case '--solo':
+        if (o.solo !== undefined) throw new Error('Use --solo once.');
+        o.solo = val();
+        break;
+      case '--stream': o.stream = true; break;
       case '-a': case '--auto': o.auto = true; break;
       case '-t': case '--turns': { const v = val(); o.turns = parseInt(v, 10); if (!(o.turns >= 1) || String(o.turns) !== v.trim()) throw new Error(`--turns needs a whole number of 1 or more, not "${v}"`); break; }
       case '--no-web': o.web = false; break;
@@ -253,25 +296,35 @@ function parseArgs(argv) {
         o.rest.push(a);
     }
   }
+  checkSolo(o, used);
   if (o.writeScope !== undefined) {
     if (!o.code) throw new Error('--write-scope requires --code.');
     require('../lib/write-scope').writeScope(o.writeScope);
+  }
+  if (o.testCommand !== undefined) {
+    if (!o.code) throw new Error('--test-command requires --code.');
+    require('../lib/test-command').parseTestCommand(o.testCommand);
   }
   if (o.keepCliKeys && !o.code && !o.keepKeys) {
     throw new Error('--keep-keys is for code matches. To let a chat match use API keys from your shell, which can cost money, pass --use-api-keys.');
   }
   if (o.web === null) o.web = !o.code;   // web is off by default in code matches
   for (const side of ['left', 'right']) {
+    const flag = o.alone ? 'solo' : side;
     const { id, model } = subscriptionChoice(codexAlias(o[side]));
     o[side] = id;
     if (model) {
-      if (o.models[side] && o.models[side] !== model) throw new Error(`Choose one model for --${side}.`);
+      if (o.models[side] && o.models[side] !== model) throw new Error(`Choose one model for --${flag}.`);
       o.models[side] = model;
     }
-    if (o[side] !== null && !validPlayer(o[side])) throw new Error(`Invalid --${side} player ID. See ${SPAR} players list.`);
+    if (o[side] !== null && !validPlayer(o[side])) {
+      throw Object.assign(new Error(`Invalid --${flag} player ID. See ${SPAR} players list.`), o.alone && { unknownPlayer: true });
+    }
   }
   return o;
 }
+
+const unfinished = 'The text on stdout is not complete.';
 
 // How you ran spar, so hints show a command that works for you.
 const SPAR = /[\\/]_npx[\\/]/.test(__dirname) ? 'npx github:spar-ai-app/spar' : 'spar';
@@ -429,8 +482,32 @@ async function runPlan(args) {
   o.planner = codexAlias(o.planner);
   if (o.players) o.players = o.players.map(codexAlias);
   const choices = new Map();
+  // An account named with two different models holds a seat per model, called by its seat name. Two IDs can
+  // be one account: the default one with its folder set to a profile, or every profile on an environment key.
+  const picks = (o.players ?? []).map(subscriptionChoice);
+  const accountKey = ({ id }) => (o.keepKeys && keyAccount(id)) || profileAccount(id);
+  const seated = new Map(), aliases = new Map();
+  for (const key of new Set(picks.map(accountKey))) {
+    const group = picks.filter(pick => accountKey(pick) === key);
+    if (group.length < 2) continue;
+    // Bare aliases select one candidate. Keep the explicit model when there is one.
+    const named = group.filter(pick => pick.model);
+    if ((group.length === 2 && named.length === 1) ||
+        (!named.length && new Set(group.map(pick => pick.id)).size === group.length)) {
+      for (const pick of group) aliases.set(pick.id, (named[0] ?? group[0]).id);
+      continue;
+    }
+    const { error } = checkProfiles(group, { keepKeys: o.keepKeys, debate: true });
+    if (error) { ui.say(c.red('  ' + error)); return 1; }
+    if (named.length > 1) for (const { id } of group) seated.set(id, group[0].id);
+  }
   function account(selector) {
     const { id, model } = subscriptionChoice(selector);
+    if (model && seated.has(id)) {
+      const name = seatName({ id, model });
+      choices.set(name, model);
+      return name;
+    }
     if (model) {
       if (choices.has(id) && choices.get(id) !== model) throw new Error(`Choose one model for ${id}.`);
       choices.set(id, model);
@@ -439,12 +516,14 @@ async function runPlan(args) {
   }
   o.planner = account(o.planner);
   if (o.players) o.players = o.players.map(account);
-  if (o.planner !== null && !validPlayer(o.planner)) throw new Error(`Invalid --planner player ID. See ${SPAR} players list.`);
+  if (o.planner !== null && !validPlayer(seatAccount(o.planner))) throw new Error(`Invalid --planner player ID. See ${SPAR} players list.`);
   if (o.planner !== null && !plan.eligible(o.planner, 'plan')) throw new Error(`${o.planner} can't plan. Use a Claude, Codex or Gemini player.`);
   // Code pieces run only on subscriptions (as in code matches), so a --code plan on API keys could assign nothing.
   if (o.code && o.keepKeys) throw new Error("--use-api-keys can't be used with --code: code pieces run only on your plans. Drop one of them.");
   if (o.players && !o.players.length) throw new Error('--players needs at least one player ID.');
-  for (const id of o.players ?? []) if (!validPlayer(id)) throw new Error(`Invalid player ID ${id} in --players. See ${SPAR} players list.`);
+  for (const id of o.players ?? []) if (!validPlayer(seatAccount(id))) throw new Error(`Invalid player ID ${id} in --players. See ${SPAR} players list.`);
+
+  if (aliases.size) o.players = [...new Set(o.players.map(id => aliases.get(id) ?? id))];
 
   // Project directives: SPAR.md in this folder. They apply to this plan only and change no setting.
   let spar = { directives: [], context: '', problems: [] };
@@ -463,8 +542,10 @@ async function runPlan(args) {
   const usage = {};
   const localWarnings = [];
   const check = async id => {
+    // Usage, limits and sign-in belong to the account, whatever the seat's model.
+    const base = seatAccount(id);
     let a;
-    try { a = player(id); } catch (e) { return { problem: e.message }; }
+    try { a = player(base); } catch (e) { return { problem: e.message }; }
     if (a.kind === 'local') {
       try { await a.probe(); } catch (error) { return { problem: error.message }; }
       usage[id] = {};
@@ -495,20 +576,23 @@ async function runPlan(args) {
     }
     let fallback;
     try { fallback = await playerUsageFallback(a, store); } catch { /* usage unknown */ }
-    usage[id] = plan.usageFor(store, id, fallback);
+    usage[id] = plan.usageFor(store, base, fallback);
     // Paid: an API player, a CLI on API keys in this run (Gemini never uses them), or a Claude player
     // that may bill extra usage (paid overage turned on) or runs under a managed (organisation) policy.
     let overage = false, managed = false;
     if (a.bin === 'claude') {
-      try { overage = store.entry(id)?.allow_overage === true; } catch { overage = true; /* unreadable: assume it may bill overage */ }
+      try { overage = store.entry(base)?.allow_overage === true; } catch { overage = true; /* unreadable: assume it may bill overage */ }
       try { managed = managedClaudeSources(a.configDir).length > 0; } catch { managed = true; }
     }
     const paid = Boolean(a.api) || (o.keepKeys && a.id !== 'gemini') || overage || managed;
-    return { descriptor: { id, account, kind: plan.kindOf(id), api: Boolean(a.api), paidPlanner: overage || managed, billing: paid ? 'paid' : 'subscription', optIn: Boolean(o.players?.includes(id)) } };
+    return { descriptor: { id, account, model: choices.get(id), kind: plan.kindOf(id), api: Boolean(a.api), paidPlanner: overage || managed, billing: paid ? 'paid' : 'subscription', optIn: Boolean(o.players?.includes(id)) } };
   };
   const available = [];
   const considered = [];
   for (const id of [...new Set(o.players ?? playerIds())]) {
+    // Without --players an account found under two names is listed once, under the name --planner uses if any.
+    const twin = other => other !== id && accountKey({ id: other }) === accountKey({ id });
+    if (!o.players && ((o.planner && twin(o.planner)) || available.some(p => twin(p.id)))) continue;
     const { descriptor, problem } = await check(id);
     if (problem) {
       if (!o.players) considered.push(skippedPlayer(id, problem));
@@ -548,6 +632,13 @@ async function runPlan(args) {
     }
   }
 
+  // Without a named model spar cannot tell whether the account plays the avoided one.
+  for (const { type, player: avoidedPlayer, from } of directives) {
+    const { id, model } = subscriptionChoice(avoidedPlayer);
+    if (type === 'avoid' && model && available.some(p => accountKey(p) === accountKey({ id }) && !p.model)) {
+      ui.say(c.yellow(`  ${from} avoids ${avoidedPlayer}, but ${id} has no named model. Name one in --players, like ${id}:<model>.`));
+    }
+  }
   const locals = available.filter(p => p.kind === 'local' && p.optIn);
   const localOnly = Boolean(o.players?.length && o.players.every(id => id.startsWith('local:')));
   if (localOnly && o.planner) throw new Error('A local-only plan cannot use a cloud planner.');
@@ -556,28 +647,74 @@ async function runPlan(args) {
     for (const p of locals) ui.say('  ' + p.id + ' via local_openai | local | $0 | ' + p.runs_on);
   }
   // Planner: --planner (checked like any candidate), else the least used signed-in subscription player that can plan.
+  const avoided = p => directives.some(d => d.type === 'avoid' && plan.matchesPattern(d.player, p));
+  // A Claude planner without a named model plays haiku, so a directive about claude:haiku covers that turn.
+  const plannerModel = id => choices.get(id) ?? (plan.kindOf(id) === 'claude' ? 'haiku' : undefined);
+  // The model a seat really plays, where spar knows it. checked: the seats that had a model check.
+  const reported = new Map(), checked = new Set();
+  const plannerSeat = id => ({ id, account: accountKey({ id }), model: plannerModel(id), reported: reported.get(id) });
+  const refuseAvoided = id => {
+    ui.say(c.red(`  ${id} couldn't plan this task: avoided by a directive.`));
+    return 1;
+  };
+  let told = false;
+  const pickPlanner = () => {
+    // The planner drops API keys, but overage and managed policies can still charge for the turn.
+    const able = available
+      .filter(p => !p.api && (!p.paidPlanner || p.optIn) && !usage[p.id].blocked && !avoided(plannerSeat(p.id)))
+      .filter(p => plan.eligible({ ...p, billing: 'subscription' }, 'plan'))
+      .map((p, i) => ({ ...plannerSeat(p.id), i, used: usage[p.id].used ?? plan.USED_UNKNOWN }));
+    const rule = directives.filter(d => d.type === 'plan').at(-1);
+    const named = rule ? able.filter(p => plan.matchesPattern(rule.player, p)) : [];
+    if (rule && !named.length && !told) {
+      ui.say(c.dim(`  ${rule.from} asked for ${rule.player} to plan, not available.`));
+      told = true;
+    }
+    return (named.length ? named : able).sort((a, b) => a.used - b.used || a.i - b.i)[0]?.id ?? null;
+  };
   let planner = o.planner;
   if (planner) {
+    if (avoided(plannerSeat(planner))) return refuseAvoided(planner);
     const { problem } = available.some(p => p.id === planner) ? {} : await check(planner);
     const why = problem || (usage[planner]?.blocked && `out of usage (${usage[planner].blocked})`);
     if (why) {
-      const alternatives = usage[planner]?.blocked && store.weekly(planner)
+      const alternatives = usage[planner]?.blocked && store.weekly(seatAccount(planner))
         ? await workingPlayers(store) : '';
       ui.say(c.red(`  ${planner} couldn't plan this task: ${ui.clean(why)}.${alternatives}`));
       return 1;
     }
-  } else {
-    // The planner drops API keys, but overage and managed policies can still charge for the turn.
-    const avoided = id => directives.some(d => d.type === 'avoid' && plan.matchesPattern(d.player, id));
-    const able = available
-      .filter(p => !p.api && (!p.paidPlanner || p.optIn) && !usage[p.id].blocked && !avoided(p.id))
-      .filter(p => plan.eligible({ ...p, billing: 'subscription' }, 'plan'))
-      .map((p, i) => ({ id: p.id, i, used: usage[p.id].used ?? plan.USED_UNKNOWN }));
-    const rule = directives.filter(d => d.type === 'plan').at(-1);
-    const named = rule ? able.filter(p => plan.matchesPattern(rule.player, p.id)) : [];
-    if (rule && !named.length) ui.say(c.dim(`  ${rule.from} asked for ${rule.player} to plan, not available.`));
-    planner = (named.length ? named : able).sort((a, b) => a.used - b.used || a.i - b.i)[0]?.id ?? null;
   }
+  const checkSeat = async (id, model) => {
+    const base = seatAccount(id);
+    ui.say(c.dim(`  ${base} model ${model}. The model check uses your plan and may cost more.`));
+    checked.add(id);
+    reported.set(id, await require('../lib/connector-recipes').checkModel(player(base), model, { usage: store }) ?? model);
+  };
+  // Only the planner plays now, so only its model is checked. A match checks the models of its own players
+  // when it starts. Claude reads from the environment which model a short name such as opus stands for, so
+  // that much is known here without a check.
+  for (const [id, model] of choices) {
+    const target = plan.kindOf(id) === 'claude' && process.env[`ANTHROPIC_DEFAULT_${model.toUpperCase()}_MODEL`];
+    if (target && available.some(p => p.id === id)) reported.set(id, target);
+  }
+  if (!o.planner) planner = pickPlanner();
+  // Settings can also point the planner at an avoided model. Haiku, which spar picks for a Claude planner
+  // without a named model, is checked only when a directive avoids a Claude model.
+  const avoidsClaudeModel = directives.some(d => d.type === 'avoid' && /^claude[^:]*:/.test(d.player));
+  while (planner) {
+    if (!checked.has(planner) && (choices.has(planner) || (avoidsClaudeModel && plan.kindOf(planner) === 'claude'))) await checkSeat(planner, plannerModel(planner));
+    if (!avoided(plannerSeat(planner))) break;
+    if (o.planner) return refuseAvoided(planner);
+    planner = pickPlanner();
+  }
+  // Settings can point two names at one model, so the models spar knows of are compared too.
+  if (seated.size) {
+    const used = [...choices].filter(([id]) => o.players.includes(id) && seated.has(seatAccount(id)) && available.some(p => p.id === id));
+    const { error } = checkProfiles(used.map(([id, model]) => ({ id: seatAccount(id), model: reported.get(id) ?? model })), { keepKeys: o.keepKeys, debate: true });
+    if (error) { ui.say(c.red('  ' + error)); return 1; }
+  }
+  // A haiku check for planning only is not the model of the seat's pieces, unless it hit an avoided model.
+  for (const seat of available) if (choices.has(seat.id) || avoided(plannerSeat(seat.id))) seat.reported = reported.get(seat.id);
   // A fallback without a cloud planner must not assign the task to local players alone.
   if (!o.players && planner) await addAutomaticLocals();
   // Only the planner receives the task now. Piece assignments are proposals.
@@ -586,11 +723,11 @@ async function runPlan(args) {
     seated: candidate && { alias: candidate.id.slice('local:'.length) }, skipped,
   });
   if (privacy) ui.say('  ' + privacy);
-  for (const [id, model] of choices) {
-    if (id !== planner && (!available.some(p => p.id === id) || usage[id]?.blocked)) continue;
-    ui.say(c.dim(`  ${id} model ${model}. The model check uses your plan and may cost more.`));
-    await require('../lib/connector-recipes').checkModel(player(id), model, { usage: store });
-  }
+  // The player behind a seat, shown under its seat name when two seats share the account.
+  const seatPlayer = id => {
+    const base = seatAccount(id);
+    return base === id ? player(id) : { ...player(base), name: id };
+  };
   let pieces = null, problem = null;
   if (localOnly) pieces = plan.fallbackPieces(task, o.code);
   else if (!planner) problem = 'no signed-in chat player is available to plan';
@@ -598,16 +735,16 @@ async function runPlan(args) {
     let reply = null, status;
     // A cheap turn: Claude on haiku; Codex and Gemini on low effort (no model names are guessed).
     const kind = plan.kindOf(planner);
-    const pool = available.filter(p => !directives.some(d => d.type === 'avoid' && plan.matchesPattern(d.player, p.id)));
+    const pool = available.filter(p => !avoided(p));
     ui.say(c.dim(`  Asking ${planner} to split the task.`));
     let stopPlan = null;
     let roster = null;
     if (ui.TTY) {
       let plannerAgent;
-      try { plannerAgent = player(planner); } catch { plannerAgent = { id: planner, name: planner, color: 'orange' }; }
+      try { plannerAgent = seatPlayer(planner); } catch { plannerAgent = { id: planner, name: planner, color: 'orange' }; }
       roster = (pool.length ? pool : available).slice(0, 6).map(p => {
         let info;
-        try { info = player(p.id); } catch { info = { id: p.id, name: p.id, color: 'blue' }; }
+        try { info = seatPlayer(p.id); } catch { info = { id: p.id, name: p.id, color: 'blue' }; }
         return { id: p.id, name: info.name, color: info.color || 'blue', state: 'idle' };
       });
       if (!roster.some(p => p.id === planner)) {
@@ -626,10 +763,10 @@ async function runPlan(args) {
       stopPlan.players(roster.map(p => ({ ...p, state: p.id === activeId ? 'busy' : 'idle' })));
     };
     const m = {
-      files: [], left: planner, right: planner, web: false, webExplicit: false, code: false, auto: true, turns: 1, save: false,
-      models: choices.has(planner) ? { left: choices.get(planner) } : kind === 'claude' ? { left: 'haiku' } : {}, efforts: kind === 'claude' ? {} : { left: 'low' }, rest: [], quiet: true,
+      files: [], left: seatAccount(planner), right: seatAccount(planner), web: false, webExplicit: false, code: false, auto: true, turns: 1, save: false,
+      models: plannerModel(planner) ? { left: plannerModel(planner) } : {}, efforts: kind === 'claude' ? {} : { left: 'low' }, rest: [], quiet: true,
       noAnim: o.noAnim,
-      onTurnStart: agent => { setBusy(agent.id); stopPlan?.step(`${agent.name}: splitting task`); },
+      onTurnStart: agent => { setBusy(planner); stopPlan?.step(`${agent.name}: splitting task`); },
       onStep: (step, agent) => { stopPlan?.step(`${agent.name}: ${step}`); },
       onText: (current, agent) => { stopPlan?.step(`${agent.name}: writing (${ui.words(current)} words)`); },
       onTurnEnd: () => { setBusy(null); },
@@ -658,7 +795,8 @@ async function runPlan(args) {
   const web = !localOnly && !o.noWeb;
   // A model check or the planner itself may have used the remaining headroom.
   for (const { id } of available) {
-    if (/^claude(?:@|$)/.test(id)) usage[id] = plan.usageFor(store, id);
+    const base = seatAccount(id);
+    if (/^claude(?:@|$)/.test(base)) usage[id] = plan.usageFor(store, base);
   }
   const planned = plan.assign(pieces, available, usage, { directives, code: o.code, web, local: policy });
   for (const p of planned) {
@@ -670,13 +808,12 @@ async function runPlan(args) {
   const picked = available.filter(p => p.kind === 'local' && !p.optIn && assigned.has(p.id));
   const disclosed = [...locals, ...picked];
   for (const p of picked) ui.say('  ' + p.id + ' via local_openai | local | $0 | ' + p.runs_on);
-  const otherPlayers = available.some(p => usage[p.id].blocked && store.weekly(p.id)) ? await workingPlayers(store) : '';
+  const otherPlayers = available.some(p => usage[p.id].blocked && store.weekly(seatAccount(p.id))) ? await workingPlayers(store) : '';
   const notices = available.filter(p => !assigned.has(p.id)).map(p => {
-    const avoided = directives.some(d => d.type === 'avoid' && plan.matchesPattern(d.player, p.id));
     const skip = reason => skippedPlayer(p.id, reason, p.kind === 'local' ? p.name : undefined);
-    if (avoided) return skip('avoided by a directive');
+    if (avoided(p)) return skip('avoided by a directive');
     if (usage[p.id].blocked) {
-      const reason = store.weekly(p.id);
+      const reason = store.weekly(seatAccount(p.id));
       return skip(reason ? reason + otherPlayers : 'usage limit reached');
     }
     const matching = planned.filter(piece => plan.eligible(p, piece.type, { code, web }));
@@ -695,16 +832,27 @@ async function runPlan(args) {
   }
   notices.push(...considered, ...localWarnings);
   if (!o.players && !code) suggestFable(notices, task, web, shortfall);
-  if (!web && [planner, ...assigned].some(id => id?.split('@')[0] === 'gemini')) {
+  if (!web && [planner, ...assigned].some(id => plan.kindOf(id) === 'gemini')) {
     notices.push(require('../lib/connector-recipes').geminiWebWarning);
   }
   if (free && !policy.prefer) for (const p of picked) notices.push(rules.pickNotice(p.name, 'free'));
   if (privacy && o.json) notices.push(privacy);
   const ok = !problem && planned.every(p => p.player);
+  // Two models of one account draw on the same limits, so the account is listed once. seat_accounts says
+  // which usage entry belongs to a seat.
+  // Use the first account name in the group even when the default points to a named profile.
+  const accountUsage = {}, seatAccounts = {};
+  for (const [id, info] of Object.entries(usage)) {
+    const base = seatAccount(id);
+    const account = seated.get(base) ?? base;
+    if (id !== account) seatAccounts[id] = account;
+    const previous = accountUsage[account];
+    if (!previous || info.blocked || (!previous.blocked && (info.used ?? -1) > (previous.used ?? -1))) accountUsage[account] = info;
+  }
   if (o.json) {
     process.stdout.write(json({ version: plan.VERSION, ok, task, planner, fallback: problem, plan_only: true,
       ...(disclosed.length && { local_only: localOnly, web, disclosures: disclosed.map(item => ({ ...item, local_only: localOnly, web: false })) }),
-      players: available.map(p => p.id), ...(choices.size && { models: Object.fromEntries(choices) }), directives, usage, ...(notices.length && { notices }),
+      players: available.map(p => p.id), ...(choices.size && { models: Object.fromEntries(choices) }), directives, usage: accountUsage, ...(Object.keys(seatAccounts).length && { seat_accounts: seatAccounts }), ...(notices.length && { notices }),
       pieces: planned.map(p => ({ id: p.id, title: p.title, type: p.type, size: p.size, brief: p.brief, depends: p.depends,
         player: p.player, source: p.source, billing: p.billing, mode: p.mode, cost_estimate: p.cost_estimate,
         score: p.score, score_breakdown: p.score_breakdown, runners_up: p.runners_up, proposed: p.proposed,
@@ -936,10 +1084,11 @@ async function main() {
     return runCommand(name, args);
   }
   let o;
-  try { o = parseArgs(argv); } catch (e) { ui.say(c.red(`  ${e.message}`)); return 2; }
+  try { o = parseArgs(argv); } catch (e) { ui.say(c.red(`  ${e.message}`)); return e.unknownPlayer ? soloExit.unavailable : 2; }
   if (o.help) { ui.say(HELP); return 0; }
   if (o.version) { console.log(pkg.version); return 0; }
-  if (!o.literal) {
+  // With --solo the whole text is the question, also when it looks like a command.
+  if (!o.literal && !o.alone) {
     const parsed = commands.get(o.rest[0]);
     if (parsed?.parsed) {
       if (o.code) { ui.say(c.red('  doctor checks your setup; run it without --code.')); return 2; }
@@ -955,7 +1104,7 @@ async function main() {
   stopSwitch.check();
   const named = { left: o.left !== null, right: o.right !== null };
   o.left ??= 'claude';
-  if (o.left.startsWith('local:') && o.turns === 1 && !o.right) {
+  if (o.alone || (o.left.startsWith('local:') && o.turns === 1 && !o.right)) {
     o.solo = true;
     o.players = [o.left];
     o.right = o.left;
@@ -972,6 +1121,7 @@ async function main() {
   o.right ??= /^claude(?:@|$)/.test(o.left) ? 'codex' : 'claude';
   if (o.keyOverrides) {
     for (const side of ['left', 'right']) o[side] = apiKeys.applyKeyOverride(o[side], o.keyOverrides);
+    if (o.solo) o.players = [o.left];
   }
   // Managed API players authenticate in process. Keep their shell credentials out of companion CLIs.
   for (const id of [o.left, o.right]) {
@@ -1016,14 +1166,26 @@ async function main() {
     }
     if (!o.code) suggestFable(o.rosterNotices, task, Boolean(o.web && o.webExplicit), seated.length < 2);
   }
+  // checkProfiles covers subscriptions. An API or local player is one model, so its ID says it all.
+  if (!o.code && !o.solo && o.left === o.right && !Object.hasOwn(AGENTS, o.left) && !isNamedPlayer(o.left)) {
+    ui.say(c.red('  The same model on both sides. Pick another model, account or provider.'));
+    return 1;
+  }
   if (seated.some(id => id.startsWith('local:'))) {
     try {
       o.clean = apiKeys.localRedactor();
       task = o.clean(task);
       o.localAgents = {};
+      const { playing } = seatPlan(o);
+      const starters = playing.map(index => [o.left, o.right][index]);
       for (const id of new Set(seated)) {
         if (!id.startsWith('local:')) continue;
-        const agent = player(id);
+        if (!starters.includes(id)) {
+          o.localAgents[id] = unusedLocal(id);
+          continue;
+        }
+        let agent;
+        try { agent = player(id); } catch (error) { throw Object.assign(error, { unknownPlayer: true, keyProblem: false }); }
         // A code match outside a repository is refused before anything is asked, the local player too.
         if (!o.code || findRepoTop(process.cwd())) await agent.probe();
         o.localAgents[id] = agent;
@@ -1033,7 +1195,7 @@ async function main() {
         const skipped = skippedAlwaysPlayer();
         if (skipped) o.rosterNotices.push(skipped);
       }
-    } catch (error) { ui.say(error.message); return 1; }
+    } catch (error) { ui.say(error.message); return o.alone ? soloExit[soloCause(error)] : 1; }
   }
   const local = seated.find(id => id.startsWith('local:'));
   const privacy = require('../lib/roster').privacyNotice(task, seated.filter(id => !id.startsWith('local:')),
@@ -1042,10 +1204,38 @@ async function main() {
   return matchWithHistory(o, task, piped);
 }
 
-async function signedPlayers(usage, top, keepKeys = false, namedGemini = false) {
+// Which seats play, from the player IDs alone, so nothing about an unused player is looked up.
+// See matchSchedule in lib/match.js.
+function seatPlan(o) {
+  return matchSchedule(o, [o.left, o.right].map(id => ({
+    id, kind: id.startsWith('local:') ? 'local' : undefined, autoPicked: id === o.autoLocal,
+  })));
+}
+
+// A seat that gets no turn. Its program, sign-in, key, model and profile folder are never looked at.
+function unusedSeat(id) {
+  if (Object.hasOwn(AGENTS, id)) return { ...AGENTS[id] };
+  if (isNamedPlayer(id)) {
+    const [provider, profile] = id.split('@');
+    // The folder path stays, so a sandbox that hides the other accounts still hides this one.
+    return { ...AGENTS[provider], id, profile, name: id, configDir: path.join(os.homedir(), '.spar', 'profiles', `${provider}-${profile}`) };
+  }
+  return { id, name: id, color: 'blue', api: true };
+}
+
+// A local player that does not play now. Its server is not asked for anything.
+function unusedLocal(id) {
+  try { return player(id); }
+  catch {
+    return { ...unusedSeat(id), kind: 'local', missing: true, descriptor: { id, kind: 'local', billing: 'local', cost_usd: 0 } };
+  }
+}
+
+// only: check these players instead of every known one.
+async function signedPlayers(usage, top, keepKeys = false, namedGemini = false, only = null) {
   const available = [], automatic = [], signedOut = new Map();
   let known;
-  try { known = playerIds(); } catch { known = Object.keys(AGENTS); }
+  try { known = only ?? playerIds(); } catch { known = Object.keys(AGENTS); }
   for (const id of known) {
     // A named seat gets its proof decision after replacement. Never offer an unchecked substitute.
     if (id === 'gemini' && (agyContention() || (!namedGemini && top && probeStatus('gemini-code', null) === 'no_pass'))) continue;
@@ -1076,7 +1266,8 @@ async function workingPlayers(usage, top, available, keepKeys = false) {
 
 async function replaceCappedClaude(o, named, task, piped) {
   const sides = ['left', 'right'];
-  if (!sides.some(side => !named[side] && o[side] === 'claude')) return;
+  const { idle } = seatPlan(o);
+  if (!sides.some((side, index) => !idle.includes(index) && !named[side] && o[side] === 'claude')) return;
   const usage = require('../lib/usage').createUsage();
   if (!usage.hasWeeklyCap()) return;
   let top;
@@ -1086,10 +1277,25 @@ async function replaceCappedClaude(o, named, task, piped) {
     if (!top || writableConfigDirs(top).length || inWritable(path.join(os.homedir(), '.spar', 'usage.json'), top)) return;
   }
   const namedGemini = o.code && sides.some(side => named[side] && o[side] === 'gemini');
-  const { available, automatic: ready, signedOut } = await signedPlayers(usage, top, o.keepKeys, namedGemini);
+  // The sign-in check tells which account Claude uses now. Others are looked at only to replace it.
+  await signedPlayers(usage, top, o.keepKeys, false, ['claude']);
   const reason = usage.weekly('claude');
   if (!reason) return;
+  const { available, automatic: ready, signedOut } = await signedPlayers(usage, top, o.keepKeys, namedGemini);
   const alternatives = () => workingPlayers(usage, top, available);
+  if (idle.length) {
+    // One turn: only the first player plays, so only that one is replaced. The other side is not
+    // checked. It only has to stay a different account.
+    const [unused] = idle.map(index => sides[index]);
+    const first = sides.find(side => side !== unused);
+    const next = ready.find(id => !named[unused] || !checkProfiles([id, o[unused]]).error);
+    if (next) {
+      if (checkProfiles([next, o[unused]]).error) o[unused] = o[first];
+      o[first] = next;
+      o.rosterNotices.push(reason + ' Playing: ' + next + '.');
+      return;
+    }
+  }
   const kept = [];
   for (const side of sides) {
     const id = o[side];
@@ -1172,7 +1378,12 @@ async function autoSeats(o, task, piped, remaining) {
     } catch { return 'unavailable'; }
   };
   const pair = [o.left, o.right];
-  const outs = remaining ? [] : await Promise.all(pair.map(down));
+  let outs = [];
+  if (!remaining && o.turns === 1) {
+    // One turn: the second player is only looked at when the first one cannot play.
+    outs = [await down(pair[0]), null];
+    if (outs[0]) outs[1] = await down(pair[1]);
+  } else if (!remaining) outs = await Promise.all(pair.map(down));
   if (!remaining) o.omitted = new Map(pair.map((id, index) => [id, outs[index]]));
   const healthy = remaining ?? pair.filter((_, index) => !outs[index]);
   const shortfall = healthy.length < 2;
@@ -1218,6 +1429,10 @@ async function matchWithHistory(o, task, piped) {
   stopSwitch.check();
   const ledger = o.noHistory ? null : require('../lib/hub/matches');
   const history = ledger?.startMatch(o, task, piped);
+  // The first save creates the segments, even for a pair about to be refused.
+  if (history && o.kind !== 'plan' && history.players.length === 2 && history.players[0].id === history.players[1].id) {
+    history.players.pop();
+  }
   const startedAt = history ? Date.parse(history.started_at) : Date.now();
   let warnedHistoryACL = false;
   let warnedHistoryReplay = false;
@@ -1281,6 +1496,7 @@ async function matchWithHistory(o, task, piped) {
           attempt.duration_ms = Date.parse(history.ended_at) - Date.parse(attempt.started_at);
           turn.duration_ms = Date.parse(history.ended_at) - Date.parse(turn.started_at);
           attempt.error = 'Interrupted';
+          if (o.stream && o.answer?.text()) attempt.reply = o.answer.text();
           // What the turn's player looked up before the match was stopped still goes on the record.
           if (attempt.recall?.search && recall?.lookups) require('../lib/hub/recall').noteLookups(attempt, recall.lookups(turn.side));
           ledger.attemptProvenance(attempt, history.players.find(player => player.side === turn.side));
@@ -1304,9 +1520,20 @@ async function matchWithHistory(o, task, piped) {
       if (history && stopped.brief) history.outcome.error = stopped.brief;
       console.error(ui.clean(stopped.message));
     } else if (!o.quiet) ui.say(`  Interrupted after ${Math.round((endedAt - startedAt) / 1000)}s`);
+    if (o.stream && o.answer?.text()) ui.say(`  ${unfinished}`);
     finish(endedAt);
     hangup.exit(code);
   };
+  // Nobody reads the answer any more, so the player is stopped. The listener stays until the process
+  // ends, because a write can still fail after the turn.
+  let unwatchOutput;
+  if (o.alone) {
+    const closed = () => {
+      if (!interrupted) interrupt(1, new Error('The output was closed, so the player was stopped.'));
+    };
+    process.stdout.on('error', closed);
+    unwatchOutput = require('../lib/output-watch').watchOutput(closed);
+  }
   if (o.code) o.codeTurn = {};
   const cleanupFailed = ({ message, brief }) => {
     const left = '\nFiles outside the allowed paths may have been left.';
@@ -1418,6 +1645,7 @@ async function matchWithHistory(o, task, piped) {
     throw error;
   } finally {
     unwatch();
+    unwatchOutput?.();
     process.off('SIGINT', sigint);
     process.off('SIGTERM', sigterm);
     process.off('SIGHUP', sighup);
@@ -1441,7 +1669,8 @@ function recallForMatch(o, recall, sides, history) {
   const block = recall.body ? recalledContext({ project: recall.project.name, text: recall.body, user: USER }) : '';
   const hint = recallSearch({ project: recall.project.name, user: USER, server: hub.SERVER });
   const search = {}, text = {}, logs = {}, seen = {};
-  for (const side of ['left', 'right']) {
+  const used = o.alone ? ['left'] : ['left', 'right'];
+  for (const side of used) {
     const able = canSearch(sides[side]);
     logs[side] = able && history ? hub.callLog(side) : null;
     seen[side] = { bytes: 0 };
@@ -1456,28 +1685,44 @@ function recallForMatch(o, recall, sides, history) {
       search: { left: Boolean(search.left), right: Boolean(search.right) },
     };
   }
-  const named = able => ['left', 'right'].filter(side => Boolean(search[side]) === able).map(side => sides[side].name);
+  const named = able => used.filter(side => Boolean(search[side]) === able).map(side => sides[side].name);
   return {
     block, text, search,
     lookups: side => (logs[side] ? hub.readCalls(logs[side], seen[side]) : []),
     // Codex is left out of search on purpose, so the line says why.
     line: hub.recallLine({ project: recall.project.name, items: block ? recall.items : none, searching: named(true), briefOnly: named(false),
-      codex: ['left', 'right'].some(side => !search[side] && sides[side].bin === 'codex'), code: o.code }),
+      codex: used.some(side => !search[side] && sides[side].bin === 'codex'), code: o.code }),
   };
 }
 
 async function runMatch(o, task, piped, history, persistHistory, recall) {
-  const refuse = (reason, code = 1) => {
+  const refuse = (reason, code = 1, cause = soloCause(reason)) => {
+    if (o.alone && cause !== 'other') code = soloExit[cause];
     if (o.omitted && [...o.omitted.values()].every(Boolean) && /^(missing_cli|signed_out):/.test(reason)) {
       ui.say('  Cannot start an automatic match because no other player is available.');
     }
     if (history) history.outcome = { ended_reason: 'preflight_refusal', refusal_reason: reason };
     return code;
   };
+  const choices = ['left', 'right'].map(side => ({ id: o[side], model: o.models[side] }));
+  // spar plan's planner turn puts one player on both sides, and only it plays.
+  const debate = !o.code && !o.solo && o.kind !== 'plan';
+  const refuseTwin = error => {
+    ui.say(c.red('  ' + error));
+    return refuse('same_account');
+  };
+  // Seats that get no turn are left alone from here on. The report says they were not checked.
+  const ids = [o.left, o.right];
+  const { playing, standby, idle } = seatPlan(o);
+  const playingIds = playing.map(index => ids[index]);
+  // This one covers both seats: a writer never reviews itself.
+  if (o.code || debate) {
+    const { error, shared } = checkProfiles(choices, { keepKeys: o.keepKeys, debate });
+    if (error) return refuseTwin(error);
+    if (shared) (o.rosterNotices ??= []).push(shared);
+  }
   if (o.code) {
-    const { error } = checkProfiles([o.left, o.right], { keepKeys: o.keepKeys });
-    if (error) { ui.say(c.red('  ' + error)); return refuse('same_account'); }
-    const config = [o.left, o.right].map(apiKeys.selectorProvider).find(provider => provider && provider.billing !== 'local');
+    const config = playingIds.map(apiKeys.selectorProvider).find(provider => provider && provider.billing !== 'local');
     if (config) {
       ui.say(c.red(`  ${config.player.codeRefusal}`));
       return refuse('unsupported_code_player');
@@ -1490,24 +1735,31 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   // Code matches rely on each agent's OS sandbox; refuse where that hasn't been verified, before
   // checking players or running anything in the repo.
   if (o.code && !CODE_PLATFORMS.includes(process.platform)) { ui.say(c.red("  Code matches aren't supported on this platform yet.")); return refuse('unsupported_platform'); }
-  if (o.keepKeys && [o.left, o.right].some(isNamedPlayer)) {
+  if (o.keepKeys && ids.some((id, index) => !idle.includes(index) && isNamedPlayer(id))) {
     ui.say(c.red('  --use-api-keys cannot be used with named player profiles. Run named players on your plans.'));
     return refuse('named_profile_api_keys', 2);
   }
   let L, R;
   try {
-    const agent = id => o.localAgents?.[id] ? { ...o.localAgents[id], autoPicked: id === o.autoLocal } : player(id);
-    L = agent(o.left);
-    R = agent(o.right);
+    const seat = index => {
+      const id = ids[index];
+      if (o.localAgents?.[id]) return { ...o.localAgents[id], autoPicked: id === o.autoLocal };
+      if (idle.includes(index)) return unusedSeat(id);
+      if (!standby.includes(index)) return player(id);
+      // A missing profile only matters if this seat has to step in. It is looked up again then.
+      try { return player(id); } catch { return { ...unusedSeat(id), missing: true }; }
+    };
+    L = seat(0);
+    R = seat(1);
   }
-  catch (e) { ui.say(c.red(`  ${e.message}`)); return refuse(e.message, 2); }
+  catch (e) { ui.say(c.red(`  ${e.message}`)); return refuse(e.message, 2, 'unavailable'); }
   // A code match's repo, found once and before anything starts or waits: no CLI, sign-in check or lookup
   // runs for a code match outside one.
-  const seats = o.solo ? [L] : [L, R];
+  const starters = playing.map(index => [L, R][index]);
   let top = null;
   if (o.code) {
     // A seat that can never edit files is named first. A local player only drafts, so it is not one.
-    const remote = seats.find(a => a.kind !== 'local' && a.api && !apiKeys.getProvider(a.id));
+    const remote = starters.find(a => a.kind !== 'local' && a.api && !apiKeys.getProvider(a.id));
     if (remote) {
       if (!process.env.OPENROUTER_API_KEY) { ui.say(c.red('  No OpenRouter key.') + c.dim(' Get one at https://openrouter.ai/settings/keys and set OPENROUTER_API_KEY.')); return refuse('openrouter_key_missing'); }
       ui.say(c.red(`  ${remote.name} can't edit files.`) + c.dim(' Code matches need Claude Code, Codex or Gemini on both sides.'));
@@ -1517,17 +1769,10 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     if (history && top) history.git = { repo: top };
     if (!top) { ui.say(c.red('  Code matches need a git repository so every turn can be undone.\n  Run `git init && git add -A && git commit -m start` first.')); return refuse('missing_repo'); }
   }
-  if ([o.left, o.right].includes('gemini')) {
-    try { await waitForGemini({ progress: note => ui.say('  ' + note), ...(o.waitForBusy === false && { timeout: 0 }) }); }
-    catch (error) {
-      if (!error.agyBusy) throw error;
-      ui.say('  ' + error.message);
-      return refuse('busy');
-    }
-  }
-  const interactive = !o.auto && !piped && ui.TTY && !!process.stdin.isTTY;
-  const geminiPlays = o.code && matchSchedule({ ...o, interactive }, [L, R]).players.some(a => a.id === 'gemini');
-  if (geminiPlays && probeStatus('gemini-code', null) === 'no_pass') {
+  const held = await waitForSeats(o, starters);
+  if (held) return refuse(held.reason);
+  const interactive = !o.auto && !piped && !o.alone && ui.TTY && !!process.stdin.isTTY;
+  if (o.code && playingIds.includes('gemini') && probeStatus('gemini-code', null) === 'no_pass') {
     ui.say(c.red(`  ${geminiCodeRefusal(null)}`));
     return refuse('gemini_code_unverified');
   }
@@ -1545,19 +1790,129 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     catch { ui.say(c.red(`  Can't read ${f}`)); return refuse(`Can't read attachment ${path.basename(f)}`, 2); }
   }
   if (piped) { const s = o.stdinText ?? await readStdin(); if (s.trim()) materials.push({ name: 'piped input', text: s }); }
+  const bytes = require('../lib/roster').promptBytes(task, ...materials.map(material => material.text), recall?.body);
+  // used: the models the CLIs reported, compared when both seats play. An idle seat never stops a match.
+  // The model check reads usage too. The match goes on with the same readings, saved or not.
+  const meters = require('../lib/usage').createUsage({ memoryOnly: o.noHistory });
+  const checks = { top, bytes, history, meters, both: [L, R], used: choices.map(choice => ({ ...choice })), debate: debate && !idle.length };
+  const problem = await checkSeats(o, starters, checks);
+  if (problem) return refuse(problem.reason, problem.code, problem.cause);
+  // A seat that only steps in for a lost player passes the same checks right before its first turn.
+  const checkPlayer = async agent => {
+    try {
+      if (agent.missing) Object.assign(agent, player(agent.id), { missing: false });
+      if (agent.kind === 'local') await agent.probe();
+    } catch (error) {
+      ui.say(c.red(`  ${error.message}`));
+      return error.message;
+    }
+    return (await waitForSeats(o, [agent]) ?? await checkSeats(o, [agent], checks))?.reason;
+  };
+  // Two models of one account carry the model in their names, in the match and in history.
+  if (!o.solo && seatNames(choices).every((name, i) => name !== choices[i].id)) {
+    for (const [i, agent] of [L, R].entries()) agent.name += ` (${choices[i].model})`;
+  }
+  if (!o.solo && L.name === R.name) R.name += ' 2';
+
+  // Preflight took a while: the brief is checked once more right before the players get it.
+  if (recall?.recheck?.()) ui.say(c.dim(`  ${require('../lib/hub/recall').droppedNotice}`));
+  const live = recall && recallForMatch(o, recall, { left: L, right: R }, history);
+  // An interrupted match still drains the lookups of the turn that was running.
+  if (live) recall.lookups = live.lookups;
+  if (o.alone) o.answer = require('../lib/solo-stream').soloAnswer(o.stream && (text => process.stdout.write(forTerminal(text))));
+  const opts = {
+    task, materials, hasFiles: o.files.length > 0, left: o.left, right: o.right, leftAgent: L, rightAgent: R, code: o.code, web: o.web, webExplicit: o.webExplicit, turns: o.turns,
+    interactive,
+    models: o.models, efforts: o.efforts, keepKeys: o.keepKeys, allowDirty: o.allowDirty, writeScope: o.writeScope, testCommand: o.testCommand, allowManagedClaude: o.allowManagedClaude,
+    user: USER, cwd: process.cwd(), spar: SPAR, history, persistHistory, noHistory: o.noHistory, usage: meters,
+    rosterNotices: o.rosterNotices, alternatives: o.alone ? undefined : usage => workingPlayers(usage, top, undefined, o.keepKeys),
+    solo: o.solo, kind: o.kind, answer: o.answer, stream: o.stream, checkPlayer, clean: o.clean, recall: live, quiet: Boolean(o.quiet), noAnim: Boolean(o.noAnim),
+    codeTurn: o.codeTurn, onStep: o.onStep, onText: o.onText, onTurnStart: o.onTurnStart, onTurnEnd: o.onTurnEnd,
+  };
+  if (history) history.turn_limit = opts.turns || (opts.interactive ? null : 6);
+  let res, registration;
+  try {
+    registration = registerMatch(o.players ?? [o.left, o.right], o.code ? top : null, { noHistory: o.noHistory });
+    if (registration.warning) ui.say(ui.clean(registration.warning));
+    if (o.writeScope) {
+      res = await require('../lib/run').scopedTurn.run(o.codeTurn, () => play(opts));
+    } else res = await play(opts);
+  } catch (e) {
+    if (e.code === 'SPAR_STOPPED') throw e;
+    if (history) Object.assign(history.outcome ||= {}, {
+      ended_reason: o.code && !history.git?.spar_branch ? 'preflight_refusal' : 'error', error: e.brief ?? e.message,
+    });
+    ui.say(c.red(`  ${ui.clean(terminalReason(e)).split('\n').join('\n  ')}`));
+    if (o.stream && o.answer.text()) ui.say(c.red(`  ${unfinished}`));
+    return o.alone ? soloExit[o.answer.text() ? 'cut_off' : soloCause(e)] : 1;
+  } finally {
+    registration?.release();
+  }
+  // spar plan reads the turn itself and prints its own output.
+  if (o.capture) { o.capture(res); return res.turns ? 0 : 1; }
+  if (o.alone) return finishSolo(o, L, res, history);
+  // A branch was made: always show how to keep or undo it, even if no turn finished.
+  if (!res.turns && !res.gitInfo && ![L, R].some(a => a.api && apiKeys.getProvider(a.id) && a.spent > 0)) return 1;
+  if (!o.solo) report(opts, res);
+  if (!o.code && res.answer) {
+    if (process.stdout.isTTY) ui.say(`  ${c.bold('FINAL ANSWER')}\n`);
+    process.stdout.write(forTerminal(res.answer.trim()) + '\n');
+  }
+  if (ui.TTY) ui.say(c.dim('\n  Want projects, your chat history and a proper app? https://spar-ai-app.github.io/spar/'));
+  // A match spar stopped for safety (disallowed config, a branch switch, .git/hooks changed), or one
+  // where no turn finished, exits with an error.
+  return res.refused || !res.turns || (o.localAgents && res.ended === 'error') ? 1 : 0;
+}
+
+// A terminal gets the filtered answer, tabs kept. A file or a pipe gets it exactly.
+const forTerminal = text => (process.stdout.isTTY ? require('../lib/clean').controls(text) : text);
+
+// The end of a spar --solo turn. Exit code 0 needs a complete answer. Notices go to stderr only.
+function finishSolo(o, agent, res, history) {
+  // The newline that ends a stream is part of the saved answer too.
+  const attempt = history?.turns.at(-1)?.attempts.at(-1);
+  if (o.stream && res.answer && attempt) attempt.reply = res.answer + '\n';
+  const text = o.answer.text();
+  if (res.answer || (text && !o.stream)) process.stdout.write((o.stream ? '' : forTerminal(text)) + '\n');
+  if (res.turns && res.answer && !res.incomplete) return 0;
+  if (text) {
+    if (!res.answer && process.stdout.isTTY) ui.say();
+    ui.say(c.red(`  ${unfinished}`));
+  } else ui.say(c.red(`  ${agent.name} gave no answer.`));
+  return soloExit[res.cause ?? 'other'];
+}
+
+// Gemini runs one program at a time. Waits until it is free, or says why not.
+async function waitForSeats(o, list) {
+  if (!list.some(agent => agent.id === 'gemini')) return;
+  try { await waitForGemini({ progress: note => ui.say('  ' + note), ...(o.waitForBusy === false && { timeout: 0 }) }); }
+  catch (error) {
+    if (!error.agyBusy) throw error;
+    ui.say('  ' + error.message);
+    return { reason: 'busy' };
+  }
+}
+
+// Everything a player has to pass before its first turn. It runs before the start for every seat that
+// plays, and right before the first turn for a seat that only steps in, so both get the same checks.
+// Says what is wrong and returns { reason, code }, or nothing when all is well.
+async function checkSeats(o, list, { top, bytes, history, meters, both, used, debate }) {
+  const refuse = (reason, code = 1, cause) => ({ reason, code, cause });
+  const sideOf = agent => (agent === both[0] ? 'left' : 'right');
+  const recordOf = agent => history.players.find(entry => entry.side === sideOf(agent));
+  const geminiPlays = o.code && list.some(agent => agent.id === 'gemini');
   // A local player is never sent a prompt past its context window: refused here, with the reason, before
   // anything starts. (A player spar picked on its own was already checked with the same estimate.)
   {
     const rules = require('../lib/roster');
-    const bytes = rules.promptBytes(task, ...materials.map(material => material.text), recall?.body);
-    for (const a of [L, R].filter(seat => seat.kind === 'local')) {
+    for (const a of list.filter(seat => seat.kind === 'local')) {
       const over = rules.overContext(a, bytes);
       if (over) { ui.say(c.red('  ' + rules.oversized(a, over))); return refuse('context_too_large'); }
     }
   }
 
   const installed = new Map();
-  for (const a of seats) {
+  for (const a of list) {
     if (a.kind === 'local' || (a.api && apiKeys.getProvider(a.id))) continue;
     if (a.api) {
       if (!process.env.OPENROUTER_API_KEY) { ui.say(c.red('  No OpenRouter key.') + c.dim(' Get one at https://openrouter.ai/settings/keys and set OPENROUTER_API_KEY.')); return refuse('openrouter_key_missing'); }
@@ -1576,7 +1931,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
         }
       }
       if (history) {
-        const side = history.players[a === L ? 0 : 1];
+        const side = recordOf(a);
         side.cli_path = installed.get(a.bin);
         try { side.cli_realpath = side.cli_path ? fs.realpathSync(side.cli_path) : null; }
         catch { side.cli_realpath = null; }
@@ -1590,7 +1945,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   if (o.code) {
     // Every file a launch runs (the CLI and, for Node-script CLIs, node itself) must live where no
     // turn can rewrite it: not in the repo, not in a temp folder.
-    for (const a of [L, R].filter(x => !x.api)) {
+    for (const a of list.filter(x => !x.api)) {
       for (const f of pinnedFiles(a.bin)) {
         if (inside(f, top)) { ui.say(c.red(`  The ${a.bin} on your PATH (${f}) is inside this repository. spar won't run it.`)); return refuse('cli_in_writable_location'); }
         if (inWritable(f, top)) { ui.say(c.red(`  The ${a.bin} on your PATH (${f}) is in a temp folder the agents can write to. spar won't run it.`)); return refuse('cli_in_writable_location'); }
@@ -1603,7 +1958,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
       ui.say(c.red('  spar usage settings are in this repo or a temp folder. Move your home outside those folders for code matches.'));
       return refuse('usage_in_writable_location');
     }
-    for (const a of [L, R]) {
+    for (const a of list) {
       if (!a.configDir) continue;
       const real = fs.realpathSync(a.configDir);
       if ([a.configDir, real].some(dir => inWritable(path.join(dir, 'x'), top))) {
@@ -1624,13 +1979,11 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
         ui.say(c.red(`  ${refusal}`));
         return refuse(agyVersion ? 'gemini_code_stale_probe' : 'gemini_code_unverified');
       }
-    }
-    if ([L, R].some(a => a.id === 'gemini')) {
       // A repo inside a folder the Gemini sandbox denies, or an agy inside a folder a turn can write.
-      const where = geminiCodePreflight(top, { extraDeny: geminiCodeExtraDeny([L, R]) });
+      const where = geminiCodePreflight(top, { extraDeny: geminiCodeExtraDeny(both) });
       if (where) { ui.say(c.red(`  ${where}`)); return refuse('gemini_code_location'); }
     }
-    const managed = [...new Set([L, R].filter(a => a.bin === 'claude').flatMap(a => managedClaudeSources(a.configDir)))];
+    const managed = [...new Set(list.filter(a => a.bin === 'claude').flatMap(a => managedClaudeSources(a.configDir)))];
     if (managed.length && !o.allowManagedClaude) {
       ui.say(c.red("  Your organisation manages Claude Code on this computer, so spar can't confirm Claude's sandbox settings will be in force."));
       ui.say(c.dim(`  Found: ${managed.join(', ')}
@@ -1639,9 +1992,9 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     }
   }
   if (history) {
-    await Promise.all(seats.map(async (agent, i) => {
+    await Promise.all(list.map(async agent => {
       if (agent.api) return;
-      const side = history.players[i];
+      const side = recordOf(agent);
       if (o.keepKeys && agent.id !== 'gemini' && (agent.bin === 'claude'
         ? process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN
         : process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY)) side.sign_in = 'api_key';
@@ -1658,88 +2011,53 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   {
     const readings = o.keepKeys && require('../lib/usage').createUsage();
     const checkBilling = readings && (readings.hasWeeklyCap() || readings.hasPaidBlock());
-    const cli = [L, R].filter((a, i, all) => a.signedIn && (!o.keepKeys || a.id === 'gemini' || (checkBilling && a.bin === 'claude')) && all.findIndex(b => b.id === a.id) === i);
+    const cli = list.filter((a, i, all) => a.signedIn && (!o.keepKeys || a.id === 'gemini' || (checkBilling && a.bin === 'claude')) && all.findIndex(b => b.id === a.id) === i);
     const signed = await Promise.all(cli.map(a => a.signedIn(o.keepKeys, o.code ? '/' : undefined, top, method => {
-      for (const side of history?.players || []) if (side.id === a.id) side.sign_in = method;
+      for (const seat of history?.players || []) if (o[seat.side] === a.id) seat.sign_in = method;
     })));
     const out = cli.filter((a, i) => signed[i] === false && (!o.keepKeys || a.id === 'gemini'));
     if (out.length) { for (const a of out) ui.say(c.red(`  ${a.name} isn't signed in.`) + c.dim(` Run: ${a.login}  (uses your ${a.bin === 'claude' ? 'Claude' : a.id === 'gemini' ? 'Google AI' : 'ChatGPT'} plan)`)); return refuse(`signed_out:${out.map(agent => agent.id).join(',')}`); }
   }
-  // The model check below reads usage too. The match goes on with the same readings, saved or not.
-  const meters = require('../lib/usage').createUsage({ memoryOnly: o.noHistory });
-  for (const agent of [L, R]) {
+  for (const agent of list) {
     const limit = meters.limit(agent.id);
     if (!limit) continue;
-    ui.say(c.red('  ' + limit.message + (limit.code === 'weekly_cap' ? await workingPlayers(meters, top, undefined, o.keepKeys) : '')));
+    // Alone, no other player is checked, not even to suggest one.
+    ui.say(c.red('  ' + limit.message + (limit.code === 'weekly_cap' && !o.alone ? await workingPlayers(meters, top, undefined, o.keepKeys) : '')));
     return refuse(limit.code);
   }
-  for (const [side, agent] of [['left', L], ['right', R]]) {
-    const model = o.models[side];
+  // Before the model check, which is the first thing that sends anything to the player.
+  if (o.alone && o.noHistory) {
+    const kept = await historyProblem(list[0]);
+    if (kept) { ui.say(c.red(`  ${kept}`)); return refuse('history_not_off'); }
+  }
+  for (const agent of list) {
+    const model = o.models[sideOf(agent)];
     if (!model || agent.api || agent.kind === 'local' || o.kind === 'plan') continue;
     ui.say(c.dim(`  ${agent.id} model ${model}. The check and match use your ${o.keepKeys && agent.bin !== 'agy' ? 'API key' : 'plan'} and may cost more.`));
-    try { await require('../lib/connector-recipes').checkModel(agent, model, { top: o.code ? top : null, keepKeys: o.keepKeys, usage: meters }); }
-    catch (error) { ui.say(c.red(`  ${error.message}`)); return refuse('model_unavailable'); }
+    try { used[both.indexOf(agent)].model = await require('../lib/connector-recipes').checkModel(agent, model, { top: o.code ? top : null, keepKeys: o.keepKeys, usage: meters, noHistory: o.alone && o.noHistory }) ?? model; }
+    catch (error) {
+      ui.say(c.red(`  ${error.message}`));
+      // A used up limit, a missing sign-in or a busy hub says nothing about the model.
+      return refuse('model_unavailable', 1, error.modelRefusal && !error.runFailure ? 'unavailable' : soloCause(error.runFailure ?? error));
+    }
   }
-  if (!o.solo && L.name === R.name) R.name += ' 2';
+  // Settings can point two aliases at one model, so the models the CLI reported are compared too.
+  if (debate) {
+    const { error } = checkProfiles(used, { keepKeys: o.keepKeys, debate });
+    if (error) { ui.say(c.red('  ' + error)); return refuse('same_account'); }
+  }
   // Before spending anyone's money: what an OpenRouter turn will roughly cost.
-  for (const a of [L, R].filter(x => x.id === 'openrouter')) {
+  for (const a of list.filter(x => x.id === 'openrouter')) {
     const web = Boolean(o.web && o.webExplicit);
     let est;
     try {
       est = await openrouter.preflight(a.model, { web });
     } catch (error) {
       ui.say(c.red(`  ${error.message}`));
-      return refuse('openrouter_preflight_failed');
+      return refuse('openrouter_preflight_failed', 1, soloCause(error));
     }
     ui.say(c.dim(`  ${a.name} via OpenRouter: likely ${openrouter.dollars(est.likely)}, est. max ${openrouter.dollars(est.maximum)} per turn ${web ? 'with web search' : 'at 4k input tokens'}.`));
   }
-
-  // Preflight took a while: the brief is checked once more right before the players get it.
-  if (recall?.recheck?.()) ui.say(c.dim(`  ${require('../lib/hub/recall').droppedNotice}`));
-  const live = recall && recallForMatch(o, recall, { left: L, right: R }, history);
-  // An interrupted match still drains the lookups of the turn that was running.
-  if (live) recall.lookups = live.lookups;
-  const opts = {
-    task, materials, hasFiles: o.files.length > 0, left: o.left, right: o.right, leftAgent: L, rightAgent: R, code: o.code, web: o.web, webExplicit: o.webExplicit, turns: o.turns,
-    interactive,
-    models: o.models, efforts: o.efforts, keepKeys: o.keepKeys, allowDirty: o.allowDirty, writeScope: o.writeScope, allowManagedClaude: o.allowManagedClaude,
-    user: USER, cwd: process.cwd(), spar: SPAR, history, persistHistory, noHistory: o.noHistory, usage: meters,
-    rosterNotices: o.rosterNotices, alternatives: usage => workingPlayers(usage, top, undefined, o.keepKeys),
-    solo: o.solo, clean: o.clean, recall: live, quiet: Boolean(o.quiet), noAnim: Boolean(o.noAnim),
-    codeTurn: o.codeTurn, onStep: o.onStep, onText: o.onText, onTurnStart: o.onTurnStart, onTurnEnd: o.onTurnEnd,
-  };
-  if (history) history.turn_limit = opts.turns || (opts.interactive ? null : 6);
-  let res, registration;
-  try {
-    registration = registerMatch(o.players ?? [o.left, o.right], o.code ? top : null, { noHistory: o.noHistory });
-    if (registration.warning) ui.say(ui.clean(registration.warning));
-    if (o.writeScope) {
-      res = await require('../lib/run').scopedTurn.run(o.codeTurn, () => play(opts));
-    } else res = await play(opts);
-  } catch (e) {
-    if (e.code === 'SPAR_STOPPED') throw e;
-    if (history) Object.assign(history.outcome ||= {}, {
-      ended_reason: o.code && !history.git?.spar_branch ? 'preflight_refusal' : 'error', error: e.brief ?? e.message,
-    });
-    ui.say(c.red(`  ${ui.clean(terminalReason(e)).split('\n').join('\n  ')}`));
-    return 1;
-  } finally {
-    registration?.release();
-  }
-  // spar plan reads the turn itself and prints its own output.
-  if (o.capture) { o.capture(res); return res.turns ? 0 : 1; }
-  // A branch was made: always show how to keep or undo it, even if no turn finished.
-  if (!res.turns && !res.gitInfo && ![L, R].some(a => a.api && apiKeys.getProvider(a.id) && a.spent > 0)) return 1;
-  if (!o.solo) report(opts, res);
-  if (!o.code && res.answer) {
-    if (process.stdout.isTTY) ui.say(`  ${c.bold('FINAL ANSWER')}\n`);
-    // A terminal gets the filtered answer, tabs kept. A file or a pipe gets it exactly.
-    process.stdout.write((process.stdout.isTTY ? require('../lib/clean').controls(res.answer.trim()) : res.answer.trim()) + '\n');
-  }
-  if (ui.TTY) ui.say(c.dim('\n  Want projects, your chat history and a proper app? https://spar-ai-app.github.io/spar/'));
-  // A match spar stopped for safety (disallowed config, a branch switch, .git/hooks changed), or one
-  // where no turn finished, exits with an error.
-  return res.refused || !res.turns || (o.localAgents && res.ended === 'error') ? 1 : 0;
 }
 
 main().then(code => { process.exitCode = code; }, e => { console.error(ui.clean(e.code === 'SPAR_STOPPED' ? e.message : require('node:util').inspect(e))); process.exitCode = 1; });

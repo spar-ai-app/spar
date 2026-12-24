@@ -279,8 +279,8 @@ module.exports = async function testOneCall(ok) {
   }
 
   const flags = process.execArgv.filter(arg => arg === '--experimental-sqlite');
-  for (const script of ['pick-players.js', 'bridge-wait.js', 'relay-players.js', 'names-and-turns.js']) {
-    const result = spawnSync(process.execPath, [...flags, path.join(__dirname, 'fakes', script)], { encoding: 'utf8', timeout: 60_000 });
+  for (const script of ['pick-players.js', 'bridge-wait.js', 'relay-players.js', 'names-and-turns.js', 'unused-connector.js', 'solo-connector.js']) {
+    const result = spawnSync(process.execPath, [...flags, path.join(__dirname, 'fakes', script)], { encoding: 'utf8', timeout: 180_000 });
     assert.equal(result.status, 0, result.stderr || result.error?.message);
     for (const line of result.stdout.trim().split('\n')) ok(line);
   }

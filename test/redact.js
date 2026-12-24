@@ -1036,6 +1036,32 @@ module.exports = function testRedact(ok) {
     ]) kept(text);
   });
 
+  ok.check('text that only names a token is kept, and key shapes in the same places are redacted', () => {
+    for (const text of [
+      'token = "csrf-token-2024"', 'token: sessionTokenV2Value', '  api_key: "YOUR_API_KEY_1"', 'API_KEY=your-api-key-2',
+      'TOKEN_HEADER = "X-Session-Token-V2"', 'token="SET_TOKEN_123"', 'tool --token YOUR_TOKEN_1',
+      'https://example.com/v1?token=YOUR_TOKEN_1&page=2', '{"tokenName":"oauth2_access_token_v2"}',
+      'Authorization: Bearer YOUR_TOKEN_HERE', 'Authorization: Bearer token', 'Authorization: X-Api-Key',
+      'curl -H "Authorization: Bearer your-access-token-here" https://example.com', 'Send Bearer your-access-token-here.',
+      'auth: requireAuthToken',
+    ]) kept(text);
+    for (const [text, expected] of [
+      [`token = "${key}"`, 'token = "[redacted]"'],
+      [`token = "token-${token}"`, 'token = "[redacted]"'],
+      ['token = "token-' + '1234-5678-9012"', 'token = "[redacted]"'],
+      ['api_key = "key-' + 'a1b2'.repeat(8) + '"', 'api_key = "[redacted]"'],
+      ['token = "token' + 'XkQpZrWmTbVnLsRt"', 'token = "[redacted]"'],
+      ['token = "token-' + 'xkqpzrwmtbvn-12"', 'token = "[redacted]"'],
+      [`Authorization: Bearer token-${token}`, 'Authorization: [redacted]'],
+      [`Send Bearer token-${token} now`, 'Send [redacted] now'],
+      ['Authorization: Basic YourToken', 'Authorization: [redacted]'],
+      ['PASSWORD="my-secret-key-1"', 'PASSWORD="[redacted]"'],
+      ['JWT_SECRET=' + 'my-super-secret-key-123', 'JWT_SECRET=[redacted]'],
+      ['auth: ' + 'ZGVt'.repeat(4), 'auth: [redacted]'],
+      ['{"identitytoken":"opaque-registry-token"}', '{"identitytoken":"[redacted]"}'],
+    ]) gone(text, expected);
+  });
+
   ok.check('shared credential rules bound hostile single lines', () => {
     within(5000, 'API_KEY=' + 'abc/'.repeat(125_000));
     within(5000, 'API_KEY=' + 'a.'.repeat(200_000) + 'a/x.abc12');

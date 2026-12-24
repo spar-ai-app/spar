@@ -45,6 +45,46 @@
 - On Windows, stopping a turn also stops the first-time build of the connector process guard.
 - When the terminal closes while spar is writing to it, spar saves the match, stops the players and puts a scoped code turn back, even if the write fails before the hangup signal arrives. This covers macOS and Linux. Windows ends a program itself when its console closes, and that is unchanged.
 - The first open after this update no longer reads every saved message once for each match, which on a large history could take hours. Another spar that opens the history meanwhile says that it is waiting, or that spar is updating its data, in place of `database is locked`.
+- A solo answer from Codex or Gemini counts as complete only when the player reports the end of its turn. Text without that end is kept, with exit code 43 and the cause `cut_off`.
+- Solo connector runs also keep the text a player wrote before it failed or its connection broke.
+- A Codex turn that is stopped keeps the newest text, also when that message was not finished. A failed Claude turn keeps the text it wrote, never the text of the error.
+- A Gemini result that names no status no longer counts as a complete solo answer in connector runs.
+- With `spar --solo` the whole text is the question, also when it is a command word or close to one.
+- `spar plan` no longer checks the model of a player that does not plan, also when players share an account or `--prefer` names a model. A match checks it when it starts.
+- A usage limit found by the model check gives exit code 40 with `--solo` and the cause `limit` in solo connector runs, with the time it ends when the player reports one.
+- Without `--stream`, `spar --solo` prints text from before a failure only when no other try follows.
+- A connector run of one local player keeps the part of an answer that came before the length limit.
+- A Codex turn that fails with the error code for a usage limit gives exit code 40 with `--solo`, and the cause `limit` in solo connector runs.
+- A local server that refuses its key is no longer reported as unreachable, and an API key removed after planning is reported as a missing key and not as a budget problem.
+- `spar --solo` has one exit code per cause (40 to 44, see the README), and solo connector runs and refusals give the same causes in `cause`.
+- `--solo --no-history` also keeps the player's own session off, or refuses before anything is sent.
+- A solo answer that Claude ends without reporting the end of its turn counts as not complete. Without `--stream`, text from before a failure is printed too.
+- Text a solo player repeats after using a tool is no longer dropped.
+- A solo connector run that is not complete keeps its cost and the player's warnings.
+- With one Claude account at its weekly limit, other players are checked only when the default Claude has to be replaced.
+- Saved solo streams include the final newline printed on stdout.
+- Short connector relays skip idle accounts even when a weekly cap is set.
+- Solo connector runs report empty and partial replies as failures.
+- Solo turns report Claude errors and OpenRouter filtering or disconnection as failures.
+- Solo Claude API turns stop at the first output limit without paying for a continuation.
+- A player that gets no turn no longer stops a match or a connector relay with its sign-in, limit, model, version or missing program. One line says it was not checked.
+- `spar plan` checks the model of the planner only.
+- `spar --solo <player[:model]>` asks one player alone, with exit code 0 only for a complete answer. The record says nobody checked it.
+- `--solo --stream` prints the answer to stdout as it comes, and nothing else. On macOS and Linux, closing the pipe stops even a silent player.
+- `spar_run` and `spar_plan_run` take `solo: true` with one named player.
+- `spar runs keep <days>` removes connector runs that ended longer ago, in the background and at most once a day. The default stays forever, and `spar runs status` shows the setting.
+- A code match started in a subfolder runs Claude where the test command was found, so the command works there. Without a Claude player that edits the folder, the match says that `--test-command` is not used.
+- In a code match Claude can run a test file from an earlier turn on its own, not only files that were there at the start. A `--test-command` over 200 characters is refused.
+- In a code match Claude can run the project's own test command, such as `python3 -m unittest` or one Node test file. spar finds it in the project files, or you name it with `--test-command`. If there is none, the match says so at the start and tells the players.
+- A chat task or npm setting that only names a token, such as `Bearer YOUR_TOKEN_HERE`, a header name or `${NPM_TOKEN}`, is no longer refused as a key, and saved history keeps such names readable.
+- A model check that fails now says when the plan limit is used up (with the window and reset), when a sign-in is needed, or when the hub is busy.
+- Usage resets show how long it is until then, and the clock time follows the computer's own time zone rules on macOS and Linux (elsewhere it names the UTC offset).
+- Chat sync last-run times follow the same clock rules.
+- The daily image limit shows how long until it resets.
+- Connector run pauses show how long until the next start is allowed.
+- API budget balances show local expiry times and how long remains.
+- When the terminal closes while spar is writing to it, spar saves the match, stops the players and puts a scoped code turn back, even if the write fails before the hangup signal arrives. This covers macOS and Linux. Windows ends a program itself when its console closes, and that is unchanged.
+- Reading one player, turn or event now shows the same `next_offset` on the reply and the response, and remote chats drop oversized model and key labels to keep replies readable.
 - During a code match the `agy usage` reads and the reviewer's version check run without the project's folders on PATH, and usage reads without loader variables.
 - A local player's draft with a named reviewer is no longer refused as a player that cannot edit files.
 - A code match started outside a git repository is refused before any program runs.
@@ -101,6 +141,11 @@
 - Saved text hides the rest of a line when a password behind `-u`, `--password`, `sshpass -p` or a secret name is not plainly one piece (quoted parts joined together, escapes, a line end), so that no part of it stays readable. It can hide more ordinary text than before. `?token=` and `;Password=` values of more than 4,096 characters are masked too.
 - A password made of punctuation only is masked after `password:` too, not only after `password=`.
 - A password in braces is masked as the first property and after another one, as in YAML, and so is the text of a finished image.
+- Two different models of one account can now play each other in a chat match, debate or plan, each shown by its model name. The same model twice is refused, also in terminal chat, and so is a code match between the two. A dated or `-latest` name, two aliases your settings point at one model, and one API or local player on both sides count as the same model. Two Gemini models take their openings one after the other.
+- `spar plan --json` lists `usage` by account. When an account has two seats, `seat_accounts` maps each seat in `players` to its account in `usage`. When the default and a named profile share an account, both seats use the first account name listed.
+- A plan directive that names a model, such as `avoid: claude:opus`, now also works when the account has one seat. A Claude planner without a named model plays haiku, so `avoid: claude:haiku` keeps it from planning. A directive also follows the model the CLI reports when settings point a name at another model, and both names of a redirected account.
+- `spar plan --planner <player>` now stops when an `avoid` directive covers that player, also one for the whole account.
+- `spar plan` without `--players` lists an account once when the default is redirected to a named profile.
 
 - The hub now opens when another process removes SQLite helper files on macOS, Linux or Windows. Windows reuses recent permission checks for unchanged files.
 

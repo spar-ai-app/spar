@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { spawnSync } = require('node:child_process');
+const { execFile, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -23,6 +23,14 @@ fs.writeFileSync(preload, `
     warn();
     process.once('beforeExit', warn);
   }
+  // A thread of the run itself keeps its limit, so a blocked parent cannot delay it.
+  const { Worker, isMainThread } = require('node:worker_threads');
+  if (isMainThread && process.env.TEST_LIMIT_MS) {
+    new Worker(\`setTimeout(() => {
+      process.kill(process.pid, 'SIGTERM');
+      setTimeout(() => process.kill(process.pid, 'SIGKILL'), 5000);
+    }, \${Number(process.env.TEST_LIMIT_MS)});\`, { eval: true }).unref();
+  }
 `);
 function readReport(stderr) {
   const reports = stderr.split(/\r?\n/).filter(line => line.startsWith('{"sites"'));
@@ -34,11 +42,25 @@ function readReport(stderr) {
 const why = ({ status, signal, error, stderr }) =>
   `status ${status}, signal ${signal}, error ${error?.message ?? 'none'}\n${stderr}`;
 
+const command = args => [...process.execArgv, '-r', preload, require.resolve('../scripts/lock-trace'), ...args];
+const options = { encoding: 'utf8', timeout: 60000 };
+
 function run(...args) {
-  return spawnSync(process.execPath, [...process.execArgv, '-r', preload, require.resolve('../scripts/lock-trace'), ...args],
-    { encoding: 'utf8', timeout: 60000 });
+  return spawnSync(process.execPath, command(args), options);
 }
 
+// Same as run, but other checks go on while it runs, so the run keeps the limit.
+function start(limit, ...args) {
+  let child;
+  const done = new Promise(resolve => {
+    child = execFile(process.execPath, command(args),
+      { encoding: 'utf8', env: { ...process.env, TEST_LIMIT_MS: String(limit) } },
+      (error, stdout, stderr) => resolve({ status: child.exitCode, signal: child.signalCode, error, stdout, stderr }));
+  });
+  return { child, done };
+}
+
+(async () => {
 try {
   assert.equal(why({ status: null, signal: 'SIGTERM', error: new Error('ETIMEDOUT'), stderr: 'Scratch directory' }),
     'status null, signal SIGTERM, error ETIMEDOUT\nScratch directory');
@@ -46,6 +68,13 @@ try {
   assert.throws(() => readReport(warning), assert.AssertionError);
   assert.throws(() => readReport([sampleReport, sampleReport].join('\n')), assert.AssertionError);
   assert.deepEqual(readReport([warning, sampleReport, warning].join('\n')), { sites: { match: { count: 1 } } });
+  // A failed check must give exit 1 even when Node only warns about rejections.
+  const broken = path.join(home, 'broken.cjs');
+  fs.writeFileSync(broken, `require('node:assert/strict').throws = () => { throw Error('forced failed check'); };`);
+  const failed = spawnSync(process.execPath, [...process.execArgv, '-r', broken, __filename],
+    { encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_OPTIONS: '--unhandled-rejections=warn' } });
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.match(failed.stderr, /forced failed check/);
 
   const { inside, sparCodes } = require('../scripts/lock-trace');
   const hub = path.resolve(__dirname, '../lib/hub');
@@ -198,6 +227,11 @@ try {
       };
     });
   `);
+  // The limit must stop a run while this process is blocked past it.
+  const limited = start(3000, '--size', '0', '--hold-ms', '6000');
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 12000);
+  const stopped = await limited.done;
+  assert.equal(stopped.status, windows ? 1 : 143, stopped.stderr);
   const privateCodes = ['SPAR_PRIVATE_CUSTOMER_TOKEN', 'ERR_PRIVATE_CUSTOMER_TOKEN', 'SQLITE_PRIVATE_CUSTOMER_TOKEN'];
   for (const mode of [...privateCodes, 'sql', 'EPERM', 'held', 'codeless', 'ERR_SQLITE_ERROR', 'exit', 'open', 'persistent', 'private', 'mixed']) {
     const result = spawnSync(process.execPath, [...process.execArgv, '-r', preload, '-r', fault,
@@ -515,4 +549,10 @@ try {
   assert.deepEqual(events.filter(r => r.event === 'acquired').map(r => r.site), ['match', 'receive', 'unlabelled', 'unlabelled']);
   assert.equal(summary(events).sites.unlabelled.count, 2);
   console.log('PASS isolation, real writers, shared clock, two second attribution, privacy and synthetic replay');
-} finally { fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }); }
+} finally {
+  fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+}
+})().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

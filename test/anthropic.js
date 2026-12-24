@@ -236,9 +236,11 @@ module.exports = async ok => {
       const make = provider.makePlayer;
       provider.makePlayer = model => make(model, { keyReader: () => ${JSON.stringify(key)} });
     `, { mode: 0o600 });
+    // The same API model twice is refused. The second model needs room for its larger reservation.
+    command('--until', until, '--cap', '5');
     const runMatch = () => {
       const match = exec(process.execPath, ['--require', preload, bin, '--auto', '--turns', '2',
-        '--left', 'anthropic:' + model, '--right', 'anthropic:' + model, 'fixture match'],
+        '--left', 'anthropic:' + model, '--right', 'anthropic:claude-sonnet-5-5', 'fixture match'],
       { env: { ...process.env, SPAR_TEST_DISABLE_API_KEYCHAIN: '1', NO_COLOR: '1' }, timeout: 10000 });
       match.child.stdin.end();
       return match;

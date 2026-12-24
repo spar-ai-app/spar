@@ -783,7 +783,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   assert.match(lostKey.notices[2], /Players that work right now: /);
   assert.deepEqual([lostKey.notices[1], lostKey.notices[2].split(' Players that work right now: ')[0]], [
     'Recall: on, with approved memory from this project and, where this connection is allowed, matching past chats from this project and approved general memory. To turn it off, ask not to use your memory. To go deeper, ask to dig into your past chats.',
-    'Claude Fable 5.2 on the Claude API budget is unavailable: Claude API request failed (HTTP 401). Nothing else was started in its place. Ask the user what to do.'
+    'Claude Fable 5.2 has no usable API key: Claude API request failed (HTTP 401). Nothing else was started in its place. Ask the user what to do.'
   ]);
   assert.equal(lostKey.result.reply, null);
   console.log('a named Fable consult stops when the Claude API refuses its key at launch');

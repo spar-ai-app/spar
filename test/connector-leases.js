@@ -315,11 +315,18 @@ module.exports = async function testConnectorLeases(ok) {
     ok('the same task starts in six different projects');
     for (let i = 0; i < 5; i++) await launch('same-task');
     const sixth = await guards.plan('same-task', [ids[0]]);
-    const loop = 'Run loop detected. This task is paused until ' + new Date(noon + 899999).toISOString() + '.';
+    const loop = 'Run loop detected. This task is paused until ' + new Date(noon + 899999).toISOString() + ' (resets in 10 min).';
     assert.deepEqual(await guards.start(sixth), { error: loop });
-    const status = require('node:child_process').spawnSync(process.execPath, [require.resolve('../bin/spar'), 'status'],
-      { env, encoding: 'utf8' });
-    assert.ok(status.stdout.includes(loop), status.stderr);
+    const clock = path.join(root, 'status-clock.js');
+    const statusAt = time => {
+      fs.writeFileSync(clock, `Date.now = () => ${time};`);
+      const status = require('node:child_process').spawnSync(process.execPath, ['--require', clock, require.resolve('../bin/spar'), 'status'],
+        { env, encoding: 'utf8' });
+      assert.equal(status.status, 0, status.stderr);
+      return status.stdout;
+    };
+    assert.ok(statusAt(noon + 299999).includes(loop));
+    assert.ok(statusAt(noon + 86400000).includes(loop.replace('(resets in 10 min).', '(reset 23 h 46 min ago)')));
     ok('CLI spar mcp and local MCP share stdio and return the loop deadline also shown by spar status');
     const slots = await client('Rowan', {}, { FAKE_START_TIME: String(noon + 299999) });
     const occupied = [];
@@ -335,7 +342,7 @@ module.exports = async function testConnectorLeases(ok) {
     ok('loop, full slots and a player taken after planning leave no burst pause at 60 starts');
 
     const clears = noon + 299999 + 300000;
-    const paused = { error: 'Run burst detected. New starts for this account are paused until ' + new Date(clears).toISOString() + '.' };
+    const paused = { error: 'Run burst detected. New starts for this account are paused until ' + new Date(clears).toISOString() + ' (resets in 5 min).' };
     assert.deepEqual(await guards.start(different), paused);
     const trip = db.prepare("SELECT * FROM connector_guard_trips WHERE account_id = ? AND guard = 'burst'").get(guardAccount);
     assert.equal(trip.clears - trip.time, 300000);
@@ -344,6 +351,7 @@ module.exports = async function testConnectorLeases(ok) {
     ok('start 61 reports the burst deadline across projects with a free slot and the clock unchanged');
 
     await advance(clears - 1);
+    paused.error = paused.error.replace('5 min', '1 min');
     assert.deepEqual(await guards.start(different), paused);
     await advance(clears);
     await launch('burst-recovery');

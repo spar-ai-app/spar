@@ -232,6 +232,13 @@ module.exports = async ok => {
       { role: 'assistant', content: 'Final answer.' }, { role: 'user', content: 'Follow-up' }]);
     respond = searched;
     ok('a Claude API reply shows its Sources list but keeps it out of the conversation history');
+    const beforeSolo = requests.length;
+    respond = () => requests.length === beforeSolo + 1 ? plain('Half', undefined, 'max_tokens') : plain('More');
+    const solo = await make('claude-haiku-5-5').play({ prompt: 'Name a boat', solo: true });
+    assert.equal(requests.length, beforeSolo + 1, 'a solo limit never starts a second paid call');
+    assert.equal(solo.text, 'Half');
+    assert.equal(solo.incomplete, true);
+    ok('a solo Claude API turn stops at the first output limit');
     const continuation = make('claude-haiku-5-5');
     const parts = ['Juniper ', 'Orchard ', 'Station'];
     const beforeContinuation = requests.length;

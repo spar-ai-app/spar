@@ -29,7 +29,8 @@ const stale = { label: 'Gemini A', provider: 'gemini', enabled: true, paused: fa
 const fresh = { label: 'Claude A', provider: 'claude', enabled: true, paused: false, last_run_at: '2026-12-18T11:30:00Z', cookie: secret };
 const disabled = { label: 'ChatGPT B', provider: 'chatgpt', enabled: false, paused: true, paused_code: 401, paused_at: '2026-12-10T00:00:00Z' };
 const pausedText = 'ChatGPT A chat sync paused since 16 Dec (chatgpt.com asked to sign in again). Run spar sync signin chatgpt "ChatGPT A" to resume.';
-const staleText = 'Gemini A chat sync has not run since 18 Dec 07:15.';
+// Windows names the UTC offset, since it cannot ask the computer for the time.
+const staleText = `Gemini A chat sync has not run since 18 Dec 07:15${win ? ' (UTC+00:00)' : ''}.`;
 
 function writeState(accounts, { mode = 0o600, raw } = {}) {
   if (win && !fs.existsSync(spar)) require('../lib/players').privateWindowsStorage(spar);
@@ -46,7 +47,8 @@ function writeLiveState() {
   const live = status.websyncNotices();
   assert.equal(live.length, 2);
   assert.match(live[0], /^ChatGPT A chat sync paused since \d{1,2} [A-Z][a-z]{2}( \d{4})? \(chatgpt\.com asked to sign in again\)\. Run spar sync signin chatgpt "ChatGPT A" to resume\.$/);
-  assert.match(live[1], /^Gemini A chat sync has not run since \d{1,2} [A-Z][a-z]{2}( \d{4})? \d{2}:\d{2}\.$/);
+  assert.match(live[1], win ? /^Gemini A chat sync has not run since \d{1,2} [A-Z][a-z]{2}( \d{4})? \d{2}:\d{2} \(UTC\+00:00\)\.$/
+    : /^Gemini A chat sync has not run since \d{1,2} [A-Z][a-z]{2}( \d{4})? \d{2}:\d{2}\.$/);
   return live;
 }
 const noSecrets = (text, where) => {

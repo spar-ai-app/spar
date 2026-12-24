@@ -260,7 +260,7 @@ function cli(home, args, input = '', success = true, extra = {}) {
       try {
         assert(!(out + err).includes(secret));
         assert.equal(status === 0, success, out + err);
-        resolve({ out, err });
+        resolve({ out, err, status });
       } catch (error) { reject(error); }
     });
     child.stdin.end(input);
@@ -333,6 +333,7 @@ async function replay(home, run, ok) {
   assert(consult.err.includes('Local-only run: Qwen runs on your PC ($0). Spar makes zero cloud model calls; outputs are recorded locally for replay and kept out of cloud sync.'));
   assert.match(consult.err, /Cloud always-player claude was skipped/);
   assert.match(consult.out, /Blue Lake Supply/);
+  assert.equal((await run(['--no-history', '--solo', id, '--stream', 'Private note'])).out, 'Blue Lake Supply\n');
   const debate = await run([...args, '--right', 'local:pond', '--turns', '3', 'Private debate']);
   assert.match(debate.err, /Pond only drafts and never reviews; no review turns are available\. Add claude, codex or gemini to get the draft reviewed\./);
   assert(!fs.existsSync(path.join(home, 'cloud-call')));
@@ -632,6 +633,61 @@ async function reachability(agent, state, run, ok) {
     keys.edit('remove', 'local', 'slow', undefined, keys.removalTarget('local', 'slow'));
   }
   ok('local reachability is a 3 second health check shared for 30 seconds, and code matches are refused');
+  // Two players at one address with different keys: the server takes only the key of "near".
+  for (const order of [['near', 'far'], ['far', 'near']]) {
+    const shared = fixture({ secret: 'fixture-near-pond-key' });
+    shared.server.listen(0, '127.0.0.1');
+    await once(shared.server, 'listening');
+    const url = 'http://127.0.0.1:' + shared.server.address().port;
+    const added = [];
+    try {
+      for (const alias of order) {
+        await run(['keys', 'add', 'local', alias, '--url', url, '--model', alias, '--name', alias, '--stdin'], `fixture-${alias}-pond-key`);
+        added.push(alias);
+      }
+      for (const alias of order) {
+        const check = local.makePlayer(alias).reachable();
+        assert.equal(await check.done, alias === 'near', order.join(' then ') + ': ' + alias);
+        assert.equal(check.code, alias === 'near' ? undefined : 'local_auth');
+      }
+      for (const alias of order) assert.equal(local.makePlayer(alias).reachable(false).ok, alias === 'near');
+      assert.equal(shared.state.requests, 2, 'one health check for each key');
+    } finally {
+      shared.server.closeAllConnections();
+      shared.server.close();
+      for (const alias of added) keys.edit('remove', 'local', alias, undefined, keys.removalTarget('local', alias));
+    }
+  }
+  ok('two local players at one address with different keys each get their own health check');
+  await keyReads(run, ok);
+}
+
+// Reading a stored key can start a program. Only a real check reads it, and only once.
+async function keyReads(run, ok) {
+  const own = fixture({ secret: 'fixture-fern-pond-key' });
+  own.server.listen(0, '127.0.0.1');
+  await once(own.server, 'listening');
+  const url = 'http://127.0.0.1:' + own.server.address().port;
+  await run(['keys', 'add', 'local', 'fern', '--url', url, '--model', 'fern', '--name', 'Fern', '--stdin'], 'fixture-fern-pond-key');
+  const { read } = keys;
+  let reads = 0;
+  try {
+    keys.read = (...args) => { reads++; return read(...args); };
+    const agent = local.makePlayer('fern');
+    assert.equal(agent.reachable(false), undefined);
+    assert.equal(reads, 0, 'a remembered answer is looked up without the key');
+    const check = agent.reachable();
+    assert.equal(await check.done, true);
+    assert.equal(reads, 1, 'one check reads the key once');
+    assert.equal(agent.reachable(false), check);
+    assert.equal(reads, 1);
+  } finally {
+    keys.read = read;
+    own.server.closeAllConnections();
+    own.server.close();
+    keys.edit('remove', 'local', 'fern', undefined, keys.removalTarget('local', 'fern'));
+  }
+  ok('a local reachability lookup never reads the key, and a check reads it once');
 }
 
 // Named local players in Claude Desktop (stdio, with and without --machine) and the remote bridge in
@@ -978,6 +1034,14 @@ module.exports = async function localTests(ok, sqlite) {
       delete options[name];
       options.secret = secret;
     }
+    // Alone, the text before the limit is printed in both modes, and the exit code says it was cut off.
+    options.length = true;
+    for (const [flags, out] of [[[], 'Blue Lake Supply\n'], [['--stream'], 'Blue Lake Supply']]) {
+      const cut = await run(['--no-history', '--solo', id, ...flags, 'Cut note'], '', false);
+      assert.deepEqual([cut.out, cut.status], [out, 43], cut.err);
+      assert.match(cut.err, /model limit[\s\S]*not complete/);
+    }
+    delete options.length;
     ok('authenticated SSE, split secrets, slow first byte, history, redirects and interrupted replies');
     // The terminal deadline never counts a local turn's wait for the local server: a turn that waits
     // longer than the deadline for its first byte still succeeds.

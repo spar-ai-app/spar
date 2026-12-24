@@ -43,7 +43,9 @@ module.exports = function checkGuard(ok) {
   try {
     for (const root of [live, second, temp, testHome, nested]) {
       fs.mkdirSync(path.join(root, 'lib/hub'), { recursive: true });
-      fs.copyFileSync(path.join(checkout, 'lib/anthropic-budget.js'), path.join(root, 'lib/anthropic-budget.js'));
+      for (const name of ['anthropic-budget.js', 'reset-time.js']) {
+        fs.copyFileSync(path.join(checkout, 'lib', name), path.join(root, 'lib', name));
+      }
       for (const name of ['mcp-errors.js', 'redact.js']) {
         fs.copyFileSync(path.join(checkout, 'lib/hub', name), path.join(root, 'lib/hub', name));
       }
