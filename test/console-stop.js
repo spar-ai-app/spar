@@ -102,7 +102,7 @@ public class ConsoleEvent {
   $stderr.WriteLine($reason)
 } finally {
   try {
-    if ($child -and !$child.HasExited) {
+    if ($info -and !($child -and $child.HasExited)) {
       Note 'cleaning up'
       # Redirected handles: PowerShell's own way of running a program asks the console, which was replaced.
       $start = New-Object Diagnostics.ProcessStartInfo
@@ -113,12 +113,20 @@ public class ConsoleEvent {
       $start.RedirectStandardInput = $true
       $start.RedirectStandardOutput = $true
       $start.RedirectStandardError = $true
+      $until = $clock.Elapsed.TotalSeconds + ${b.kill}
       $kill = [Diagnostics.Process]::Start($start)
       $out = $kill.StandardOutput.ReadToEndAsync()
       $problems = $kill.StandardError.ReadToEndAsync()
-      if ($kill.WaitForExit(${b.kill * 1000})) { Note ('taskkill exit ' + $kill.ExitCode + ': ' + $out.Result + $problems.Result) }
+      if ($kill.WaitForExit(${b.kill * 1000})) {
+        # Its output can stay open after it has ended: read only what is there by the same deadline.
+        [void](WaitFor ($until - $clock.Elapsed.TotalSeconds) { $out.IsCompleted -and $problems.IsCompleted })
+        $said = ''
+        if ($out.Status -eq 'RanToCompletion') { $said += $out.Result }
+        if ($problems.Status -eq 'RanToCompletion') { $said += $problems.Result }
+        Note ('taskkill exit ' + $kill.ExitCode + ': ' + $said)
+      }
       else { $kill.Kill(); Note 'taskkill did not end' }
-      if (!$child.WaitForExit(${b.gone * 1000})) { $child.Kill(); Note 'spar was still running and was ended alone' }
+      if ($child -and !$child.WaitForExit(${b.gone * 1000})) { $child.Kill(); Note 'spar was still running and was ended alone' }
     }
   } catch {
     Note ('cleanup failed: ' + $_)

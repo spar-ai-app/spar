@@ -89,7 +89,10 @@ function startProbe(root, writerFile, { command = powershell(), limit = 15000 } 
     env: { ...process.env, SPAR_PROBE_WRITER: writerFile, SPAR_PROBE_SPAR: sparFile, SPAR_PROBE_OUT: report } });
   fs.closeSync(log);
   let failed = '';
-  child.on('error', error => { failed = error.message; });
+  const exited = new Promise(resolve => {
+    child.once('exit', resolve);
+    child.on('error', error => { failed = error.message; resolve(); });
+  });
   const read = file => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '');
   const said = () => (read(report).trim() || read(errors).trim().slice(-500) || failed || 'it said nothing');
   const line = start => new RegExp('^' + start + ' [^\\r\\n]*', 'm').exec(read(report))?.[0];
@@ -103,9 +106,12 @@ function startProbe(root, writerFile, { command = powershell(), limit = 15000 } 
     spar: pid => fs.writeFileSync(sparFile, String(pid)),
     held,
     // The writer must have ended when spar exited. No answer is a failure too.
-    assertEnded(pid) {
-      // Blocks, so that the synchronous console test can use it.
+    async assertEnded(pid) {
       for (let until = Date.now() + limit; !line('result') && !line('error') && Date.now() < until;) pause(20);
+      // Then the probe itself, so that it no longer holds a file when the test folder is removed (Windows).
+      let timer;
+      await Promise.race([exited, new Promise(resolve => { timer = setTimeout(resolve, limit); })]);
+      clearTimeout(timer);
       assert.match(held() ?? '', new RegExp(`^held ${pid} `), `the writer probe did not hold writer ${pid}: ${said()}`);
       const result = line('result');
       assert.ok(result, 'the writer probe gave no result: ' + said());
