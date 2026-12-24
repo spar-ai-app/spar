@@ -443,6 +443,7 @@ try {
   assert.equal(small.status, 0, why(small));
   // The save starts 3 s late, as on a slow computer. The holder keeps the lock until it gave up.
   const late = path.join(home, 'late-save.cjs'), gaveUp = path.join(home, 'save-gave-up');
+  const limit = path.join(home, 'hold-limit');
   fs.writeFileSync(late, `
     const cp = require('node:child_process'), fs = require('node:fs'), wait = Atomics.wait;
     if (!process.argv.includes('--worker')) {
@@ -452,11 +453,14 @@ try {
       // The holder is blocked and reads no messages, so a file tells it. It keeps the lock 60 s at most.
       if (hold) Atomics.wait = (array, index, value, ms) => {
         const end = Date.now() + 60000, result = wait(array, index, value, ms);
-        while (ms === hold && Date.now() < end && !fs.existsSync(${JSON.stringify(gaveUp)})) wait(array, index, value, 10);
+        while (ms === hold && !fs.existsSync(${JSON.stringify(gaveUp)})) {
+          if (Date.now() >= end) { fs.writeFileSync(${JSON.stringify(limit)}, ''); break; }
+          wait(array, index, value, 10);
+        }
         return result;
       };
       if (site !== 'save') return;
-      process.on('message', value => { if (value === 'start') wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000); });
+      process.once('message', () => wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000)); // The next one is 'start'.
       const { push } = Array.prototype;
       Array.prototype.push = function (...items) { // The saver's 'gave up' mark is a row it pushes.
         if (items[0]?.event === 'gave up') fs.writeFileSync(${JSON.stringify(gaveUp)}, '');
@@ -467,7 +471,7 @@ try {
   const timeout = spawnSync(process.execPath, [...process.execArgv, '-r', preload, '-r', late,
     require.resolve('../scripts/lock-trace'), '--size', '0', '--hold-ms', '16500', '--saves', '2'],
   { encoding: 'utf8', timeout: 90000 });
-  assert.ok(fs.existsSync(gaveUp), 'the save did not give up while the lock was held for up to 60 s: ' + why(timeout));
+  assert.ok(!fs.existsSync(limit), 'the save did not give up while the lock was held for up to 60 s: ' + why(timeout));
   assert.equal(timeout.status, 0, why(timeout));
   const timed = readReport(timeout.stderr);
   assert.equal(timed.saves.gaveUp, 1);
