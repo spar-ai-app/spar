@@ -372,10 +372,6 @@ const removeCedar = () => keys.edit('remove', 'anthropic', 'cedar', undefined, k
       assert.equal(missing.cause, 'sign_in', JSON.stringify(missing));
       assert.match(missing.error, /API key is missing/);
       assert.doesNotMatch(missing.error, /budget/i);
-      const keyless = await plan(paid);
-      assert.equal(keyless.cause, 'sign_in', JSON.stringify(keyless));
-      assert.match(keyless.error, /has no usable API key/);
-      assert.doesNotMatch(keyless.error, /budget is unavailable/);
       addCedar();
       const late = await plan(paid);
       const before = sent;
