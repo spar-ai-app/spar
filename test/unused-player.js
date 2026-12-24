@@ -616,6 +616,34 @@ async function ended(ok, { env, claudeConfig, work, sqlite }) {
     }
   }
   ok('a signal to the whole process group ends the solo player, and nothing is saved as complete');
+
+  // The stop switch, without --stream: nothing was printed yet, and the text comes out once.
+  const state = path.join(work, 'stop-switch'), hub = path.join(state, 'hub'), stop = path.join(env.HOME, '.spar', 'STOP');
+  fs.mkdirSync(state);
+  const child = spawn(process.execPath, [...process.execArgv, spar, '--solo', 'claude', 'Name a boat'], {
+    cwd: state, stdio: ['pipe', 'pipe', 'pipe'], timeout: 30_000,
+    env: { ...process.env, ...env, ...events, SPAR_HUB_DIR: hub, FAKE_STATE: state, NO_COLOR: '1', SPAR_MANAGED_PATHS: '',
+      CLAUDE_CONFIG_DIR: claudeConfig, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH } });
+  child.stdin.end();
+  let printed = '';
+  child.stdout.on('data', chunk => { printed += chunk; });
+  child.stderr.resume();
+  const exit = new Promise(resolve => child.on('close', resolve));
+  try {
+    for (let tries = 0; tries < 400 && !fs.existsSync(path.join(state, 'live-pid')); tries++) await new Promise(resolve => setTimeout(resolve, 25));
+    await new Promise(resolve => setTimeout(resolve, 500)); // its first words arrive
+    fs.writeFileSync(stop, JSON.stringify({ when: new Date().toISOString(), reason: 'test' }), { mode: 0o600 });
+    assert.notEqual(await exit, 0);
+  } finally { fs.rmSync(stop, { force: true }); }
+  assert.equal(printed, 'Half an answer\n', 'the stop switch: the text is printed once');
+  if (sqlite) {
+    const db = require('../lib/hub/store').openHub(hub);
+    try {
+      const saved = require('../lib/hub/matches').matchDetails(db, db.prepare('SELECT * FROM matches').get(), -1, 0, false);
+      assert.equal(saved.turns[0].attempts[0].reply?.trim(), 'Half an answer');
+    } finally { db.close(); }
+  }
+  ok('the stop switch ends a solo player without --stream, and its text is printed once');
 }
 
 async function closed(ok, start, { env, claudeConfig, work }) {

@@ -452,12 +452,14 @@ process.stdin.on('end', async () => {
     // never ends. More text comes in the same write as the paid event. A turn with a dollar limit runs as usual.
     // With FAKE_MOVE_EXIT only the plain Claude player exits with code 1.
     // For "answer" and "nothing" a helper sends the paid event after exit so spar cannot change the exit code.
-    const ending = process.env.FAKE_MOVE_EXIT;
+    // "unmarked-" before an ending: its error result names the error in the subtype only, without is_error.
+    const ending = process.env.FAKE_MOVE_EXIT?.replace('unmarked-', '');
+    const unmarked = process.env.FAKE_MOVE_EXIT?.startsWith('unmarked-');
     const moves = process.env.FAKE_CLAUDE_MOVE && !args.includes('--max-budget-usd');
     if (moves && ending && !path.basename(config || '').startsWith('claude-')) {
       const plan = { type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour' } };
       const cost = { type: 'result', total_cost_usd: Number(process.env.FAKE_MOVE_COST), session_id: sid };
-      const failed = { ...cost, subtype: 'error_during_execution', is_error: true, result: 'Broken spruce error.' };
+      const failed = { ...cost, subtype: 'error_during_execution', ...(!unmarked && { is_error: true }), result: 'Broken spruce error.' };
       const text = { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Written before.' } }, session_id: sid };
       if (ending === 'error' || ending === 'partial') {
         const before = ending === 'partial' ? [text] : [];

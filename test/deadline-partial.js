@@ -670,6 +670,19 @@ module.exports = async function testDeadlinePartial(ok) {
       }
       ok('a deadline after a tool use keeps the text from before it, once');
 
+      // A player's own time limit can end a turn after it reported a plan limit. The error keeps the limit.
+      const reject = { type: 'rate_limit_event', rate_limit_info: { status: 'rejected' } };
+      const failed = { type: 'turn.failed', error: { code: 'usage_limit', message: 'Stopped' } };
+      for (const [who, events] of [['claude', [{ type: 'system', subtype: 'init', tools: [], mcp_servers: [] }, reject, says('Half')]],
+        ['codex', [{ type: 'thread.started', thread_id: 'thread-late' }, failed]]]) {
+        await withEnv({ FAKE_LIVE: JSON.stringify({ events, wait: 60_000 }) }, async () => {
+          const error = await AGENTS[who].play({ prompt: 'Name a boat', cwd: root, web: false, solo: true, timeoutMs: cliDeadlineMs })
+            .then(assert.fail, error => error);
+          assert.deepEqual([error.timedOut, error.usageLimit], [true, true], who + ': ' + error.message);
+        });
+      }
+      ok('a time limit after a plan limit keeps the plan limit');
+
       // A Codex breach after streamed text, with the real Codex path against the stand-in CLI. The stand-in
       // searches, streams text, then reports a command the turn must never run (FAKE_STREAM_BREACH).
       const breachEnv = { FAKE_STREAM_THEN_HANG: 'codex', FAKE_STREAM_PARTIAL: 'Unchecked breach text',

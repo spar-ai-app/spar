@@ -324,6 +324,26 @@ const removeCedar = () => keys.edit('remove', 'anthropic', 'cedar', undefined, k
       } finally { AGENTS.codex.play = real; timings.silent = silentWas; delete hook.stopped; }
       console.log(`${surface}: a known limit or paid stop is the cause, also after the watchdog or without a flag on the error`);
 
+      // A limit the player had reported is still the cause when the deadline stops the turn afterwards.
+      const reject = { type: 'rate_limit_event', rate_limit_info: { status: 'rejected' } };
+      const deadlined = new Map();
+      addRunTools(db, { id: account }, deadlined, { stops: new Set(), remote: false, turnDeadlineMs: 3000 });
+      const call3 = async (name, args) => JSON.parse((await callTool(deadlined, { name: 'spar_' + name, arguments: args }, 'masked')).content[0].text);
+      for (const [player, events] of [['claude', [init, reject, says('Half')]],
+        ['codex', [thread, wrote('Half'), stopped({ code: 'usage_limit', message: 'Stopped' })]]]) {
+        live(events, 0, 60_000);
+        const preview = await plan(player);
+        await call3('start_run', { plan_id: preview.plan_id, wait_seconds: 0 });
+        let ended;
+        for (let tries = 0; tries < 600; tries++) {
+          ended = await call3('get_run_result', { run_id: preview.plan_id });
+          if (ended.status !== 'running') break;
+          await delay(20);
+        }
+        assert.deepEqual([ended.cause, ended.reply?.startsWith('Half')], ['limit', true], player + ': ' + JSON.stringify(ended));
+      }
+      console.log(`${surface}: a limit seen before the deadline is still the cause`);
+
       // A limit that the model check finds is a limit too, and the time it ends is shown.
       for (const player of ['claude:finch-full', 'claude:finch-rate', 'codex:finch-rate']) {
         const { status, result, attempts } = await run(player);
