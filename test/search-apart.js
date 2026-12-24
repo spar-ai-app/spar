@@ -194,7 +194,7 @@ function desktop(args, env) {
       }
     }
     assert.ok(all.items.some(item => item.message_id === 'garden-local'));
-    assert.ok(all.items.some(item => item.message_id === 'shed-held' && item.trust === 'quarantined'));
+    assert.ok(!all.items.some(item => item.message_id === 'shed-held'), 'a held chat is in no tool search, the owner\'s included');
     assert.ok(!all.items.some(item => item.message_id === 'attic-hidden'));
     ok('searches run apart give the same hits in the same order');
 
@@ -416,6 +416,55 @@ function desktop(args, env) {
         });
         filed();
       }
+      // The join of this search with held history: the same rules in the child and in the last check.
+      const excerpt = /marigold notes garden-/;
+      const chats = db.prepare("SELECT id FROM conversations WHERE project_id = ? AND id LIKE 'garden-%'").all(garden).map(row => row.id);
+      const holdAll = () => { for (const id of chats) require('../lib/hub/quarantine').hold(db, id); };
+      const releaseAll = () => { for (const id of chats) db.prepare('INSERT OR REPLACE INTO history_trust VALUES (?, ?, ?)').run(id, 'synthetic', 'released'); };
+      const runWith = async change => {
+        const mine = await plan();
+        const before = prompts();
+        if (change) closed(); else open();
+        const starting = runs.tool('start_run', { plan_id: mine.plan_id, progress: false });
+        if (change) { await blocked(); change(); open(); }
+        const started = await starting;
+        assert.ok(started.run_id, JSON.stringify(started));
+        await ended(started.run_id);
+        return { notices: started.notices, sent: sentSince(before) };
+      };
+      await point('a held chat is in no search through the child and in no brief', async () => {
+        open();
+        const hits = async () => (await runs.tool('search_history', { query: 'marigold', limit: 100 })).items.map(item => item.message_id);
+        assert.ok((await hits()).includes('garden-2'));
+        assert.match((await runWith()).sent, excerpt);
+        holdAll();
+        try {
+          assert.deepEqual((await hits()).filter(id => id.startsWith('garden-')), []);
+          const { sent } = await runWith();
+          assert.ok(sent.length);
+          assert.doesNotMatch(sent, excerpt);
+        } finally { releaseAll(); }
+      });
+      await point('a chat held again between build and start drops the brief', async () => {
+        try {
+          const { notices, sent } = await runWith(holdAll);
+          assert.ok(notices.includes(recall.droppedNotice), JSON.stringify(notices));
+          assert.doesNotMatch(sent, excerpt);
+        } finally { releaseAll(); }
+      });
+      await point('a checkpoint that is held between build and start drops the brief', async () => {
+        db.prepare("INSERT INTO checkpoints VALUES ('saved', NULL, ?, 'tulip checkpoint objective', '[]', '[]', '[]', '[]', '[]', '[]', '[]', ?, ?)")
+          .run(garden, reader, date);
+        try {
+          assert.match((await runWith()).sent, /tulip checkpoint objective/);
+          // Marked as come from an import: held until the owner approves it.
+          const { notices, sent } = await runWith(() => db.exec("INSERT INTO import_keys VALUES ('checkpoint', 'elsewhere', 'saved')"));
+          assert.ok(notices.includes(recall.droppedNotice), JSON.stringify(notices));
+          assert.doesNotMatch(sent, /tulip checkpoint objective/);
+        } finally {
+          db.exec("DELETE FROM import_keys WHERE local_id = 'saved'; DELETE FROM checkpoints WHERE id = 'saved'");
+        }
+      });
       closed();
       const begun = await runs.tool('start_run', { plan_id: planned.plan_id, progress: false });
       assert.ok(begun.run_id, JSON.stringify(begun));
@@ -565,7 +614,7 @@ function desktop(args, env) {
       open();
       let slowed = false;
       const late = await patched(sql => {
-        if (!slowed && sql.includes('FROM checkpoints WHERE id = ?')) { slowed = true; busyFor(4200); }
+        if (!slowed && sql.includes('FROM memory_entries e WHERE e.id = ?')) { slowed = true; busyFor(4200); }
       }, () => recall.prepareRecallLimited(two));
       assert.equal(slowed, true);
       assert.deepEqual([late.body, late.timedOut, late.skipped, late.project.name], ['', true, recall.timedOutNotice(), 'Garden']);
