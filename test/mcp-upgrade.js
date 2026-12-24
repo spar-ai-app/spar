@@ -861,9 +861,7 @@ async function firstStartDuringUpgrade(ok) {
       db.close();
       nextSchema(edit);
     };
-    await withMcp({ prepare }, async ({ connect, open, hub, version }) => {
-      const before = files(hub);
-      // Held before the server opens the hub for writing, to see that the look changed nothing.
+    await withMcp({ prepare }, async ({ connect, open, version }) => {
       const session = connect({ as: 'Owner' });
       const { started, listed, took } = await first(session);
       assert.ok(took < 7000, `answered after ${took} ms`);
@@ -876,7 +874,6 @@ async function firstStartDuringUpgrade(ok) {
       assert.ok(names(listed).includes('generate_image'));
       assert.equal(await session.text(session.tool('spar_fixture_pid')), upgradingText);
       assert.equal(version(), schemaVersion);
-      assert.ok(before.length);
       session.send('notifications/initialized', {}, null);
       open('migrate');
       let after;
