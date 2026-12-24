@@ -684,7 +684,14 @@ module.exports = function testHub(ok) {
       assert.equal(tool.inputSchema.properties.wait_for_busy.type, 'boolean');
     }
     // Snapshot of the pre-machine instructions and full tool list on the same account (includes spar_list_runs).
-    assert.equal(createHash('sha256').update(JSON.stringify([plainInit.instructions, plainList])).digest('hex'),
+    // The tools option is newer than the snapshot. It is checked here and left out, so the rest stays pinned.
+    const snapshot = structuredClone(plainList);
+    for (const name of ['spar_plan_run', 'spar_run', 'spar_consult']) {
+      const schema = snapshot.tools.find(entry => entry.name === name).inputSchema.properties;
+      assert.equal(schema.tools.type, 'boolean', name);
+      delete schema.tools;
+    }
+    assert.equal(createHash('sha256').update(JSON.stringify([plainInit.instructions, snapshot])).digest('hex'),
       '8b127467bde12f3422ade83a63f2f6c0de45dbed58a18183c77a446a4b865e1f');
     const { initialize, setRunsEverywhere } = require('../lib/hub/runs');
     initialize(db);
