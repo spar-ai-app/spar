@@ -2123,10 +2123,18 @@ function standInGuard(root) {
       const end = process.env.STAND_IN_END;
       let resolve, stopped = false;
       const done = new Promise(answer => { resolve = answer; });
+      // Says whether killRunning asked the job itself, or only ended processes and left the job to notice.
+      if (end === 'exit') process.once('SIGUSR2', () => {
+        asking = true;
+        require(run).killRunning();
+        asking = false;
+      });
+      let asking = false;
       setTimeout(() => { if (!stopped && child.connected) child.send({ start: true }, () => {}); }, 200);
       const stop = () => {
         if (stopped) return;
         stopped = true;
+        if (end === 'exit') fs.writeFileSync(process.env.STAND_IN_ASKED, String(asking));
         if (end === 'error') child.emit('error', new Error('made-up child error'));
         // Like a job, end the whole tree: here the supervisor's process group.
         try { process.kill(-child.pid, 'SIGKILL'); } catch {}
@@ -2134,7 +2142,7 @@ function standInGuard(root) {
         resolve(end === 'proven');
       };
       child.once('exit', stop);
-      return { stop, done };
+      return { stop, done, reason: 'Guard: made-up reason' };
     };
   `);
   return preload;
@@ -2168,6 +2176,7 @@ if (!windows) for (const [name, end, status] of [
     else {
       assert.ok(fs.existsSync(notes), 'nothing may be rolled back: ' + output);
       assert.match(output, /Files outside the allowed paths may have been left/, output);
+      assert.match(output, /Guard: made-up reason/, output);
     }
     assert.match(output, end === 'proven' ? /putting back files/ : /could not verify Windows connector process cleanup/, output);
   } finally {
@@ -2175,6 +2184,30 @@ if (!windows) for (const [name, end, status] of [
     try { process.kill(Number(fs.readFileSync(ready)), 'SIGKILL'); } catch { /* gone */ }
   }
 });
+
+// A taskkill would end processes before the guard has listed them, so they would never be waited for.
+if (!windows) test('Windows job stand-in: killRunning leaves a job turn to the job (POSIX only because it sends SIGUSR2)',
+  { timeout: 30000 }, async t => {
+    const { main, root } = fixture(t);
+    const ready = path.join(root, 'writer'), asked = path.join(root, 'asked');
+    const delay = require('node:timers/promises').setTimeout;
+    const child = spawn(process.execPath, ['--require', standInGuard(root),
+      ...fixtureArgs(path.resolve(__dirname, '../bin/spar.js'), root), '--code', '--auto', '--no-history', '--turns', '2',
+      '--write-scope', 'BUGS.md', 'edit'], { cwd: main, stdio: 'ignore', env: { ...process.env, STAND_IN_END: 'exit',
+      STAND_IN_ASKED: asked, FAKE_STATE: root, FAKE_STREAM_THEN_HANG: 'claude', FAKE_SCOPE_WRITER: ready,
+      PATH: path.join(__dirname, 'fakes/bin') + path.delimiter + process.env.PATH } });
+    const exited = require('node:events').once(child, 'close');
+    try {
+      for (let i = 0; i < writerPolls && !fs.existsSync(ready) && child.exitCode === null; i++) await delay(50);
+      assert.ok(fs.existsSync(ready));
+      child.kill('SIGUSR2');
+      await exited;
+      assert.equal(fs.readFileSync(asked, 'utf8'), 'true');
+    } finally {
+      child.kill('SIGKILL');
+      try { process.kill(Number(fs.readFileSync(ready)), 'SIGKILL'); } catch { /* gone */ }
+    }
+  });
 
 if (!windows) for (const failed of [false, true]) test('scoped stop during successful commit after ' +
   (failed ? 'failed' : 'normal') + ' turn (POSIX only because it sends SIGTERM)', t => {
