@@ -1,7 +1,7 @@
 'use strict';
 
-// spar mcp and a new version that has its data to upgrade, hangs or fails. The install is a copy of this
-// spar; gate files hold a made-up upgrade, so no check depends on how fast the computer is.
+// spar mcp and a new version that has its data to upgrade, hangs or fails, and the runs the old one owns
+// meanwhile. The install is a copy of this spar; gate files hold a made-up upgrade, so no check depends on how fast the computer is.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -65,16 +65,14 @@ function makeInstall() {
   return { root, install, edit };
 }
 
-// One more step for the data, held at the gate "migrate" (and then failing, if failure says so).
-// The empty hub the front makes to list the tools is left out: a real new hub has no step to run.
-function nextSchema(edit, { failure = '', hold = `if (!dir.includes('spar-mcp-list-')) ${gate('migrate')}` } = {}) {
+// One more step for the data, held at the gate "migrate".
+function nextSchema(edit, { hold = gate('migrate') } = {}) {
   edit('lib/hub/store.js', before => {
     const bumped = before.replace(`schemaVersion = ${schemaVersion}`, `schemaVersion = ${schemaVersion + 1}`);
     assert.notEqual(bumped, before, 'the schema version was not found');
     const stepped = bumped.replace(/^ *migrate\(db, from\);\r?$/m, line => `${line}
           if (from === ${schemaVersion}) {
             ${hold}
-            ${failure}
             db.prepare('INSERT INTO migrations VALUES (${schemaVersion + 1}, ?)').run(now());
           }`);
     assert.notEqual(stepped, bumped, 'the migration step was not put in');
@@ -98,7 +96,8 @@ async function withMcp({ env: extra = {}, prepare } = {}, work) {
   db.close();
   const env = {
     ...process.env, HOME: root, USERPROFILE: root, SPAR_HUB_DIR: hub, FIXTURE_GATE: path.join(root, 'gate'),
-    FIXTURE_CLOCK: path.join(root, 'clock'), FIXTURE_PIDS: path.join(root, 'pids'), SPAR_MCP_CHECK_MS: '0', SPAR_MCP_START_MS: '3000', ...extra
+    FIXTURE_CLOCK: path.join(root, 'clock'), FIXTURE_PIDS: path.join(root, 'pids'), FAKE_STATE: root,
+    SPAR_MCP_CHECK_MS: '0', SPAR_MCP_START_MS: '3000', ...extra
   };
   delete env.SPAR_MCP_NO_RELOAD;
   delete env.SPAR_MCP_WORKER;
@@ -106,9 +105,13 @@ async function withMcp({ env: extra = {}, prepare } = {}, work) {
   const read = name => { try { return fs.readFileSync(env.FIXTURE_GATE + '.' + name, 'utf8'); } catch { return ''; } };
   prepare?.({ ...made, hub });
   const children = [];
-  const connect = () => {
-    const child = spawn(process.execPath, [...sqliteArgs, '--require', require.resolve('./fakes/clock'),
-      path.join(install, 'bin', 'spar.js'), 'mcp', '--as', 'Caller'], { env });
+  const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  // The processes of this case, fronts and workers, that have not ended.
+  const running = () => (fs.existsSync(env.FIXTURE_PIDS) ? fs.readFileSync(env.FIXTURE_PIDS, 'utf8') : '')
+    .split('\n').filter(Boolean).map(Number).filter(alive);
+  const connect = ({ as = 'Caller', preload = [] } = {}) => {
+    const child = spawn(process.execPath, [...sqliteArgs, ...[require.resolve('./fakes/clock'), ...preload].flatMap(file => ['--require', file]),
+      path.join(install, 'bin', 'spar.js'), 'mcp', '--as', as], { env });
     children.push(child);
     const session = { child, received: [], stderr: '', sent: 0 };
     session.exited = new Promise(resolve => child.once('close', resolve));
@@ -131,7 +134,8 @@ async function withMcp({ env: extra = {}, prepare } = {}, work) {
       throw new Error(`no reply ${id} in ${within} ms. stderr: ${session.stderr}`);
     };
     session.request = (method, params) => session.reply(session.send(method, params));
-    session.tool = name => session.send('tools/call', { name, arguments: {} });
+    session.tool = (name, args = {}) => session.send('tools/call', { name, arguments: args });
+    session.call = async (name, args) => JSON.parse(await session.text(session.tool(name, args)));
     session.text = async id => {
       const answer = await session.reply(id);
       return answer.error ? answer.error.message : answer.result.content[0].text;
@@ -173,7 +177,7 @@ async function withMcp({ env: extra = {}, prepare } = {}, work) {
     finally { check.close(); }
   };
   try {
-    await work({ ...made, hub, connect, open, read, advance, version });
+    await work({ ...made, hub, connect, open, read, advance, version, running });
   } finally {
     for (const name of ['migrate', 'ready', 'write', 'release', 'pass']) open(name);
     for (const child of children) {
@@ -189,9 +193,6 @@ async function withMcp({ env: extra = {}, prepare } = {}, work) {
     }
     // The folder goes only when every process of the case has ended: on Windows one that is still ending
     // holds its files. One that does not end by itself is one of this case's own, and is stopped.
-    const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
-    const running = () => (fs.existsSync(env.FIXTURE_PIDS) ? fs.readFileSync(env.FIXTURE_PIDS, 'utf8') : '')
-      .split('\n').filter(Boolean).map(Number).filter(alive);
     for (let i = 0; i < 500 && running().length; i++) await delay(20);
     for (const pid of running()) { try { process.kill(pid, 'SIGKILL'); } catch { /* it just ended */ } }
     for (let i = 0; i < 500 && running().length; i++) await delay(20);
@@ -378,6 +379,9 @@ async function oldWorkerGoneAndPastTheLimit(ok) {
     process.kill(old, 'SIGKILL');
     await delay(300);
     assert.equal(await session.text(session.tool('spar_fixture_pid')), upgradingText);
+    const list = await session.request('tools/list');
+    assert.equal(list.error?.message, upgradingText, JSON.stringify(list));
+    assert.deepEqual((await session.request('ping')).result, {});
     await delay(3500);
     assert.match(await session.text(session.tool('spar_fixture_pid')), /Restart the app/);
     assert.match(session.stderr, /still updating its data/);
@@ -418,7 +422,7 @@ async function restartFailsAsFilesChange(ok) {
   ok('a crash restart that fails as newer files land leaves no request without an answer');
 }
 
-// Requests sent along with initialize, while the first start upgrades.
+// Requests sent along with initialize, while the first start upgrades. No old worker can answer.
 async function requestsWithInitialize(ok) {
   await withMcp({ prepare: ({ edit }) => nextSchema(edit) }, async ({ connect, open }) => {
     const session = connect();
@@ -426,104 +430,167 @@ async function requestsWithInitialize(ok) {
     const first = session.send('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
     const ids = [early, first, session.send('ping'), session.send('tools/list'), session.tool('spar_fixture_pid'),
       session.send('ping')];
-    for (const id of ids) await session.reply(id, 9000);
-    assert.ok((await session.reply(first)).result);
-    assert.equal((await session.reply(ids[4])).result.content[0].text, upgradingText);
+    // Longer than the start limit: a first upgrade is not cut short.
+    await delay(4000);
     open('migrate');
-    let text = upgradingText;
-    for (let i = 0; i < 100 && text === upgradingText; i++) {
-      await delay(100);
-      text = await session.text(session.tool('spar_fixture_pid'));
-    }
-    assert.ok(JSON.parse(text).pid, text);
-    await delay(500);
+    for (const id of ids) await session.reply(id);
+    assert.ok((await session.reply(first)).result);
+    assert.ok((await session.reply(ids[3])).result.tools.length);
+    assert.ok(JSON.parse(await session.text(ids[4])).pid);
     session.answeredOnce();
-    // A later request may carry the id initialize had.
-    const before = session.received.length;
-    session.send('ping', {}, first);
-    for (let i = 0; i < 300 && !session.received.slice(before).some(message => message.id === first); i++) await delay(20);
-    assert.ok(session.received.slice(before).some(message => message.id === first), 'the answer was swallowed');
     await session.close();
   });
-  ok('every request sent along with initialize gets exactly one answer during a first upgrade');
+  ok('every request sent along with initialize gets exactly one answer after a first upgrade');
 }
 
-// The client starts spar mcp right after an update: there is no old worker to answer.
-async function firstStartUpgrade(ok) {
-  await withMcp({ prepare: ({ edit }) => nextSchema(edit) }, async ({ connect, open, version }) => {
+// A run belongs to the worker that started it. The front is made to believe that worker has none, so it
+// is retired with the run: the run goes on past the retirement checks, and the new worker reads and
+// cancels it, also while a new version waits for the run to upgrade the data.
+async function runInRetiredWorker(ok) {
+  const prepare = ({ edit, install, hub }) => {
+    const db = openHub(hub);
+    addAccount(db, 'local', 'Runner');
+    db.close();
+    fs.mkdirSync(path.join(install, 'test', 'fakes'), { recursive: true });
+    fs.copyFileSync(path.join(source, 'test', 'fakes', 'connector-leases.js'), path.join(install, 'test', 'fakes', 'connector-leases.js'));
+    edit('lib/hub/mcp.js', before => before.replace('count: stops.size',
+      "count: require('node:fs').existsSync(process.env.FIXTURE_GATE + '.none') ? 0 : stops.size"));
+  };
+  await withMcp({ env: { SPAR_MCP_RETIRE_MS: '200' }, prepare }, async ({ connect, open, edit, advance, version, running, install, root }) => {
+    const session = connect({ as: 'Runner', preload: [path.join(install, 'test', 'fakes', 'connector-leases.js')] });
+    await session.hello();
+    const old = await session.pid();
+    const { plan_id } = await session.call('spar_plan_run', { task: 'held', players: ['codex@fern'], turns: 1 });
+    const { run_id } = await session.call('spar_start_run', { plan_id, wait_seconds: 0 });
+    for (let i = 0; i < 300 && !fs.existsSync(path.join(root, 'held.started')); i++) await delay(20);
+    assert.ok(fs.existsSync(path.join(root, 'held.started')), session.stderr);
+    open('none');
+    edit('lib/hub/lines.js', before => before + '// an update\n');
+    const fresh = await session.until(old);
+    fs.rmSync(path.join(root, 'gate.none'));
+    // The minute between two retirement checks is made 200 ms here, so this is many of them. (The made-up
+    // clock cannot be used: a jump makes a run's owner look like a process from before a restart.)
+    await delay(1500);
+    assert.ok(running().includes(old), 'the worker that owns the run was stopped');
+    assert.equal((await session.call('spar_get_run', { run_id })).status, 'running');
+    // A new version with data to upgrade waits for the run.
+    nextSchema(edit, { hold: '' });
+    for (let i = 0; i < 2; i++) assert.equal(await session.pid(), fresh);
+    assert.match(session.stderr, /did not start, so the running one stays in use/);
+    assert.equal((await session.call('spar_cancel_run', { run_id })).cancellation_requested, true);
+    let status;
+    for (let i = 0; i < 100 && status !== 'cancelled'; i++) {
+      await delay(100);
+      ({ status } = await session.call('spar_get_run', { run_id }));
+    }
+    assert.equal(status, 'cancelled');
+    for (let i = 0; i < 300 && running().includes(old); i++) await delay(20);
+    assert.ok(!running().includes(old), 'the retired worker stayed after its run ended');
+    // The new version is tried again, and upgrades now that no run is left.
+    for (let i = 0; i < 100 && version() === schemaVersion; i++) {
+      advance(31_000);
+      await session.text(session.tool('spar_fixture_pid'));
+      await delay(200);
+    }
+    assert.equal(version(), schemaVersion + 1, session.stderr);
+    await session.until(fresh);
+    assert.equal((await session.call('spar_get_run', { run_id })).status, 'cancelled');
+    assert.equal((await session.call('spar_get_run_result', { run_id })).status, 'cancelled');
+    session.answeredOnce();
+    await session.close();
+  });
+  ok('a run in a retired worker goes on, and is read and cancelled through the new one, also across a schema upgrade');
+}
+
+async function cancelDuringLaunch(ok) {
+  const prepare = ({ edit }) => edit('lib/hub/mcp.js', before => before.replace("if (request.method === 'notifications/cancelled') {",
+    found => `${found}\n          require('node:fs').appendFileSync(process.env.FIXTURE_GATE + '.cancels', process.pid + '\\n');`));
+  await withMcp({ prepare }, async ({ connect, open, read, edit }) => {
     const session = connect();
-    const began = Date.now();
-    const hello = await session.hello(8000);
-    assert.ok(Date.now() - began < 8000);
-    assert.equal(hello.result.serverInfo.name, 'spar');
-    assert.equal(hello.result.capabilities.tools.listChanged, true);
-    const listed = (await session.request('tools/list')).result.tools.map(tool => tool.name);
-    for (const name of ['spar_list_projects', 'spar_search_history', 'spar_run', 'spar_fixture_pid']) {
-      assert.ok(listed.includes(name), name);
-    }
-    assert.deepEqual((await session.request('ping')).result, {});
-    const busy = await session.request('tools/call', { name: 'spar_fixture_pid', arguments: {} });
-    assert.equal(busy.result.isError, true);
-    assert.equal(busy.result.content[0].text, upgradingText);
-    // A second app starts meanwhile. Its worker waits for the first one's upgrade.
-    const second = connect();
-    await second.hello(8000);
-    assert.equal(await second.text(second.tool('spar_fixture_pid')), upgradingText);
-    // Longer than the start limit, and longer than a second worker used to wait for the first.
-    await delay(6000);
-    assert.equal(await session.text(session.tool('spar_fixture_pid')), upgradingText);
-    assert.equal(await second.text(second.tool('spar_fixture_pid')), upgradingText);
+    await session.hello();
+    const old = await session.pid();
+    nextSchema(edit);
+    await session.pid();
+    // This request starts the new version, and its cancel comes while that is starting.
+    const writing = session.tool('spar_fixture_write');
+    session.send('notifications/cancelled', { requestId: writing }, null);
+    for (let i = 0; i < 300 && !read('written'); i++) await delay(20);
+    open('write');
+    assert.equal(JSON.parse(await session.text(writing)).pid, old);
     open('migrate');
-    for (const each of [session, second]) {
-      for (let i = 0; i < 200 && version() === schemaVersion; i++) await delay(50);
-      let text = upgradingText;
-      for (let i = 0; i < 100 && text === upgradingText; i++) {
-        await delay(100);
-        text = await each.text(each.tool('spar_fixture_pid'));
-      }
-      assert.ok(JSON.parse(text).pid, text);
-      assert.equal(each.changes(), 1);
-      // What the front listed by itself is what the server lists.
-      assert.deepEqual((await each.request('tools/list')).result.tools.map(tool => tool.name), listed);
-      assert.doesNotMatch(each.stderr, /did not start/);
-      each.answeredOnce();
-      await each.close();
-    }
+    await session.until(old);
+    assert.equal(read('cancels'), old + '\n', 'the cancel did not reach the worker that owns the request alone');
+    session.answeredOnce();
+    await session.close();
+  });
+  ok('a cancellation sent while a new version starts reaches the worker that owns the request');
+}
+
+// Waits for the front to end after the client left, and for every process of the case with it.
+async function ended(session, running, within) {
+  const timer = delay(within, 'still running', { ref: false });
+  assert.notEqual(await Promise.race([session.exited, timer]), 'still running', `the front did not end in ${within} ms`);
+  for (let i = 0; i < 250 && running().length; i++) await delay(20);
+  assert.deepEqual(running(), [], 'processes were left behind');
+}
+
+async function closeDuringUpgrade(ok) {
+  // An upgrade that ends is let finish.
+  await withMcp({}, async ({ connect, open, edit, version, running }) => {
+    const session = connect();
+    await session.hello();
+    await session.pid();
+    nextSchema(edit);
+    await session.pid();
+    await session.pid();
+    session.child.stdin.end();
+    await delay(6000);
+    assert.equal(session.child.exitCode, null, 'the upgrade was cut short');
+    open('migrate');
+    await ended(session, running, 10_000);
     assert.equal(version(), schemaVersion + 1);
   });
-  ok('spar mcp answers initialize and tools/list at once while the first start upgrades, also in a second app');
-}
-
-async function firstStartHang(ok) {
-  const prepare = ({ edit }) => atStart(edit, `const launches = process.env.FIXTURE_GATE + '.launches';
-      const fs = require('node:fs');
-      if (!process.env.SPAR_HUB_DIR.includes('spar-mcp-list-')) {
-        fs.appendFileSync(launches, '1');
-        if (fs.readFileSync(launches, 'utf8') === '1') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000);
-      }`);
-  await withMcp({ env: { SPAR_MCP_START_MS: '1500' }, prepare }, async ({ connect, read, advance }) => {
+  // One that does not end is stopped at its limit, with an old worker or without one.
+  await withMcp({ env: { SPAR_MCP_UPGRADE_MS: '4000' } }, async ({ connect, edit, running }) => {
     const session = connect();
-    await session.hello(10_000);
-    assert.match(await session.text(session.tool('spar_fixture_pid')), /Restart the app|did not start/);
-    assert.match(session.stderr, /did not start/);
-    advance(31_000);
-    let text = '';
-    for (let i = 0; i < 100 && !text.startsWith('{'); i++) {
-      text = await session.text(session.tool('spar_fixture_pid'));
-      await delay(100);
-    }
-    assert.ok(JSON.parse(text).pid);
-    assert.equal(read('launches'), '11');
-    session.answeredOnce();
-    await session.close();
+    await session.hello();
+    await session.pid();
+    nextSchema(edit);
+    await session.pid();
+    await session.pid();
+    session.child.stdin.end();
+    await ended(session, running, 12_000);
   });
-  ok('a first start that hangs is stopped after the start limit, answered for, and tried again');
+  await withMcp({ env: { SPAR_MCP_UPGRADE_MS: '1500' }, prepare: ({ edit }) => nextSchema(edit) }, async ({ connect, running }) => {
+    const session = connect();
+    session.send('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+    // The limit passes while the app is still there.
+    await delay(3000);
+    session.child.stdin.end();
+    await ended(session, running, 12_000);
+  });
+  // So is the wait for an upgrade that another process runs.
+  await withMcp({ env: { SPAR_MCP_UPGRADE_MS: '4000' }, prepare: ({ edit }) => nextSchema(edit) }, async ({ connect, running, hub }) => {
+    const other = openHub(hub);
+    other.exec('BEGIN IMMEDIATE');
+    try {
+      const session = connect();
+      session.send('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+      await delay(1000);
+      session.child.stdin.end();
+      await ended(session, running, 15_000);
+    } finally {
+      other.exec('ROLLBACK');
+      other.close();
+    }
+  });
+  ok('spar mcp ends within the upgrade limit when the app closes during an upgrade, and leaves no process');
 }
 
 const cases = {
   upgradeWhileOldServes, writeAtTheSwitch, runBegunDuringUpgrade, hangIsStoppedAndTriedAgain,
   failureIsBoundedAndSaidOnce, upgradePastTheLimit, oldWorkerGoneAndPastTheLimit,
-  firstStartUpgrade, firstStartHang, restartFailsAsFilesChange, requestsWithInitialize
+  restartFailsAsFilesChange, requestsWithInitialize, runInRetiredWorker, cancelDuringLaunch, closeDuringUpgrade
 };
 module.exports = async function testMcpUpgrade(ok = console.log) {
   for (const run of Object.values(cases)) await run(ok);
