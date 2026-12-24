@@ -17,6 +17,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Revoke releases with revision changes, including raw prompt edits and restored titles. Test both held and released rows during confirmation.
 - Check copied file text against the source checksum and path. A sibling can have the same bytes.
 - Treat both resume commands as handoffs even in an owner terminal. Test marked owner reading separately with history show and export.
+- `npm test -- --help` starts the whole suite. The runner ignores arguments, so read test/shards.js instead of probing it.
 
 - Set HOME on the existing process.env object and verify os.homedir() before starting isolated hub work. Replacing the object can leave native home lookup unchanged.
 

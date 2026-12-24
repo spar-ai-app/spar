@@ -592,7 +592,7 @@ async function privateSession(write, runsOnly) {
         const result = await tool('start_run', { plan_id: plan });
         assert.equal(result.isError, true);
         assert.equal(result.content[0].text, 'Run loop detected. This task is paused until ' +
-          new Date(Date.parse(created) + 600000).toISOString() + '.');
+          new Date(Date.parse(created) + 600000).toISOString() + ' (resets in 10 min).');
       };
       await expectLoop();
       for (let i = 5; i < 60; i++) seed.run('repeat-' + i, plan);
@@ -602,7 +602,7 @@ async function privateSession(write, runsOnly) {
       assert.equal(burst.isError, true);
       const trip = history.prepare("SELECT clears FROM connector_guard_trips WHERE guard = 'burst' ORDER BY rowid DESC").get();
       assert.equal(burst.content[0].text, 'Run burst detected. New starts for this account are paused until ' +
-        new Date(trip.clears).toISOString() + '.');
+        new Date(trip.clears).toISOString() + ' (resets in 5 min).');
       history.exec("DELETE FROM connector_runs WHERE id LIKE 'repeat-%'");
       history.exec("UPDATE connector_guard_trips SET clears = clears - 300001 WHERE guard = 'burst'");
     } finally { history.close(); }

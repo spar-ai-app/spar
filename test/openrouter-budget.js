@@ -29,8 +29,10 @@ function terminalRefusal(message) {
 module.exports = async function (ok) {
   const fetch = global.fetch;
   const key = process.env.OPENROUTER_API_KEY;
+  const connector = process.env.SPAR_CONNECTOR_OPENROUTER_API_KEY;
   const base = process.env.OPENROUTER_BASE_URL;
   const calls = [], urls = [];
+  let broken = ''; // an error that comes after the text
   let data = { limit: null, limit_remaining: 2 };
   let keyStatus = 200;
   process.env.OPENROUTER_API_KEY = 'fixture-key';
@@ -59,7 +61,7 @@ module.exports = async function (ok) {
     assert.equal(endpoint, 'completions');
     assert.equal(options.redirect, 'error');
     assert.equal(JSON.parse(options.body).max_tokens, 32000);
-    return new Response('data: {"choices":[{"delta":{"content":"A spruce grows."}}],"usage":{"cost":0.02}}\n');
+    return new Response('data: {"choices":[{"delta":{"content":"A spruce grows."}}],"usage":{"cost":0.02}}\n' + broken);
   };
   try {
     const player = makePlayer('fixture/spruce');
@@ -130,9 +132,27 @@ module.exports = async function (ok) {
     await assert.rejects(preflight(player.model), /include BYOK usage.*settings\/keys/i);
     data.include_byok_in_limit = true;
     assert.equal((await preflight(player.model)).maxOutput, 32000);
+    // Alone, the text from before the stream broke goes with the error.
+    broken = 'data: {"error":{"message":"Stopped"}}\n';
+    for (const [solo, kept] of [[true, 'A spruce grows.'], [undefined, undefined]]) {
+      const error = await player.play({ ...turn, solo }).then(assert.fail, error => error);
+      assert.match(error.message, /partway through its reply/);
+      assert.equal(error.partialText, kept);
+    }
+    broken = '';
+    process.env.SPAR_CONNECTOR_OPENROUTER_API_KEY = 'fixture-key';
+    for (const [status, cause] of [[401, 'sign_in'], [429, 'limit'], [200, 'limit']]) {
+      keyStatus = status;
+      data = { limit: 2, limit_remaining: 0 };
+      const problem = {};
+      assert.equal(await require('../lib/openrouter').checkConnectorKey(2, undefined, undefined, problem), false);
+      assert.equal(require('../lib/solo-result').soloCause(problem), cause);
+    }
     ok('OpenRouter checks fresh key credit against full-output estimates before sending terminal turns');
   } finally {
     global.fetch = fetch;
+    if (connector === undefined) delete process.env.SPAR_CONNECTOR_OPENROUTER_API_KEY;
+    else process.env.SPAR_CONNECTOR_OPENROUTER_API_KEY = connector;
     if (base === undefined) delete process.env.OPENROUTER_BASE_URL;
     else process.env.OPENROUTER_BASE_URL = base;
     if (key === undefined) delete process.env.OPENROUTER_API_KEY;

@@ -12,6 +12,8 @@ const { SYSTEM } = require('../lib/openrouter');
 
 const provider = 'anthropic';
 const model = 'claude-haiku-5-5';
+// The same API model twice is refused, so the other side plays a second model on the same key.
+const secondModel = 'claude-sonnet-5-5';
 const prefix = 'fixture-credential';
 const priorKey = prefix + '-previous';
 const studioKey = prefix + '-studio-"\\';
@@ -584,7 +586,7 @@ module.exports.cli = ok => {
     assert.match(override.stdout, /Selected studio\. \[redacted\]/);
     assert.match(override.stderr, /Selected lab\. \[redacted\]/);
     run(['keys', 'auto', provider, 'lab', 'on']);
-    const defaults = run([...match, '--left', left, '--right', left, 'Fixture default']);
+    const defaults = run([...match, '--left', left, '--right', provider + ':' + secondModel, 'Fixture default']);
     assert.match(defaults.stdout, /Selected lab\. \[redacted\]/);
     assert.doesNotMatch(defaults.stdout, /Selected studio/);
     const refusal = result([...match, '--code', '--left', left + '@studio', 'Fixture code match']);
@@ -606,7 +608,7 @@ module.exports.cli = ok => {
         assert.deepEqual(first.players.map(player => player.requested_model), [model, model]);
       } finally { db.close(); }
     }
-    const unknown = result([...match, '--left', left + '@missing', '--right', left + '@missing', '--key', 'anthropic=studio', 'Fixture unknown']);
+    const unknown = result([...match, '--left', left + '@missing', '--right', provider + ':' + secondModel + '@missing', '--key', 'anthropic=studio', 'Fixture unknown']);
     assert.match(unknown.stderr, /Unknown Claude API key alias/);
     assert.doesNotMatch(unknown.stdout + unknown.stderr, /Selected studio/);
     assert.match(result(['keys', 'list', 'unknown-provider']).stderr, /Use anthropic, gemini, openai or local as the API key provider/);
@@ -678,7 +680,7 @@ module.exports.selection = ok => {
     return result;
   };
   const left = provider + ':' + model;
-  const match = id => run(['--auto', '--turns', '2', '--no-web', '--left', id, '--right', id, 'Fixture selection']);
+  const match = id => run(['--auto', '--turns', '2', '--no-web', '--left', id, '--right', id.replace(model, secondModel), 'Fixture selection']);
   const checks = {
     default: () => {
       { const r = run(['keys', 'add', provider, 'studio', '--stdin'], prefix + '-studio'); assert.equal(r.status, 0, 'stderr: ' + r.stderr + '\nstdout: ' + r.stdout); }

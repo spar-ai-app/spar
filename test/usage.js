@@ -32,6 +32,91 @@ module.exports = function testUsage(ok) {
 
   try {
     const { createUsage, observation, claudeAccount } = require('../lib/usage');
+    // A fixed clock, and a computer whose zone (UTC-6) is newer than the table Node has (UTC-7).
+    const { clockText, resetText } = require('../lib/reset-time');
+    const now = Date.parse('2026-12-23T19:00:00Z'), later = now + 55 * 60000;
+    const computer = { now, platform: 'darwin', env: { TZ: 'Etc/GMT+7' },
+      run: (bin, args) => (assert.deepEqual([bin, args[0], args[1]], ['/bin/date', '-r', String(later / 1000)]),
+        { status: 0, stdout: '2026 12 23 13 55\n' }) };
+    assert.equal(resetText(later, computer), 'resets in 55 min, at 23 Dec 13:55');
+    const offset = script(`
+      const { clockText } = require('./lib/reset-time');
+      console.log(clockText(${later}, { now: ${now}, platform: 'win32' }));
+    `, { TZ: 'Etc/GMT+7' });
+    assert.equal(offset.stdout.trim(), '23 Dec 12:55 (UTC-07:00)', offset.stderr);
+    assert.match(clockText(later, { now, platform: 'linux', run: () => ({ status: 1, stdout: '' }) }), /\(UTC[+-]\d\d:\d\d\)$/);
+    const balances = script(`
+      Date.now = () => ${now};
+      const budget = require('./lib/anthropic-budget');
+      const until = new Date(${later}).toISOString();
+      console.log(budget.balanceText(1, until));
+      console.log(budget.balanceText(1, 'never'));
+      require('./lib/api-keys').inventory = () => [{ alias: 'finch', left_usd: 1, until }];
+      require('./lib/api-key-cli').list('anthropic', console.log);
+    `, { TZ: 'UTC' });
+    assert.equal(balances.status, 0, balances.stderr);
+    assert.equal(balances.stdout.match(/left until 23 Dec 19:55.*expires in 55 min/g)?.length, 2, balances.stdout);
+    assert.match(balances.stdout, /left until never$/m);
+    const fixed = createUsage({ home, memoryOnly: true, now: () => now });
+    fixed.observe('codex', { type: 'token_count', rate_limits: { primary: { used_percent: 95, window_minutes: 300, resets_at: later / 1000 } } });
+    assert.match(fixed.describe('codex'), /95% used, resets in 55 min, at /);
+    assert.match(fixed.notice('codex'), /resets in 55 min/);
+    ok('a reset shows how long it is until then, and a clock time from the computer or with its UTC offset');
+
+    // Only a current window saved for the signed-in account is handed to a model check.
+    require('../lib/usage').withAccounts(() => {
+      const usage = createUsage({ home, memoryOnly: true, now: () => now });
+      const event = { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: later / 1000 } };
+      usage.observe('claude', event);
+      assert.equal(usage.verified('claude'), undefined);
+      claudeAccount('claude', { ...fixture.signIn, orgId: 'finch' });
+      usage.observe('claude', event);
+      assert.equal(usage.verified('claude').rateLimitType, 'five_hour');
+      claudeAccount('claude', { ...fixture.signIn, orgId: 'lake' });
+      assert.equal(usage.verified('claude'), undefined);
+    });
+    // An allowed with no window type keeps the block of a wrong type.
+    require('../lib/usage').withAccounts(() => {
+      const usage = createUsage({ home: path.join(home, 'wrong-type'), now: () => now });
+      claudeAccount('claude', { ...fixture.signIn, orgId: 'finch' });
+      const send = info => usage.observe('claude', { type: 'rate_limit_event',
+        rate_limit_info: { resetsAt: later / 1000, ...info } });
+      send({ status: 'rejected', overageStatus: 'allowed', rateLimitType: 'x private-marker' });
+      send({ status: 'allowed' });
+      assert.match(usage.refusal('claude') ?? '', message);
+      assert.doesNotMatch(usage.refusal('claude') + usage.describe('claude'), /private-marker|\?/);
+    });
+    // A wrong type of window has no name to show.
+    for (const rateLimitType of ['x private-marker', 7]) {
+      const read = observation('claude', { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType,
+        unifiedWindows: { five_hour: { utilization: 1, resetsAt: later / 1000 } } } });
+      assert.equal(read.rateLimitType, null);
+      assert.deepEqual(read.windows, [{ name: 'five_hour', used: 100, reset: later / 1000 }]);
+    }
+    // A made-up window name from the CLI or the saved file is never shown.
+    for (const id of ['claude', 'codex']) {
+      const named = path.join(home, 'named-' + id);
+      const usage = createUsage({ home: named, now: () => now });
+      usage.observe(id, id === 'codex'
+        ? { type: 'token_count', rate_limits: { primary: { used_percent: 95, window_minutes: 300, resets_at: later / 1000 } } }
+        : { type: 'rate_limit_event', rate_limit_info: { status: 'allowed',
+          unifiedWindows: { 'x private-marker': { utilization: 0.95, resetsAt: later / 1000 } } } });
+      assert.match(usage.describe(id), id === 'codex' ? /^primary \(300 min\) 95% used/ : /^window not reported 95% used/);
+      const saved = path.join(named, '.spar', 'usage.json');
+      assert.doesNotMatch(fs.readFileSync(saved, 'utf8'), /private-marker/);
+      fs.writeFileSync(saved, fs.readFileSync(saved, 'utf8').replace(/"name":"[^"]+"/g, '"name":"x private-marker"'));
+      assert.match(usage.describe(id), /^window not reported 95% used/);
+      assert.match(usage.notice(id), /usage: window not reported 95% used/);
+      fs.writeFileSync(saved, fs.readFileSync(saved, 'utf8').replaceAll('"name":"x private-marker",', ''));
+      assert.match(usage.notice(id), /usage: window not reported 95% used/);
+    }
+    const odd = path.join(home, 'odd');
+    fs.mkdirSync(path.join(odd, '.spar'), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(odd, '.spar', 'usage.json'), JSON.stringify({ claude: { verified: { observedAt: now,
+      windows: [{ name: 'seven_day', used: 99, reset: 1e13 }] } } }), { mode: 0o600 });
+    assert.match(createUsage({ home: odd, now: () => now }).weekly('claude'), /Reset time unknown\.$/);
+    ok('a saved window is used only for its own current account, and an unusable reset reads as unknown');
+
     const allowed = { type: 'rate_limit_event', rate_limit_info: {
       status: 'allowed', rateLimitType: 'five_hour', unifiedWindows: { five_hour: { utilization: 1.05 } }
     } };

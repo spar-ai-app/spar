@@ -64,7 +64,7 @@ const CODEX_PROFILE_VARS = [
   'OPENAI_BASE_URL', 'CODEX_REFRESH_TOKEN_URL_OVERRIDE', 'CODEX_REVOKE_TOKEN_URL_OVERRIDE', 'CODEX_OSS_BASE_URL',
   'OPENAI_FEDERATION_RULE_ID', 'OPENAI_IDENTITY_TOKEN_FILE',
 ];
-const CODE_TESTS = ['Bash(npm test:*)', 'Bash(pnpm test:*)', 'Bash(yarn test:*)', 'Bash(pytest:*)', 'Bash(python -m pytest:*)', 'Bash(cargo test:*)', 'Bash(go test:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)'];
+const CODE_TESTS = ['Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)'];
 const CLAUDE_CREDENTIAL_DENIES = ['Read', 'Glob', 'Grep', 'Write', 'Edit'].flatMap(tool =>
   ['~/.spar/profiles', '~/.spar/profiles/**', '~/.claude/.credentials.json', '~/.codex/auth.json'].map(file => `${tool}(${file})`));
 // spar's folder, all that is in it and the stop files, by absolute path under the HOME the spar process saw, spelled and resolved.
@@ -788,6 +788,10 @@ check('connector-probe', () => require('./connector-probe')(ok));
 check('active', () => require('./active')(ok, run));
 
 check('plan', () => require('./plan')(ok, run));
+
+check('same-account', () => require('./same-account')(ok, run, hasSqlite));
+
+check('test-command', () => require('./test-command')({ run, ok, parseCall, CODE_OK }));
 
 check('audit', () => require('./audit')(ok, { sqlite: hasSqlite }));
 
@@ -4333,9 +4337,11 @@ check('gemini-reprobe', async () => {
 });
 check('windows-connector-job', () => require('./windows-connector-job')(ok));
 check('terminal-model-check', () => require('./terminal-model-check')(ok));
+check('unused-player', () => require('./unused-player')(ok, run, { sqlite: hasSqlite, code: CODE_OK, claudeConfig: TEST_CLAUDE_CONFIG }));
 check('pong-anim', () => require('./pong-anim')(ok));
 check('player-fit', () => require('./player-fit')(ok));
 if (hasSqlite) {
+  check('run-keep', () => require('./run-keep')(ok));
   check('connector-leases', () => require('./connector-leases')(ok));
   check('runs', () => require('./runs')(ok));
   check('one-call', () => require('./one-call')(ok));

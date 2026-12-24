@@ -427,7 +427,7 @@ module.exports = async function testDeadlinePartial(ok) {
         await withEnv({ FAKE_STREAM_THEN_HANG: who === 'gemini' ? 'agy' : who, FAKE_STREAM_PARTIAL: partial, FAKE_STREAM_SEARCHED: '1' }, async () => {
           const res = await play({
             task: 'Terminal deadline check', left: who, right: who, leftAgent: agent, rightAgent: agent,
-            web: true, webExplicit: true, code: false, interactive: false, auto: true, turns: 1,
+            web: true, webExplicit: true, code: false, interactive: false, auto: true, solo: true, turns: 1,
             models: {}, efforts: {}, noHistory: true, quiet: true, noAnim: true, cwd: root,
             turnDeadlineMs: cliDeadlineMs
           });
@@ -449,7 +449,7 @@ module.exports = async function testDeadlinePartial(ok) {
         const res = await play({
           task: 'Terminal API deadline check', left: 'gemini:gemini-2.5-flash-lite', right: 'gemini:gemini-2.5-flash-lite',
           leftAgent: apiAgent, rightAgent: apiAgent,
-          web: false, webExplicit: false, code: false, interactive: false, auto: true, turns: 1,
+          web: false, webExplicit: false, code: false, interactive: false, auto: true, solo: true, turns: 1,
           models: {}, efforts: {}, noHistory: true, quiet: true, noAnim: true, cwd: root,
           turnDeadlineMs: 400
         });
@@ -473,7 +473,7 @@ module.exports = async function testDeadlinePartial(ok) {
         });
         const terminal = agent => play({
           task: 'Terminal redaction check', left: agent.id, right: agent.id, leftAgent: agent, rightAgent: agent,
-          web: false, webExplicit: false, code: false, interactive: false, auto: true, turns: 1,
+          web: false, webExplicit: false, code: false, interactive: false, auto: true, solo: true, turns: 1,
           models: {}, efforts: {}, noHistory: true, quiet: true, noAnim: true, cwd: root,
           turnDeadlineMs: 300, clean
         });
@@ -511,7 +511,7 @@ module.exports = async function testDeadlinePartial(ok) {
         const history = startMatch({ left: 'codex', right: 'codex', files: [], models: {}, efforts: {}, web: true }, 'Refusal check', false);
         const res = await play({
           task: 'Refusal check', left: 'codex', right: 'codex', leftAgent: agent, rightAgent: agent,
-          web: true, webExplicit: true, code: false, interactive: false, auto: true, turns: 1,
+          web: true, webExplicit: true, code: false, interactive: false, auto: true, solo: true, turns: 1,
           models: {}, efforts: {}, history, persistHistory: () => {}, quiet: true, noAnim: true, cwd: root,
           turnDeadlineMs: 300
         });
@@ -614,7 +614,7 @@ module.exports = async function testDeadlinePartial(ok) {
         const history = startMatch({ left: 'codex', right: 'codex', files: [], models: {}, efforts: {}, web: true }, 'Unsearched deadline', false);
         const res = await play({
           task: 'Unsearched deadline', left: 'codex', right: 'codex', leftAgent: AGENTS.codex, rightAgent: AGENTS.codex,
-          web: true, webExplicit: true, code: false, interactive: false, auto: true, turns: 1,
+          web: true, webExplicit: true, code: false, interactive: false, auto: true, solo: true, turns: 1,
           models: {}, efforts: {}, history, persistHistory: () => {}, quiet: true, noAnim: true, cwd: root,
           turnDeadlineMs: cliDeadlineMs
         });
@@ -684,7 +684,7 @@ module.exports = async function testDeadlinePartial(ok) {
         let turnStarted = 0, released = false;
         const res = await play({
           task: 'Breach at deadline', left: 'codex', right: 'codex', leftAgent: AGENTS.codex, rightAgent: AGENTS.codex,
-          web: true, webExplicit: true, code: false, interactive: false, auto: true, turns: 1,
+          web: true, webExplicit: true, code: false, interactive: false, auto: true, solo: true, turns: 1,
           models: {}, efforts: {}, history, persistHistory: () => {}, quiet: true, noAnim: true, cwd: root,
           turnDeadlineMs: cliDeadlineMs,
           onTurnStart: () => { turnStarted ||= Date.now(); },

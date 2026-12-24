@@ -41,6 +41,93 @@ function match(cwd, writeScope, ...turns) {
   });
 }
 
+test('each turn gets rules for the committed test files, and no turn can change the command', async t => {
+  const { main } = fixture(t);
+  const write = (name, text = '') => {
+    fs.mkdirSync(path.dirname(path.join(main, name)), { recursive: true });
+    fs.writeFileSync(path.join(main, name), text);
+  };
+  write('package.json', '{"scripts":{"test":"node --test"}}');
+  write('.gitignore', 'private.js\n');
+  write('test/boat.js');
+  git(main, 'add', '.');
+  git(main, 'commit', '-qm', 'tests');
+  const seen = [];
+  const see = options => seen.push({ rules: options.testRules, prompt: options.prompt });
+  const result = await match(main, undefined, options => {
+    see(options);
+    write('test/sail.js');
+    write('test/private.js');
+    write('@args/test/x.js');
+    fs.symlinkSync('../old', path.join(main, 'test/link.js'));
+    // Neither a changed script nor a new project file may add a command.
+    write('package.json', '{"scripts":{"test":"node other.js"}}');
+    write('go.mod', 'module example.org/lake\n');
+  }, options => {
+    see(options);
+    fs.rmSync(path.join(main, 'test/boat.js'));
+  }, see);
+  assert.equal(result.ended, 'limit');
+  const expected = (...files) => ['Bash(npm test)', 'Bash(node --test)',
+    ...['npm test --', 'node --test'].flatMap(command => files.map(file => `Bash(${command} ${file})`))];
+  assert.deepEqual(seen.map(({ rules }) => rules), [expected('test/boat.js'), expected('test/boat.js', 'test/sail.js'), expected('test/sail.js')]);
+  assert.match(seen[2].prompt, /such as `npm test -- test\/sail\.js`/);
+});
+
+for (const [where, files, runsIn] of [
+  ['the repository top', { 'package.json': '{"scripts":{"test":"node --test"}}', 'test/boat.js': '' }, '.'],
+  ['the starting folder', { 'src/package.json': '{"scripts":{"test":"node --test"}}', 'src/test/boat.js': '' }, 'src'],
+  ['no folder', {}, 'src'],
+]) test('a match started in a subfolder runs Claude where the test command was found: ' + where, async t => {
+  const { main } = fixture(t);
+  for (const [name, text] of Object.entries({ 'src/app.js': '', ...files })) {
+    fs.mkdirSync(path.dirname(path.join(main, name)), { recursive: true });
+    fs.writeFileSync(path.join(main, name), text);
+  }
+  git(main, 'add', '.');
+  git(main, 'commit', '-qm', 'project');
+  const start = path.join(main, 'src'), seen = {};
+  const agent = (id, bin) => ({ id, name: id, bin, play: async options => {
+    seen[id] = options;
+    fs.writeFileSync(path.join(start, id + '.js'), '');
+    return { text: 'Updated files' };
+  } });
+  await play({ cwd: start, code: true, noHistory: true, quiet: true, turns: 2, task: 'Edit app.js', models: {}, efforts: {},
+    leftAgent: agent('blue', 'claude'), rightAgent: agent('green') });
+  assert.equal(seen.blue.cwd, path.join(main, runsIn));
+  assert.equal(seen.green.cwd, start);
+  const found = where !== 'no folder';
+  assert.equal(seen.blue.testRules.includes('Bash(node --test test/boat.js)'), found);
+  assert.equal(fs.existsSync(path.join(seen.blue.cwd, 'test/boat.js')), found);
+  assert.equal(seen.blue.prompt.includes('The match was started in `src`'), runsIn === '.');
+});
+
+for (const [name, text, reads] of [['Makefile', 'test:\n\ttrue\n', 0], ['go.mod', 'module example.org/lake\n', 2]]) {
+  test('committed files are listed each turn only when the command can use them: ' + name, async t => {
+    const { main } = fixture(t);
+    fs.writeFileSync(path.join(main, name), text);
+    git(main, 'add', '.');
+    git(main, 'commit', '-qm', 'project');
+    const list = t.mock.method(require('../lib/test-command'), 'committedFiles');
+    const edit = text => () => fs.writeFileSync(path.join(main, 'edit'), text);
+    await match(main, undefined, edit('one'), edit('two'));
+    assert.equal(list.mock.callCount(), reads);
+  });
+}
+
+test('a code match without a Claude player says that --test-command is not used', async t => {
+  const { main } = fixture(t);
+  const lines = [];
+  t.mock.method(require('../lib/ui'), 'say', line => lines.push(line));
+  const agent = id => ({ id, name: id, play: async () => {
+    fs.writeFileSync(path.join(main, 'edit'), id);
+    return { text: 'Updated files' };
+  } });
+  await play({ cwd: main, code: true, noHistory: true, quiet: true, turns: 2, task: 'Edit notes', testCommand: 'make test',
+    models: {}, efforts: {}, leftAgent: agent('blue'), rightAgent: agent('green') });
+  assert.equal(lines.filter(line => /--test-command is not used/.test(line)).length, 1);
+});
+
 test('a code match hands its repository to the usage reads and the reviewer check', async t => {
   const { main } = fixture(t);
   const players = require('../lib/players'), recipes = require('../lib/connector-recipes');
@@ -1029,11 +1116,15 @@ test('chat clients cannot request code even with a legacy host grant', async t =
       const schema = tools.get(name).inputSchema;
       assert.equal(schema.additionalProperties, false);
       assert(!Object.hasOwn(schema.properties, 'code'));
-      const result = await call(name, { ...args, code: true });
-      assert.equal(result.isError, true);
-      assert.match(result.content[0].text, /Unknown tool argument/);
-      assert.deepEqual(launches, []);
-      assert.deepEqual(state(), before);
+      // These runs are chat only, so a test command is refused too, never accepted and ignored.
+      assert(!Object.hasOwn(schema.properties, 'test_command'));
+      for (const extra of [{ code: true }, { test_command: 'npm test' }, { code: true, test_command: 'npm test' }]) {
+        const result = await call(name, { ...args, ...extra });
+        assert.equal(result.isError, true);
+        assert.match(result.content[0].text, /Unknown tool argument/);
+        assert.deepEqual(launches, []);
+        assert.deepEqual(state(), before);
+      }
     }
     async function chat(name, args) {
       const result = await call(name, args);
@@ -1336,6 +1427,22 @@ test('project npm credentials prevent a local proposal before review', async t =
   git(main, 'add', '.');
   git(main, 'commit', '-qm', 'private settings');
   await assert.rejects(require('../lib/local-code').snapshot(main, () => true, {}, ''), /Private/);
+});
+
+for (const [settings, refused] of [
+  ['//example.invalid/:_authToken=${BLUE_LAKE_TOKEN}\n', false],
+  ['//example.invalid/:_authToken="${BLUE_LAKE_TOKEN}"\r\nscript-shell=/bin/sh\r\n', false],
+  ['//example.invalid/:_authToken=${BLUE_LAKE_TOKEN}fixture\n', true],
+  ['//example.invalid/:_authToken=${BLUE_LAKE_TOKEN}\n_password=fixture\n', true],
+  ['https://demo:fixture@example.invalid/:_authToken=${BLUE_LAKE_TOKEN}\n', true],
+]) test('npm settings that only name a token variable: ' + JSON.stringify(settings), async t => {
+  const { main } = npmFixture(t);
+  fs.writeFileSync(path.join(main, '.npmrc'), settings);
+  git(main, 'add', '.');
+  git(main, 'commit', '-qm', 'npm settings');
+  const draft = require('../lib/local-code').snapshot(main, () => true, {}, '');
+  if (refused) await assert.rejects(draft, /Private npm settings refused/);
+  else assert.equal(typeof (await draft).stage, 'function');
 });
 
 for (const code of [1, 101]) test('ordinary npm test failures remain test failures for exit ' + code, async t => {

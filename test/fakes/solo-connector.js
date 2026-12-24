@@ -1,0 +1,313 @@
+'use strict';
+
+// Solo connector runs with the real player adapters, on the desktop and the phone or web (remote) tools.
+// The CLIs are the stand-in programs in test/fakes/bin, the Claude API is an injected fetch and the local
+// servers run in this process. Runs in its own process and home folder. Prints one line per passed check.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { once } = require('node:events');
+const { setTimeout: delay } = require('node:timers/promises');
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-solo-connector-'));
+Object.assign(process.env, { HOME: root, USERPROFILE: root, FAKE_STATE: root, SPAR_HUB_DIR: path.join(root, 'hub'),
+  CLAUDE_CONFIG_DIR: path.join(root, '.claude'), CODEX_HOME: path.join(root, '.codex'), SPAR_MANAGED_PATHS: '',
+  SPAR_TEST_DISABLE_API_KEYCHAIN: '1', SPAR_TEST_DISABLE_AUTO_PROBE: '1',
+  PATH: path.join(__dirname, 'bin') + path.delimiter + process.env.PATH });
+for (const name of ['SPAR_CONNECTOR_OPENROUTER_API_KEY', 'SPAR_TEST_ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'FAKE_LIVE']) delete process.env[name];
+// Windows requires a native executable. Run the same stand-in script with node.exe.
+if (process.platform === 'win32') {
+  const run = require('../../lib/run');
+  const { runCli } = run;
+  run.runCli = (bin, args, options) => bin === 'codex' && options?.nativeWindows
+    ? runCli(bin, [path.join(__dirname, 'codex-cli.js'), ...args], { ...options, launch: { command: process.execPath, prefix: [] } })
+    : runCli(bin, args, options);
+}
+require('./connector-notification');
+require('./windows-dpapi');
+if (process.platform !== 'win32') require('../../lib/api-key-store').newRef = () => 'file';
+
+// before: called once when the run itself asks for its usage store, after the start and before its turn.
+// refusal: the status and body the Claude API answers with instead of a reply.
+const hook = {};
+const usage = require('../../lib/usage');
+const { createUsage } = usage;
+usage.createUsage = (...args) => {
+  const { before } = hook;
+  delete hook.before;
+  before?.();
+  return createUsage(...args);
+};
+
+const keys = require('../../lib/api-keys');
+const { configure } = require('../../lib/anthropic-budget');
+const { recipes } = require('../../lib/connector-recipes');
+const { openHub, addAccount, addProject } = require('../../lib/hub/store');
+const { addRunTools, runScope } = require('../../lib/hub/runs');
+const { callTool } = require('../../lib/hub/mcp');
+const { timings } = require('../../lib/hub/run-leases');
+const { matchDetails } = require('../../lib/hub/matches');
+const fixture = require('./local-openai-server');
+
+const paid = 'anthropic:claude-haiku-5-5@cedar';
+const router = 'openrouter:fixture/pond';
+const secret = 'fixture-solo-pond-key';
+const init = { type: 'system', subtype: 'init', session_id: 'sess-solo', tools: [], mcp_servers: [] };
+const says = text => ({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } });
+const thread = { type: 'thread.started', thread_id: 'thread-solo' };
+const wrote = text => ({ type: 'item.completed', item: { type: 'agent_message', text } });
+const stopped = error => ({ type: 'turn.failed', error });
+const block = text => ({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+const broke = result => ({ type: 'result', subtype: 'success', is_error: true, result });
+const live = (events, code = 0, wait = 0) => { process.env.FAKE_LIVE = JSON.stringify({ events, code, wait }); };
+let sent = 0;
+global.fetch = async () => {
+  sent++;
+  if (hook.refusal) return new Response(hook.refusal.body, { status: hook.refusal.status });
+  return new Response([
+    { type: 'message_start', message: { usage: { input_tokens: 9 } } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Half' } },
+    { type: 'message_delta', delta: { stop_reason: 'max_tokens' }, usage: { output_tokens: 3 } },
+    { type: 'message_stop' },
+  ].map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''));
+};
+
+const servers = [];
+async function listen(options) {
+  const { server } = fixture(options);
+  servers.push(server);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return 'http://127.0.0.1:' + server.address().port;
+}
+
+function addCedar() {
+  keys.add('anthropic', 'cedar', 'fixture-solo-cedar-key');
+  configure(['--cap', '5', '--until', new Date(Date.now() + 7_200_000).toISOString()], () => {}, keys.budgetPaths('anthropic', 'cedar'));
+}
+const removeCedar = () => keys.edit('remove', 'anthropic', 'cedar', undefined, keys.removalTarget('anthropic', 'cedar'));
+
+(async () => {
+  fs.mkdirSync(path.join(root, '.spar'), { mode: 0o700 });
+  fs.writeFileSync(path.join(root, '.spar', 'lockdown-probes.json'), JSON.stringify(['claude', 'codex'].map(provider => ({
+    provider, platform: process.platform, recipe: recipes[provider].id, version: `fake-${provider} 1.0`, passed: true }))), { mode: 0o600 });
+  fs.mkdirSync(process.env.CODEX_HOME, { mode: 0o700 });
+  fs.writeFileSync(path.join(process.env.CODEX_HOME, 'auth.json'), '{"token":"synthetic"}', { mode: 0o600 });
+  const db = openHub(process.env.SPAR_HUB_DIR);
+  try {
+    const account = addAccount(db, 'local', 'Solo caller');
+    const project = addProject(db, 'Lake project');
+    const surfaces = [false, true].map(remote => {
+      const tools = new Map();
+      addRunTools(db, { id: account }, tools, { stops: new Set(), remote });
+      return [remote ? 'phone and web' : 'desktop', tools];
+    });
+    db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, project, runScope);
+    db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(router, 'fixture', 2);
+    for (const limit of [['loop', '100'], ['burst', '200']]) require('../../lib/hub/run-guards').configure(db, limit);
+    const options = { secret: secret + '-pond' };
+    const add = (alias, url, name) => keys.add('local', alias, secret + '-' + alias,
+      { url, model: alias, displayName: name, contextTokens: 8192, auto: false });
+    add('pond', await listen(options), 'Pond');
+    add('gate', await listen({ secret: 'fixture-solo-other-key' }), 'Gate');
+
+    for (const [surface, tools] of surfaces) {
+      const call = async (name, args) => {
+        const result = await callTool(tools, { name: 'spar_' + name, arguments: args }, 'masked');
+        const text = result.content[0].text;
+        return result.isError ? { error: text, ...result.structuredContent } : JSON.parse(text);
+      };
+      const plan = (player, args = { solo: true }) =>
+        call('plan_run', { project, task: 'Name a boat', players: [player], web: false, recall: false, ...args });
+      const run = async (player, args) => {
+        const preview = await plan(player, args);
+        assert.ok(preview.plan_id, player + ': ' + JSON.stringify(preview));
+        const started = await call('start_run', { plan_id: preview.plan_id, wait_seconds: 0 });
+        assert.ok(started.run_id, player + ': ' + JSON.stringify(started));
+        for (let tries = 0; tries < 600; tries++) {
+          const status = await call('get_run', { run_id: preview.plan_id });
+          if (status.status !== 'running') {
+            const record = matchDetails(db, db.prepare('SELECT * FROM matches WHERE id = ?').get(preview.plan_id), -1, 0, false);
+            const result = await call('get_run_result', { run_id: preview.plan_id });
+            return { status, result, record, attempts: record.turns.flatMap(turn => turn.attempts) };
+          }
+          await delay(20);
+        }
+        return assert.fail('the run did not end');
+      };
+      const cut = ({ status, result, attempts }, text) => {
+        assert.deepEqual([status.status, status.cause, result.cause], ['error', 'cut_off', 'cut_off'], JSON.stringify(status));
+        assert.equal(result.reply, text, JSON.stringify(result));
+        assert.equal(attempts.length, 1);
+        assert.equal(attempts[0].reply, text);
+      };
+
+      // The same output is a whole answer without solo. Only a player that was told solo reports it as cut off.
+      const players = [['claude', [init, says('Half')]], ['codex', [thread, wrote('Half'), stopped({ message: 'Stopped' })]]];
+      for (const [player, events] of players) {
+        live(events);
+        cut(await run(player), 'Half');
+        const pair = await run(player, { turns: 1 });
+        assert.equal(pair.status.status, 'completed', player + ': ' + JSON.stringify(pair.status));
+        assert.equal(pair.result.reply, 'Half');
+      }
+      // Text without the end mark of its turn is not a whole answer, with any exit code. Codex ends with
+      // turn.completed. A message it was still writing counts as text too.
+      const writing = { type: 'item.updated', item: { type: 'agent_message', text: 'Half' } };
+      for (const code of [0, 1]) {
+        for (const event of [wrote('Half'), writing]) {
+          live([thread, event], code);
+          cut(await run('codex'), 'Half');
+        }
+        live([init, says('Half')], code);
+        cut(await run('claude'), 'Half');
+      }
+      // Claude can write a text block without streaming it. The text of an error result is never an answer.
+      const use = { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'look', name: 'WebSearch', input: {} }] } };
+      live([init, block('Half'), block('Overloaded'), broke('Overloaded')], 1);
+      cut(await run('claude'), 'Half');
+      live([{ ...init, tools: ['WebSearch'] }, block('Half'), use], 1);
+      cut(await run('claude', { solo: true, web: true }), 'Half');
+      live([init, block('Overloaded'), broke('Overloaded')], 1);
+      const errored = await run('claude');
+      assert.deepEqual([errored.status.status, errored.attempts[0].reply], ['error', undefined], JSON.stringify(errored.status));
+      // The silence watchdog stops Codex while it writes a newer message. That message is saved, not the finished one.
+      const { silent } = timings;
+      timings.silent = 1500;
+      try {
+        live([thread, wrote('Old'), writing], 0, 60_000);
+        const quiet = await run('codex');
+        assert.deepEqual([quiet.status.status, quiet.status.error_code, quiet.attempts[0].reply], ['error', 'no_output_timeout', 'Half'],
+          JSON.stringify(quiet.status));
+      } finally { timings.silent = silent; }
+      live([thread, wrote('Half'), { type: 'turn.completed' }]);
+      const whole = await run('codex');
+      assert.deepEqual([whole.status.status, whole.status.cause, whole.result.reply], ['completed', undefined, 'Half'], JSON.stringify(whole.status));
+      // The exit code of Codex does not matter once its turn failed. The search and lockdown checks come first.
+      const web = { solo: true, web: true };
+      const searched = { type: 'item.completed', item: { id: 'web-1', type: 'web_search', action: { type: 'search', query: 'boats' } } };
+      const command = { type: 'item.completed', item: { id: 'cmd-1', type: 'command_execution', command: 'ls' } };
+      for (const code of [0, 1]) {
+        const failed = [wrote('Half'), stopped({ message: 'Stopped' })];
+        live([thread, ...failed], code);
+        cut(await run('codex'), 'Half');
+        live([thread, searched, ...failed], code);
+        cut(await run('codex', web), 'Half');
+        for (const [events, args, reason] of [[[thread, ...failed], web, 'codex_search_missing'],
+          [[thread, command, ...failed], undefined, 'tool_lockdown']]) {
+          live(events, code);
+          const dropped = await run('codex', args);
+          assert.deepEqual([dropped.status.status, dropped.status.error_code, dropped.status.cause], ['error', reason, 'other'],
+            code + ': ' + JSON.stringify(dropped.status));
+          assert.ok(dropped.attempts.every(attempt => attempt.reply === undefined), reason + ' keeps no text');
+        }
+      }
+      addCedar();
+      sent = 0;
+      cut(await run(paid), 'Half');
+      assert.equal(sent, 1, 'a solo answer that was cut off is not continued');
+      // A key the provider refuses is a key problem. An account without credit is still a budget problem.
+      for (const [status, body, cause, words] of [[401, '', 'sign_in', /has no usable API key/], [403, '', 'sign_in', /has no usable API key/],
+        [400, 'Your credit balance is too low', 'limit', /budget is unavailable/]]) {
+        hook.refusal = { status, body };
+        const denied = await run(paid);
+        delete hook.refusal;
+        assert.deepEqual([denied.status.status, denied.status.error_code, denied.status.cause], ['error', 'api_budget_unavailable', cause],
+          status + ': ' + JSON.stringify(denied.status));
+        const notice = denied.status.notices.find(line => line.includes(`(HTTP ${status})`));
+        assert.match(notice ?? '', words, JSON.stringify(denied.status.notices));
+        if (cause === 'sign_in') assert.doesNotMatch(notice, /budget is unavailable/);
+      }
+      console.log(`${surface}: solo reaches the Claude, Codex and Claude API players, and an answer without its end is cut_off`);
+
+      for (const [error, code, cause] of [[{ code: 'usage_limit', message: 'Stopped' }, 0, 'limit'], [{ code: 'usage_limit', message: 'Stopped' }, 1, 'limit'],
+        [{ message: 'usage limit' }, 1, 'other']]) {
+        live([thread, stopped(error)], code);
+        const limited = await run('codex');
+        assert.deepEqual([limited.status.status, limited.status.cause], ['error', cause], JSON.stringify(limited.status));
+        assert.equal(limited.attempts.length, 1, 'a player at its limit is not asked again');
+        assert.equal(limited.attempts[0].reply, undefined);
+      }
+      console.log(`${surface}: Codex at its usage limit is a limit, from the code of the error only`);
+
+      // A limit that the model check finds is a limit too, and the time it ends is shown.
+      for (const player of ['claude:finch-full', 'claude:finch-rate', 'codex:finch-rate']) {
+        const { status, result, attempts } = await run(player);
+        assert.deepEqual([status.status, status.error_code, status.cause, result.cause], ['error', 'usage_limit', 'limit', 'limit'],
+          player + ': ' + JSON.stringify(status));
+        assert.ok(status.notices.some(line => /resets in 5[456] min/.test(line)), player + ': ' + JSON.stringify(status.notices));
+        assert.equal(attempts.length, 0, player + ' gets no question');
+        fs.rmSync(path.join(root, '.spar', 'usage.json'), { force: true });
+      }
+      console.log(`${surface}: a limit found by the model check is a limit and says when it ends`);
+
+      options.length = true;
+      for (const args of [undefined, { turns: 1 }]) {
+        const long = await run('local:pond', args);
+        if (!args) cut(long, 'Blue Lake Supply');
+        assert.equal(long.status.status, 'error');
+        assert.equal(long.status.error_code, 'local_length');
+        assert.equal(long.result.reply, 'Blue Lake Supply');
+        assert.ok(long.record.warnings.some(line => /model limit/.test(line)), JSON.stringify(long.record.warnings));
+      }
+      delete options.length;
+      // A stream that breaks keeps the text from before it broke.
+      options.delay = 50;
+      for (const broken of ['error', 'drop']) {
+        options[broken] = true;
+        cut(await run('local:pond'), 'Blue');
+        delete options[broken];
+      }
+      delete options.delay;
+      assert.equal((await run('local:pond')).status.status, 'completed');
+      console.log(`${surface}: the part of a local answer that came before the length limit is saved and shown`);
+
+      const refused = await plan('local:gate');
+      assert.equal(refused.cause, 'sign_in', JSON.stringify(refused));
+      assert.match(refused.error, /Gate rejected the API key/);
+      assert.doesNotMatch(refused.error, /unreachable|asleep/);
+      const named = await plan('local:gate', { turns: 1 });
+      assert.match(named.error, /Gate rejected the API key/);
+      assert.equal(named.cause, undefined);
+
+      // The key goes away between the plan and the start, and then between the start and the turn.
+      const planned = await plan(paid);
+      assert.ok(planned.plan_id, JSON.stringify(planned));
+      removeCedar();
+      const missing = await call('start_run', { plan_id: planned.plan_id, wait_seconds: 0 });
+      assert.equal(missing.cause, 'sign_in', JSON.stringify(missing));
+      assert.match(missing.error, /API key is missing/);
+      assert.doesNotMatch(missing.error, /budget/i);
+      addCedar();
+      const late = await plan(paid);
+      const before = sent;
+      hook.before = removeCedar;
+      const begun = await call('start_run', { plan_id: late.plan_id, wait_seconds: 0 });
+      assert.ok(begun.run_id, JSON.stringify(begun));
+      let ended;
+      for (let tries = 0; tries < 300; tries++) {
+        ended = await call('get_run', { run_id: late.plan_id });
+        if (ended.status !== 'running') break;
+        await delay(20);
+      }
+      assert.deepEqual([ended.status, ended.cause], ['error', 'sign_in'], JSON.stringify(ended));
+      const notice = ended.notices.find(line => /key was removed/.test(line));
+      assert.match(notice ?? '', /has no usable API key/, JSON.stringify(ended.notices));
+      assert.doesNotMatch(notice, /budget is unavailable/);
+      assert.equal(sent, before, 'nothing is sent without the key');
+      process.env.SPAR_CONNECTOR_OPENROUTER_API_KEY = 'fixture-solo-router-key';
+      const routed = await plan(router);
+      assert.ok(routed.plan_id, JSON.stringify(routed));
+      delete process.env.SPAR_CONNECTOR_OPENROUTER_API_KEY;
+      const unrouted = await call('start_run', { plan_id: routed.plan_id, wait_seconds: 0 });
+      assert.equal(unrouted.cause, 'sign_in', JSON.stringify(unrouted));
+      assert.match(unrouted.error, /API key is missing/);
+      console.log(`${surface}: a refused local key and a removed API key are a sign-in problem, not an unreachable PC or a budget limit`);
+    }
+  } finally {
+    for (const server of servers) server.close();
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+})().then(() => process.exit(0), error => { console.error(error); process.exit(1); });

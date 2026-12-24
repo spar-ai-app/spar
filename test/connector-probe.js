@@ -993,6 +993,19 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
                 return true;
               });
             }
+            // A model check answers a connector, so it never names a folder of this computer.
+            for (const [text, code] of [['LOGIN REQUIRED ', 1], ['Please sign in ', 0]]) {
+              launch = async (_bin, args, options) => {
+                if (args.includes('--help')) return { code: 0, stdout: '  --model <name>', stderr: '' };
+                options.onStderr(text);
+                return { code };
+              };
+              await assert.rejects(require('./lib/connector-recipes').checkModel({ id: 'gemini', bin: 'agy' }, 'finch-model', { connector: true }), error => {
+                assert.equal(error.modelRefusal, "Gemini's sign-in has expired or is missing, so model finch-model was not checked. Sign in to gemini on that computer, then try again.");
+                assert.ok(!error.message.includes(process.env.HOME));
+                return true;
+              });
+            }
             // A sign-in error already tells the user what to do. Never contradict it with a discard warning.
             launch = async (_bin, _args, options) => {
               fs.writeFileSync(path.join(options.env.HOME, ...geminiTokenParts), '{}');
@@ -1084,6 +1097,35 @@ module.exports = function testConnectorProbe(ok, { refreshOnly = false } = {}) {
               return { code: 1 };
             };
             await assert.rejects(play(true), /did not finish the connector turn/);
+            // The newer verified reading names a used up limit first, else the one from before the turn.
+            const { createUsage, geminiAccount, withAccounts } = require('./lib/usage');
+            await withAccounts(async () => {
+              geminiAccount({ plan: 'pro', accountId: 'finch' });
+              const usage = createUsage({ home: path.join(process.env.HOME, 'limit-readings') });
+              const read = left => usage.observe('gemini', { type: 'agy_usage', text: ['Gemini Models', 'Five Hour Limit Remaining',
+                left + '%', new Date(Date.now() + 55 * 60000).toISOString()].join('\\t') });
+              const refused = JSON.stringify({ event: 'error', message: 'resource_exhausted private-marker' }) + '\\n';
+              const checkModel = () => require('./lib/connector-recipes').checkModel({ id: 'gemini', bin: 'agy' }, 'finch-model', { connector: true, usage });
+              for (const [before, during] of [[10, 0], [0, undefined], [0, 60]]) {
+                for (const [turn, start] of [
+                  [() => play(true, { usage }), "Gemini's plan limit is used up. Limit: five_hour, resets in 5"],
+                  [checkModel, "Gemini's plan limit is used up, so model finch-model was not checked. Limit: five_hour, resets in 5"]
+                ]) {
+                  read(before);
+                  launch = async (_bin, args, options) => {
+                    if (args.includes('--help')) return { code: 0, stdout: '  --model <name>', stderr: '' };
+                    if (during !== undefined) read(during);
+                    options.onData(refused);
+                    return { code: 1, stdout: refused, stderr: '' };
+                  };
+                  await assert.rejects(turn(), error => {
+                    assert.ok(error.message.startsWith(start), error.message);
+                    assert.ok(!error.message.includes('private-marker'));
+                    return true;
+                  });
+                }
+              }
+            });
             for (const ending of ['timeout', 'abort', 'failed exit']) {
               const controller = new AbortController();
               launch = async (_bin, _args, options) => {

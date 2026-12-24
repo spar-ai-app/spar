@@ -104,6 +104,8 @@ async function fixture() {
   };
   const partial = await agent.play({ prompt: 'Next', resume: first.session });
   assert.match(partial.warnings.join(' '), /stopped before finishing/);
+  assert.equal(partial.incomplete, true);
+  assert.equal(first.incomplete, undefined);
   assert.equal(partial.cost, (300000 * 250 + 12 * 750) / 1e9);
   global.fetch = async () => new Response(end(usage(), 'response.incomplete'));
   await assert.rejects(player(id).play({ prompt: 'Question' }), error =>
@@ -159,7 +161,8 @@ async function fixture() {
     };
     await assert.rejects(player(id).play({ prompt: 'Question' }), error =>
       !error.message.includes(key) && /reserved, final usage unavailable/.test(error.message) &&
-      Boolean(error.budgetUnavailable) === [401, 403].includes(code));
+      Boolean(error.budgetUnavailable) === [401, 403].includes(code) &&
+      require('../lib/solo-result').soloCause(error) === ({ 401: 'sign_in', 403: 'sign_in', 429: 'limit' }[code] ?? 'other'));
     assert.equal(spent(), before + debit);
     assert.equal(sends, 1);
   }

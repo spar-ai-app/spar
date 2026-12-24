@@ -292,10 +292,13 @@ function inventory(transform = source => source) {
     "__filename, [], { execPath: settings.execPath, execArgv: [...flags, '--no-warnings', ...settings.execArgv], stdio: ['ignore', 'ignore', 'inherit', 'ipc'], serialization: 'advanced', windowsHide: true })");
   other('hub/mcp-front', 'spawn:file', 'MCP worker');
   other('hub/run-access', 'spawn:command', 'permission dialog');
+  other('hub/run-keep', 'fork:__filename', 'Node clean-up worker');
   other('hub/runs', "spawn:'/usr/bin/osascript'", 'AppleScript');
   other('hub/sync-download', 'spawnSync:file', 'file attributes');
   other('hub/sync-keystore', "spawnSync:file spawnSync:file spawnSync:'/usr/bin/security' spawnSync:'/usr/bin/fdesetup' spawnSync:path.join(root", 'OS keystore and disk encryption checks');
   other('hub/sync', 'spawnSync:process.execPath fork:__filename', 'Node sync workers');
+  other('output-watch', 'spawn:tail', 'GNU tail on Linux, with an empty environment');
+  other('reset-time', "run:'/bin/date'", 'the clock of the computer, with an environment of two time settings');
   other('players', 'spawnSync:file', 'System32 ACL utilities with an explicit minimal environment');
   other('ct6c/owner', 'spawnSync:command', 'CT-6c launcher through sudo; env is a fixed PATH and the root launcher builds the player env from nothing');
   other('ct6c/owner', "spawnSync:'git' spawnSync:'git' spawnSync:'git'", "git on spar's own checkout for the setup command");
@@ -323,11 +326,11 @@ function inventory(transform = source => source) {
         const source = transform(fs.readFileSync(path.join(__dirname, '..', file), 'utf8')).replace(/promisify\(execFile\)/g, 'execFile');
         if (!source.includes('child_process')) continue;
         assert.ok(modules.has(file), 'unclassified process module ' + file);
-        // Include promisified execFile and autocapture's injected spawnSync alias.
+        // Include promisified execFile and the injected spawnSync alias of autocapture and reset-time.
         const calls = /\b(spawn(?:Sync)?|execFile(?:Sync)?|execSync|fork|(?<!\.)exec|(?:cp|child|childProcess)\.exec|run)\s*\(\s*([^,\s)]+)/g;
         for (const match of source.matchAll(calls)) {
           const [, name, arg] = match;
-          if (name === 'run' && file !== 'lib/hub/autocapture.js') continue;
+          if (name === 'run' && !['lib/hub/autocapture.js', 'lib/reset-time.js'].includes(file)) continue;
           const key = file + ' ' + name + ':' + arg;
           const site = expected.get(key)?.shift();
           assert.ok(site?.reason, 'unclassified spawn ' + key);

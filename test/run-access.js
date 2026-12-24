@@ -129,6 +129,9 @@ module.exports = async function testRunAccess(ok) {
       const status = spar('status').stdout;
       assert.ok(status.includes(`${new Date(trip.time).toISOString()} ${id} loop ${trip.task_hash} ${result.error}`));
       assert.ok(!status.includes('ITEM 439'));
+      // Earlier rows already include a countdown. Show the current one only once.
+      db.prepare('UPDATE connector_guard_trips SET message = ? WHERE account_id = ?').run(result.error, id);
+      assert.ok(spar('status').stdout.includes(result.error));
       for (let i = 5; i < 60; i++) seed.run(provider + i, id, second, '{}', today, today);
       const burst = await call(tools, 'consult', { question: 'Another task', player: 'openrouter:test/model' });
       assert.match(burst.error, /burst.*until .*Z/i);
@@ -224,6 +227,17 @@ module.exports = async function testRunAccess(ok) {
     assert.ok((await call(remote(), 'plan_run', planArgs())).plan_id);
     assert.equal(plans().at(-1), running);
     assert.ok((await call(remote(), 'plan_run', planArgs('Runs project'))).plan_id);
+    // The key check on a task is the same for the remote connector (phone, web) and a local one (desktop).
+    for (const tools of [remote(), local()]) {
+      for (const task of ['Fix this header:\nAuthorization: Bearer YOUR_TOKEN_HERE', 'Fix this line:\ntoken = "csrf-token-2024"']) {
+        const plan = await call(tools, 'plan_run', { ...planArgs('Runs project'), task });
+        assert.ok(plan.plan_id, JSON.stringify(plan));
+        assert.equal(JSON.parse(db.prepare('SELECT plan FROM connector_runs WHERE id = ?').get(plan.plan_id).plan).task, task);
+      }
+      const refused = await call(tools, 'plan_run', { ...planArgs('Runs project'), task: 'Fix this line:\ntoken = "' + 'Ab3'.repeat(8) + '"' });
+      assert.match(refused.error, /^Keep API keys out of chat\./);
+    }
+    ok('remote and local connectors plan code that only names a token and refuse a key');
     assert.ok(!(await call(remote(), 'list_players', {})).error);
     assert.equal((await call(remote(), 'list_projects', {})).items.find(item => item.name === 'Spar AI').runs_hint,
       `Runs are off. Ask the owner to run: spar runs grant "Web chat" --project-id "${sparAi}" continuity:run`);

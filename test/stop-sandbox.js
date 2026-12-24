@@ -136,7 +136,7 @@ server.listen(0, '127.0.0.1', () => {
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-prompts', 'none',
     '--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'acceptEdits',
     '--tools', 'Read,Glob,Grep,Edit,Write,Bash', '--disallowedTools', 'WebFetch,mcp__*', '--settings', claudeCodeSettings(home),
-    '--allowedTools', ['Read', 'Glob', 'Grep', 'Edit', 'Write', ...TEST_COMMANDS].join(',')];
+    '--allowedTools', ['Read', 'Glob', 'Grep', 'Edit', 'Write', ...TEST_COMMANDS, ...require('../lib/test-command').matchTests({ folders: [home] }).rules].join(',')];
   const env = { PATH: process.env.PATH, HOME: home, USER: process.env.USER || 'owner', TMPDIR: process.env.TMPDIR || '/tmp',
     CLAUDE_CONFIG_DIR: path.join(home, '.claude-test'), ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.address().port}`,
     ANTHROPIC_API_KEY: 'sk-ant-stop-sandbox-test', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1',

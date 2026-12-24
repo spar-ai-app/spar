@@ -494,7 +494,7 @@ for (const partialText of ['Draft', '']) {
       signal.addEventListener('abort', () => reject(Object.assign(new Error('stopped'), { partialText, warnings, warningKeys })));
     }) };
     const history = { turns: [], players: [{}, {}] };
-    await require('../lib/match').play({ task: 'Check', leftAgent: agent, rightAgent: agent, turns: 1, quiet: true,
+    await require('../lib/match').play({ task: 'Check', leftAgent: agent, rightAgent: agent, solo: true, turns: 1, quiet: true,
       cwd: home, models: {}, efforts: {}, turnDeadlineMs: 50, history, persistHistory: () => {}, noHistory: true });
     const [turn] = history.turns, [attempt] = turn.attempts;
     assert.deepEqual(attempt.warnings, warnings);

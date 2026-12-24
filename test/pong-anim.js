@@ -984,7 +984,7 @@ module.exports = async function testPongAnim(ok) {
       };
       await match.play({
         task: 'split', materials: [], left: 'claude', right: 'claude',
-        leftAgent: planner, rightAgent: planner, code: false, web: false,
+        leftAgent: planner, rightAgent: planner, kind: 'plan', code: false, web: false,
         turns: 1, interactive: false, models: {}, efforts: {},
         user: 'the user', cwd: process.cwd(), noHistory: true, quiet: true,
         onTurnStart: a => events.push(`start:${a.id}`),

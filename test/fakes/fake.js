@@ -33,12 +33,19 @@ if (who === 'codex' && args[0] === 'features' && args[1] === 'list') {
 }
 if (who === 'codex' && args[0] === 'exec' && args[1] === '--help') {
   // FAKE_CODEX_NO_IGNORE_FLAG stands in for an older Codex whose exec has no --ignore-user-config.
-  console.log(process.env.FAKE_CODEX_NO_IGNORE_FLAG ? '--ignore-rules' : '--ignore-rules --ignore-user-config', process.env.FAKE_NO_MODEL ? '' : '-m, --model');
+  if (process.env.FAKE_KEEPS_HISTORY === 'mention') console.log('  --trust\n    Persists even with --ephemeral.');
+  console.log(process.env.FAKE_CODEX_NO_IGNORE_FLAG ? '--ignore-rules' : '--ignore-rules --ignore-user-config', process.env.FAKE_NO_MODEL ? '' : '-m, --model',
+    process.env.FAKE_KEEPS_HISTORY ? '' : '\n  --ephemeral');
   process.exit(0);
 }
 if (who === 'claude' && args[0] === '--help' && process.env.FAKE_CLAUDE_HELP === 'fail') { console.error('broken install'); process.exit(3); }
 if (who === 'claude' && args[0] === '--help' && process.env.FAKE_CLAUDE_HELP === 'hang') { setInterval(() => {}, 1000); return; }
-if (args[0] === '--help') { console.log(process.env.FAKE_NO_MODEL ? 'help' : '--model', who === 'claude' && !process.env.FAKE_CLAUDE_NO_BUDGET && process.env.FAKE_CLAUDE_HELP !== 'missing' ? '--max-budget-usd <amount>' : ''); process.exit(0); }
+// FAKE_KEEPS_HISTORY stands in for an older CLI that always saves its own session.
+if (args[0] === '--help') {
+  console.log(process.env.FAKE_NO_MODEL ? 'help' : '--model', process.env.FAKE_KEEPS_HISTORY ? '' : '\n  --no-session-persistence',
+    who === 'claude' && !process.env.FAKE_CLAUDE_NO_BUDGET && process.env.FAKE_CLAUDE_HELP !== 'missing' ? '--max-budget-usd <amount>' : '');
+  process.exit(0);
+}
 const keyNames = Object.keys(process.env);
 fs.appendFileSync(path.join(state, `keys-${who}`), JSON.stringify(keyNames) + '\n');
 // Sign-in checks: answered before anything is logged, like the real CLIs do.
@@ -95,8 +102,27 @@ process.stdin.setEncoding('utf8');
 process.stdin.on('data', d => { prompt += d; });
 process.stdin.on('end', async () => {
   if (prompt.trim() === 'Reply only with OK.') {
+    if (selectedModel === 'finch-out') {
+      console.error('Not logged in private-marker');
+      process.exitCode = 1;
+      return;
+    }
+    if (selectedModel === 'finch-full') {
+      console.log(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected',
+        rateLimitType: 'five_hour', resetsAt: Math.floor(Date.now() / 1000) + 3300 } }));
+      console.error('private-marker');
+      process.exitCode = 1;
+      return;
+    }
+    if (selectedModel === 'finch-rate') {
+      console.log(JSON.stringify({ type: 'error', message: 'rate limit private-marker', resets_at: Math.floor(Date.now() / 1000) + 3300 }));
+      process.exitCode = 1;
+      return;
+    }
     if (who === 'claude') {
-      console.log(JSON.stringify({ type: 'system', subtype: 'init', tools: [], mcp_servers: [] }));
+      // Like the real CLI, an alias can be pointed at another model by an environment variable.
+      const model = process.env[`ANTHROPIC_DEFAULT_${selectedModel.toUpperCase()}_MODEL`] ?? selectedModel;
+      console.log(JSON.stringify({ type: 'system', subtype: 'init', tools: [], mcp_servers: [], model }));
       if (process.env.FAKE_CLAUDE_CHECK_USAGE) console.log(process.env.FAKE_CLAUDE_CHECK_USAGE);
       console.log(JSON.stringify({ type: 'result', subtype: 'success', result: 'OK' }));
     } else {
@@ -113,6 +139,18 @@ process.stdin.on('end', async () => {
     fs.copyFileSync(mcpArg, path.join(state, `claude-mcp-config-${n}.json`));
   }
   fs.writeFileSync(path.join(state, `prompt-${n}.md`), prompt);
+  // FAKE_LIVE: { events, code, wait }. The stream of one turn, event by event, then the exit code. The file
+  // live-pid names this process, so a test can see that it was stopped.
+  if (process.env.FAKE_LIVE) {
+    const live = JSON.parse(process.env.FAKE_LIVE);
+    const pause = require('node:timers/promises').setTimeout;
+    fs.writeFileSync(path.join(state, 'live-pid'), String(process.pid));
+    for (const event of live.events) { fs.writeSync(1, JSON.stringify(event) + '\n'); await pause(30); }
+    const message = live.events.find(e => e.type === 'item.completed' && e.item?.type === 'agent_message');
+    if (message && args.includes('-o')) fs.writeFileSync(args[args.indexOf('-o') + 1], message.item.text);
+    await pause(live.wait || 0);
+    process.exit(live.code || 0);
+  }
   if (n === 2 && process.env.FAKE_HOLD_RETRY) await new Promise(resolve => setTimeout(resolve, 20000));
   if (process.env.FAKE_CONNECTOR_HOLD_FILE && fs.existsSync(process.env.FAKE_CONNECTOR_HOLD_FILE)) {
     fs.writeFileSync(process.env.FAKE_CONNECTOR_HOLD_FILE, String(process.pid));
@@ -404,7 +442,7 @@ process.stdin.on('end', async () => {
     if (breach.tool) {
       // With linger, something outside the process group keeps the output pipe open after spar stops the player.
       if (breach.linger) node(`setTimeout(() => {}, ${Number(breach.linger)})`, { detached: true }).unref();
-      fs.writeFileSync(path.join(state, 'breach-emitted'), '');
+      fs.writeFileSync(path.join(state, 'breach-emitted'), String(process.pid));
       process.stdout.write(lines([...events.slice(0, at), ...(breach.usage ? [breach.usage] : []), call(breach.tool)]));
       // The real CLI would run the tool next. Leave a mark if spar has not stopped this process by then.
       setTimeout(() => { fs.writeFileSync(survived, ''); process.stdout.write(lines(events.slice(at))); }, 500);

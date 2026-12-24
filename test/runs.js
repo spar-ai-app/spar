@@ -518,6 +518,11 @@ module.exports = async function testRuns(ok) {
     assert.equal(refusedAudit.status, 0, refusedAudit.stderr);
     assert.equal(refusedAudit.stdout, '');
     assert.equal((await planPhone('phonetest')).error, invalidPlayers);
+    // A task that only names a token passes the key check and reaches the next one.
+    for (const task of ['Fix this header:\nAuthorization: Bearer YOUR_TOKEN_HERE', 'Fix this line:\ntoken = "csrf-token-2024"']) {
+      assert.equal((await planPhone('phonetest', task)).error, invalidPlayers, task);
+    }
+    ok('stdio connector accepts code that only names a token and still refuses a key');
     grantLookup(sameName);
     assert.equal((await readPhone('PhoneTest')).error, ambiguous);
     assert.equal((await planPhone('PhoneTest')).error, ambiguous);
@@ -1951,7 +1956,12 @@ module.exports = async function testRuns(ok) {
       fs.rmSync(path.join(root, 'breach-emitted'), { force: true });
       fs.writeFileSync(breach, JSON.stringify({ tool: 'WebFetch', linger: 1500 }));
       const raced = await tool('consult', { project, player: 'claude', question: 'Fetch it', web: true, wait_seconds: 0 });
-      for (let tries = 0; tries < 200 && !fs.existsSync(path.join(root, 'breach-emitted')); tries++) await delay(20);
+      // spar has read the breach once it has stopped the player. The open pipe keeps the turn closing a while longer.
+      const stopped = () => {
+        try { process.kill(Number(fs.readFileSync(path.join(root, 'breach-emitted'), 'utf8')) || process.pid, 0); return false; }
+        catch (error) { return error.code === 'ESRCH'; }
+      };
+      for (let tries = 0; tries < 1000 && !stopped(); tries++) await delay(20);
       await tool('cancel_run', { run_id: raced.run_id });
       const cancelled = await settle(raced.run_id);
       await guard('a cancel hides a lockdown breach', () => assert.deepEqual([cancelled.status, cancelled.error_code], ['error', 'tool_lockdown']));
@@ -1975,7 +1985,13 @@ module.exports = async function testRuns(ok) {
       assert.match(connectorRefusal('codex@work'), /runs probe codex/);
       db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run('openrouter:test/model', 'test-provider', 2);
       const capped = { ...params, players: ['openrouter:test/model'], turns: 1 };
-      const mixed = await tool('plan_run', { ...capped, players: canRunClaude ? [capped.players[0], 'claude'] : capped.players, web: true });
+      const players = canRunClaude ? [capped.players[0], 'claude'] : capped.players;
+      if (canRunClaude) {
+        const single = await tool('plan_run', { ...capped, players, web: true });
+        assert.deepEqual(single.disclosures.map(item => [item.player, item.web]), [[players[0], false]]);
+        db.prepare('DELETE FROM connector_runs WHERE id = ?').run(single.plan_id);
+      }
+      const mixed = await tool('plan_run', { ...capped, players, turns: players.length, web: true });
       assert.deepEqual(mixed.disclosures.map(item => item.web), canRunClaude ? [false, true] : [false]);
       db.prepare('DELETE FROM connector_runs WHERE id = ?').run(mixed.plan_id);
       const stored = await tool('plan_run', capped);
@@ -2235,6 +2251,16 @@ module.exports = async function testRuns(ok) {
         const invalid = await oneCall.tool('run', { task: 'Check', players: ['claude', 'codex:missing-blue'], wait_seconds: 10, progress: false });
         assert.equal(invalid.turns.length, 0);
         assert.match(invalid.notices.join(' '), /Unknown model missing-blue/);
+        const capped = await oneCall.tool('run', { task: 'Check', players: ['claude:finch-full', 'codex'], wait_seconds: 10, progress: false });
+        assert.equal(capped.turns.length, 0);
+        assert.match(capped.notices.join(' '), /finch-full.*five_hour, resets in 55 min/);
+        assert.doesNotMatch(JSON.stringify(capped), /private-marker/);
+        // A used up limit and a missing sign-in are not a missing model.
+        assert.equal(capped.error_code, 'usage_limit', JSON.stringify(capped));
+        const signedOut = await oneCall.tool('run', { task: 'Check', players: ['claude:finch-out', 'codex'], wait_seconds: 10, progress: false });
+        assert.equal(signedOut.turns.length, 0);
+        assert.equal(signedOut.error_code, 'sign_in_required', JSON.stringify(signedOut));
+        assert.doesNotMatch(JSON.stringify(signedOut), /private-marker/);
         ok('connector model appears in billing, plan, launch and get_run, and rejection precedes all turns');
         fs.writeFileSync(searchHold, '');
         const searchRun = await oneCall.tool('consult', { player: 'codex', question: 'Check Juniper', web: true });

@@ -82,6 +82,8 @@ spar -f contract.pdf.txt "anything risky in here?" # or hand them files
 spar --swap "..."                                  # ChatGPT serves first
 spar --left-model opus --right-effort high "..."   # pick models and effort
 spar "..." > answer.md                             # only the final answer goes to stdout
+spar --solo claude "..."                           # one player, one turn, nobody checks the answer
+spar --solo claude --stream "..."                  # print that answer as it comes
 spar --save "..."                                  # print the local match history location
 spar --no-history "..."                            # skip local recording for this match
 spar --recall "..."                                # let both players read this folder's hub project
@@ -89,7 +91,24 @@ spar plan "add a parser, docs and an icon"         # split a task and pick a pla
 spar plan --prefer review=codex "..."              # steer one plan: reviews go to Codex
 ```
 
+A program can start `spar --solo`, write material to stdin, read the answer from stdout and act on the exit code. Everything else goes to stderr. With `--no-history` the player keeps no copy of the conversation on this computer either. Where that cannot be done, as with Gemini, spar refuses before it sends anything.
+
+| `--solo` exit code | meaning |
+|---|---|
+| `0` | the answer is complete, as far as the player reports it |
+| `2` | the command was wrong, or a file could not be read; nothing was sent |
+| `40` | a limit was reached |
+| `41` | a sign-in or a key is needed |
+| `42` | the player or model is unknown or not available |
+| `43` | the answer was cut off; the text on stdout is not complete |
+| `44` | `--no-history` cannot be kept for this player; nothing was sent |
+| `1` | everything else, also a limit or sign-in problem that the player reports only as text |
+
+A signal ends spar with 128 plus its number, such as 143 for SIGTERM. Matches without `--solo` keep their exit codes.
+
 To choose subscription models, use `spar --players 'claude:<model>,codex:<model>' "Review this"` or pass the same IDs in the connector's `players` array. Replace each `<model>` with a name your CLI accepts. Named accounts use `codex@work:<model>` or `claude@work:<model>`. For Gemini, use `gemini:<model>` or `agy:<model>`. Existing Gemini API catalog names and `gemini:<model>@<alias>` stay on the API budget. Use `agy:<model>` to select the subscription for a catalog name.
+
+Two different models of one account can sit in one chat match, debate or plan, for example `claude@work:claude-opus-5-6,claude@work:claude-fable-5-2`. Name both models. They share the account's usage limits. The same model twice is refused, and so is a code match with only those two seats, because one would review the other's changes.
 
 A named model can use more of your plan. Before sending the task, spar checks each explicit choice with a short request that also counts toward usage. Connector checks wait for any required approval. Omit the model to keep the CLI default in matches.
 
@@ -212,6 +231,8 @@ spar --code "the date parser fails on leap years. fix it and add a test"
 ```
 
 They take turns in your repo: one edits, the other reads the diff, runs the tests and fixes what's wrong. spar switches your checkout to a new `spar/…` branch and the agents edit it in place. Each turn that changes tracked or new files becomes a commit on that branch, so your original branch is untouched until you merge.
+
+Claude can run the project's own test command, whole or for one test file. spar finds it in `package.json` or the usual Python, Rust, Go and Make files without running any project code. Name another one with `--test-command "python3 -m unittest"`. It runs in Claude's sandbox without network. If spar finds none, the match says so at the start.
 
 Code matches run on macOS only for now; spar refuses them on other platforms until each one passes its release check. Claude's commands run in Claude Code's sandbox and Codex runs in its own, with no network and no writes inside `.git` or elsewhere outside the repo, except the system temp folders both sandboxes allow. Gemini can also join macOS code matches after `spar runs probe gemini-code` passes for the exact installed `agy` version. spar wraps `agy` in a deny-by-default macOS `sandbox-exec` profile with a restricted command allowlist. Turns write only to the repo (never inside any `.git`), the files and folders `agy` itself writes during a turn under `~/.gemini/antigravity-cli` (not its settings, `bin`, `builtin` or `mcp`), and a temp folder spar makes for the turn. A turn cannot write or run `agy`'s real launcher (`~/.gemini/antigravity-cli/bin/agentapi`). It writes its launcher in a private home folder that spar removes after the turn. That folder holds links to the `agy` state files and folders that already exist and to your login Keychain. A link leads to the real file, so it lets `agy` read more but never write more. spar checks and repairs the real launcher for the `agy` launches it makes, at startup after a crash, and in `spar doctor`. Turns can't start `open`, `osascript`, `launchctl`, `security`, Git or Docker credential helpers or `gh`, or anything copied into a folder they can write, and can't reach ssh-agent or other local sockets. Sign-in, SSH, cloud, browser and credential folders (both players' config folders included) are unreadable, and spar refuses a repo inside one of them. This is not parity with Claude's sandbox: `agy` itself reaches four Google hosts (Gemini's model service, Google sign-in and the account check) through a proxy spar runs for the turn, and nothing else on the internet, your local network or this Mac. spar allows `www.googleapis.com` because `agy` checks your account there at every start. That host also serves Google Drive and other upload services, so `agy` itself could send readable data to storage controlled by someone else if it has suitable authorization. spar checks the listed CONNECT host, its public address and the matching clear outer TLS name, not the encrypted requests or any hidden TLS name. Under decision 42 an allowed tunnel already reached the Google API discovery service using a different HTTP host name; we did not establish whether uploads were possible that way. Allowing this fourth host directly, including with ECH, may expose additional services. Commands run by `agy` still have no network. For Gemini, only the clear outer TLS name is checked: `agy` sends an Encrypted Client Hello (ECH) extension, which can carry a second, hidden server name. spar accepts it for Gemini code turns alone and cannot tell a filler value from a real one. Claude and Codex connections with ECH are refused. The macOS certificate services can contact certificate hosts for `agy`. An `agy` that is a script is refused, so put the folder of the real program first on your PATH. The commands and tests it runs have no network, no DNS and no listening port. `agy` must listen to start, and the macOS sandbox can't hold it to localhost, so `agy` itself could open a port other devices on your network can reach. Most of your home folder is readable, apart from the denied folders. A turn can read `agy`'s Google sign-in token (`antigravity-oauth-token`), which `agy` needs. What `agy` reads goes to Google with the turn. The Keychain services stay reachable because `agy` signs in with the Keychain. spar prints these limits at the start of every Gemini code match. Claude loads none of your Claude settings files for the match. If your organisation manages Claude Code on the computer, its policy can override spar's sandbox settings, so spar refuses code matches when it sees a managed policy (pass `--allow-managed-claude` if you know it keeps the sandbox on). spar can't see every kind of managed policy. Both CLIs are found once at the start and refused if they're inside the repo. Web search is off unless you pass `--web`. spar's own git runs no repo hooks, never looks inside submodules and refuses repo config it doesn't allow. Before the first turn spar says so plainly: the players edit this folder, and undo covers what Git recorded. Ignored files (like `.env` or local data) are not backed up, so a bad turn can change them. The branch records file changes only, not ignored files, temp folders or submodules moved to another commit: it doesn't undo side effects or keep secrets apart, so don't run code matches on untrusted checkouts from a machine that holds credentials.
 

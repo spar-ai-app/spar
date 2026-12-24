@@ -538,6 +538,14 @@ module.exports = function checkPlan(ok, run) {
   const missing = plan.assign(research, ['gemini'], quiet, { directives: [{ type: 'research', player: 'codex', from: '--prefer' }] })[0];
   assert.equal(missing.player, 'gemini');
   assert.match(missing.reason, /\(--prefer asked for codex, not available\)$/);
+  // A Gemini API model in a pattern names the key seat, not the subscription seat with that model.
+  const lite = 'agy:gemini-2.5-flash-lite';
+  const keyOnly = { directives: [{ type: 'avoid', player: 'gemini:gemini-2.5-flash*', from: '--prefer' }] };
+  assert.equal(plan.assign(research, [lite], {}, keyOnly)[0].player, lite);
+  // A reported name must also resolve to a Gemini seat.
+  const pond = { id: 'agy:pond', reported: 'gemini-2.5-flash-pond@latest' };
+  assert.equal(plan.assign(research, [pond], {}, keyOnly)[0].player, pond.id);
+  assert.equal(plan.assign(research, [{ id: 'gemini:gemini-2.5-flash-lite', optIn: true }], {}, keyOnly)[0].player, null);
   ok('plan: locked, then directive, then the players, then the table; filter-breaking choices are refused with a reason');
 
   // SPAR.md and --prefer.
