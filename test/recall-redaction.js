@@ -153,6 +153,13 @@ module.exports = function testRecallRedaction(ok) {
     // Imports can carry IDs that look like keys. Only the selector stays exact.
     const imported = 'sk-' + 'Md5'.repeat(8);
     db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?, ?)').run(imported, 'lake', imported, at, at);
+    // A chat app lists only a chat with released history.
+    const segment = 'sk-' + 'Sg7'.repeat(8);
+    db.prepare(`INSERT INTO conversation_segments (id, conversation_id, provider_account_id, native_id, imported_from, created_at)
+      VALUES (?, ?, ?, ?, 'synthetic', ?)`).run(segment, imported, account, 'otter-' + segment, at);
+    db.prepare(`INSERT INTO messages (id, segment_id, native_id, position, role, content, created_at)
+      VALUES (?, ?, 'o', 0, 'user', 'Otter', ?)`).run('otter-' + segment, segment, at);
+    require('../lib/hub/quarantine').release(db, imported);
     for (const remote of [false, true]) {
       const tools = createTools(db, { id: account, label: 'claude' }, { remote });
       const row = tools.get('spar_list_conversations').run({}).items.find(item => item.id !== 'chat');
@@ -163,14 +170,13 @@ module.exports = function testRecallRedaction(ok) {
     ok('desktop and remote connectors can reopen imported conversations with key-shaped IDs');
 
     // The other result lists carry selectors too: segments of a conversation and resume choices.
-    const segment = 'sk-' + 'Sg7'.repeat(8);
     const twin = 'sk-' + 'Tw9'.repeat(8);
     db.prepare('INSERT INTO conversations VALUES (?, ?, ?, ?, ?)').run(twin, 'lake', 'Otter choice', at, at);
     db.prepare("UPDATE conversations SET title = 'Otter choice' WHERE id = ?").run(imported);
     for (const [id, own] of [[imported, segment], [twin, segment + 'b']]) {
-      db.prepare(`INSERT INTO conversation_segments (id, conversation_id, provider_account_id, native_id, imported_from, created_at)
+      db.prepare(`INSERT OR IGNORE INTO conversation_segments (id, conversation_id, provider_account_id, native_id, imported_from, created_at)
         VALUES (?, ?, ?, ?, 'synthetic', ?)`).run(own, id, account, 'otter-' + own, at);
-      db.prepare(`INSERT INTO messages (id, segment_id, native_id, position, role, content, created_at)
+      db.prepare(`INSERT OR IGNORE INTO messages (id, segment_id, native_id, position, role, content, created_at)
         VALUES (?, ?, 'o', 0, 'user', 'Otter', ?)`).run('otter-' + own, own, at);
       require('../lib/hub/quarantine').release(db, id);
     }
@@ -243,6 +249,10 @@ module.exports = function testRecallRedaction(ok) {
       db.prepare("UPDATE matches SET raw_json = replace(raw_json, 'MARKER', ?) WHERE id = ?").run(unmasked, match.id);
       db.prepare(`UPDATE messages SET content = replace(content, 'MARKER', ?), raw_json = replace(raw_json, 'MARKER', ?)
         WHERE segment_id IN (SELECT id FROM conversation_segments WHERE conversation_id = ?)`).run(unmasked, unmasked, match.id);
+      // The task of a filtered record from elsewhere is its released title.
+      db.prepare("UPDATE conversations SET title = replace(title, 'MARKER', ?) WHERE id = ?").run(unmasked, match.id);
+      // Run tools answer chat apps from released history only, and changed text is held again.
+      require('../lib/hub/quarantine').release(db, match.id);
       return match.id;
     };
     const runs = [stored(false), stored(true)];

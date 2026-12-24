@@ -741,6 +741,8 @@ module.exports = async function testRunAccess(ok) {
         VALUES (?, ?, 0, 'user', 'maple notes', ?)`).run(id + '-message', id + '-segment', at);
       db.prepare(`INSERT INTO memory_entries (id, scope, project_id, kind, status, content, created_at, updated_at)
         VALUES (?, 'project', ?, 'fact', 'verified', 'maple fact', ?, ?)`).run(id + '-memory', id, at, at);
+      // Resume reads released history only.
+      require('../lib/hub/quarantine').release(db, id + '-chat');
     }
     const saves = () => db.prepare('SELECT project_id FROM checkpoints WHERE created_by_account_id = ?').all(coder).map(row => row.project_id);
     const save = ['checkpoint', 'save', '--as', 'Coder', '--objective', 'Water the maple'];
