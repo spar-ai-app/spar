@@ -441,16 +441,29 @@ try {
   assert.ok(Math.abs(slow.elapsed - explained - slow['not explained']) < 10);
   const small = run('--size', '25');
   assert.equal(small.status, 0, why(small));
-  // The save starts 3 s after the hold, as it can on a slow computer.
-  const late = path.join(home, 'late-save.cjs');
+  // The save starts 3 s late, as on a slow computer. The hold then counts from its first busy try.
+  const late = path.join(home, 'late-save.cjs'), busy = path.join(home, 'save-busy');
   fs.writeFileSync(late, `
-    const cp = require('node:child_process'), wait = Atomics.wait;
+    const cp = require('node:child_process'), fs = require('node:fs'), wait = Atomics.wait;
     if (!process.argv.includes('--worker')) {
       const fork = cp.fork;
       cp.fork = (file, args, options) => fork(file, args, { ...options, execArgv: [...options.execArgv, '-r', __filename] });
-    } else process.once('message', ({ site }) => {
+    } else process.once('message', ({ site, hold }) => {
+      // The holder is blocked and reads no messages, so a file tells it. It waits 30 s for that at most.
+      if (hold) Atomics.wait = (array, index, value, ms) => {
+        for (let i = 0; ms === hold && i < 3000 && !fs.existsSync(${JSON.stringify(busy)}); i++) wait(array, index, value, 10);
+        return wait(array, index, value, ms);
+      };
       if (site !== 'save') return;
       process.on('message', value => { if (value === 'start') wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000); });
+      const { prototype } = require('node:sqlite').DatabaseSync, exec = prototype.exec;
+      prototype.exec = function (sql) {
+        try { return exec.call(this, sql); }
+        catch (error) {
+          if (sql === 'BEGIN IMMEDIATE') fs.writeFileSync(${JSON.stringify(busy)}, '');
+          throw error;
+        }
+      };
     });
   `);
   const timeout = spawnSync(process.execPath, [...process.execArgv, '-r', preload, '-r', late,
