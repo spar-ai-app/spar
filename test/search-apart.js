@@ -550,7 +550,7 @@ function desktop(args, env) {
     const { DatabaseSync } = require('node:sqlite');
     const prepare = DatabaseSync.prototype.prepare;
     const patched = async (patch, work) => {
-      DatabaseSync.prototype.prepare = function (sql) { patch(); return prepare.call(this, sql); };
+      DatabaseSync.prototype.prepare = function (sql) { patch(sql); return prepare.call(this, sql); };
       try { return await work(); } finally { DatabaseSync.prototype.prepare = prepare; }
     };
     await point('the terminal limit counts from the start, before the hub is first opened', async () => {
@@ -559,6 +559,17 @@ function desktop(args, env) {
       let slowed = false;
       const late = await patched(() => { if (!slowed) busyFor(3200); slowed = true; }, () => recall.prepareRecallLimited(two));
       assert.deepEqual([late.body, late.timedOut], ['', true]);
+    });
+    await point('a last check that ends past the limit gives no brief and the match goes on', async () => {
+      searchProcess.settings.ms = 4000;
+      open();
+      let slowed = false;
+      const late = await patched(sql => {
+        if (!slowed && sql.includes('FROM checkpoints WHERE id = ?')) { slowed = true; busyFor(4200); }
+      }, () => recall.prepareRecallLimited(two));
+      assert.equal(slowed, true);
+      assert.deepEqual([late.body, late.timedOut, late.skipped, late.project.name], ['', true, recall.timedOutNotice(), 'Garden']);
+      assert.equal(late.recheck(), false);
     });
     await point('a brief that was left out is not checked again', async () => {
       searchProcess.settings.ms = 1000;
