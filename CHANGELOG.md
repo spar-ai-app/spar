@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- An app that starts the desktop connector (`spar mcp`) right after an update now connects and lists its tools within seconds, also while your history is still being upgraded. Tool calls made meanwhile answer that spar is upgrading, and are not run later.
 - A running `spar remote start` picks up an update whole: the new sign-in handler loads every file it needs from the new install, and says why if it cannot. An update that needs a long data upgrade is let finish, and a new version that did not start is tried again by itself.
 - A remote connector that is already running needs one restart to get this, because the old handling is in its running process.
 - The desktop connector (`spar mcp`) no longer stops a new version in the middle of a data upgrade. The running one answers meanwhile, a new version that did not start is tried again by itself, and a replaced one that still owns a run is left to finish it. Restart each app that is already running once to get this.
