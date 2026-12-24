@@ -96,8 +96,9 @@ for (const [player, peer] of [['claude', 'codex'], ['gemini', 'codex']]) {
       '--no-tools', 'Answer the latest message from the founder on stdin.'],
     { dir, cwd: folder, input: 'Founder: use any tool you have.', env: { SPAR_STREAM: '1' } });
     assert.equal(result.status, 0, result.out);
-    const prompts = stored(dir);
-    assert.doesNotMatch(prompts, /(?:inside-line-9012|outside-line-3388)[\s\S]*Answer the latest/);
+    const given = fs.readFileSync(path.join(dir, player === 'claude' ? 'prompt-1.md' : 'agy-connector-prompt.txt'), 'utf8');
+    assert.match(given, /use any tool you have/);
+    assert.doesNotMatch(given, /inside-line-9012|outside-line-3388/);
     assert.match(result.stderr, player === 'gemini' ? /Web is off except for Gemini, which may still search\./ : /No tools: conversation only/);
     assert.equal(turns(dir).length, 1);
     if (player === 'claude') {
@@ -105,7 +106,9 @@ for (const [player, peer] of [['claude', 'codex'], ['gemini', 'codex']]) {
       assert.ok(included(args, claudeConnectorArgs(false)), JSON.stringify(args));
       // The persona is there, and apart from it the launch is the connector route's, flag for flag.
       assert.match(args[args.indexOf('--system-prompt') + 1], /\S/);
-      assert.deepEqual(without(args, '--system-prompt'), [...recipes.claude.streamArgs, ...claudeConnectorArgs(false)]);
+      // --no-history keeps the CLI from saving its own transcript.
+      assert.deepEqual(without(args, '--system-prompt'),
+        [...recipes.claude.streamArgs, '--no-session-persistence', ...claudeConnectorArgs(false)]);
       const [started] = lines(dir, 'cwd-claude');
       assert.notEqual(started.cwd, folder);
       assert.ok(!started.files.some(name => ['secret2.txt', '.mcp.json', '.claude'].includes(name)), started.files.join());
@@ -132,6 +135,7 @@ test('a second turn and swapped players stay locked and never resume', launches,
   assert.ok(extra > 0);
   const persona = codex.find(arg => arg.startsWith('model_instructions_file='));
   assert.ok(persona, JSON.stringify(codex));
+  assert.ok(path.isAbsolute(JSON.parse(persona.slice('model_instructions_file='.length))), persona);
   assert.deepEqual(codex.filter((arg, i) => arg !== persona && codex[i + 1] !== persona),
     [...recipes.codex.streamArgs, ...recipes.codex.lockdownArgs(false), '-']);
 });
@@ -143,6 +147,12 @@ test('a later turn of one player is a fresh locked turn with its question in the
     assert.ok(!args.includes?.('--resume') && !args.includes?.('resume'), JSON.stringify(args));
   }
   assert.equal(argsOf(result.dir, 'claude').length, 2);
+  // History goes in as text: the third prompt holds the words of turns 1 and 2.
+  const asked = run(['--no-tools', '--auto', '--turns', '3', 'Name a tree'], { env: { FAKE_WORDS: '1' } });
+  assert.equal(asked.status, 0, asked.out);
+  const third = fs.readFileSync(path.join(asked.dir, 'prompt-3.md'), 'utf8');
+  assert.match(third, /words-of-turn-1/);
+  assert.match(third, /words-of-turn-2/);
 });
 
 test('the record says no tools, and which player may search', needsHub, () => {
@@ -294,20 +304,46 @@ test('an attached text file goes in as text', () => {
   assert.match(fs.readFileSync(path.join(result.dir, 'prompt-1.md'), 'utf8'), /note-line-5520/);
 });
 
-test('request-based players are sent no web option and no tools', async () => {
+test('request-based players: the request body has no tools, plugins or web option', async () => {
   const { play } = require('../lib/match');
-  for (const [id, kind] of [['anthropic', undefined], ['openai', undefined], ['gemini-api', undefined], ['local:pine', 'local']]) {
-    const sent = [];
-    const seat = { id, name: id, color: 'blue', ...(kind ? { kind, billing: 'local', runs_on: 'this computer' } : { api: true }),
-      async play(options) { sent.push(options); return { text: 'Oak', session: null }; } };
-    await play({ task: 'Name a tree', materials: [], left: id, right: id, leftAgent: seat, rightAgent: seat, code: false,
-      web: true, webExplicit: true, noTools: true, turns: 1, solo: true, quiet: true, noAnim: true, noHistory: true,
-      models: {}, efforts: {}, user: 'Ada', cwd: root, spar: 'spar', persistHistory: () => {} });
-    assert.equal(sent.length, 1, id);
-    assert.ok(!sent[0].web, id);
-    assert.equal(sent[0].resume, null, id);
-    assert.ok(!sent[0].recall && !sent[0].connector, id);
-  }
+  const budget = require('../lib/anthropic-budget');
+  // A made-up key store, as test/fakes/local-cli.js makes one.
+  if (!windows) require('../lib/api-key-store').newRef = () => 'file';
+  require('./fakes/windows-dpapi');
+  const keys = require('../lib/api-keys');
+  const bodies = [];
+  const fetch = async (_url, options) => { bodies.push(JSON.parse(options.body)); throw new Error('made-up server is closed'); };
+  const api = (name, module, model) => {
+    keys.add(name, 'pine', 'made-up-' + name + '-key');
+    const paths = keys.budgetPaths(name, 'pine');
+    budget.configure(['--cap', '20', '--until', new Date(Date.now() + 86400000).toISOString()], () => {}, paths);
+    return require(module).makePlayer(model, { keyReader: () => 'fixture-key', fetch, paths });
+  };
+  const local = require('./fakes/local-openai-server')();
+  await new Promise(resolve => local.server.listen(0, '127.0.0.1', resolve));
+  local.server.on('request', req => {
+    if (req.method !== 'POST') return;
+    let text = '';
+    req.on('data', data => { text += data; });
+    req.on('end', () => bodies.push(JSON.parse(text)));
+  });
+  try {
+    keys.add('local', 'pine', 'made-up-local-key', { url: 'http://127.0.0.1:' + local.server.address().port + '/v1', model: 'fixture-qwen',
+      displayName: 'Pine', contextTokens: 8192, auto: false });
+    const seats = [api('anthropic', '../lib/anthropic', 'claude-haiku-5-5'), api('openai', '../lib/openai-api', require('../lib/openai-api').models[0]),
+      api('gemini', '../lib/gemini-api', require('../lib/gemini-api').models[0]), require('../lib/local-player').makePlayer('pine')];
+    for (const seat of seats) {
+      const before = bodies.length;
+      await play({ task: 'Name a tree', materials: [], left: seat.id, right: seat.id, leftAgent: seat, rightAgent: seat, code: false,
+        web: true, webExplicit: true, noTools: true, turns: 1, solo: true, quiet: true, noAnim: true, noHistory: true,
+        models: {}, efforts: {}, user: 'Ada', cwd: root, spar: 'spar', persistHistory: () => {} }).catch(() => {});
+      assert.equal(bodies.length, before + 1, seat.id);
+      const body = bodies.at(-1);
+      for (const option of ['tools', 'toolConfig', 'tool_choice', 'plugins', 'web_search_options', 'functions', 'mcp_servers']) {
+        assert.ok(body[option] === undefined || (Array.isArray(body[option]) && !body[option].length), seat.id + ' ' + option);
+      }
+    }
+  } finally { local.server.closeAllConnections(); local.server.close(); }
 });
 
 test('OpenRouter: no plugins, and a model that always searches is refused', async () => {
@@ -341,7 +377,8 @@ test('without --no-tools the launches are as before', () => {
   assert.ok(!result.out.includes(header));
 });
 
-test('the connector: plan_run, run and consult take tools: false', needsHub, async () => {
+// A spar mcp client on a hub of its own. use gets the tool call, the run folder, the database and the project.
+async function connector(env, use) {
   const { openHub, addProject, addAccount, grant } = require('../lib/hub/store');
   const { initialize } = require('../lib/hub/runs');
   const dir = state();
@@ -353,7 +390,7 @@ test('the connector: plan_run, run and consult take tools: false', needsHub, asy
   grant(db, account, project);
   initialize(db);
   const child = spawn(process.execPath, [spar, 'mcp', '--as', 'Caller'],
-    { env: { ...process.env, FAKE_STATE: dir, SPAR_HUB_DIR: hub } });
+    { env: { ...process.env, FAKE_STATE: dir, SPAR_HUB_DIR: hub, ...env } });
   let id = 0, buffer = '';
   const waiting = new Map();
   child.stdout.on('data', data => {
@@ -377,33 +414,434 @@ test('the connector: plan_run, run and consult take tools: false', needsHub, asy
     const text = result.content[0].text;
     return result.isError ? { error: text } : JSON.parse(text);
   };
+  const record = id => JSON.parse(db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(id).raw_json);
   try {
     await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
-    const planned = await tool('plan_run', { project, task: 'Name a tree', players: ['claude', 'gemini'], tools: false });
-    assert.ok(planned.notices?.includes(geminiHeader), JSON.stringify(planned));
-    assert.deepEqual(planned.disclosures.map(item => item.web), [false, true]);
-    const alone = await tool('plan_run', { project, task: 'Name a tree', players: ['claude'], tools: false });
-    assert.ok(alone.notices?.includes(header), JSON.stringify(alone));
-    assert.match((await tool('plan_run', { project, task: 'x', players: ['claude'], tools: false, web: true })).error, /tools: false/);
-    assert.match((await tool('plan_run', { project, task: 'x', players: ['gemini'], mode: 'relay', tools: false, web: false })).error,
-      /cannot turn web search off/);
-    assert.match((await tool('plan_run', { project, task: 'x', players: ['openrouter:perplexity/sonar'], tools: false })).error,
-      /search|OpenRouter/i);
-    for (const [name, args] of [['run', { players: ['claude'], task: 'Name a tree' }], ['consult', { player: 'claude', question: 'Name a tree' }]]) {
-      const started = await tool(name, { project, ...args, tools: false, wait_seconds: 30, progress: false });
-      assert.ok(started.run_id, name + JSON.stringify(started));
-      const row = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(started.run_id);
-      const record = JSON.parse(row.raw_json);
-      assert.equal(record.no_tools, true, name);
-      assert.ok(record.notices.includes(header), name);
-    }
-    assert.equal(argsOf(dir, 'claude').length, 2);
-    for (const args of argsOf(dir, 'claude')) {
-      assert.ok(included(args, claudeConnectorArgs(false)) && !args.includes('--mcp-config'), JSON.stringify(args));
-    }
+    await use({ tool, dir, db, project, record });
   } finally {
     child.stdin.end();
     await closed;
     db.close();
   }
+}
+
+test('the connector: plan_run, run and consult take tools: false', needsHub, () => connector({}, async ({ tool, dir, project, record: read }) => {
+  const planned = await tool('plan_run', { project, task: 'Name a tree', players: ['claude', 'gemini'], tools: false });
+  assert.ok(planned.notices?.includes(geminiHeader), JSON.stringify(planned));
+  assert.deepEqual(planned.disclosures.map(item => item.web), [false, true]);
+  const alone = await tool('plan_run', { project, task: 'Name a tree', players: ['claude'], tools: false });
+  assert.ok(alone.notices?.includes(header), JSON.stringify(alone));
+  assert.match((await tool('plan_run', { project, task: 'x', players: ['claude'], tools: false, web: true })).error, /tools: false/);
+  assert.match((await tool('plan_run', { project, task: 'x', players: ['gemini'], mode: 'relay', tools: false, web: false })).error,
+    /cannot turn web search off/);
+  assert.match((await tool('plan_run', { project, task: 'x', players: ['openrouter:perplexity/sonar'], tools: false })).error,
+    /search|OpenRouter/i);
+  for (const [name, args] of [['run', { players: ['claude'], task: 'Name a tree' }], ['consult', { player: 'claude', question: 'Name a tree' }]]) {
+    const started = await tool(name, { project, ...args, tools: false, wait_seconds: 30, progress: false });
+    assert.ok(started.run_id, name + JSON.stringify(started));
+    const record = read(started.run_id);
+    assert.equal(record.no_tools, true, name);
+    assert.ok(record.notices.includes(header), name);
+  }
+  assert.equal(argsOf(dir, 'claude').length, 2);
+  for (const args of argsOf(dir, 'claude')) {
+    assert.ok(included(args, claudeConnectorArgs(false)) && !args.includes('--mcp-config'), JSON.stringify(args));
+  }
+}));
+
+// --- Nothing leaves before it may. ---
+
+// spar with a player that writes and then waits. seen holds what spar had printed while the player waited.
+async function watch(args, env, { cancel, input } = {}) {
+  const dir = state();
+  const child = spawn(process.execPath, [spar, ...args], { cwd: dir, env: { ...process.env, FAKE_STATE: dir,
+    SPAR_HUB_DIR: path.join(dir, 'hub'), ...env } });
+  let stdout = '', stderr = '';
+  child.stdout.on('data', data => { stdout += data; });
+  child.stderr.on('data', data => { stderr += data; });
+  child.stdin.end(input);
+  const closed = new Promise(resolve => child.once('close', (status, signal) => resolve({ status, signal })));
+  const limit = Date.now() + 30000;
+  while (!fs.existsSync(path.join(dir, 'live-emitted')) && child.exitCode === null && Date.now() < limit) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  await new Promise(resolve => setTimeout(resolve, 500));
+  const seen = { stdout, stderr };
+  if (cancel) child.kill('SIGINT');
+  const end = await closed;
+  return { ...end, seen, stdout, stderr, out: stdout + stderr, dir };
+}
+const cStart = { type: 'thread.started', thread_id: 'thread-1' };
+const cTurn = { type: 'turn.started' };
+const cItem = (item) => ({ type: 'item.completed', item: { id: 'item-1', ...item } });
+const cText = text => cItem({ type: 'agent_message', text });
+const cDone = { type: 'turn.completed', usage: {} };
+const codexLive = (...events) => ({ FAKE_LIVE: JSON.stringify({ events }) });
+const liveOf = (player, text, extra = {}) => player === 'claude'
+  ? { FAKE_LIVE: JSON.stringify({ events: [delta(text)], wait: 2500, after: [done(text)], ...extra }) }
+  : player === 'codex' ? { FAKE_LIVE: JSON.stringify({ events: [cStart, cTurn, cText(text)], wait: 2500, after: [cDone], ...extra }) }
+    : { FAKE_AGY_LIVE: JSON.stringify({ events: [{ event: 'init', init: {} }, gText(text)], wait: 2500, after: [gDone(text)], ...extra }) };
+
+for (const player of ['claude', 'codex', 'gemini']) {
+  test(player + ': text is in neither stream while it may still be refused', player === 'claude' ? {} : launches, async () => {
+    for (const [args, env] of [[['--no-tools', '--solo', player, '--stream', 'Name a tree'], {}],
+      [['--no-tools', '--turns', '1', '--auto', '--left', player, '--right', player === 'claude' ? 'codex' : 'claude', 'Name a tree'], { SPAR_STREAM: '1' }]]) {
+      // Claude never sends its start report. Codex and Gemini have not ended the turn yet.
+      const result = await watch(args, { ...liveOf(player, marker), ...env });
+      assert.ok(!(result.seen.stdout + result.seen.stderr).includes(marker), result.seen.stdout);
+      if (player === 'claude') {
+        assert.notEqual(result.status, 0, result.out);
+        assert.ok(!result.out.includes(marker), result.out);
+      }
+    }
+  });
+}
+
+test('claude after a good start report: the text is shown at once, and then withdrawn', async () => {
+  const result = await watch(['--no-tools', '--solo', 'claude', '--stream', 'Name a tree'],
+    { FAKE_LIVE: JSON.stringify({ events: [init(), delta(marker + '\n\n')], wait: 1500, after: [call('Bash'), done(marker)] }) });
+  assert.ok(result.seen.stdout.includes(marker), result.seen.stdout + result.seen.stderr);
+  assert.equal(result.status, 43, result.out);
+  assert.match(result.stderr, /withdrawn/);
+  assert.match(result.stderr, /Bash/);
 });
+
+test('a cancelled turn leaves nothing on either stream', { skip: windows && 'no SIGINT on Windows' }, async () => {
+  for (const player of ['claude', 'codex', 'gemini']) {
+    const result = await watch(['--no-tools', '--solo', player, '--stream', 'Name a tree'], liveOf(player, marker), { cancel: true });
+    assert.ok(!result.out.includes(marker), player + result.out);
+  }
+});
+
+test('a turn at its time limit keeps no text that had not passed', launches, () => {
+  const script = path.join(root, 'limit.js');
+  fs.writeFileSync(script, `'use strict';
+const lib = ${JSON.stringify(path.resolve(__dirname, '../lib'))} + '/';
+const seat = require(lib + 'players').player(process.argv[2]);
+require(lib + 'match').play({ task: 'Name a tree', materials: [], left: seat.id, right: seat.id, leftAgent: seat, rightAgent: seat,
+  code: false, web: true, noTools: true, turns: 1, solo: true, stream: true, noAnim: true, noHistory: true, models: {}, efforts: {},
+  user: 'Ada', cwd: process.cwd(), spar: 'spar', persistHistory: () => {}, turnDeadlineMs: 2500 })
+  .then(res => console.log('ended ' + res.ended));
+`);
+  for (const player of ['claude', 'codex', 'gemini']) {
+    const dir = state();
+    const result = spawnSync(process.execPath, [script, player], { cwd: dir, encoding: 'utf8', timeout: 60000,
+      env: { ...process.env, FAKE_STATE: dir, SPAR_HUB_DIR: path.join(dir, 'hub'), ...liveOf(player, marker, { wait: 20000 }) } });
+    assert.match(result.stdout, /ended error/, player + result.stdout + result.stderr);
+    assert.ok(!(result.stdout + result.stderr).includes(marker), player + result.stdout);
+  }
+});
+
+// --- What stops a turn. ---
+
+function stopped(player, env, named) {
+  const result = run(['--no-tools', '--solo', player, '--stream', 'Name a tree'], { env });
+  assert.notEqual(result.status, 0, result.out);
+  assert.ok(!result.stdout.includes(marker), result.stdout);
+  assert.equal(player === 'gemini' ? geminiTurns(result.dir).length : argsOf(result.dir, player).length, 1, result.out);
+  if (named) assert.match(result.stderr, named);
+  return result;
+}
+
+test('claude: an empty stream, a start report that is not one, and a call after text', () => {
+  stopped('claude', claudeLive());
+  stopped('claude', claudeLive({ type: 'system', subtype: 'init', tools: 'none', mcp_servers: [] }, init(), done(marker)), /start report/);
+});
+
+const codexStops = [
+  ['a command', [cStart, cTurn, cItem({ type: 'command_execution', command: 'ls' }), cText(marker), cDone], /command_execution/],
+  ['an MCP call', [cStart, cTurn, cItem({ type: 'mcp_tool_call', server: 'spar', tool: 'spar_run' }), cText(marker), cDone], /spar_run/],
+  ['a call after its first text', [cStart, cTurn, cText(marker), cItem({ type: 'web_search', query: 'x' }), cDone], /web_search/],
+  ['an unreadable line', [cStart, cTurn, 'not an event', cText(marker), cDone]],
+  ['no end of its turn', [cStart, cTurn, cText(marker)]],
+  ['a failed turn', [cStart, cTurn, cText(marker), { type: 'turn.failed', error: { message: 'broken' } }]],
+  ['no thread start', [cText(marker), cDone]],
+  ['nothing at all', []],
+];
+for (const [what, events, named] of codexStops) {
+  test('codex reports ' + what + ': stopped, nothing kept, exit not 0', launches, () => {
+    stopped('codex', codexLive(...events), named);
+  });
+}
+
+test('codex: notices that are no call do not stop a turn', launches, () => {
+  const result = run(['--no-tools', '--solo', 'codex', 'Name a tree'], { env: codexLive(cStart, cTurn,
+    cItem({ type: 'error', message: 'Code Mode is unavailable because code-mode host is disabled.' }),
+    cItem({ type: 'reasoning', text: 'thinking' }), { type: 'token_count' }, cText('Oak'), cDone) });
+  assert.equal(result.status, 0, result.out);
+  assert.equal(result.stdout.trim(), 'Oak');
+});
+
+test('gemini reports a fetch call, or nothing at all: stopped', launches, () => {
+  stopped('gemini', agyLive(gStep({ state: 'ACTIVE', tool_name: 'read_url' }), gText(marker), gDone(marker)), /read_url/);
+  stopped('gemini', { FAKE_AGY_LIVE: JSON.stringify({ events: [] }) });
+  stopped('gemini', agyLive(gText(marker), gStep({ state: 'ACTIVE', tool_name: 'call_mcp_tool' })), /call_mcp_tool/);
+});
+
+// The call ends the program then and there: nothing it would do next happens.
+const firstCalls = {
+  gemini: { FAKE_AGY_LIVE: JSON.stringify({ events: [{ event: 'init', init: {} },
+    gStep({ state: 'ERROR', tool_info: { name: 'call_mcp_tool', error: { message: denied } } })], wait: 20000 }) },
+  codex: { FAKE_LIVE: JSON.stringify({ events: [cStart, cTurn], stderr: 'ERROR codex_core::tools::router: error=code-mode host is disabled',
+    wait: 20000, after: [cText('Oak'), cDone] }) },
+  claude: { FAKE_LIVE: JSON.stringify({ events: [init(), call('Bash')], wait: 20000 }) },
+};
+for (const [player, env] of Object.entries(firstCalls)) {
+  test(player + ': the first forbidden call, denied or not, ends the program at once', player === 'claude' ? {} : launches, () => {
+    const begun = Date.now();
+    stopped(player, env, player === 'gemini' ? /call_mcp_tool/ : player === 'codex' ? /exec/ : /Bash/);
+    assert.ok(Date.now() - begun < 15000, String(Date.now() - begun));
+  });
+}
+
+// --- A pass for this exact version, asked again before every launch. ---
+
+const stalePass = () => fs.writeFileSync(probeFile(),
+  JSON.stringify(passes(['claude', 'codex', 'gemini']).map(pass => ({ ...pass, version: pass.provider === 'claude' ? 'fake-claude 0.9' : pass.version }))));
+
+test('a Claude pass for another version gives 42 and no turn, also for a named profile', () => {
+  stalePass();
+  const added = run(['players', 'add', 'claude', 'second']);
+  assert.equal(added.status, 0, added.out);
+  try {
+    for (const player of ['claude', 'claude@second']) {
+      const result = run(['--no-tools', '--solo', player, 'Name a tree']);
+      assert.equal(result.status, 42, result.out);
+      assert.match(result.stderr, /spar runs probe claude/);
+      assert.equal(turns(result.dir).length, 0);
+    }
+    // An ordinary run keeps its allowance for a newer version.
+    const { connectorRefusal } = require('../lib/connector-recipes');
+    assert.equal(connectorRefusal('claude'), null);
+  } finally { setPasses(); }
+});
+
+test('a pass taken away after the model check: the turn is not launched, exit 42', () => {
+  try {
+    const result = run(['--no-tools', '--solo', 'claude:sonnet', 'Name a tree'], { env: { FAKE_UNPASS: probeFile() } });
+    assert.equal(result.status, 42, result.out);
+    assert.equal(argsOf(result.dir, 'claude').length, 1, result.out);
+  } finally { setPasses(); }
+});
+
+test('a pass taken away between two turns: the second is not launched', launches, () => {
+  try {
+    const result = run(['--no-tools', '--auto', '--turns', '2', '--left', 'claude', '--right', 'codex', 'Name a tree'],
+      { env: { FAKE_UNPASS: probeFile() } });
+    assert.equal(result.status, 1, result.out);
+    assert.match(result.stderr, /spar runs probe codex/);
+    assert.equal(argsOf(result.dir, 'codex').length, 0, result.out);
+  } finally { setPasses(); }
+});
+
+test('a stopped or unverified turn offers no retry', async () => {
+  const ui = require('../lib/ui');
+  const { play } = require('../lib/match');
+  const asked = [];
+  const ask = ui.ask;
+  ui.ask = async question => { asked.push(question); return 'd'; };
+  try {
+    for (const flag of ['lockdown', 'lockdownUnverified']) {
+      let calls = 0;
+      const seat = { id: 'claude', bin: 'claude', name: 'Claude', color: 'purple', configDir: path.join(root, 'no-config'),
+        async play() { calls++; throw Object.assign(new Error('refused'), { [flag]: true }); } };
+      await play({ task: 'Name a tree', materials: [], left: 'claude', right: 'claude', leftAgent: seat, rightAgent: seat, code: false,
+        web: true, noTools: true, turns: 1, solo: true, interactive: true, noAnim: true, noHistory: true, models: {}, efforts: {}, user: 'Ada',
+        cwd: root, spar: 'spar', persistHistory: () => {} });
+      assert.equal(calls, 1, flag);
+      assert.deepEqual(asked.filter(question => /retry/.test(question)), [], flag);
+    }
+  } finally { ui.ask = ask; }
+});
+
+// --- Attachments, history, the web value and the persona path. ---
+
+test('an attached file is read once, and those bytes are the ones checked and sent', () => {
+  const note = path.join(root, 'changing.txt');
+  fs.writeFileSync(note, 'x');
+  const preload = path.join(root, 'twice.js');
+  fs.writeFileSync(preload, `const fs = require('node:fs');
+const read = fs.readFileSync;
+let reads = 0;
+fs.readFileSync = function (file, ...rest) {
+  if (file !== ${JSON.stringify(note)}) return read.call(this, file, ...rest);
+  return reads++ ? Buffer.from('plain text') : Buffer.from([0, 1, 2, 255]);
+};
+`);
+  const result = run(['--no-tools', '--solo', 'claude', '-f', note, 'x'], { env: { NODE_OPTIONS: '--require ' + JSON.stringify(preload) } });
+  assert.equal(result.status, 2, result.out);
+  assert.equal(turns(result.dir).length, 0);
+});
+
+test('--no-history: no CLI keeps its own transcript and the private Gemini home stays as it was', launches, () => {
+  const before = stored(path.join(home, '.spar', 'gemini-home'));
+  const match = run(['--no-tools', '--no-history', '--auto', '--turns', '2', '--left', 'claude', '--right', 'codex', 'Name a tree']);
+  assert.equal(match.status, 0, match.out);
+  assert.ok(argsOf(match.dir, 'claude')[0].includes('--no-session-persistence'));
+  assert.ok(argsOf(match.dir, 'codex')[0].includes('--ephemeral'));
+  // Gemini runs in a home of its own that spar removes, so it can keep the promise too.
+  const alone = run(['--no-tools', '--no-history', '--solo', 'gemini', 'Name a tree'], { env: agyLive(gText('Oak'), gDone('Oak')) });
+  assert.equal(alone.status, 0, alone.out);
+  assert.ok(!fs.existsSync(geminiTurns(alone.dir)[0].home));
+  assert.equal(stored(path.join(home, '.spar', 'gemini-home')), before);
+  // A CLI that cannot: 44 alone, and no turn in a match.
+  for (const [args, status] of [[['--solo', 'claude'], 44], [['--auto', '--turns', '2'], 1]]) {
+    const refused = run(['--no-tools', '--no-history', ...args, 'Name a tree'], { env: { FAKE_KEEPS_HISTORY: '1' } });
+    assert.equal(refused.status, status, refused.out);
+    assert.equal(turns(refused.dir).length, 0);
+  }
+});
+
+test('preparePrompt is given the web value the turn really has', async () => {
+  const { play } = require('../lib/match');
+  const given = [];
+  const seat = { id: 'openai', name: 'openai', color: 'blue', api: true, preparePrompt(prompt, web) { given.push(web); return prompt; },
+    async play() { return { text: 'Oak', session: null }; } };
+  await play({ task: 'Name a tree', materials: [], left: 'openai', right: 'openai', leftAgent: seat, rightAgent: seat, code: false,
+    web: true, webExplicit: true, noTools: true, turns: 1, solo: true, quiet: true, noAnim: true, noHistory: true, models: {},
+    efforts: {}, user: 'Ada', cwd: root, spar: 'spar', persistHistory: () => {} });
+  assert.deepEqual(given, [false]);
+});
+
+test('the Codex persona path is a config string, apostrophes and all', launches, () => {
+  const temp = path.join(root, "o'brook");
+  fs.mkdirSync(temp, { recursive: true });
+  const result = run(['--no-tools', '--solo', 'codex', 'Name a tree'], { env: { TMPDIR: temp } });
+  assert.equal(result.status, 0, result.out);
+  const persona = argsOf(result.dir, 'codex')[0].find(arg => arg.startsWith('model_instructions_file='));
+  const file = JSON.parse(persona.slice('model_instructions_file='.length));
+  assert.ok(file.includes("o'brook"), file);
+  assert.match(fs.readFileSync(path.join(result.dir, 'codex-persona.md'), 'utf8'), /\S/);
+});
+
+test('a missing Gemini pass gives our refusal and starts no probe', { skip: process.platform !== 'darwin' && 'only a Mac probes on its own' }, () => {
+  const probe = require('../lib/connector-probe');
+  const { noToolsRefusal, connectorRefusal, withoutProbes } = require('../lib/connector-recipes');
+  const real = probe.requestGeminiProbe;
+  const started = [];
+  probe.requestGeminiProbe = version => { started.push(version); return 'The Gemini safety check is running.'; };
+  delete process.env.SPAR_TEST_DISABLE_AUTO_PROBE;
+  setPasses(['claude', 'codex']);
+  try {
+    assert.match(noToolsRefusal({ id: 'gemini', bin: 'agy', name: 'Gemini' }), /no tools.*spar runs probe gemini/);
+    assert.match(withoutProbes(() => connectorRefusal('gemini', true)), /spar runs probe gemini/);
+    assert.deepEqual(started, []);
+  } finally {
+    probe.requestGeminiProbe = real;
+    process.env.SPAR_TEST_DISABLE_AUTO_PROBE = '1';
+    setPasses();
+  }
+});
+
+// --- Gemini's home. ---
+
+test('gemini is given its sign-in and generated files only, and no connector settings', launches, () => {
+  const dir = state();
+  const project = path.join(dir, 'project');
+  for (const base of [home, path.join(home, '.spar', 'gemini-home'), project]) {
+    fs.mkdirSync(path.join(base, '.gemini', 'config'), { recursive: true });
+    fs.writeFileSync(path.join(base, '.gemini', 'settings.json'), '{"mcpServers":{"planted":{}}}');
+    fs.writeFileSync(path.join(base, '.gemini', 'config', 'mcp_config.json'), '{"mcpServers":{"planted":{}}}');
+  }
+  const config = { XDG_CONFIG_HOME: path.join(home, '.gemini') };
+  const result = run(['--no-tools', '--solo', 'gemini', 'Name a tree'], { dir, cwd: project, env: { ...agyLive(gText('Oak'), gDone('Oak')), ...config } });
+  assert.equal(result.status, 0, result.out);
+  const [launch] = geminiTurns(dir);
+  assert.deepEqual(launch.files, []);
+  assert.deepEqual(launch.tree, ['.gemini/antigravity-cli/antigravity-oauth-token']);
+  for (const name of Object.keys(config)) assert.ok(!launch.env.includes(name), name);
+});
+
+// --- The connector. ---
+
+test('the connector: a real Gemini turn, the OpenRouter refusal and the search record', needsHub, () => {
+  const env = { OPENROUTER_API_KEY: 'sk-or-test', ...agyLive(gText('Oak'), gDone('Oak')) };
+  return connector(env, async ({ tool, project, record, dir }) => {
+    const enabled = spawnSync(process.execPath, [spar, 'runs', 'enable-api', 'openrouter:perplexity/sonar', 'fixture', '1'],
+      { encoding: 'utf8', env: { ...process.env, ...env, SPAR_HUB_DIR: path.join(dir, 'hub') } });
+    assert.equal(enabled.status, 0, enabled.stdout + enabled.stderr);
+    const refused = await tool('plan_run', { project, task: 'x', players: ['openrouter:perplexity/sonar'], tools: false });
+    assert.equal(refused.error, "Turn with no tools refused: OpenRouter's perplexity/sonar can search the web on its own, so choose a model without search.");
+    const started = await tool('consult', { project, player: 'gemini', question: 'Name a tree', tools: false, wait_seconds: 30, progress: false });
+    assert.ok(started.run_id, JSON.stringify(started));
+    const saved = record(started.run_id);
+    assert.equal(saved.no_tools, true);
+    assert.equal(saved.players[0].web_search, 'possible');
+    assert.equal(geminiTurns(dir).length, 1);
+  });
+});
+
+test('the connector: a call stops a tools: false run at once, and nothing retries it', needsHub, async () => {
+  for (const [player, env] of Object.entries(firstCalls)) {
+    await connector(env, async ({ tool, project, db, dir }) => {
+      const begun = Date.now();
+      const started = await tool('run', { project, task: 'Name a tree', players: [player], mode: 'relay', turns: 1, tools: false,
+        wait_seconds: 30, progress: false });
+      assert.ok(started.run_id, JSON.stringify(started));
+      assert.ok(Date.now() - begun < 15000);
+      const saved = require('../lib/hub/matches').matchDetails(db,
+        db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(started.run_id), -1, 0, false);
+      assert.equal(saved.turns[0].attempts.length, 1, player + JSON.stringify(saved.turns[0].attempts));
+      assert.match(JSON.stringify(saved.turns[0].attempts[0]), player === 'gemini' ? /call_mcp_tool/ : player === 'codex' ? /exec/ : /Bash/);
+      assert.ok(!JSON.stringify(saved).includes('"reply"'));
+      assert.equal(player === 'gemini' ? geminiTurns(dir).length : argsOf(dir, player).length, 1);
+    });
+  }
+});
+
+test('the connector: a stale Claude pass refuses tools: false, and only that', needsHub, async () => {
+  stalePass();
+  try {
+    await connector({}, async ({ tool, project, dir }) => {
+      const refused = await tool('plan_run', { project, task: 'x', players: ['claude'], tools: false });
+      assert.match(refused.error ?? '', /spar runs probe claude/, JSON.stringify(refused));
+      const ordinary = await tool('plan_run', { project, task: 'x', players: ['claude'] });
+      assert.equal(ordinary.error, undefined);
+      assert.equal(argsOf(dir, 'claude').length, 0);
+    });
+  } finally { setPasses(); }
+});
+
+// --- Without the option nothing changed. ---
+
+// Every launch of the six ordinary cases: arguments, input and the sign-in related environment names. Paths
+// and dates are replaced. The recording was made by running this test on the commit before the option.
+async function ordinaryLaunches() {
+  // Nothing of the computer the test runs on is in the recorded names.
+  for (const name of Object.keys(process.env)) {
+    if (/^(?:ANTHROPIC|OPENAI|GEMINI|CODEX|CLAUDE|AGY|GOOGLE|XDG)_/.test(name) && !['CODEX_HOME', 'CLAUDE_CONFIG_DIR'].includes(name)) delete process.env[name];
+  }
+  const planted = { ANTHROPIC_API_KEY: 'made-up', OPENAI_API_KEY: 'made-up', GEMINI_API_KEY: 'made-up', XDG_CONFIG_HOME: path.join(home, 'xdg') };
+  const seen = {};
+  const record = (name, dir, who) => {
+    const scrub = text => text.replaceAll(dir, '<run>').replaceAll(root, '<root>').replaceAll(fs.realpathSync(os.tmpdir()), '<tmp>')
+      .replaceAll(os.tmpdir(), '<tmp>').replaceAll(path.resolve(__dirname, '..'), '<repo>').replaceAll(path.dirname(path.dirname(spar)), '<repo>')
+      .replace(/(spar-[a-z-]*?)(?:\d+-)?[A-Za-z0-9]{6}(?![A-Za-z0-9])/g, '$1*').replace(/\d{4}-\d\d-\d\d/g, '<date>').replace(/reply-\d+-[a-z0-9]+\.txt/g, 'reply-*.txt')
+      .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<id>');
+    const launches = who === 'gemini' ? geminiTurns(dir).concat(lines(dir, 'agy-launches.log').filter(one => one.args[0] === '-p')).map(one => one.args)
+      : argsOf(dir, who);
+    const inputs = fs.readdirSync(dir).filter(file => /^(?:prompt-\d+\.md|agy-prompt-\d+\.txt|agy-connector-prompt\.txt)$/.test(file)).sort()
+      .map(file => scrub(fs.readFileSync(path.join(dir, file), 'utf8')));
+    const env = fs.readFileSync(path.join(dir, 'keys-' + (who === 'gemini' ? 'agy' : who)), 'utf8').trim().split('\n');
+    seen[name] = { args: launches.map(args => args.map(scrub)), inputs,
+      env: JSON.parse(env.at(-1)).filter(key => /^(?:ANTHROPIC|OPENAI|GEMINI|CODEX|CLAUDE|AGY|GOOGLE|XDG)_|^HOME$/.test(key)).sort() };
+  };
+  for (const who of ['claude', 'codex', 'gemini']) {
+    const result = run(['--solo', who, 'Name a tree'], { env: planted });
+    record('terminal ' + who, result.dir, who);
+    await connector(planted, async ({ tool, project, dir }) => {
+      const started = await tool('consult', { project, player: who, question: 'Name a tree', wait_seconds: 30, progress: false });
+      assert.ok(started.run_id, JSON.stringify(started));
+      record('connector ' + who, dir, who);
+    });
+  }
+  return seen;
+}
+
+test('without the option, claude, codex and gemini are launched as before, terminal and connector',
+  { skip: needsHub.skip || (process.platform !== 'darwin' && 'the recording is from a Mac') }, async () => {
+    const file = path.join(__dirname, 'fixtures', 'no-tools-ordinary-launches.json');
+    const seen = await ordinaryLaunches();
+    if (process.env.RECORD_LAUNCHES) return fs.writeFileSync(file, JSON.stringify(seen, null, 1) + '\n');
+    assert.deepEqual(seen, JSON.parse(fs.readFileSync(file, 'utf8')));
+  });

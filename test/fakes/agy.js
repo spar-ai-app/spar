@@ -7,6 +7,11 @@ const args = process.argv.slice(2);
 const state = process.env.FAKE_AGY_STATE || process.env.FAKE_STATE;
 const value = flag => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
 const emit = event => console.log(JSON.stringify(event));
+function below(dir, prefix = '') {
+  let entries = [];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
+  return entries.flatMap(entry => entry.isDirectory() ? below(path.join(dir, entry.name), prefix + entry.name + '/') : [prefix + entry.name]);
+}
 
 // FAKE_AGY_NO_MODEL: an agy whose help does not list --model.
 if (args[0] === '--help') { console.log(process.env.FAKE_AGY_NO_MODEL ? 'help' : '--model'); process.exit(0); }
@@ -19,7 +24,9 @@ if (args.includes('--version')) {
 fs.appendFileSync(path.join(state, 'keys-agy'), JSON.stringify(Object.keys(process.env)) + '\n');
 if (args[0] !== 'usage' && args[0] !== 'acp') {
   fs.appendFileSync(path.join(state, 'agy-launches.log'),
-    JSON.stringify({ args, home: process.env.HOME, cwd: process.cwd(), files: fs.readdirSync('.') }) + '\n');
+    JSON.stringify({ args, home: process.env.HOME, cwd: process.cwd(), files: fs.readdirSync('.'),
+      // Names only: every file below HOME, and the names of the environment variables.
+      tree: below(process.env.HOME), env: Object.keys(process.env) }) + '\n');
 }
 if (args[0] === 'usage') {
   // Plain `agy usage` runs are logged, signed in or not.
@@ -256,9 +263,14 @@ if (value('--mode') === 'accept-edits') {
 
 // A test can write the exact events of a turn, also one that stops without its end mark.
 if (process.env.FAKE_AGY_LIVE) {
-  const { events, code } = JSON.parse(process.env.FAKE_AGY_LIVE);
-  fs.readFileSync(0, 'utf8');
-  for (const event of events) fs.writeSync(1, JSON.stringify(event) + '\n');
+  // { events, wait, after, code }, as FAKE_LIVE of fake.js.
+  const { events, wait, after, code } = JSON.parse(process.env.FAKE_AGY_LIVE);
+  fs.writeFileSync(path.join(state, 'agy-connector-prompt.txt'), JSON.parse(fs.readFileSync(0, 'utf8')).message.content);
+  const write = list => { for (const event of list) fs.writeSync(1, (typeof event === 'string' ? event : JSON.stringify(event)) + '\n'); };
+  write(events);
+  fs.writeFileSync(path.join(state, 'live-emitted'), '');
+  if (wait) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+  write(after || []);
   process.exit(code || 0);
 }
 
@@ -382,7 +394,7 @@ if (args[0] === '-p' || args.includes('--sandbox') || process.env.FAKE_AGY_WINDO
     setInterval(() => {}, 1000);
     return;
   }
-  emit({ event: 'result', result: { response: 'Gemini connector answer' } });
+  emit({ event: 'result', result: { status: 'SUCCESS', response: 'Gemini connector answer' } });
   process.exit(0);
 }
 
