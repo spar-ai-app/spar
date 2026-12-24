@@ -330,6 +330,25 @@ function desktop(args, env) {
       }
     });
 
+    await point('a held chat is in no search through a recall server or a remote child', async () => {
+      const add = db.prepare("INSERT INTO messages (id, segment_id, position, role, content, created_at) VALUES (?, 'garden-0', ?, 'user', ?, ?)");
+      add.run('quokka-held', 2, 'quokka held', date);
+      add.run('quokka-released', 3, 'quokka released', date);
+      db.prepare("INSERT OR REPLACE INTO history_trust VALUES ('quokka-released', 'synthetic', 'released')").run();
+      const server = desktop([`--recall=${garden}`, '--as=Reader'], {});
+      try {
+        await server.ready();
+        const ids = found => found.items.map(item => item.message_id);
+        assert.deepEqual(ids((await server.tool('search_history', { query: 'quokka' })).result), ['quokka-released']);
+        const account = db.prepare('SELECT * FROM provider_accounts WHERE id = ?').get(reader);
+        const tools = createTools(db, account, { remote: true, apart: {} });
+        assert.deepEqual(ids(await tools.get('spar_search_history').run({ query: 'quokka' })), ['quokka-released']);
+      } finally {
+        await server.end();
+        db.prepare("DELETE FROM messages WHERE id IN ('quokka-held', 'quokka-released')").run();
+      }
+    });
+
     // Terminal search.
     const cli = (args, env = {}) => spawnSync(process.execPath, [...flags, '--require', HOOK, BIN, ...args],
       { encoding: 'utf8', env: { ...process.env, SPAR_HUB_DIR: hub, SPAR_TEST_GATE: gate, ...env } });
@@ -705,6 +724,13 @@ function desktop(args, env) {
     assert.equal(cli(['history', 'search', 'marigold', '--as', 'Reader'], { SPAR_HUB_DIR: path.join(root, 'none') }).status === 0, false);
     assert.equal(fs.existsSync(gate + '.pid'), false);
     ok('with no history no search process is started');
+
+    // Readable rows are worked out once per search: the same answers, far fewer rule checks.
+    await point('a search that starts from the readable rows answers as asking every match did', () => {
+      const made = path.join(root, 'made-up');
+      const readable = require('./search-readable');
+      readable.compare(made, readable.build(made, 3000));
+    });
     assert.deepEqual(failures, []);
   } finally {
     open();
