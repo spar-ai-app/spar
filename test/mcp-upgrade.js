@@ -725,7 +725,105 @@ async function readyAfterClose(ok) {
   ok('a server that is ready only after the app has closed is ended too');
 }
 
+// The server crashes again while a newer install is held back. That crash does not lift the hold.
+async function crashKeepsTheOtherHold(ok) {
+  const prepare = ({ edit }) => atStart(edit, "require('node:fs').appendFileSync(process.env.FIXTURE_GATE + '.launches', '1');");
+  const scenario = (env, breakIt, check) => withMcp({ env, prepare }, async made => {
+    const session = made.connect();
+    await session.hello();
+    const kill = async () => {
+      process.kill(await session.pid(), 'SIGKILL');
+      await delay(1500);
+    };
+    await kill();
+    const old = await session.pid();
+    breakIt(made.edit);
+    for (let i = 0; i < 2; i++) assert.equal(await session.pid(), old);
+    await delay(3000);
+    assert.equal(await session.pid(), old);
+    await kill();
+    const launches = made.read('launches');
+    // Asks often enough for two matching readings. True when the held install was started.
+    const tried = async () => {
+      const before = made.read('launches');
+      for (let i = 0; i < 3; i++) assert.match(await session.text(session.tool('spar_fixture_pid')), /Restart the app/);
+      return made.read('launches') !== before;
+    };
+    assert.equal(await tried(), false, `started again although held: ${launches} then ${made.read('launches')}`);
+    await check(made, tried);
+    session.answeredOnce();
+    await session.close();
+  });
+  // Stopped at the upgrade limit: never again without a new install.
+  await scenario({ SPAR_MCP_UPGRADE_MS: '1500' }, edit => nextSchema(edit), async ({ advance }, tried) => {
+    for (let i = 0; i < 3; i++) {
+      advance(3600_000);
+      assert.equal(await tried(), false);
+    }
+  });
+  // Failed to start: its own pause, 30 seconds and then 60, is neither removed nor shortened.
+  await scenario({}, edit => atStart(edit, `require('node:fs').appendFileSync(process.env.FIXTURE_GATE + '.launches', '1');
+    throw new Error('made-up failure');`), async ({ advance }, tried) => {
+    advance(31_000);
+    assert.equal(await tried(), true);
+    advance(31_000);
+    assert.equal(await tried(), false);
+    advance(31_000);
+    assert.equal(await tried(), true);
+  });
+  ok('a crash of the running server leaves the hold of another install as it is');
+}
+
+// A first server that ends while another process keeps its output open: stale, its initialize is answered;
+// refused to start, spar mcp ends with its exit code and nothing on stdout.
+async function firstWorkerEndsWithOutputHeld(ok) {
+  const held = end => ({ edit }) => atStart(edit, `{ const holder = require('node:child_process').spawn(process.execPath, ['-e',
+      'const fs = require("node:fs"); setInterval(() => { if (fs.existsSync(process.env.FIXTURE_GATE + ".release")) process.exit(0); }, 20);'],
+    { stdio: ['ignore', 'inherit', 'ignore'], detached: true, windowsHide: true });
+    require('node:fs').appendFileSync(process.env.FIXTURE_PIDS, holder.pid + '\\n');
+    holder.unref();
+    await new Promise(resolve => setTimeout(resolve, 500));
+    ${end} }`);
+  await withMcp({ prepare: held("throw Object.assign(new Error('made-up newer data'), { code: 'SPAR_HUB_NEWER' });") }, async ({ connect }) => {
+    const session = connect();
+    const id = session.send('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+    assert.equal((await session.reply(id, 8000)).error?.message, restarting);
+    session.answeredOnce();
+    await session.close();
+  });
+  await withMcp({ prepare: held('process.exit(3);') }, async ({ connect }) => {
+    const session = connect();
+    session.send('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+    const timer = delay(8000, 'still running', { ref: false });
+    assert.equal(await Promise.race([session.exited, timer]), 3, session.stderr);
+    assert.deepEqual(session.received, []);
+  });
+  ok('a first server that ends with its output held open leaves no request waiting');
+}
+
+// The log says what happens: unchanged files are not "updated", and a restart is not the only way back.
+async function crashWording(ok) {
+  await withMcp({}, async ({ connect, advance }) => {
+    const session = connect();
+    await session.hello();
+    for (let i = 0; i < 2; i++) {
+      process.kill(await session.pid(), 'SIGKILL');
+      await delay(1500);
+    }
+    assert.match(await session.text(session.tool('spar_fixture_pid')), /started again by itself/);
+    assert.match(session.stderr, /started again by itself/);
+    advance(31_000);
+    assert.ok(await session.pid());
+    assert.match(session.stderr, /the spar server started again\./);
+    assert.doesNotMatch(session.stderr, /updated/);
+    session.answeredOnce();
+    await session.close();
+  });
+  ok('after two crashes the log and the answer say that the server comes back by itself');
+}
+
 const cases = {
+  crashKeepsTheOtherHold, firstWorkerEndsWithOutputHeld, crashWording,
   crashesAfterRevivalPause, requestAfterExitBeforeClose, ordinaryBusyAfterUpgrade, repeatedReportsDoNotExtend, readyAfterClose,
   upgradeWhileOldServes, writeAtTheSwitch, runBegunDuringUpgrade, hangIsStoppedAndTriedAgain,
   failureIsBoundedAndSaidOnce, upgradePastTheLimit, oldWorkerGoneAndPastTheLimit,
