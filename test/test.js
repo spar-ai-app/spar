@@ -554,7 +554,10 @@ check('chat-lockdown', () => {
   ok('chat attachments keep shell tools off and discard command replies');
 });
 
-check('usage', () => require('./usage')(ok));
+check('usage', () => {
+  require('./usage-now')(ok);
+  return require('./usage')(ok);
+});
 
 check('overage', () => require('./overage')(ok));
 

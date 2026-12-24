@@ -12,8 +12,8 @@ function weeklyEvent(percent, reset) {
     unifiedWindows: { seven_day: { utilization: percent / 100, resetsAt: reset } } } };
 }
 
-function seed(home, percent, id = 'claude', reset = Math.floor(Date.now() / 1000) + 3600) {
-  claudeAccount(id, require('./fixtures/player-usage.json').signIn);
+function seed(home, percent, id = 'claude', reset = Math.floor(Date.now() / 1000) + 3600, orgId) {
+  claudeAccount(id, { ...require('./fixtures/player-usage.json').signIn, ...(orgId && { orgId }) });
   const event = weeklyEvent(percent, reset);
   createUsage({ home }).observe(id, event);
   return event;

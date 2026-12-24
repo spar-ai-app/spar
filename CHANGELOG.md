@@ -111,7 +111,7 @@
 
 - Claude subscription turns stop at 80% weekly usage until the provider resets the window. Spar replaces a capped Claude in seats it filled, or runs a chat with one player. Code matches still need a separate reviewer. Refusals list working alternatives. Change the percentage from the terminal with `spar players weekly-cap 90`. API players keep their dollar budgets.
 
-- Claude usage keeps the highest percentage per window across partial and out-of-order updates. Profiles on the same subscription share verified readings and keep their own history for inconclusive sign-ins.
+- Claude usage shows what Claude last reported for each limit window. Before, spar kept the highest percentage until the reset, so a lower report never showed and the weekly stop could hold by mistake. A window that the latest report left out shows its own age. Profiles on the same subscription share verified readings. When spar cannot read a sign-in, it shows what it last saw for the subscription of that profile, and the fuller of that and any reading that named no account.
 - A detected lockdown breach now clears the saved pass immediately, even if a later check times out.
 
 - Manual and automatic Gemini safety checks reject silent writes in the working folder. Probe markers can no longer overwrite existing files through links.

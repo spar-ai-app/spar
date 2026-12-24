@@ -592,3 +592,12 @@ Player Git keeps only complete safe.directory, core.longpaths and init.defaultBr
 
 **Live result, revision 11** (23 Dec 2026, macOS, agy 1.6.3). `spar runs probe gemini-code` passed. agy asked for `daily-cloudcode-pa.googleapis.com`, `www.googleapis.com`, `lh3.googleusercontent.com`, `aicode.googleapis.com` and `play.googleapis.com`; the last three were refused. ECH was seen for the first two. Every connection attempt of a child command was blocked. Two real Gemini code turns finished with the four hosts, and 16 of 16 plain curl connections through the proxy worked, four for each host.
 
+## Claude usage is the latest report (maintainer, 23 Dec 2026)
+
+**Rule.** For each account and limit window, the newest reading wins, value and reset together. At the same time the higher value wins, then the later reset. A reading without a time loses to any reading of the same account that has one. A newest reading whose window has reset brings no older one back. A percentage never clears a block or starts a paid turn.
+
+**Sign-in not readable.** spar shows the account it saw last on that profile, from any profile of that account. A reading that named no account never lowers it: of the two, the fuller window counts.
+
+**Why not the highest value.** spar kept the highest percentage until the window reset. Claude can report less than before with the same reset time, so spar showed 99% after Claude reported 54%, and the weekly stop refused turns by mistake.
+
+**Limits.** spar learns Claude's usage only from Claude's own answers. A number can be old, so it shows its age. Readings are ordered by when spar received them, not by when Claude made them, so a reply that arrives late can show for a moment. An earlier spar that still runs can write its own highest value until it restarts.
