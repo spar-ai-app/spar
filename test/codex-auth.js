@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-codex-auth-'));
 process.on('exit', () => fs.rmSync(temp, { recursive: true, force: true }));
@@ -102,9 +103,16 @@ try {
   const before = new Date(Date.now() - 25 * 60 * 60 * 1000);
   fs.utimesSync(path.join(old, 'codex', 'auth.json'), before, before);
   fs.utimesSync(path.join(busy, 'codex', 'auth.json'), before, before);
-  fs.writeFileSync(path.join(busy, 'codex', 'spar-owner.pid'), String(process.pid));
+  const owner = path.join(busy, 'codex', 'spar-owner.pid');
+  for (const pid of [String(process.pid), 'damaged', '']) {
+    fs.writeFileSync(owner, pid);
+    turn();
+    assert.ok(fs.existsSync(path.join(busy, 'codex', 'auth.json')), 'a turn that still runs, or may, keeps its copy');
+  }
+  const ended = spawnSync(process.execPath, ['-e', '']).pid;
+  fs.writeFileSync(owner, String(ended));
   turn();
-  assert.ok(fs.existsSync(path.join(busy, 'codex', 'auth.json')), 'a turn that still runs keeps its copy');
+  assert.ok(!fs.existsSync(path.join(busy, 'codex', 'auth.json')), 'the copy of a spar that ended is removed');
   assert.ok(!fs.existsSync(path.join(old, 'codex', 'auth.json')));
   assert.ok(fs.existsSync(path.join(recent, 'codex', 'auth.json')));
 } finally { for (const dir of [old, recent, busy]) fs.rmSync(dir, { recursive: true, force: true }); }

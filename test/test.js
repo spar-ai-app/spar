@@ -1079,19 +1079,17 @@ ok('Web-on chat keeps the web-search instruction and Codex keeps unrelated tools
   const resumed = spawnSync(process.execPath, ['-e', `(async () => {
     const assert = require('node:assert/strict');
     const codex = Object.create(require(${JSON.stringify(path.join(__dirname, '..', 'lib', 'agents.js'))}).AGENTS.codex);
-    const webs = [];
+    const webs = [], usage = {};
     codex.runTurn = async options => {
       webs.push(options.web);
       if (options.web) throw Object.assign(new Error('no search'), { webUnavailable: true });
       return { text: 'answer' };
     };
-    await assert.rejects(codex.play({ web: true, resume: 'thread', prompt: 'x' }), error => error.lostSession === true);
-    const fresh = await codex.play({ web: true, prompt: 'everything so far' });
+    await assert.rejects(codex.play({ web: true, resume: 'thread', prompt: 'x', usage, matchStartedAt: 1 }), error => error.lostSession === true);
+    const fresh = await codex.play({ web: true, prompt: 'everything so far', usage, matchStartedAt: 1 });
     assert.deepEqual([fresh.text, fresh.warningKeys, webs], ['answer', ['codex-offline'], [true, false]]);
-    const now = Date.now;
-    Date.now = () => now() + 61 * 60 * 1000;
-    await codex.play({ web: true, prompt: 'x' });
-    assert.deepEqual(webs.slice(2), [true, false], 'search is tried again after an hour');
+    await codex.play({ web: true, prompt: 'x', usage, matchStartedAt: 2 });
+    assert.deepEqual(webs.slice(2), [true, false], 'the next match looks for search again');
   })().catch(error => { console.error(error); process.exit(1); })`], { encoding: 'utf8' });
   assert.equal(resumed.status, 0, resumed.stderr);
   ok('A ChatGPT model that cannot search plays without web and says so, with the safety settings unchanged');
