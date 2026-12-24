@@ -1433,8 +1433,82 @@ async function refusedBehindAWaitingRequest(ok) {
   ok('a line a server would refuse is refused at once behind a waiting request, which is still answered');
 }
 
+// A tools/list a server would refuse, twice: once for its params, once for its id. Each gets its one error.
+const badLists = [{ id: 81, method: 'tools/list', params: [] }, { id: {}, method: 'tools/list' }];
+async function refusedLists(session, state) {
+  for (const message of badLists) {
+    const before = session.received.length;
+    session.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+    for (let i = 0; i < 800 && session.received.length === before; i++) await delay(10);
+    const id = typeof message.id === 'number' ? message.id : null;
+    assert.deepEqual(session.received.slice(before).map(answer => [answer.id, answer.error?.code]),
+      [[id, id === null ? -32600 : -32602]], `${state}: ${session.stderr}`);
+  }
+}
+
+// The worker started while the gate "fail" is open ends at once; the one serving ends when told to.
+const failLater = `{ const fs = require('node:fs');
+  if (fs.existsSync(process.env.FIXTURE_GATE + '.fail')) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500); process.exit(1);
+  }
+  process.on('message', message => {
+    if (message?.type === 'runs' && fs.existsSync(process.env.FIXTURE_GATE + '.die')) process.exit(1);
+  }); }`;
+
+// No worker is ready and alive: what a server would refuse is refused, whatever else the front would say.
+async function refusedWithoutALiveWorker(ok) {
+  // A worker took over before the client said initialized, then crashed and could not be started again.
+  for (const when of ['recovering', 'given up']) {
+    await withMcp({ prepare: ({ edit }) => { nextSchema(edit); atStart(edit, failLater); } }, async ({ connect, open }) => {
+      const session = connect();
+      await first(session);
+      open('migrate');
+      await liveWorker(session);
+      const pid = await session.pid();
+      open('fail');
+      process.kill(pid, 'SIGKILL');
+      await delay(when === 'recovering' ? 300 : 4000);
+      await refusedLists(session, when);
+      session.send('notifications/initialized', {}, null);
+      assert.match((await session.reply(session.send('tools/list'))).error?.message ?? '', /Restart the app/, session.stderr);
+      await delay(500);
+      assert.equal(session.changes(), 0, when);
+      assert.equal(session.received.filter(message => !message.method).length, badLists.length + session.sent, when);
+      await session.close();
+    });
+  }
+  // The worker has ended and its output is still held open.
+  await withMcp({}, async ({ connect, open }) => {
+    const session = connect();
+    await session.hello();
+    const old = JSON.parse(await session.text(session.tool('spar_fixture_exit'))).pid;
+    await delay(600);
+    assert.throws(() => process.kill(old, 0), 'the worker did not end');
+    await refusedLists(session, 'exited');
+    open('release');
+    await session.until(old);
+    assert.equal(session.changes(), 0);
+    assert.equal(session.received.filter(message => !message.method).length, badLists.length + session.sent);
+    await session.close();
+  });
+  // The worker is alive when the line comes up, and ends while the front looks at an update for it.
+  await withMcp({ prepare: ({ edit }) => atStart(edit, failLater) }, async ({ connect, open, edit }) => {
+    const session = connect();
+    await session.hello();
+    await session.pid();
+    open('die');
+    open('fail');
+    edit('lib/hub/lines.js', before => before + '// an update\n');
+    // The first reading of changed files waits for a second one, which the next request makes.
+    await session.pid();
+    await refusedLists(session, 'dies during the look');
+    await session.close();
+  });
+  ok('without a worker that is ready and alive, what a server refuses is refused, and nothing else changes');
+}
+
 const cases = {
-  refusedBehindAWaitingRequest, refusedBeforeOpen, badInitializeWhileUpgrading, errorWithoutAnyList, firstServerNotStarted, olderPassingReport, badInitializeAndPassingFailure, halfInstalledAfterStart, toldAcrossFailures, uncertainLook, refusedBeforeTheDeadline,
+  refusedWithoutALiveWorker, refusedBehindAWaitingRequest, refusedBeforeOpen, badInitializeWhileUpgrading, errorWithoutAnyList, firstServerNotStarted, olderPassingReport, badInitializeAndPassingFailure, halfInstalledAfterStart, toldAcrossFailures, uncertainLook, refusedBeforeTheDeadline,
   unreportedPassingFailure, frontThatDoesNotRead, machineNames, firstStartDuringUpgrade, lookChangesNothing, firstStartWithoutTheExactList, firstStartExactlyOnce, firstStartRefusals,
   fastStartUnchanged, crashKeepsTheOtherHold, firstWorkerEndsWithOutputHeld, crashWording,
   crashesAfterRevivalPause, requestAfterExitBeforeClose, ordinaryBusyAfterUpgrade, repeatedReportsDoNotExtend, readyAfterClose,
