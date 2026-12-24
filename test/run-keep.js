@@ -376,6 +376,27 @@ async function testGuardChangeBack(root, ok) {
   } finally { other.close(); db.close(); }
 }
 
+// A chat server that closes while its clean-up runs stops it and goes on.
+async function testStop(root, ok) {
+  const hub = newHub(path.join(root, 'stop'));
+  const { db } = hub;
+  const { rest } = keep.timings;
+  try {
+    const runs = Array.from({ length: 2 }, () => connectorRun(db, hub, 60));
+    keep.setKeep(db, 30);
+    // The clean-up rests after its first removal, so it is still running when it is stopped.
+    keep.timings.rest = 60_000;
+    const stop = keep.startCleaner(() => db);
+    for (let i = 0; i < 500 && runs.every(id => has(db, 'connector_runs', id)); i++) await delay(20);
+    let timer;
+    const late = new Promise(resolve => { timer = setTimeout(resolve, 10_000, 'still waiting'); });
+    assert.equal(await Promise.race([stop().then(() => 'stopped'), late]), 'stopped');
+    clearTimeout(timer);
+    assert.equal(runs.filter(id => present(db, id)).length, 1);
+    ok('a chat server that closes during a clean-up stops it and does not wait for ever');
+  } finally { keep.timings.rest = rest; db.close(); }
+}
+
 async function testBusy(root, ok) {
   const dir = path.join(root, 'busy');
   const hub = newHub(dir);
@@ -438,39 +459,142 @@ async function testBusy(root, ok) {
   }
 }
 
-async function testSync(root, ok) {
-  const sync = require('../lib/hub/sync');
-  const shared = path.join(root, 'shared');
-  fs.mkdirSync(shared);
+// Two computers that sync. A memory and a checkpoint made on one of them can name a run of the other before
+// that one hears about them, so the clean-up does nothing while sync is set up.
+function computers(dir) {
+  const shared = path.join(dir, 'shared');
+  fs.mkdirSync(shared, { recursive: true });
   const keys = new Map();
-  const keystore = { put: ({ device }, key) => keys.set(device, key), get: ({ device }) => keys.get(device) };
+  const keystore = { put: ({ device }, key) => keys.set(device, key), get: ({ device }) => keys.get(device),
+    remove: ({ device }) => keys.delete(device) };
+  const sync = require('../lib/hub/sync');
+  const hub = newHub(path.join(dir, 'mac'));
+  const mac = hub.db;
+  const pc = openHub(path.join(dir, 'pc'));
+  initialize(pc);
   const tick = db => sync.syncIfEnabled(db, keystore);
-  const hub = newHub(path.join(root, 'mac'));
-  const { db: mac } = hub;
-  const pc = openHub(path.join(root, 'pc'));
+  let group, key;
+  return { hub, mac, pc, sync, keystore, tick,
+    connect() {
+      sync.init(mac, shared, { keystore });
+      group = sync.config(mac).group_id;
+      key = keys.get(sync.config(mac).device);
+      sync.configure(pc, shared, { group, key, keystore });
+      tick(mac); tick(pc); tick(mac);
+    },
+    settle() { for (let i = 0; i < 3; i++) { tick(mac); tick(pc); } }
+  };
+}
+
+const ids = db => ({ db, account: db.prepare("SELECT id FROM provider_accounts WHERE label = 'Silver Pine chat'").get().id,
+  project: db.prepare("SELECT id FROM projects WHERE name = 'Orchard'").get().id });
+// The conversation of a run on a computer, also where it arrived through sync.
+const copyOf = (db, run) => db.prepare(`SELECT m.id FROM matches m JOIN conversations c ON c.id = m.id
+  WHERE json_extract(m.raw_json, '$.id') = ?`).get(run)?.id;
+const links = db => ({ memory: db.prepare("SELECT conversation_id AS id FROM memory_entries WHERE content = 'Linked leaf'").get()?.id,
+  checkpoint: db.prepare("SELECT conversation_id AS id FROM checkpoints WHERE objective = 'Prune'").get()?.id });
+
+async function testSync(root, ok) {
+  // The run is made and cleaned up on one computer, and linked on the other. Both ways round.
+  for (const [cleaner, linker] of [['mac', 'pc'], ['pc', 'mac']]) {
+    const two = computers(path.join(root, 'sync-' + cleaner));
+    const { mac, pc } = two;
+    try {
+      const run = two[cleaner], other = two[linker];
+      // Switched on before sync is set up.
+      keep.setKeep(run, 30);
+      two.connect();
+      const id = connectorRun(run, ids(run), 60);
+      two.tick(run);
+      two.tick(other);
+      const copy = copyOf(other, id);
+      assert.ok(copy, 'the run reached the other computer');
+      // Not synced yet when the clean-up runs.
+      memory(other, { content: 'Linked leaf', conversation_id: copy });
+      checkpoint(other, ids(other), { conversation_id: copy });
+      const cleaned = await keep.cleanRuns(run);
+      two.settle();
+      for (const [name, db] of [[cleaner, run], [linker, other]]) {
+        const here = copyOf(db, id);
+        assert.ok(here, `the run is still on ${name} after a clean-up on ${cleaner}`);
+        assert.deepEqual(links(db), { memory: here, checkpoint: here }, `the links on ${name}`);
+      }
+      assert.equal(cleaned, null, 'no clean-up while sync is set up');
+      assert.equal(keep.isDue(run), false);
+      assert.throws(() => keep.setKeep(run, 7), /sync with another computer is set up.*spar hub sync leave/s);
+      assert.equal(keep.keepDays(run), 30);
+      assert.match(keep.describe(run), /Nothing is cleaned up while history sync/);
+      // Sync turned off for a while is still set up.
+      two.sync.setEnabled(run, false);
+      assert.equal(await keep.cleanRuns(run), null);
+      // The setting belongs to one computer.
+      assert.equal(keep.keepDays(other), null);
+      // Forever can always be chosen.
+      keep.setKeep(run, null);
+      assert.equal(keep.keepDays(run), null);
+    } finally { mac.close(); pc.close(); }
+  }
+  ok('with history sync set up no run is cleaned up, and the runs and their links stay on both computers');
+
+  // Sync set up while a clean-up is under way, after it took the day's work.
+  const late = newHub(path.join(root, 'late'));
+  const second = openHub(path.join(root, 'late'), { recover: false });
   try {
-    sync.init(mac, shared, { keystore });
-    sync.configure(pc, shared, { group: sync.config(mac).group_id, key: keys.get(sync.config(mac).device), keystore });
-    const old = connectorRun(mac, hub, 60);
-    const recent = connectorRun(mac, hub, 5);
-    tick(mac);
-    tick(pc);
-    assert.equal(count(pc, 'matches'), 2);
+    const run = connectorRun(late.db, late, 60);
+    keep.setKeep(late.db, 30);
+    const exec = late.db.exec.bind(late.db);
+    let writes = 0;
+    late.db.exec = sql => {
+      // The first write takes the clean-up, the second one removes the run.
+      if (sql === 'BEGIN IMMEDIATE' && ++writes === 2) {
+        second.prepare("INSERT INTO sync_config (singleton, enabled, device, folder, group_id) VALUES (1, 1, 'd', 'f', 'g')").run();
+      }
+      return exec(sql);
+    };
+    assert.deepEqual(await keep.cleanRuns(late.db), { removed: 0, done: false });
+    late.db.exec = exec;
+    assert.equal(present(late.db, run), true);
+  } finally { late.db.close(); second.close(); }
+  ok('sync set up in the middle of a clean-up stops it before anything is removed');
+
+  // A sync state that cannot be read.
+  const dim = newHub(path.join(root, 'unreadable'));
+  try {
+    const run = connectorRun(dim.db, dim, 60);
+    keep.setKeep(dim.db, 30);
+    const prepare = dim.db.prepare.bind(dim.db);
+    dim.db.prepare = sql => {
+      if (/FROM sync_config/.test(sql)) throw new Error('cannot read the sync state');
+      return prepare(sql);
+    };
+    await assert.rejects(keep.cleanRuns(dim.db), /sync state/);
+    assert.throws(() => keep.setKeep(dim.db, 7), /sync state/);
+    dim.db.prepare = prepare;
+    assert.equal(present(dim.db, run), true);
+  } finally { dim.db.close(); }
+  ok('nothing is cleaned up when the sync state cannot be read');
+
+  // Sync that was used and then removed: nothing can arrive, so the clean-up works again. What it removes
+  // here stays on the other computer, links and all.
+  const two = computers(path.join(root, 'left'));
+  const { mac, pc } = two;
+  try {
+    two.connect();
+    const id = connectorRun(mac, ids(mac), 60);
+    two.settle();
+    const copy = copyOf(pc, id);
+    two.sync.leave(mac, two.keystore);
+    memory(pc, { content: 'Linked leaf', conversation_id: copy });
+    checkpoint(pc, ids(pc), { conversation_id: copy });
     keep.setKeep(mac, 30);
     assert.deepEqual(await keep.cleanRuns(mac), { removed: 1, done: true });
-    // The other computer changes something of its own before it hears about the removal.
-    pc.exec("UPDATE projects SET instructions = 'Water it' WHERE name = 'Orchard'");
-    for (let i = 0; i < 2; i++) { tick(pc); tick(mac); }
-    tick(pc);
-    assert.equal(present(mac, old), false);
-    assert.equal(present(mac, recent), true);
-    assert.equal(mac.prepare("SELECT instructions FROM projects WHERE name = 'Orchard'").get().instructions, 'Water it');
-    assert.deepEqual(pc.prepare("SELECT json_extract(raw_json, '$.id') AS id FROM matches").all().map(row => row.id), [recent]);
-    // The setting belongs to one computer.
-    initialize(pc);
-    assert.equal(keep.keepDays(pc), null);
-    ok('sync with a second computer does not bring removed runs back');
+    two.tick(pc);
+    two.tick(mac);
+    assert.equal(present(mac, id), false);
+    assert.equal(copyOf(pc, id), copy);
+    assert.deepEqual(links(pc), { memory: copy, checkpoint: copy });
   } finally { mac.close(); pc.close(); }
+  ok('after sync is removed the clean-up works again and touches no other computer');
 }
 
 function testCommand(root, ok) {
@@ -514,6 +638,16 @@ function testCommand(root, ok) {
   assert.match(spar(['keep', '1', '--yes']).stdout, /2 connector runs that ended more than 1 day ago will be removed[^]*kept for 1 day /);
   assert.match(spar(['keep', 'forever']).stdout, forever);
   assert.match(spar(['status']).stdout, forever);
+  // With history sync set up, the command refuses before it counts or asks.
+  const synced = openHub(dir, { recover: false });
+  synced.prepare("INSERT INTO sync_config (singleton, enabled, device, folder, group_id) VALUES (1, 0, 'd', 'f', 'g')").run();
+  synced.close();
+  for (const refused of [spar(['keep', '30', '--yes']), terminal('y', 'keep', '30')]) {
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /sync with another computer is set up[^]*spar hub sync leave/);
+    assert.doesNotMatch(refused.stdout, /will be removed|Switch this on/);
+  }
+  assert.equal(spar(['keep', 'forever']).status, 0);
   const check = openHub(dir, { recover: false });
   try { assert.equal(count(check, 'connector_runs'), 2, 'the command itself removes nothing'); }
   finally { check.close(); }
@@ -534,6 +668,7 @@ module.exports = async function testRunKeep(ok = console.log) {
     await testInterrupted(root, ok);
     await testGuardChange(root, ok);
     await testGuardChangeBack(root, ok);
+    await testStop(root, ok);
     await testBusy(root, ok);
     await testSync(root, ok);
     testCommand(root, ok);

@@ -72,7 +72,7 @@
 - `spar --solo <player[:model]>` asks one player alone, with exit code 0 only for a complete answer. The record says nobody checked it.
 - `--solo --stream` prints the answer to stdout as it comes, and nothing else. On macOS and Linux, closing the pipe stops even a silent player.
 - `spar_run` and `spar_plan_run` take `solo: true` with one named player.
-- `spar runs keep <days>` removes connector runs that ended longer ago, in the background and at most once a day. The default stays forever, and `spar runs status` shows the setting.
+- `spar runs keep <days>` removes connector runs that ended longer ago, in the background and at most once a day. The default stays forever, and `spar runs status` shows the setting. Nothing is cleaned up while hub sync with another computer is set up.
 - A code match started in a subfolder runs Claude where the test command was found, so the command works there. Without a Claude player that edits the folder, the match says that `--test-command` is not used.
 - In a code match Claude can run a test file from an earlier turn on its own, not only files that were there at the start. A `--test-command` over 200 characters is refused.
 - In a code match Claude can run the project's own test command, such as `python3 -m unittest` or one Node test file. spar finds it in the project files, or you name it with `--test-command`. If there is none, the match says so at the start and tells the players.

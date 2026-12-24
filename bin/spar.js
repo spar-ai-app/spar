@@ -100,6 +100,7 @@ const HELP = `
     spar status                             show connector run guard trips and how long runs are kept
     spar runs guards                        view or change connector run guards
     spar runs keep <days>|forever [--yes]   remove connector runs that ended longer ago (default forever)
+                                            not possible while hub sync with another computer is set up
     spar runs always-player <id>|off   set a connector always-player (default off)
     spar hub sync init|join <shared-folder>  set up encrypted history sync
     spar hub sync pair <request-id>        approve a device in a terminal
