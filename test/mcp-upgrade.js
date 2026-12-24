@@ -120,9 +120,9 @@ async function withMcp({ env: extra = {}, prepare } = {}, work) {
   // The processes of this case, fronts and workers, that have not ended.
   const running = () => (fs.existsSync(env.FIXTURE_PIDS) ? fs.readFileSync(env.FIXTURE_PIDS, 'utf8') : '')
     .split('\n').filter(Boolean).map(Number).filter(alive);
-  const connect = ({ as = 'Caller', preload = [], env: more } = {}) => {
+  const connect = ({ as = 'Caller', preload = [], env: more, args = [] } = {}) => {
     const child = spawn(process.execPath, [...sqliteArgs, ...[require.resolve('./fakes/clock'), ...preload].flatMap(file => ['--require', file]),
-      path.join(install, 'bin', 'spar.js'), 'mcp', '--as', as], { env: { ...env, ...more } });
+      path.join(install, 'bin', 'spar.js'), 'mcp', '--as', as, ...args], { env: { ...env, ...more } });
     children.push(child);
     const session = { child, received: [], stderr: '', sent: 0 };
     session.exited = new Promise(resolve => child.once('close', resolve));
@@ -1091,8 +1091,178 @@ async function fastStartUnchanged(ok) {
   ok('a start that is ready in time answers byte for byte as before');
 }
 
+// A passing failure of the first worker: the hub stays busy until the gate "release" opens.
+const busyUntilReleased = (before = '') => ({ edit }) => atStart(edit, `{ const fs = require('node:fs');
+  fs.appendFileSync(process.env.FIXTURE_GATE + '.launches', '1');
+  ${before}
+  if (!fs.existsSync(process.env.FIXTURE_GATE + '.release')) {
+    throw Object.assign(new Error('database is locked'), { code: 'ERR_SQLITE_ERROR', errcode: 5 });
+  } }`);
+
+async function liveWorker(session) {
+  for (let i = 0; i < 80; i++) {
+    const answer = await session.reply(session.tool('spar_fixture_pid'));
+    if (answer.result && !answer.result.isError) return;
+    await delay(100);
+  }
+  throw new Error('no server: ' + session.stderr);
+}
+
+// An initialize the front cannot answer as the worker would gets an error, and the front goes on.
+async function badInitializeAndPassingFailure(ok) {
+  await withMcp({ prepare: busyUntilReleased() }, async ({ connect }) => {
+    for (const params of [undefined, 7, { protocolVersion: 3 }]) {
+      const session = connect();
+      const id = ++session.sent;
+      session.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'initialize', params }) + '\n');
+      assert.equal((await session.reply(id, 9000)).error?.code, -32602);
+      // The front goes on: the next request is answered too.
+      await session.reply(session.send('ping'), 8000);
+      await session.close();
+      assert.doesNotMatch(session.stderr, /TypeError/);
+    }
+  });
+  ok('an initialize without a usable protocol version gets an error and crashes nothing');
+}
+
+// The files go half installed after the front started and before its server loaded them.
+async function halfInstalledAfterStart(ok) {
+  await withMcp({}, async ({ connect, open, root, install }) => {
+    const hold = path.join(root, 'hold.js');
+    fs.writeFileSync(hold, `if (process.env.SPAR_MCP_WORKER === '1') ${gate('pass')}`);
+    const session = connect({ preload: [hold] });
+    await delay(1500);
+    fs.writeFileSync(path.join(install, 'lib', 'hub', 'mcp.js'), 'half written {');
+    open('pass');
+    const { started, listed } = await first(session);
+    assert.ok(names(listed)?.length > 20);
+    assert.match(started.result.instructions, /spar_run/);
+    await session.close();
+  });
+  ok('the full list does not depend on files that are half installed later');
+}
+
+// The client is told an error, or sends initialized while no worker is left: it still hears once that the list changed.
+async function toldAcrossFailures(ok) {
+  for (const listWhileBroken of [true, false]) {
+    await withMcp({ prepare: busyUntilReleased() }, async ({ connect, open, advance }) => {
+      const session = connect();
+      await session.reply(session.send('initialize', hello), 9000);
+      if (!listWhileBroken) await session.reply(session.send('tools/list'), 9000);
+      await delay(2000);
+      session.send('notifications/initialized', {}, null);
+      const answer = await session.reply(session.send('tools/list'));
+      assert.match(answer.error?.message ?? '', /Restart the app/);
+      open('release');
+      advance(31_000);
+      await liveWorker(session);
+      await delay(1500);
+      assert.equal(session.changes(), 1, session.stderr);
+      session.answeredOnce();
+      await session.close();
+    });
+  }
+  // A client that never says initialized hears of a later update all the same.
+  await withMcp({}, async ({ connect, open, edit }) => {
+    const hold = () => { nextSchema(edit, { hold: gate('migrate') }); };
+    hold();
+    const session = connect();
+    await first(session);
+    open('migrate');
+    await liveWorker(session);
+    const old = await session.pid();
+    edit('lib/hub/lines.js', before => before + '// an update\n');
+    await session.until(old);
+    await delay(500);
+    assert.equal(session.changes(), 1, session.stderr);
+    await session.close();
+  });
+  ok('after errors, a late initialized or none at all, a changed list is still said once');
+}
+
+// The look can miss an account that another process adds meanwhile, or fail on an old hub: no refusal then.
+async function uncertainLook(ok) {
+  const during = code => ({ edit }) => edit('lib/hub/mcp.js', before => before.replace(
+    /^( *db\.exec\('PRAGMA busy_timeout = 0'\);\r?)$/m, line => `${line}\n    ${code}`));
+  const added = during(`{ const store = require('./store'); global.writer = store.openHub();
+      store.addAccount(global.writer, 'test', 'Late'); }`);
+  for (const [prepare, as] of [[added, 'Late'], [during("null.missing();"), 'Caller']]) {
+    await withMcp({ prepare }, async ({ connect }) => {
+      const session = connect({ as });
+      const answer = await session.hello(9000);
+      assert.ok(answer.result, session.stderr);
+      await liveWorker(session);
+      await session.close();
+    });
+  }
+  ok('an account the look may have missed, and a look that fails, refuse nothing');
+}
+
+// The server has refused, and its output is still open when the deadline passes.
+async function refusedBeforeTheDeadline(ok) {
+  const prepare = ({ edit }) => atStart(edit, `{ const holder = require('node:child_process').spawn(process.execPath, ['-e',
+      'const fs = require("node:fs"); setInterval(() => { if (fs.existsSync(process.env.FIXTURE_GATE + ".release")) process.exit(0); }, 20);'],
+    { stdio: ['ignore', 'inherit', 'ignore'], detached: true, windowsHide: true });
+    require('node:fs').appendFileSync(process.env.FIXTURE_PIDS, holder.pid + '\\n');
+    holder.unref();
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    throw new Error('made-up refusal'); }`);
+  await withMcp({ prepare, env: { SPAR_MCP_ANSWER_MS: '4000' } }, async ({ connect }) => {
+    const session = connect();
+    session.send('initialize', hello);
+    assert.equal(await Promise.race([session.exited, delay(10_000, 'still running', { ref: false })]), 2, session.stderr);
+    assert.deepEqual(session.received, []);
+  });
+  ok('the deadline does not answer for a server that has refused');
+}
+
+// A passing failure that cannot be reported is not read as a refusal.
+async function unreportedPassingFailure(ok) {
+  await withMcp({ prepare: busyUntilReleased('process.disconnect();') }, async ({ connect }) => {
+    const session = connect();
+    const { started, listed } = await first(session);
+    assert.ok(started.result && listed.result, session.stderr);
+    await session.close();
+  });
+  ok('a busy hub that the worker could not report keeps the connector');
+}
+
+// A front that does not read: the remote side drops the line as before, the desktop side gives up in time.
+async function frontThatDoesNotRead(ok) {
+  const code = `const fs = require('node:fs');
+    fs.writeSync = () => { throw Object.assign(new Error('full'), { code: 'EAGAIN' }); };
+    const common = require(${JSON.stringify(path.join(source, 'lib', 'hub', 'front-common.js'))});
+    common.upgradeTeller()(true);
+    common.upgradeTeller(300)(true);`;
+  const child = spawn(process.execPath, ['-e', code], { stdio: 'ignore' });
+  const timer = setTimeout(() => child.kill('SIGKILL'), 8000);
+  assert.equal(await new Promise(resolve => child.once('close', resolve)), 0, 'the worker waited without end');
+  clearTimeout(timer);
+  ok('a front that does not read blocks no worker for good');
+}
+
+// With --machine the early list and its texts are those of the server itself.
+async function machineNames(ok) {
+  await withMcp({}, async ({ connect, open, edit }) => {
+    nextSchema(edit);
+    const args = ['--machine', 'Attic'];
+    const session = connect({ args });
+    const { listed } = await first(session);
+    assert.ok(names(listed).every(name => name.startsWith('attic_spar_')));
+    open('migrate');
+    await delay(1500);
+    const direct = connect({ args, env: { SPAR_MCP_NO_RELOAD: '1' } });
+    const real = await first(direct);
+    assert.deepEqual(listed.result.tools, real.listed.result.tools);
+    await direct.close();
+    await session.close();
+  });
+  ok('with --machine the early list is the list of the server');
+}
+
 const cases = {
-  firstStartDuringUpgrade, lookChangesNothing, firstStartWithoutTheExactList, firstStartExactlyOnce, firstStartRefusals,
+  badInitializeAndPassingFailure, halfInstalledAfterStart, toldAcrossFailures, uncertainLook, refusedBeforeTheDeadline,
+  unreportedPassingFailure, frontThatDoesNotRead, machineNames, firstStartDuringUpgrade, lookChangesNothing, firstStartWithoutTheExactList, firstStartExactlyOnce, firstStartRefusals,
   fastStartUnchanged, crashKeepsTheOtherHold, firstWorkerEndsWithOutputHeld, crashWording,
   crashesAfterRevivalPause, requestAfterExitBeforeClose, ordinaryBusyAfterUpgrade, repeatedReportsDoNotExtend, readyAfterClose,
   upgradeWhileOldServes, writeAtTheSwitch, runBegunDuringUpgrade, hangIsStoppedAndTriedAgain,
