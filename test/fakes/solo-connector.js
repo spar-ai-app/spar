@@ -31,13 +31,17 @@ if (process.platform !== 'win32') require('../../lib/api-key-store').newRef = ()
 // before: called once when the run itself asks for its usage store, after the start and before its turn.
 // refusal: the status and body the Claude API answers with instead of a reply.
 const hook = {};
+const silentWas = require('../../lib/hub/run-leases').timings.silent;
 const usage = require('../../lib/usage');
 const { createUsage } = usage;
 usage.createUsage = (...args) => {
   const { before } = hook;
   delete hook.before;
   before?.();
-  return createUsage(...args);
+  const meters = createUsage(...args);
+  const stoppedNow = Object.getOwnPropertyDescriptor(meters, 'stopped');
+  Object.defineProperty(meters, 'stopped', { configurable: true, enumerable: true, get: () => hook.stopped ?? stoppedNow.get() });
+  return meters;
 };
 
 const keys = require('../../lib/api-keys');
@@ -105,7 +109,7 @@ const removeCedar = () => keys.edit('remove', 'anthropic', 'cedar', undefined, k
     });
     db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, project, runScope);
     db.prepare('INSERT INTO connector_api_players VALUES (?, ?, ?)').run(router, 'fixture', 2);
-    for (const limit of [['loop', '100'], ['burst', '200']]) require('../../lib/hub/run-guards').configure(db, limit);
+    for (const limit of [['loop', '1000'], ['burst', '1000']]) require('../../lib/hub/run-guards').configure(db, limit);
     const options = { secret: secret + '-pond' };
     const add = (alias, url, name) => keys.add('local', alias, secret + '-' + alias,
       { url, model: alias, displayName: name, contextTokens: 8192, auto: false });
@@ -245,6 +249,81 @@ const removeCedar = () => keys.edit('remove', 'anthropic', 'cedar', undefined, k
       }
       console.log(`${surface}: Codex at its usage limit is a limit, from the code of the error only`);
 
+      // Stopping a solo turn keeps the newest text, for a cancel and for the stop switch.
+      const stopFile = path.join(root, '.spar', 'STOP');
+      const stops = [['cancel_run', id => call('cancel_run', { run_id: id }), 'cancelled'],
+        ['spar stop', () => fs.writeFileSync(stopFile, JSON.stringify({ when: new Date().toISOString(), reason: 'test' }), { mode: 0o600 }), 'stopped']];
+      for (const [player, events] of [['claude', [init, says('Half')]], ['codex', [thread, wrote('Half')]]]) {
+        for (const [how, stop, state] of stops) {
+          fs.rmSync(path.join(root, 'live-pid'), { force: true });
+          live(events, 0, 60_000);
+          const preview = await plan(player);
+          assert.ok((await call('start_run', { plan_id: preview.plan_id, wait_seconds: 0 })).run_id);
+          for (let tries = 0; tries < 500 && !fs.existsSync(path.join(root, 'live-pid')); tries++) await delay(20);
+          await delay(700);
+          await stop(preview.plan_id);
+          let status;
+          for (let tries = 0; tries < 600; tries++) {
+            status = await call('get_run', { run_id: preview.plan_id });
+            if (status.status !== 'running') break;
+            await delay(20);
+          }
+          const result = await call('get_run_result', { run_id: preview.plan_id });
+          fs.rmSync(stopFile, { force: true });
+          assert.deepEqual([status.status, result.reply], [state, 'Half'], player + ' ' + how + ': ' + JSON.stringify(result));
+        }
+      }
+      console.log(`${surface}: a stopped solo turn keeps the newest text`);
+
+      // A known limit or paid stop is the cause, whatever else ends the turn. The player here is a stand-in that
+      // ends exactly as named.
+      const { AGENTS } = require('../../lib/agents');
+      const real = AGENTS.codex.play;
+      const atAbort = fields => ({ signal }) => new Promise((_, reject) => signal.addEventListener('abort',
+        () => reject(Object.assign(new Error('Stopped'), { partialText: 'Half' }, fields))));
+      try {
+        timings.silent = 300;
+        for (const fields of [{ usageLimit: true }, { runFailure: 'usage_limit' }, { overage: true }]) {
+          AGENTS.codex.play = atAbort(fields);
+          const quiet = await run('codex');
+          assert.deepEqual([quiet.status.status, quiet.status.cause, quiet.result.reply], ['error', 'limit', 'Half'],
+            JSON.stringify(fields) + ' ' + JSON.stringify(quiet.status));
+        }
+        timings.silent = silentWas;
+        for (const fields of [{ runFailure: 'usage_limit' }, { code: 'weekly_cap_reported', runFailure: 'weekly_cap' }]) {
+          AGENTS.codex.play = async () => { throw Object.assign(new Error('Stopped'), { partialText: 'Half' }, fields); };
+          const limited = await run('codex');
+          assert.deepEqual([limited.status.cause, limited.result.reply], ['limit', 'Half'], JSON.stringify(limited.status));
+        }
+        AGENTS.codex.play = async () => { hook.stopped = 'The paid amount is used up.'; throw Object.assign(new Error('Stopped'), { partialText: 'Half' }); };
+        const paidOut = await run('codex');
+        delete hook.stopped;
+        assert.deepEqual([paidOut.status.error_code, paidOut.status.cause, paidOut.result.reply], ['paid_overage', 'limit', 'Half'],
+          JSON.stringify(paidOut.status));
+        const notice = 'This turn moved onto paid extra usage.';
+        AGENTS.codex.play = async () => ({ text: 'Half', cutShort: true, paidStop: notice });
+        const overpaid = await run('codex');
+        assert.deepEqual([overpaid.status.cause, overpaid.result.reply], ['limit', 'Half'], JSON.stringify(overpaid.status));
+        const { warnings } = overpaid.record;
+        assert.equal(warnings.filter(line => line === notice).length, 1, 'the paid stop is named once: ' + JSON.stringify(warnings));
+        assert.equal(new Set(warnings).size, warnings.length, 'no warning twice: ' + JSON.stringify(warnings));
+        // Without solo, the deadline warning reads as a sentence.
+        const short = new Map();
+        addRunTools(db, { id: account }, short, { stops: new Set(), turnDeadlineMs: 1000 });
+        AGENTS.codex.play = atAbort({});
+        const call2 = async (name, args) => JSON.parse((await callTool(short, { name: 'spar_' + name, arguments: args }, 'masked')).content[0].text);
+        const preview = await plan('codex', { turns: 1 });
+        await call2('start_run', { plan_id: preview.plan_id, wait_seconds: 0 });
+        let ended;
+        for (let tries = 0; tries < 300; tries++) {
+          ended = await call2('get_run_result', { run_id: preview.plan_id });
+          if (ended.status !== 'running') break;
+          await delay(20);
+        }
+        assert.ok(ended.warnings?.includes('codex reached the 1s deadline; its partial reply was kept.'), JSON.stringify(ended.warnings));
+      } finally { AGENTS.codex.play = real; timings.silent = silentWas; delete hook.stopped; }
+      console.log(`${surface}: a known limit or paid stop is the cause, also after the watchdog or without a flag on the error`);
+
       // A limit that the model check finds is a limit too, and the time it ends is shown.
       for (const player of ['claude:finch-full', 'claude:finch-rate', 'codex:finch-rate']) {
         const { status, result, attempts } = await run(player);
@@ -293,6 +372,10 @@ const removeCedar = () => keys.edit('remove', 'anthropic', 'cedar', undefined, k
       assert.equal(missing.cause, 'sign_in', JSON.stringify(missing));
       assert.match(missing.error, /API key is missing/);
       assert.doesNotMatch(missing.error, /budget/i);
+      const keyless = await plan(paid);
+      assert.equal(keyless.cause, 'sign_in', JSON.stringify(keyless));
+      assert.match(keyless.error, /has no usable API key/);
+      assert.doesNotMatch(keyless.error, /budget is unavailable/);
       addCedar();
       const late = await plan(paid);
       const before = sent;
