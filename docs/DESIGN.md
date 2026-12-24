@@ -825,6 +825,7 @@ Keep subscription work below the owner's weekly limit. Use only applicable(id) i
 
 - Isolated Codex homes still link auth.json. Only when Windows refuses the link with EPERM does spar copy it, after closing the folder to other users. Hard links are out: Codex 0.180 refuses to save through them.
 - After the turn, save the copy back only if it is a refresh of the same account and the original is unchanged. Delete the copy also after errors. Remove copies older than a day whose spar no longer runs.
+- While a copy exists, SIGINT, SIGTERM, SIGHUP and on Windows Ctrl-Break stop Codex, give the copy back and end spar, through the same handlers as match records (`releaseOnExit`). Where another part of spar handles the signal, its turn gives the copy back.
 - Two turns that refresh at the same moment can still cost one of them its refresh, as with two Codex programs.
 - Codex 0.166 and 0.180 offer gpt-5.6 and later only the code-mode exec tool, so recipe 6's rule leaves no way to search. Keep that rule. In terminal chat, when Codex reports the host as off and no search, discard the reply, play the turn again with web off and warn on each such turn. A resumed conversation starts a new thread for it. Each match looks for search again. This replaces "direct terminal chat still requires search evidence" for that case only. Connector runs still refuse web for such a Codex.
 - Test with a stubbed EPERM on every system. Reverting needs no data change.
