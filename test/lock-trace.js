@@ -441,7 +441,21 @@ try {
   assert.ok(Math.abs(slow.elapsed - explained - slow['not explained']) < 10);
   const small = run('--size', '25');
   assert.equal(small.status, 0, why(small));
-  const timeout = run('--size', '0', '--hold-ms', '16500', '--saves', '2');
+  // The save starts 3 s after the hold, as it can on a slow computer.
+  const late = path.join(home, 'late-save.cjs');
+  fs.writeFileSync(late, `
+    const cp = require('node:child_process'), wait = Atomics.wait;
+    if (!process.argv.includes('--worker')) {
+      const fork = cp.fork;
+      cp.fork = (file, args, options) => fork(file, args, { ...options, execArgv: [...options.execArgv, '-r', __filename] });
+    } else process.once('message', ({ site }) => {
+      if (site !== 'save') return;
+      process.on('message', value => { if (value === 'start') wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000); });
+    });
+  `);
+  const timeout = spawnSync(process.execPath, [...process.execArgv, '-r', preload, '-r', late,
+    require.resolve('../scripts/lock-trace'), '--size', '0', '--hold-ms', '16500', '--saves', '2'],
+  { encoding: 'utf8', timeout: 60000 });
   assert.equal(timeout.status, 0, why(timeout));
   const timed = readReport(timeout.stderr);
   assert.equal(timed.saves.gaveUp, 1);
