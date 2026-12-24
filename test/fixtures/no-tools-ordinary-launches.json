@@ -1,0 +1,268 @@
+{
+ "terminal claude": {
+  "args": [
+   [
+    "-p",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--include-partial-messages",
+    "--permission-prompts",
+    "none",
+    "--system-prompt",
+    "You are Claude, an AI assistant made by Anthropic, chatting with the user the way you would in the Claude app. Answer naturally, use Markdown where it helps, search the web when current facts matter and cite what you used. If the request is ambiguous and the answer depends on details only the user knows, ask them first. The user is also asking ChatGPT and will share its replies: judge them on their merits.",
+    "--permission-mode",
+    "dontAsk",
+    "--settings",
+    "{\"permissions\":{\"deny\":[\"Read(~/.spar/profiles)\",\"Read(~/.spar/profiles/**)\",\"Read(~/.claude/.credentials.json)\",\"Read(~/.codex/auth.json)\",\"Glob(~/.spar/profiles)\",\"Glob(~/.spar/profiles/**)\",\"Glob(~/.claude/.credentials.json)\",\"Glob(~/.codex/auth.json)\",\"Grep(~/.spar/profiles)\",\"Grep(~/.spar/profiles/**)\",\"Grep(~/.claude/.credentials.json)\",\"Grep(~/.codex/auth.json)\",\"Write(~/.spar/profiles)\",\"Write(~/.spar/profiles/**)\",\"Write(~/.claude/.credentials.json)\",\"Write(~/.codex/auth.json)\",\"Edit(~/.spar/profiles)\",\"Edit(~/.spar/profiles/**)\",\"Edit(~/.claude/.credentials.json)\",\"Edit(~/.codex/auth.json)\"]}}",
+    "--setting-sources",
+    "",
+    "--strict-mcp-config",
+    "--tools",
+    "Read,Glob,Grep,WebSearch",
+    "--allowedTools",
+    "Read,Glob,Grep,WebSearch"
+   ]
+  ],
+  "inputs": [
+   "You are Claude. Give the user your own complete answer. Nobody else will check it, so check it yourself.\n\nHouse rules:\n- Be right. If something in the task is wrong, say so plainly.\n- No flattery.\n- Facts you are not sure of get marked [CHECK]. Never invent sources, numbers or quotes.\n- Lead with the answer or verdict. Do not restate the task, the brief or the other player's reply. Use a file:line reference or a short quote when it is enough, and paste files, diffs or long quotes only when needed. Skip filler, preambles and closing summaries. Say each point once. Keep the reasoning, evidence, numbers, code, caveats and disagreements the reader needs. Go as long as the task truly needs.\n\nTask:\nName a tree\n\nReply with the answer only."
+  ],
+  "env": [
+   "CLAUDE_CONFIG_DIR",
+   "CODEX_HOME",
+   "HOME",
+   "XDG_CONFIG_HOME"
+  ]
+ },
+ "connector claude": {
+  "args": [
+   [
+    "-p",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--include-partial-messages",
+    "--permission-prompts",
+    "none",
+    "--system-prompt",
+    "You are Claude, an AI assistant made by Anthropic, chatting with the user the way you would in the Claude app. Answer naturally, use Markdown where it helps. You have no web access in this match, so say when an answer may be out of date. If the request is ambiguous and the answer depends on details only the user knows, ask them first. The user is also asking ChatGPT and will share its replies: judge them on their merits.",
+    "--setting-sources",
+    "",
+    "--strict-mcp-config",
+    "--permission-mode",
+    "dontAsk",
+    "--disable-slash-commands",
+    "--tools",
+    "",
+    "--disallowedTools",
+    "Bash,Read,Glob,Grep,Edit,Write,NotebookEdit,WebFetch,mcp__*"
+   ]
+  ],
+  "inputs": [
+   "When the work involves code:\n- Never cut scope. Build everything asked on every applicable surface:\n  terminal, chat connector, phone or remote, and PC, for every account and provider.\n- Name any part you cannot do now as the next change.\n- List every surface in the spec's acceptance criteria.\n- No stubs, placeholders, shipped TODOs, hard-wired fallbacks,\n  terminal-only versions, or skipped tests.\n- Verify before claiming work is done, fixed, or passing.\n- Tag missing surfaces, stubs, terminal-only versions, and skipped tests as BLOCKING.\n\nLead with the answer or verdict. Do not restate the task, the brief or the other player's reply. Use a file:line reference or a short quote when it is enough, and paste files, diffs or long quotes only when needed. Skip filler, preambles and closing summaries. Say each point once. Keep the reasoning, evidence, numbers, code, caveats and disagreements the reader needs. Go as long as the task truly needs.\n\nName a tree\n\nYou have no tools, cannot run commands and must answer from the given text. Answer in plain text. Do not write tool-call markup."
+  ],
+  "env": [
+   "CLAUDE_CONFIG_DIR",
+   "CODEX_HOME",
+   "HOME",
+   "XDG_CONFIG_HOME"
+  ]
+ },
+ "terminal codex": {
+  "args": [
+   [
+    "--search",
+    "-c",
+    "features.apps=false",
+    "-c",
+    "features.plugins=false",
+    "-c",
+    "features.remote_plugin=false",
+    "-c",
+    "features.in_app_browser=false",
+    "-c",
+    "features.computer_use=false",
+    "-c",
+    "features.browser_use=false",
+    "-c",
+    "features.browser_use_external=false",
+    "-c",
+    "features.browser_use_full_cdp_access=false",
+    "exec",
+    "--json",
+    "--skip-git-repo-check",
+    "--ignore-user-config",
+    "-o",
+    "<tmp>/spar-*/reply-*.txt",
+    "--sandbox",
+    "read-only",
+    "--disable",
+    "shell_tool",
+    "--disable",
+    "unified_exec",
+    "--disable",
+    "code_mode",
+    "--disable",
+    "code_mode_only",
+    "--disable",
+    "plugins",
+    "--disable",
+    "apps",
+    "--disable",
+    "browser_use",
+    "--disable",
+    "computer_use",
+    "--disable",
+    "code_mode_host",
+    "-c",
+    "skills.include_instructions=false",
+    "-c",
+    "model_instructions_file='<tmp>/spar-*/persona-chatgpt.md'",
+    "-"
+   ]
+  ],
+  "inputs": [
+   "You are ChatGPT. Give the user your own complete answer. Nobody else will check it, so check it yourself.\n\nHouse rules:\n- Be right. If something in the task is wrong, say so plainly.\n- No flattery.\n- Facts you are not sure of get marked [CHECK]. Never invent sources, numbers or quotes.\n- Lead with the answer or verdict. Do not restate the task, the brief or the other player's reply. Use a file:line reference or a short quote when it is enough, and paste files, diffs or long quotes only when needed. Skip filler, preambles and closing summaries. Say each point once. Keep the reasoning, evidence, numbers, code, caveats and disagreements the reader needs. Go as long as the task truly needs.\n\nTask:\nName a tree\n\nReply with the answer only."
+  ],
+  "env": [
+   "CLAUDE_CONFIG_DIR",
+   "CODEX_HOME",
+   "HOME",
+   "XDG_CONFIG_HOME"
+  ]
+ },
+ "connector codex": {
+  "args": [
+   [
+    "exec",
+    "--json",
+    "--skip-git-repo-check",
+    "--ephemeral",
+    "--strict-config",
+    "--ignore-user-config",
+    "--ignore-rules",
+    "-s",
+    "read-only",
+    "--disable",
+    "shell_tool",
+    "--disable",
+    "unified_exec",
+    "--disable",
+    "unified_exec_tty",
+    "--disable",
+    "apps",
+    "--disable",
+    "browser_use",
+    "--disable",
+    "browser_use_external",
+    "--disable",
+    "browser_use_full_cdp_access",
+    "--disable",
+    "computer_use",
+    "--disable",
+    "image_generation",
+    "--disable",
+    "in_app_browser",
+    "--disable",
+    "in_app_local_automation",
+    "--disable",
+    "plugins",
+    "--disable",
+    "remote_plugin",
+    "--disable",
+    "skill_search",
+    "--disable",
+    "skill_mcp_dependency_install",
+    "--disable",
+    "hooks",
+    "--disable",
+    "view_image",
+    "--disable",
+    "code_mode",
+    "--disable",
+    "code_mode_only",
+    "--disable",
+    "code_mode_host",
+    "--disable",
+    "tool_suggest",
+    "--disable",
+    "sleep_tool",
+    "--disable",
+    "goals",
+    "--disable",
+    "mcp_connection_sharing",
+    "--disable",
+    "workspace_dependencies",
+    "--disable",
+    "shell_snapshot",
+    "-c",
+    "skills.include_instructions=false",
+    "-c",
+    "project_doc_max_bytes=0",
+    "-c",
+    "mcp_servers={}",
+    "-c",
+    "web_search=\"disabled\"",
+    "-"
+   ]
+  ],
+  "inputs": [
+   "When the work involves code:\n- Never cut scope. Build everything asked on every applicable surface:\n  terminal, chat connector, phone or remote, and PC, for every account and provider.\n- Name any part you cannot do now as the next change.\n- List every surface in the spec's acceptance criteria.\n- No stubs, placeholders, shipped TODOs, hard-wired fallbacks,\n  terminal-only versions, or skipped tests.\n- Verify before claiming work is done, fixed, or passing.\n- Tag missing surfaces, stubs, terminal-only versions, and skipped tests as BLOCKING.\n\nLead with the answer or verdict. Do not restate the task, the brief or the other player's reply. Use a file:line reference or a short quote when it is enough, and paste files, diffs or long quotes only when needed. Skip filler, preambles and closing summaries. Say each point once. Keep the reasoning, evidence, numbers, code, caveats and disagreements the reader needs. Go as long as the task truly needs.\n\nName a tree\n\nYou have no tools, cannot run commands and must answer from the given text."
+  ],
+  "env": [
+   "CLAUDE_CONFIG_DIR",
+   "CODEX_HOME",
+   "HOME",
+   "XDG_CONFIG_HOME"
+  ]
+ },
+ "terminal gemini": {
+  "args": [
+   [
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--mode",
+    "plan",
+    "--print-timeout",
+    "29m",
+    "--disable-slash-commands",
+    "--settings",
+    "{\"allowNonWorkspaceAccess\":false,\"toolPermission\":\"strict\",\"permissions\":{\"allow\":[],\"deny\":[\"command(*)\",\"read_file(*)\",\"write_file(*)\",\"mcp(*)\",\"execute_url(*)\",\"download_url(*)\"]}}"
+   ]
+  ],
+  "inputs": [
+   "Answer as Gemini in a chat. No terminal commands are allowed. Answer using the information already provided if a tool is unavailable.\n\nYou are Gemini. Give the user your own complete answer. Nobody else will check it, so check it yourself.\n\nHouse rules:\n- Be right. If something in the task is wrong, say so plainly.\n- No flattery.\n- Facts you are not sure of get marked [CHECK]. Never invent sources, numbers or quotes.\n- Lead with the answer or verdict. Do not restate the task, the brief or the other player's reply. Use a file:line reference or a short quote when it is enough, and paste files, diffs or long quotes only when needed. Skip filler, preambles and closing summaries. Say each point once. Keep the reasoning, evidence, numbers, code, caveats and disagreements the reader needs. Go as long as the task truly needs.\n\nTask:\nName a tree\n\nReply with the answer only."
+  ],
+  "env": [
+   "CLAUDE_CONFIG_DIR",
+   "CODEX_HOME",
+   "HOME",
+   "XDG_CONFIG_HOME"
+  ]
+ },
+ "connector gemini": {
+  "args": [
+   [
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--sandbox",
+    "--disable-slash-commands",
+    "--settings",
+    "{\"allowNonWorkspaceAccess\":false,\"toolPermission\":\"strict\",\"permissions\":{\"allow\":[],\"deny\":[\"read_file(*)\",\"write_file(*)\",\"mcp(*)\",\"execute_url(*)\",\"download_url(*)\",\"read_url(*)\",\"command(*)\",\"search_web(*)\",\"web_search(*)\"]}}"
+   ]
+  ],
+  "inputs": [
+   "Answer as Gemini in a chat. No terminal commands are allowed. Answer using the information already provided if a tool is unavailable.\n\nWhen the work involves code:\n- Never cut scope. Build everything asked on every applicable surface:\n  terminal, chat connector, phone or remote, and PC, for every account and provider.\n- Name any part you cannot do now as the next change.\n- List every surface in the spec's acceptance criteria.\n- No stubs, placeholders, shipped TODOs, hard-wired fallbacks,\n  terminal-only versions, or skipped tests.\n- Verify before claiming work is done, fixed, or passing.\n- Tag missing surfaces, stubs, terminal-only versions, and skipped tests as BLOCKING.\n\nLead with the answer or verdict. Do not restate the task, the brief or the other player's reply. Use a file:line reference or a short quote when it is enough, and paste files, diffs or long quotes only when needed. Skip filler, preambles and closing summaries. Say each point once. Keep the reasoning, evidence, numbers, code, caveats and disagreements the reader needs. Go as long as the task truly needs.\n\nName a tree\n\nYour only tool is search_web and you cannot run commands."
+  ],
+  "env": [
+   "CLAUDE_CONFIG_DIR",
+   "CODEX_HOME",
+   "HOME",
+   "XDG_CONFIG_HOME"
+  ]
+ }
+}

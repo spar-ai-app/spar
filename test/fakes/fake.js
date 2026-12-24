@@ -70,9 +70,10 @@ const settings = args[args.indexOf('--settings') + 1];
 if (args.includes('--settings') && !settings.startsWith('{')) {
   fs.writeFileSync(path.join(state, 'claude-settings.json'), fs.readFileSync(settings));
 }
-const personaFile = args.find(arg => arg.startsWith("model_instructions_file='"));
+// A TOML literal string, or a basic string when the path holds an apostrophe or the launch is locked.
+const personaFile = args.find(arg => arg.startsWith('model_instructions_file='))?.slice('model_instructions_file='.length);
 if (who === 'codex' && personaFile) {
-  fs.copyFileSync(personaFile.slice("model_instructions_file='".length, -1), path.join(state, 'codex-persona.md'));
+  fs.copyFileSync(personaFile.startsWith('"') ? JSON.parse(personaFile) : personaFile.slice(1, -1), path.join(state, 'codex-persona.md'));
 }
 const selectedModel = args[args.indexOf(who === 'codex' ? '-m' : '--model') + 1];
 if (selectedModel === 'missing-blue') { console.error('Unknown model missing-blue'); process.exit(1); }
@@ -102,6 +103,8 @@ let prompt = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', d => { prompt += d; });
 process.stdin.on('end', async () => {
+  // FAKE_UNPASS: a pass file that is emptied while a model check or a turn runs.
+  if (process.env.FAKE_UNPASS) fs.writeFileSync(process.env.FAKE_UNPASS, '[]');
   if (prompt.trim() === 'Reply only with OK.') {
     if (selectedModel === 'finch-out') {
       console.error('Not logged in private-marker');
@@ -140,16 +143,23 @@ process.stdin.on('end', async () => {
     fs.copyFileSync(mcpArg, path.join(state, `claude-mcp-config-${n}.json`));
   }
   fs.writeFileSync(path.join(state, `prompt-${n}.md`), prompt);
-  // FAKE_LIVE: { events, code, wait }. The stream of one turn, event by event, then the exit code. The file
-  // live-pid names this process, so a test can see that it was stopped.
+  // FAKE_LIVE: { events, stderr, wait, after, code }. The stream of one turn, event by event, then the exit
+  // code. The file live-pid names this process, live-emitted says the events are out, then it waits, then
+  // writes the events of after. A string is written as it is.
   if (process.env.FAKE_LIVE) {
     const live = JSON.parse(process.env.FAKE_LIVE);
     const pause = require('node:timers/promises').setTimeout;
     fs.writeFileSync(path.join(state, 'live-pid'), String(process.pid));
-    for (const event of live.events) { fs.writeSync(1, JSON.stringify(event) + '\n'); await pause(30); }
+    const write = async events => {
+      for (const event of events) { fs.writeSync(1, (typeof event === 'string' ? event : JSON.stringify(event)) + '\n'); await pause(30); }
+    };
+    await write(live.events);
+    if (live.stderr) fs.writeSync(2, live.stderr + '\n');
     const message = live.events.find(e => e.type === 'item.completed' && e.item?.type === 'agent_message');
     if (message && args.includes('-o')) fs.writeFileSync(args[args.indexOf('-o') + 1], message.item.text);
+    fs.writeFileSync(path.join(state, 'live-emitted'), '');
     await pause(live.wait || 0);
+    await write(live.after || []);
     process.exit(live.code || 0);
   }
   if (n === 2 && process.env.FAKE_HOLD_RETRY) await new Promise(resolve => setTimeout(resolve, 20000));
@@ -233,6 +243,8 @@ process.stdin.on('end', async () => {
     if (code && process.env.FAKE_TAMPER === who) fs.appendFileSync('.git/config', '[alias]\n\tst = status\n');
     out = `- issue one\n- issue two\n${code ? '' : `<answer>Version ${n} by ${who}</answer>\n`}VERDICT: REVISE: needs work`;
   }
+  // FAKE_WORDS: each turn says words of its own, so a later prompt can be checked for them.
+  if (process.env.FAKE_WORDS) out = `words-of-turn-${n}\n<answer>answer-of-turn-${n}</answer>\nVERDICT: REVISE: more`;
   const firstReplyPrefix = path.join(state, 'first-reply-prefix');
   if (n === 1 && fs.existsSync(firstReplyPrefix)) out = fs.readFileSync(firstReplyPrefix, 'utf8') + out;
   const lookups = recallCalls(n);

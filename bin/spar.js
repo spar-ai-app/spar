@@ -1800,6 +1800,11 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   for (const f of o.files) {
     try {
       const bytes = fs.readFileSync(f);
+      // With no tools a file reaches a player only as text in its prompt. These are the bytes that are sent.
+      if (o.noTools && !isText(bytes)) {
+        ui.say(c.red(`  --no-tools sends files as text, and ${path.basename(f)} is not a text file. Attach a text file or drop --no-tools.`));
+        return refuse('no_tools_file', 2);
+      }
       materials.push({ name: path.basename(f), text: bytes.toString('utf8') });
       if (history) {
         const artifact = require('../lib/hub/artifacts').fileArtifact(f, bytes);
@@ -1808,11 +1813,6 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
       }
     }
     catch { ui.say(c.red(`  Can't read ${f}`)); return refuse(`Can't read attachment ${path.basename(f)}`, 2); }
-    // With no tools a file reaches a player only as text in its prompt.
-    if (o.noTools && !isText(fs.readFileSync(f))) {
-      ui.say(c.red(`  --no-tools sends files as text, and ${path.basename(f)} is not a text file. Attach a text file or drop --no-tools.`));
-      return refuse('no_tools_file', 2);
-    }
   }
   if (piped) { const s = o.stdinText ?? await readStdin(); if (s.trim()) materials.push({ name: 'piped input', text: s }); }
   const bytes = require('../lib/roster').promptBytes(task, ...materials.map(material => material.text), recall?.body);
@@ -2077,15 +2077,17 @@ async function checkSeats(o, list, { top, bytes, history, meters, both, used, de
     return refuse(limit.code);
   }
   // Before the model check, which is the first thing that sends anything to the player.
-  if (o.alone && o.noHistory) {
-    const kept = await historyProblem(list[0]);
-    if (kept) { ui.say(c.red(`  ${kept}`)); return refuse('history_not_off'); }
+  if (o.noHistory && (o.alone || o.noTools)) {
+    for (const agent of o.alone ? [list[0]] : list) {
+      const kept = await historyProblem(agent, { noTools: o.noTools });
+      if (kept) { ui.say(c.red(`  ${kept}`)); return refuse('history_not_off'); }
+    }
   }
   for (const agent of list) {
     const model = o.models[sideOf(agent)];
     if (!model || agent.api || agent.kind === 'local' || o.kind === 'plan') continue;
     ui.say(c.dim(`  ${agent.id} model ${model}. The check and match use your ${o.keepKeys && agent.bin !== 'agy' ? 'API key' : 'plan'} and may cost more.`));
-    try { used[both.indexOf(agent)].model = await require('../lib/connector-recipes').checkModel(agent, model, { connector: Boolean(o.noTools), top: o.code ? top : null, keepKeys: o.keepKeys, usage: meters, noHistory: o.alone && o.noHistory }) ?? model; }
+    try { used[both.indexOf(agent)].model = await require('../lib/connector-recipes').checkModel(agent, model, { connector: Boolean(o.noTools), top: o.code ? top : null, keepKeys: o.keepKeys, usage: meters, noHistory: (o.alone || o.noTools) && o.noHistory, noTools: o.noTools }) ?? model; }
     catch (error) {
       ui.say(c.red(`  ${error.message}`));
       // A used up limit, a missing sign-in or a busy hub says nothing about the model.
