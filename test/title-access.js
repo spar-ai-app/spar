@@ -753,7 +753,7 @@ const others = [
   'name', 'native_id', 'next_actions', 'objective', 'offset', 'open_issues', 'other_name', 'path_prefix',
   'plan_id', 'player', 'players', 'position', 'progress', 'project', 'provider', 'query', 'question', 'reason', 'recall',
   'relative_path', 'role', 'rounds', 'run_id', 'sequence', 'since', 'solo', 'source_refs', 'start_line', 'task', 'text_offset',
-  'title', 'turn', 'turns', 'until', 'view', 'wait_for_busy', 'wait_seconds', 'web'
+  'title', 'tools', 'turn', 'turns', 'until', 'view', 'wait_for_busy', 'wait_seconds', 'web'
 ];
 
 function inventory(readers) {
