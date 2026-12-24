@@ -9,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
-const { openHub, addAccount, schemaVersion, restarting, updating } = require('../lib/hub/store');
+const { openHub, addAccount, addProject, schemaVersion, restarting, updating } = require('../lib/hub/store');
 const { startDeadline } = require('../lib/hub/front-common');
 const { openWhenFree } = require('../lib/hub/mcp');
 
@@ -120,9 +120,9 @@ async function withMcp({ env: extra = {}, prepare } = {}, work) {
   // The processes of this case, fronts and workers, that have not ended.
   const running = () => (fs.existsSync(env.FIXTURE_PIDS) ? fs.readFileSync(env.FIXTURE_PIDS, 'utf8') : '')
     .split('\n').filter(Boolean).map(Number).filter(alive);
-  const connect = ({ as = 'Caller', preload = [] } = {}) => {
+  const connect = ({ as = 'Caller', preload = [], env: more } = {}) => {
     const child = spawn(process.execPath, [...sqliteArgs, ...[require.resolve('./fakes/clock'), ...preload].flatMap(file => ['--require', file]),
-      path.join(install, 'bin', 'spar.js'), 'mcp', '--as', as], { env });
+      path.join(install, 'bin', 'spar.js'), 'mcp', '--as', as], { env: { ...env, ...more } });
     children.push(child);
     const session = { child, received: [], stderr: '', sent: 0 };
     session.exited = new Promise(resolve => child.once('close', resolve));
@@ -822,8 +822,281 @@ async function crashWording(ok) {
   ok('after two crashes the log and the answer say that the server comes back by itself');
 }
 
+// What the first start says before the server is ready. Every case waits at most about 15 s.
+const hello = { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'upgrade-test', version: '1' } };
+const sqlite = hub => new (require('node:sqlite').DatabaseSync)(path.join(hub, 'spar.db'));
+const names = answer => answer.result.tools.map(tool => tool.name);
+const granted = ['spar_save_conversation', 'spar_request_run_access'];
+// Every file beside the hub with its bytes and its time of change.
+const files = hub => fs.readdirSync(hub).sort().map(name => {
+  const file = path.join(hub, name);
+  const stat = fs.statSync(file, { bigint: true });
+  return stat.isFile() ? [name, stat.mtimeNs, require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex')].join() : name;
+});
+
+// The first app start after an update: initialize and tools/list, sent at once, and the time they took.
+async function first(session) {
+  const began = Date.now();
+  const ids = [session.send('initialize', hello), session.send('tools/list')];
+  const [started, listed] = [await session.reply(ids[0], 9000), await session.reply(ids[1], 9000)];
+  return { started, listed, took: Date.now() - began };
+}
+
+async function firstStartDuringUpgrade(ok) {
+  const accounts = [{ write: false, run: false }, { write: true, run: false }, { write: false, run: true }, { write: true, run: true }];
+  for (const { write, run } of accounts) {
+    // The server has opened nothing for writing while the gate "look" holds it in the upgrade step.
+    const prepare = ({ edit, hub }) => {
+      const { initialize, historyScope, setSaveEveryReply } = require('../lib/hub/runs');
+      const db = openHub(hub);
+      addAccount(db, 'claude', 'Owner');
+      initialize(db);
+      const { id } = db.prepare("SELECT id FROM provider_accounts WHERE label = 'Owner'").get();
+      if (write) {
+        db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(id, addProject(db, 'Orchard'), historyScope);
+        setSaveEveryReply(db, id, true);
+      }
+      // run: the owner turned runs everywhere off, so this account may ask for it again.
+      if (run) db.prepare('INSERT INTO connector_runs_everywhere VALUES (?, 0)').run(id);
+      db.close();
+      nextSchema(edit);
+    };
+    await withMcp({ prepare }, async ({ connect, open, hub, version }) => {
+      const before = files(hub);
+      // Held before the server opens the hub for writing, to see that the look changed nothing.
+      const session = connect({ as: 'Owner' });
+      const { started, listed, took } = await first(session);
+      assert.ok(took < 7000, `answered after ${took} ms`);
+      assert.equal(started.result.protocolVersion, hello.protocolVersion);
+      assert.equal(started.result.capabilities.tools.listChanged, true);
+      assert.equal(/spar_save_conversation/.test(started.result.instructions), write, started.result.instructions);
+      assert.equal(/After every reply/.test(started.result.instructions), write);
+      assert.match(started.result.instructions, /spar_run/);
+      assert.deepEqual(granted.filter(name => names(listed).includes(name)), granted.filter((_, i) => [write, run][i]));
+      assert.ok(names(listed).includes('generate_image'));
+      assert.equal(await session.text(session.tool('spar_fixture_pid')), upgradingText);
+      assert.equal(version(), schemaVersion);
+      assert.ok(before.length);
+      session.send('notifications/initialized', {}, null);
+      open('migrate');
+      let after;
+      for (let i = 0; i < 100 && !after; i++) {
+        const answer = await session.reply(session.tool('spar_fixture_pid'));
+        if (answer.result.isError) await delay(100);
+        else after = await session.reply(session.send('tools/list'));
+      }
+      assert.deepEqual(after.result.tools, listed.result.tools);
+      await delay(500);
+      assert.equal(session.changes(), 0);
+      session.answeredOnce();
+      await session.close();
+    });
+  }
+  ok('the first initialize and tools/list are answered during an upgrade, with the list of this account');
+}
+
+// The look alone, with the server held right after it, on a closed hub and on one another process writes.
+async function lookChangesNothing(ok) {
+  for (const writer of [false, true]) {
+    let other;
+    const prepare = ({ edit, hub }) => {
+      edit('lib/hub/mcp.js', before => before.replace(/^( *)(let db = recall \? openHubReadOnly.*)$/m, (_, space, line) =>
+        `${space}${gate('pass')}\n${space}${line}`));
+      if (writer) {
+        other = openHub(hub);
+        addAccount(other, 'test', 'Writing');
+      }
+    };
+    await withMcp({ prepare }, async ({ connect, open, hub }) => {
+      try {
+        const before = files(hub);
+        const session = connect();
+        const { listed, took } = await first(session);
+        assert.ok(took < 7000, `answered after ${took} ms`);
+        assert.ok(!names(listed).includes('spar_save_conversation'), 'the exact list was not sent');
+        assert.deepEqual(files(hub), before);
+        open('pass');
+        await session.reply(session.tool('spar_fixture_pid'));
+        await session.close();
+      } finally { other?.close(); }
+    });
+  }
+  ok('the look at the hub changes no file beside it and makes none');
+}
+
+async function firstStartWithoutTheExactList(ok) {
+  // Unreadable for the look, and a server that sends nothing at all.
+  const unreadable = ({ edit, hub }) => {
+    const db = openHub(hub);
+    require('../lib/hub/runs').initialize(db);
+    db.exec('DROP TABLE connector_permissions; CREATE TABLE connector_permissions (other TEXT)');
+    db.close();
+    edit('lib/hub/mcp.js', before => before.replace(/^( *)(let db = recall \? openHubReadOnly.*)$/m, (_, space, line) =>
+      `${space}${gate('pass')}\n${space}db_repair();\n${space}${line}`) + `
+function db_repair() {
+  const db = new (require('node:sqlite').DatabaseSync)(require('node:path').join(process.env.SPAR_HUB_DIR, 'spar.db'));
+  db.exec('DROP TABLE connector_permissions; CREATE TABLE connector_permissions (account_id TEXT, project_id TEXT, scope TEXT)');
+  db.close();
+}
+`);
+  };
+  const silent = ({ edit }) => atStart(edit, gate('pass'));
+  for (const prepare of [unreadable, silent]) {
+    await withMcp({ prepare }, async ({ connect, open }) => {
+      const session = connect();
+      const { started, listed, took } = await first(session);
+      assert.ok(took < 7000, `answered after ${took} ms`);
+      assert.deepEqual(granted.filter(name => names(listed).includes(name)), granted);
+      assert.ok(names(listed).length > 20);
+      assert.doesNotMatch(started.result.instructions, /spar_save_conversation|spar_request_run_access/);
+      assert.equal(await session.text(session.tool('spar_save_conversation')), upgradingText);
+      session.send('notifications/initialized', {}, null);
+      open('pass');
+      await delay(1500);
+      // This account was told two tools it does not get: it is told once, and a call is refused.
+      assert.equal(session.changes(), 1, `${prepare === silent ? 'silent' : 'unreadable'}: ${session.stderr}`);
+      for (const name of granted) assert.match(await session.text(session.tool(name)), /^Unknown tool\./);
+      const real = await session.reply(session.send('tools/list'));
+      assert.deepEqual(granted.filter(name => names(real).includes(name)), []);
+      session.answeredOnce();
+      await session.close();
+    });
+  }
+  ok('without the exact list the full list is answered, a tool not granted refuses, and the change is said once');
+}
+
+async function firstStartExactlyOnce(ok) {
+  for (const kill of [false, true]) {
+    const prepare = ({ edit }) => {
+      atStart(edit, "require('node:fs').appendFileSync(process.env.FIXTURE_GATE + '.launches', process.pid + '\\n');");
+      nextSchema(edit);
+    };
+    await withMcp({ prepare }, async ({ connect, open, read }) => {
+      const session = connect();
+      const started = session.send('initialize', hello);
+      // A ping, a call and its cancel right behind initialize, before anything is ready.
+      const ping = session.send('ping');
+      const call = session.tool('spar_fixture_write');
+      session.send('notifications/cancelled', { requestId: call }, null);
+      await session.reply(ping, 3000);
+      await session.reply(started, 9000);
+      assert.equal(await session.text(call), upgradingText);
+      session.send('notifications/initialized', {}, null);
+      const during = session.tool('spar_fixture_write');
+      session.send('notifications/cancelled', { requestId: during }, null);
+      assert.equal(await session.text(during), upgradingText);
+      if (kill) process.kill(Number(read('launches').split('\n')[0]), 'SIGKILL');
+      await delay(1000);
+      assert.equal(await session.text(session.tool('spar_fixture_write')), upgradingText);
+      open('write');
+      open('migrate');
+      let pid;
+      for (let i = 0; i < 100 && !pid; i++) {
+        // A call and its cancel while the server takes over.
+        const id = session.tool('spar_fixture_pid');
+        session.send('notifications/cancelled', { requestId: id }, null);
+        const answer = await session.reply(id);
+        if (answer.result.isError) await delay(100);
+        else pid = JSON.parse(answer.result.content[0].text).pid;
+      }
+      // No call of the upgrade time was passed on, and the next one runs once.
+      assert.equal(read('written'), '');
+      assert.deepEqual(JSON.parse(await session.text(session.tool('spar_fixture_write'))), { pid });
+      assert.equal(read('written'), pid + '\n');
+      assert.equal(read('launches').trim().split('\n').length, kill ? 2 : 1);
+      // The server's own answer to initialize never shows: every id has one answer.
+      session.answeredOnce();
+      await session.close();
+    });
+  }
+  ok('calls, cancels and a killed server during the first upgrade get one answer each, and nothing runs twice');
+}
+
+async function firstStartRefusals(ok) {
+  // Lasting: an unknown account on a hub that has to be upgraded, found before the upgrade.
+  await withMcp({ prepare: ({ edit }) => nextSchema(edit) }, async ({ connect, version }) => {
+    const began = Date.now();
+    const session = connect({ as: 'Nobody' });
+    session.send('initialize', hello);
+    assert.equal(await Promise.race([session.exited, delay(9000, 'still running', { ref: false })]), 2, session.stderr);
+    assert.ok(Date.now() - began < 5000, 'refused late');
+    assert.deepEqual(session.received, []);
+    assert.match(session.stderr, /No account called "Nobody"/);
+    assert.equal(version(), schemaVersion);
+  });
+  // Lasting, but only after the front has answered: an error on each request and no restart loop.
+  const late = ({ edit }) => atStart(edit, `require('node:fs').appendFileSync(process.env.FIXTURE_GATE + '.launches', '1');
+    ${gate('pass')}
+    throw new Error('made-up refusal');`);
+  await withMcp({ prepare: late }, async ({ connect, open, read }) => {
+    const session = connect();
+    await first(session);
+    session.send('notifications/initialized', {}, null);
+    open('pass');
+    await delay(1000);
+    for (let i = 0; i < 3; i++) assert.match(await session.text(session.tool('spar_fixture_pid')), /made-up refusal/);
+    assert.equal(read('launches'), '1');
+    session.answeredOnce();
+    await session.close();
+  });
+  // Passing: the hub stays busy for the first server. The connector stays and tries again.
+  const busy = ({ edit }) => atStart(edit, `{ const fs = require('node:fs');
+    fs.appendFileSync(process.env.FIXTURE_GATE + '.launches', '1');
+    if (!fs.existsSync(process.env.FIXTURE_GATE + '.release')) {
+      throw Object.assign(new Error('database is locked'), { code: 'ERR_SQLITE_ERROR', errcode: 5 });
+    } }`);
+  await withMcp({ prepare: busy }, async ({ connect, open, read, advance }) => {
+    const session = connect();
+    const { started, listed, took } = await first(session);
+    assert.ok(started.result && listed, session.stderr);
+    assert.ok(took < 7000);
+    session.send('notifications/initialized', {}, null);
+    await delay(1500);
+    assert.match(await session.text(session.tool('spar_fixture_pid')), /Restart the app/);
+    assert.equal(read('launches'), '11');
+    open('release');
+    advance(31_000);
+    let pid;
+    for (let i = 0; i < 50 && !pid; i++) {
+      const answer = await session.reply(session.tool('spar_fixture_pid'));
+      if (answer.result && !answer.result.isError) pid = JSON.parse(answer.result.content[0].text).pid;
+      else await delay(100);
+    }
+    assert.ok(pid, session.stderr);
+    session.answeredOnce();
+    await session.close();
+  });
+  ok('a lasting refusal ends spar mcp as before, and a passing one keeps the connector and tries again');
+}
+
+// A start that is ready in time: the server's own answers, the same bytes as without the deadline.
+async function fastStartUnchanged(ok) {
+  await withMcp({}, async ({ connect }) => {
+    const answers = async env => {
+      const session = connect({ env });
+      let raw = '';
+      session.child.stdout.on('data', text => { raw += text; });
+      const { started, listed } = await first(session);
+      session.send('notifications/initialized', {}, null);
+      await session.reply(session.send('ping'));
+      await delay(300);
+      await session.close();
+      assert.equal(started.result.serverInfo.name, 'spar');
+      assert.ok(listed.result.tools.length);
+      return raw;
+    };
+    const normal = await answers();
+    assert.equal(await answers({ SPAR_MCP_ANSWER_MS: '600000' }), normal);
+    // The server's own answer with nothing in front of it, but for what the front always adds.
+    const direct = await answers({ SPAR_MCP_NO_RELOAD: '1' });
+    assert.equal(normal, direct.replace('"tools":{}', '"tools":{"listChanged":true}'));
+  });
+  ok('a start that is ready in time answers byte for byte as before');
+}
+
 const cases = {
-  crashKeepsTheOtherHold, firstWorkerEndsWithOutputHeld, crashWording,
+  firstStartDuringUpgrade, lookChangesNothing, firstStartWithoutTheExactList, firstStartExactlyOnce, firstStartRefusals,
+  fastStartUnchanged, crashKeepsTheOtherHold, firstWorkerEndsWithOutputHeld, crashWording,
   crashesAfterRevivalPause, requestAfterExitBeforeClose, ordinaryBusyAfterUpgrade, repeatedReportsDoNotExtend, readyAfterClose,
   upgradeWhileOldServes, writeAtTheSwitch, runBegunDuringUpgrade, hangIsStoppedAndTriedAgain,
   failureIsBoundedAndSaidOnce, upgradePastTheLimit, oldWorkerGoneAndPastTheLimit,
