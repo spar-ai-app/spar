@@ -382,7 +382,7 @@ async function privateSession(write, runsOnly) {
       // Asking for run access over the remote connector is refused with the command, never prompted.
       const ask = await tool('request_run_access', { project: 'chosen', reason: 'Need runs' });
       assert.equal(ask.isError, true);
-      assert.match(ask.content[0].text, /^Remote connections cannot request run access\. Runs for them are turned on per project by the owner\. Ask the owner to run for "Chosen": spar runs grant "[^"]+" --project-id "chosen" continuity:run$/);
+      assert.match(ask.content[0].text, /^Remote connections cannot request run access\. Runs for them are turned on per project by the owner\. Ask the owner to run: spar runs grant "[^"]+" --project-id "chosen" continuity:run\nProject: "Chosen"$/);
       const { runOwner } = require('../lib/hub/run-owner');
       runOwner(['grant', client, 'chosen', 'continuity:run']);
       assert.deepEqual(await projectAccess(), [{ id: 'chosen', history: false, runs: true }]);

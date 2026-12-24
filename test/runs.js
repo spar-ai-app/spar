@@ -465,8 +465,8 @@ module.exports = async function testRuns(ok) {
     const credentialTask = 'Answer this ' + secret;
     // Keep the existing prompt snapshot while testing pasted credentials separately.
     const params = { project, task: 'Answer this [redacted]', players: ['claude', 'claude@second'], turns: 2 };
-    assert.equal((await tool('plan_run', { ...params, task: credentialTask })).error, 'Runs are off for Test project on this connection (Caller). ' +
-      'Ask to turn them on with spar_request_run_access, or run: spar runs everywhere "Caller" on');
+    assert.equal((await tool('plan_run', { ...params, task: credentialTask })).error, 'Ask to turn runs on with spar_request_run_access, or run: spar runs everywhere "Caller" on\n' +
+      'Runs are off for Test project on this connection (Caller).');
     db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(account, project, runScope);
     const runOnly = addProject(db, 'A run-only project');
     const hidden = addProject(db, 'Another account project');
@@ -487,9 +487,9 @@ module.exports = async function testRuns(ok) {
     assert.equal(second.has_more, false);
     assert.ok((await tool('get_project', { project: runOnly })).error);
     const missing = await tool('run', { task: 'Which project?' });
-    assert.match(missing.error, /^Runs are off for chats with no project on this connection \(Caller\)/);
+    assert.match(missing.error, /\nRuns are off for chats with no project on this connection \(Caller\)\.$/);
     // With several run grants and no project named, the refusal lists this connection's projects only.
-    assert.match(missing.error, /Or name a project it can run in: "A run-only project", "Test project"\.$/);
+    assert.match(missing.error, /\nOr name a project it can run in: "A run-only project", "Test project"\.\n/);
     assert.doesNotMatch(missing.error, /Another account project/);
     db.prepare('DELETE FROM connector_permissions WHERE project_id = ?').run(runOnly);
     ok('MCP project discovery pages run-only and combined grants and excludes projects granted to another account');

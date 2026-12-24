@@ -11,7 +11,7 @@ const { openHub, openHubReadOnly, addAccount, addProject, grant, requireGrant } 
 const { createTools } = require('../lib/hub/mcp-tools');
 const { brief, pinRecall, prepareRecall } = require('../lib/hub/recall');
 const { redactor, startMatch, saveMatch } = require('../lib/hub/matches');
-const { initialize, runScope, grantCommand, selectProject } = require('../lib/hub/runs');
+const { initialize, runScope, grantCommand, everywhereCommand, setRunsEverywhere, selectProject } = require('../lib/hub/runs');
 const { changeRunGrant } = require('../lib/hub/run-owner');
 const { recalledContext, recallSearch } = require('../lib/prompts');
 
@@ -302,6 +302,33 @@ module.exports = function testRecallRedaction(ok) {
     });
     ok('run tools mask stored runs, before paging, and the errors they raise');
 
+    // The whole refusal is masked, and the mask can hide the rest of a line from a value onwards. So the
+    // command or instruction comes first, and a project or connection name that looks like a password last.
+    const kept = (call, needed) => assert.throws(call, error => {
+      const message = redactor()(error.message);
+      assert.ok(message.includes(needed), needed + ' | ' + message);
+      assert.doesNotMatch(message, /hunter2x99/);
+      return true;
+    });
+    const refusal = (who, project, options) => () => selectProject(db, who, project, runScope, options);
+    setRunsEverywhere(db, account, false);
+    const asker = addAccount(db, 'remote', 'Asker', at);
+    ['Heron password="hunter2x99', 'Heron sshpass -p hunter2x99'].forEach((name, i) => {
+      const id = 'heron' + i;
+      addProject(db, name, '', at, at, id);
+      grant(db, phone, id);
+      grant(db, account, id);
+      kept(() => off.get('spar_request_run_access').run({ project: id, reason: 'synthetic' }), grantCommand('Phone', id));
+      kept(refusal(phone, id), grantCommand('Phone', id));
+      kept(refusal(account, id, { local: true }), everywhereCommand('claude'));
+      kept(() => requireGrant(db, asker, id), `spar grant "Asker" --project-id "${id}"`);
+    });
+    const odd = addAccount(db, 'remote', 'Phone password="hunter2x99', at);
+    kept(refusal(odd), 'Use spar_list_projects');
+    kept(refusal(odd, 'nowhere'), 'Use spar_list_projects');
+    setRunsEverywhere(db, account, true);
+    ok('a refusal keeps its command when a project or connection name looks like a password');
+
     // This project's name is another project's ID, so a command with the name would grant the other one.
     addProject(db, 'lake', '', at, at, 'reed');
     grant(db, phone, 'reed');
@@ -311,7 +338,7 @@ module.exports = function testRecallRedaction(ok) {
     assert.equal(listed.name, 'lake');
     assert.ok(listed.runs_hint.includes(reed), listed.runs_hint);
     assert.throws(() => off.get('spar_request_run_access').run({ project: 'reed', reason: 'synthetic' }), error => {
-      assert.ok(error.message.includes(`for "lake": ${reed}`), error.message);
+      assert.ok(error.message.includes(`${reed}\nProject: "lake"`), error.message);
       return true;
     });
     assert.throws(() => selectProject(db, phone, 'reed', runScope), error => {
@@ -320,9 +347,9 @@ module.exports = function testRecallRedaction(ok) {
     });
     // History grants follow the same rule, and a name that looks like a secret is only a masked label.
     const reader = addAccount(db, 'remote', 'Reader', at);
-    assert.throws(() => requireGrant(db, reader, 'reed'), /project "lake"\. Run: spar grant "Reader" --project-id "reed"$/);
+    assert.throws(() => requireGrant(db, reader, 'reed'), /Run: spar grant "Reader" --project-id "reed"\n"Reader" has no grant for project "lake"\.$/);
     assert.throws(() => requireGrant(db, reader, 'lake'), error => {
-      assert.match(error.message, /project "Lake password=\[redacted\]"\. Run: spar grant "Reader" --project-id "lake"$/);
+      assert.match(error.message, /Run: spar grant "Reader" --project-id "lake"\n"Reader" has no grant for project "Lake password=\[redacted\]"\.$/);
       return true;
     });
     const hubBefore = process.env.SPAR_HUB_DIR;

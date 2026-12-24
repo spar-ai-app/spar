@@ -235,9 +235,9 @@ module.exports = async function testOneCall(ok) {
     assert.equal(pick(), alpha, 'The only run grant is the default.');
     const beta = addProject(db, 'Beta');
     allow(phone, beta);
-    assert.throws(() => pick(), { message: 'Name a project for runs on this connection (Phone). Projects it can run in: "Alpha", "Beta".' });
+    assert.throws(() => pick(), { message: 'Name a project for runs. Projects it can run in: "Alpha", "Beta".\nConnection: Phone.' });
     for (const name of ['Gamma', 'Delta', 'Epsilon', 'Zeta']) allow(phone, addProject(db, name));
-    assert.throws(() => pick(), error => error.expose === true && /: "Alpha", "Beta", "Delta", "Epsilon", "Gamma" and more\.$/.test(error.message) &&
+    assert.throws(() => pick(), error => error.expose === true && /: "Alpha", "Beta", "Delta", "Epsilon", "Gamma" and more\.\nConnection: /.test(error.message) &&
       !/Zeta|Hidden stranger/.test(error.message));
     // The bound project comes before Chats, and Chats before the single-grant default.
     assert.equal(pick({ boundProject: beta }), beta);
