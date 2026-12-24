@@ -172,6 +172,12 @@ const removeCedar = () => keys.edit('remove', 'anthropic', 'cedar', undefined, k
       live([init, block('Overloaded'), broke('Overloaded')], 1);
       const errored = await run('claude');
       assert.deepEqual([errored.status.status, errored.attempts[0].reply], ['error', undefined], JSON.stringify(errored.status));
+      // Claude can stream the text of the error too. It is cut from the end of what was streamed.
+      live([init, says('Half'), says('Overloaded'), broke('Overloaded')], 1);
+      cut(await run('claude'), 'Half');
+      live([init, says('Overloaded'), broke('Overloaded')], 1);
+      const streamed = await run('claude');
+      assert.deepEqual([streamed.status.status, streamed.attempts[0].reply], ['error', undefined], JSON.stringify(streamed.status));
       // The silence watchdog stops Codex while it writes a newer message. That message is saved, not the finished one.
       const { silent } = timings;
       timings.silent = 1500;

@@ -628,6 +628,27 @@ module.exports = async function testDeadlinePartial(ok) {
       });
       ok('an aborted terminal web Codex turn that never searched keeps no text and saves no reply, one that searched keeps its text');
 
+      // Alone, the text of an error result is not the answer when the deadline stops the turn afterwards.
+      const says = text => ({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } });
+      const failure = [says('Overloaded'), { type: 'result', subtype: 'success', is_error: true, result: 'Overloaded' }];
+      for (const [events, expected] of [[failure, undefined], [[says('Half'), ...failure], 'Half']]) {
+        const live = { events: [{ type: 'system', subtype: 'init', tools: [], mcp_servers: [] }, ...events], wait: 60_000 };
+        await withEnv({ FAKE_LIVE: JSON.stringify(live) }, async () => {
+          const history = startMatch({ left: 'claude', right: 'claude', files: [], models: {}, efforts: {}, web: false }, 'Error at the deadline', false);
+          const answer = require('../lib/solo-stream').soloAnswer();
+          const res = await play({
+            task: 'Error at the deadline', left: 'claude', right: 'claude', leftAgent: AGENTS.claude, rightAgent: AGENTS.claude,
+            web: false, code: false, interactive: false, auto: true, solo: true, turns: 1, answer,
+            models: {}, efforts: {}, history, persistHistory: () => {}, quiet: true, noAnim: true, cwd: root,
+            turnDeadlineMs: cliDeadlineMs
+          });
+          assert.equal(history.turns[0].attempts[0].reply, expected, 'the text of an error was saved at the deadline');
+          assert.equal(answer.text(), expected ?? '');
+          assert.ok(!res.answer.includes('Overloaded'), res.answer);
+        });
+      }
+      ok('a deadline after an error result keeps no text of the error');
+
       // A Codex breach after streamed text, with the real Codex path against the stand-in CLI. The stand-in
       // searches, streams text, then reports a command the turn must never run (FAKE_STREAM_BREACH).
       const breachEnv = { FAKE_STREAM_THEN_HANG: 'codex', FAKE_STREAM_PARTIAL: 'Unchecked breach text',
