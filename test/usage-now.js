@@ -205,6 +205,73 @@ module.exports = function testUsageNow(ok) {
       claudeAccount('claude');
       assert.equal(weekly(open()), 54);
     });
+    scene('the notice keeps the account week beside a newer reading of no account', open => {
+      open().observe('claude', event({ seven_day: 95 }), T - 10 * minute);
+      claudeAccount('claude');
+      open().observe('claude', event({ five_hour: 20 }), T - minute);
+      as('claude');
+      assert.match(open().report('claude').usage, /seven_day 95% used/);
+      assert.match(open().notice('claude') ?? '', /^claude usage: seven_day 95% used, resets .+, read 10 min ago, Max$/);
+      claudeAccount('claude');
+      open().observe('claude', event({ five_hour: 92 }), T);
+      as('claude');
+      assert.match(open().notice('claude') ?? '',
+        /^claude usage: seven_day 95% used, resets [^;]+, Max; five_hour 92% used, resets [^;]+, read 0 min ago, account unknown$/);
+      claudeAccount('claude');
+      assert.equal((open().notice('claude').match(/five_hour 92%/g) ?? []).length, 1, 'no window twice');
+    });
+    scene('a window that has reset is unknown to the plan and to the ranking alike', open => {
+      const { usageFor } = require('../lib/plan');
+      as('claude@lake', 'green-pine');
+      open().observe('claude', event({ seven_day: 90 }, { reset: T / 1000 + 60 }), T);
+      const later = T + 2 * minute, players = ['claude', 'claude@lake'];
+      for (const [used, order] of [[20, ['claude@lake', 'claude']], [70, ['claude', 'claude@lake']]]) {
+        open(later).observe('claude@lake', event({ seven_day: used }), later);
+        const store = open(later);
+        assert.equal(usageFor(store, 'claude', undefined, later).used, null);
+        assert.equal(usageFor(store, 'claude@lake', undefined, later).used, used);
+        assert.deepEqual(store.rank(players), order, `unknown counts as 50%, beside ${used}%`);
+      }
+    });
+    scene('the repair of an earlier file copies no paid or block state into a new account entry', open => {
+      save({ claude: { latest: { ...line(54, T), status: 'rejected', paid: true, blocks: true }, verified: null, unverified: null, blocks: {} } });
+      open().observe('codex', { type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 1 } } } }, T);
+      const entry = JSON.parse(fs.readFileSync(file, 'utf8')).claudeAccounts[A];
+      assert.deepEqual(Object.keys(entry).sort(), ['account', 'accountId', 'observedAt', 'read_at', 'windows']);
+      assert.equal(entry.windows[0].used, 54);
+      assert.equal(open().refusal('claude'), undefined);
+    });
+    scene('a reading of an API key never feeds a subscription window', open => {
+      save({ claude: { latest: { ...line(10, T), apiKey: true }, verified: null, unverified: null },
+        claudeAccounts: { [A]: line(99, T - hour) } });
+      assert.equal(weekly(open()), 99);
+      clear();
+      claudeAccount('claude', { ...who(), authMethod: 'api_key' });
+      open().observe('claude', event({ seven_day: 10 }), T);
+      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      assert.deepEqual([data.claude.latest.apiKey, data.claudeAccounts], [true, undefined]);
+    });
+    scene('the same subscription read above the cap by another profile refuses with the sign-in unreadable', open => {
+      open().observe('claude', event({ seven_day: 76 }), T - 10 * minute);
+      open().observe('claude@lake', event({ seven_day: 85 }), T);
+      claudeAccount('claude');
+      assert.match(open().refusal('claude') ?? '', /Claude is at 85%/);
+    });
+    scene('three readings of the same time, in every order', open => {
+      const readings = [[60, R], [60, R + 600], [54, R + 1200]];
+      for (const order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
+        clear();
+        for (const [used, reset] of order.map(i => readings[i])) open().observe('claude', event({ seven_day: used }, { reset }), T);
+        assert.deepEqual(open().applicable('claude').windows, [{ name: 'seven_day', used: 60, reset: R + 600, at: T }], String(order));
+      }
+    });
+    scene('an unrelated save writes no contenders back', open => {
+      const old = (used, accountId) => ({ ...line(used, T - hour, accountId), contenders: [{ name: 'seven_day', used: 100, reset: R }] });
+      save({ claude: { latest: old(54, A), verified: old(99, A), unverified: old(30, null) },
+        'claude@lake': { latest: old(20, B), verified: old(20, B), unverified: null }, claudeAccounts: { [A]: old(99, A), [B]: old(20, B) } });
+      open().observe('codex', { type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 1 } } } }, T);
+      assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /contenders/);
+    });
 
     // The same number on every surface, from the file of the fault.
     scene('plan and choice', open => {

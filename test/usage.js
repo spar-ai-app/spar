@@ -1357,6 +1357,10 @@ module.exports = function testUsage(ok) {
 
     assert.equal(observation('codex', codex).windows.length, 2);
     assert.equal(observation('codex', codex.payload).windows[0].used, 90);
+    // A fresh low reading: a window that has reset is unknown, so it would not put claude first.
+    claudeAccount('claude', fixture.signIn);
+    store.observe('claude', { type: 'rate_limit_event', rate_limit_info: { status: 'allowed',
+      unifiedWindows: { seven_day: { utilization: 0.1, resetsAt: reset } } } });
     const rankTest = spawnSync(process.execPath, ['-e', `
       const assert = require('node:assert/strict');
       const { usageRank } = require('./lib/usage');
