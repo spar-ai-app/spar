@@ -300,6 +300,12 @@ const removeCedar = () => keys.edit('remove', 'anthropic', 'cedar', undefined, k
         delete hook.stopped;
         assert.deepEqual([paidOut.status.error_code, paidOut.status.cause, paidOut.result.reply], ['paid_overage', 'limit', 'Half'],
           JSON.stringify(paidOut.status));
+        // After a watchdog stop, a known limit is the cause, so the error code is not the watchdog's.
+        timings.silent = 300;
+        AGENTS.codex.play = atAbort({ usageLimit: true });
+        const stopped = await run('codex');
+        assert.notEqual(stopped.status.error_code, 'no_output_timeout', JSON.stringify(stopped.status));
+        timings.silent = silentWas;
         const notice = 'This turn moved onto paid extra usage.';
         AGENTS.codex.play = async () => ({ text: 'Half', cutShort: true, paidStop: notice });
         const overpaid = await run('codex');
@@ -343,6 +349,16 @@ const removeCedar = () => keys.edit('remove', 'anthropic', 'cedar', undefined, k
         assert.deepEqual([ended.cause, ended.reply?.startsWith('Half')], ['limit', true], player + ': ' + JSON.stringify(ended));
       }
       console.log(`${surface}: a limit seen before the deadline is still the cause`);
+
+      // Alone, an error result that exits 0 is a failure, not the answer. Its text is in the warnings.
+      for (const [events, cause] of [[[], 'other'], [[reject], 'limit']]) {
+        live([init, ...events, { type: 'result', subtype: 'success', is_error: true, result: 'Declined spruce' }], 0);
+        const declined = await run('claude');
+        assert.deepEqual([declined.status.status, declined.status.cause, declined.result.reply || ''], ['error', cause, ''],
+          JSON.stringify(declined.status) + JSON.stringify(declined.result));
+        assert.ok(declined.record.warnings.some(line => line.includes('Declined spruce')), JSON.stringify(declined.record.warnings));
+      }
+      console.log(`${surface}: an error result is never the solo answer`);
 
       // A limit that the model check finds is a limit too, and the time it ends is shown.
       for (const player of ['claude:finch-full', 'claude:finch-rate', 'codex:finch-rate']) {

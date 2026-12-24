@@ -54,11 +54,17 @@ async function limitBeatsCut(ok) {
     await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
     throw Object.assign(new Error('Stopped'), flags, { partialText: 'Half' });
   };
+  const silent = flags => async ({ signal }) => {
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    throw Object.assign(new Error('Stopped'), flags);
+  };
   for (const [name, turn, cause] of [['an overage', fails({ overage: true }), 'limit'],
     ['a spent budget', fails({ budgetUnavailable: true }), 'limit'],
     ['another failure', fails({}), 'cut_off'],
     ['a limit at the deadline', late({ usageLimit: true }), 'limit'],
     ['the deadline alone', late({}), 'cut_off'],
+    ['a limit at the deadline without text', silent({ usageLimit: true }), 'limit'],
+    ['a limit reported with a complete answer', async () => ({ text: 'Full', limited: true }), undefined],
     ['a paid stop of a cut reply', async () => ({ text: 'Half', cutShort: true, paidStop: 'Paid stop.' }), 'limit']]) {
     for (const stream of [false, true]) {
       const player = { id: 'claude', name: 'Claude', bin: 'claude', play: turn };
@@ -91,11 +97,20 @@ async function localLimit(ok) {
 
 function writer(ok) {
   const { soloAnswer } = require('../lib/solo-stream');
-  const collect = (pushes, reply) => {
+  // After a tool, a last message that came without deltas is new, also when an earlier one reads much the same.
+  // A fallback, such as the text kept after a timeout, only repeats what is out.
+  for (const [first, reply, fallback, saved] of [['A B', 'AB', false, 'A B\n\nAB'], ['Yes', 'Yes', false, 'Yes\n\nYes'],
+    ['A B', 'AB', true, 'A B'], ['Yes', 'Yes', true, 'Yes']]) {
+    const answer = soloAnswer();
+    answer.push(first);
+    answer.boundary();
+    assert.equal(answer.finish(reply, fallback), saved, `${first} then ${reply}, fallback ${fallback}`);
+  }
+  const collect = (pushes, reply, fallback) => {
     const out = [];
     const answer = soloAnswer(text => out.push(text));
     for (const text of pushes) if (text === tool) answer.boundary(); else answer.push(text);
-    const saved = answer.finish(reply);
+    const saved = answer.finish(reply, fallback);
     assert.equal(out.join(''), saved, 'what is printed is what is saved');
     return saved;
   };
@@ -110,10 +125,10 @@ function writer(ok) {
   assert.equal(collect(['The boat is Blue', tool, 'Blue'], 'Blue'), 'The boat is Blue\n\nBlue');
   assert.equal(collect(['Blue', tool, 'Blue', 'Blue lake'], 'Blue lake'), 'Blue\n\nBlue lake');
   assert.equal(collect(['The boat is Blue'], 'Blue'), 'The boat is Blue');
-  // A finished reply that is out already is not printed again: an earlier message, or a shorter part of this one.
-  assert.equal(collect(['Found it.', tool, 'Blue'], 'Found it.'), 'Found it.\n\nBlue');
-  assert.equal(collect(['Found it.', tool], 'Found it.'), 'Found it.');
-  assert.equal(collect(['Blue lake'], 'Blue'), 'Blue lake');
+  // A fallback text that is out already is not printed again: an earlier message, or a shorter part of this one.
+  assert.equal(collect(['Found it.', tool, 'Blue'], 'Found it.', true), 'Found it.\n\nBlue');
+  assert.equal(collect(['Found it.', tool], 'Found it.', true), 'Found it.');
+  assert.equal(collect(['Blue lake'], 'Blue', true), 'Blue lake');
   ok('a solo answer is only appended to, never repeated, without control characters, and equals the saved text');
 }
 
@@ -318,7 +333,9 @@ function alone(ok, start, { home, work, sqlite }) {
     ['an empty answer', 1, live([init, done('')]), '', /gave no answer/],
     ['an error result after real text', 43, live([init, says('Real answer'), broke('Request failed')]), 'Real answer\n', /error.*not complete/is],
     ['an error result after a tool', 43, live([init, says('Found it'), tool, broke('Request failed')]), 'Found it\n', /error.*not complete/is],
-    ['a refused result', 43, live([init, { ...done('Declined'), is_error: true }]), 'Declined\n', /error.*not complete/is],
+    ['a refused result', 1, live([init, { ...done('Declined'), is_error: true }]), '', /reported an error[^]*Declined/],
+    ['a refused result after a refused plan', 40, live([init, reject, { ...done('Declined'), is_error: true }]), '', /reported an error[^]*Declined/],
+    ['a refused plan and an error result after real text', 40, live([init, reject, says('Real answer'), broke('Request failed')]), 'Real answer\n', /not complete/],
     ['a refusal', 43, live([init, says('I will'), stops('refusal'), done('I will')]), 'I will\n', /refus.*not complete/is],
     ['a cut-off answer', 43, live([init, says('Half'), stops('max_tokens'), done('Half')]), 'Half\n', /not complete/],
     ['an answer without its end', 43, live([init, says('Half')]), 'Half\n', /before it reported the end.*not complete/is],
@@ -573,6 +590,14 @@ function caller(ok, start) {
   ok('--solo takes material from stdin, keeps history off or refuses, and has one documented exit code per cause');
 }
 
+// The stand-in marks that its events are written. Its parent reads them from the pipe right after.
+async function wordsOut(state) {
+  const file = path.join(state, 'live-said');
+  for (let tries = 0; tries < 400 && !fs.existsSync(file); tries++) await new Promise(resolve => setTimeout(resolve, 25));
+  assert.ok(fs.existsSync(file), 'the player wrote its words');
+  await new Promise(resolve => setTimeout(resolve, 100));
+}
+
 // The caller ends its whole process group. The player runs in its own group, so spar has to end it.
 async function ended(ok, { env, claudeConfig, work, sqlite }) {
   const spar = path.join(__dirname, '..', 'bin', 'spar.js');
@@ -596,7 +621,7 @@ async function ended(ok, { env, claudeConfig, work, sqlite }) {
       for (let tries = 0; tries < 400 && !read(); tries++) await new Promise(resolve => setTimeout(resolve, 25));
       const pid = read();
       assert.ok(pid, signal + ': the player started');
-      await new Promise(resolve => setTimeout(resolve, 300)); // its first words arrive
+      await wordsOut(state);
       process.kill(-child.pid, signal);
       assert.deepEqual(await exit, [code, null], signal);
       const running = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -631,7 +656,7 @@ async function ended(ok, { env, claudeConfig, work, sqlite }) {
   const exit = new Promise(resolve => child.on('close', resolve));
   try {
     for (let tries = 0; tries < 400 && !fs.existsSync(path.join(state, 'live-pid')); tries++) await new Promise(resolve => setTimeout(resolve, 25));
-    await new Promise(resolve => setTimeout(resolve, 500)); // its first words arrive
+    await wordsOut(state);
     fs.writeFileSync(stop, JSON.stringify({ when: new Date().toISOString(), reason: 'test' }), { mode: 0o600 });
     assert.notEqual(await exit, 0);
   } finally { fs.rmSync(stop, { force: true }); }
@@ -644,6 +669,37 @@ async function ended(ok, { env, claudeConfig, work, sqlite }) {
     } finally { db.close(); }
   }
   ok('the stop switch ends a solo player without --stream, and its text is printed once');
+
+  // An interrupt right after an error result, before the player has ended, does not print the error.
+  // A long answer on a full pipe is printed whole. The preload makes the pipe non-blocking, as it is on Linux.
+  const long = 'Blue boat '.repeat(10_000).trim(), preload = path.join(work, 'nonblocking.js');
+  fs.writeFileSync(preload, "if (process.argv.includes('--solo')) process.stdout._handle?.setBlocking(false);\n");
+  for (const [name, said, expected] of [['an error result', [says('Overloaded'), broke('Overloaded')], ''],
+    ['text and an error result', [says('Half'), says('Overloaded'), broke('Overloaded')], 'Half\n'],
+    ['a long answer', [says(long)], long + '\n']]) {
+    const folder = path.join(work, name.replaceAll(' ', '-'));
+    fs.mkdirSync(folder);
+    const player = spawn(process.execPath, ['--require', preload, spar, '--solo', 'claude', '--no-history', 'Name a boat'], {
+      cwd: folder, stdio: ['pipe', 'pipe', 'pipe'], timeout: 30_000,
+      env: { ...process.env, ...env, ...live([init, ...said], { wait: 60_000 }), SPAR_HUB_DIR: path.join(folder, 'hub'), FAKE_STATE: folder,
+        NO_COLOR: '1', SPAR_MANAGED_PATHS: '', CLAUDE_CONFIG_DIR: claudeConfig,
+        PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH } });
+    player.stdin.end();
+    let out = '', notices = '';
+    // Listened to and paused, so Node keeps what arrives when the player ends before it is read.
+    player.stdout.on('data', chunk => { out += chunk; });
+    player.stdout.pause();
+    player.stderr.on('data', chunk => { notices += chunk; });
+    const closed = new Promise(resolve => player.on('close', resolve));
+    await wordsOut(folder);
+    await new Promise(resolve => setTimeout(resolve, 400));
+    player.kill('SIGINT');
+    await new Promise(resolve => setTimeout(resolve, 500)); // nobody reads yet, so a long text fills the pipe
+    player.stdout.resume();
+    await closed;
+    assert.ok(out === expected, `${name}: ${out.length} characters, ${JSON.stringify(out.slice(-60))}\n${notices.slice(-600)}`);
+  }
+  ok('an interrupt prints no error text, and a long answer is not cut on a full pipe');
 }
 
 async function closed(ok, start, { env, claudeConfig, work }) {
