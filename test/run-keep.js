@@ -597,9 +597,15 @@ async function testSync(root, ok) {
     // Back in the same group, nothing is taken from the other computer. Its sync from this one can stall
     // (SYNC-REJOIN-STALLS, also without a clean-up), so only that nothing is lost is checked.
     two.rejoin(mac);
+    // The stall is known on one computer only: the one that rejoined, taking from the one that stayed.
+    const stayed = two.sync.config(pc).device;
     for (let round = 0; round < 3; round++) {
-      for (const db of [mac, pc]) { try { two.tick(db); }
-        catch (error) { if (!/Could not apply journal batch/.test(error.message)) throw error; } }
+      for (const db of [mac, pc]) {
+        for (const { device, last_error: error } of two.tick(db).peers) {
+          const known = db === mac && device === stayed && /Could not apply journal batch/.test(error?.message);
+          if (error && !known) assert.fail(`round ${round}, ${db === mac ? 'mac' : 'pc'}: ${error.message}`);
+        }
+      }
     }
     assert.equal(copyOf(pc, id), copy, 'the other computer keeps its copy');
     assert.deepEqual(links(pc), { memory: copy, checkpoint: copy });
