@@ -583,6 +583,12 @@ check('chat-lockdown', () => {
   ok('chat attachments keep shell tools off and discard command replies');
 });
 
+check('no-tools', () => {
+  const checks = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(__dirname, 'no-tools.js')], { encoding: 'utf8' });
+  assert.equal(checks.status, 0, checks.stderr + checks.stdout);
+  ok('--no-tools gives no player a file, shell, connector or spar tool, or refuses the turn');
+});
+
 check('usage', () => {
   require('./usage-now')(ok);
   return require('./usage')(ok);

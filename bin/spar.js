@@ -154,6 +154,9 @@ const HELP = `
     -a, --auto                 no pauses: play until someone concedes
     -t, --turns <n>            stop after n turns (default with --auto: 6)
         --no-web               no web search except Gemini, which may still search
+        --no-tools             conversation only: no file, shell, connector or SPAR tools (not with
+                               --code). Gemini may still search the web. A player spar cannot
+                               hold to this is refused (exit code ${soloExit.unavailable} with --solo)
         --web                  allow web search in a code match (off by default)
         --left-model <m>       e.g. opus, sonnet, haiku, or a GPT model
         --right-model <m>
@@ -259,6 +262,7 @@ function parseArgs(argv) {
       case '-a': case '--auto': o.auto = true; break;
       case '-t': case '--turns': { const v = val(); o.turns = parseInt(v, 10); if (!(o.turns >= 1) || String(o.turns) !== v.trim()) throw new Error(`--turns needs a whole number of 1 or more, not "${v}"`); break; }
       case '--no-web': o.web = false; break;
+      case '--no-tools': o.noTools = true; break;
       case '--web': o.web = true; o.webExplicit = true; break;
       case '--left-model': o.models.left = val(); break;
       case '--right-model': o.models.right = val(); break;
@@ -308,6 +312,10 @@ function parseArgs(argv) {
   }
   if (o.keepCliKeys && !o.code && !o.keepKeys) {
     throw new Error('--keep-keys is for code matches. To let a chat match use API keys from your shell, which can cost money, pass --use-api-keys.');
+  }
+  if (o.noTools) {
+    const clash = o.code ? '--code' : o.webExplicit ? '--web' : o.keepKeys ? '--use-api-keys' : null;
+    if (clash) throw new Error(`--no-tools is conversation only, so it cannot be used with ${clash}.`);
   }
   if (o.web === null) o.web = !o.code;   // web is off by default in code matches
   for (const side of ['left', 'right']) {
@@ -1671,7 +1679,7 @@ function recallForMatch(o, recall, sides, history) {
   // that is Claude Code, in a chat match. Codex keeps a shell that can read any file and loads your own
   // Codex settings, so it gets the brief only, like Gemini and OpenRouter. In a code match the server
   // would run outside the agents' sandboxes.
-  const canSearch = a => !o.code && !a.api && a.bin === 'claude';
+  const canSearch = a => !o.code && !o.noTools && !a.api && a.bin === 'claude';
   const block = recall.body ? recalledContext({ project: recall.project.name, text: recall.body, user: USER }) : '';
   const hint = recallSearch({ project: recall.project.name, user: USER, server: hub.SERVER });
   const search = {}, text = {}, logs = {}, seen = {};
@@ -1699,6 +1707,12 @@ function recallForMatch(o, recall, sides, history) {
     line: hub.recallLine({ project: recall.project.name, items: block ? recall.items : none, searching: named(true), briefOnly: named(false),
       codex: used.some(side => !search[side] && sides[side].bin === 'codex'), code: o.code }),
   };
+}
+
+function isText(bytes) {
+  if (bytes.includes(0)) return false;
+  try { new TextDecoder('utf-8', { fatal: true }).decode(bytes); return true; }
+  catch { return false; }
 }
 
 async function runMatch(o, task, piped, history, persistHistory, recall) {
@@ -1794,6 +1808,11 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
       }
     }
     catch { ui.say(c.red(`  Can't read ${f}`)); return refuse(`Can't read attachment ${path.basename(f)}`, 2); }
+    // With no tools a file reaches a player only as text in its prompt.
+    if (o.noTools && !isText(fs.readFileSync(f))) {
+      ui.say(c.red(`  --no-tools sends files as text, and ${path.basename(f)} is not a text file. Attach a text file or drop --no-tools.`));
+      return refuse('no_tools_file', 2);
+    }
   }
   if (piped) { const s = o.stdinText ?? await readStdin(); if (s.trim()) materials.push({ name: 'piped input', text: s }); }
   const bytes = require('../lib/roster').promptBytes(task, ...materials.map(material => material.text), recall?.body);
@@ -1827,7 +1846,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   if (live) recall.lookups = live.lookups;
   if (o.alone) o.answer = require('../lib/solo-stream').soloAnswer(o.stream && (text => process.stdout.write(forTerminal(text))));
   const opts = {
-    task, materials, hasFiles: o.files.length > 0, left: o.left, right: o.right, leftAgent: L, rightAgent: R, code: o.code, web: o.web, webExplicit: o.webExplicit, turns: o.turns,
+    noTools: o.noTools, task, materials, hasFiles: o.files.length > 0, left: o.left, right: o.right, leftAgent: L, rightAgent: R, code: o.code, web: o.web, webExplicit: o.webExplicit, turns: o.turns,
     interactive,
     models: o.models, efforts: o.efforts, keepKeys: o.keepKeys, allowDirty: o.allowDirty, writeScope: o.writeScope, testCommand: o.testCommand, allowManagedClaude: o.allowManagedClaude,
     user: USER, cwd: process.cwd(), spar: SPAR, history, persistHistory, noHistory: o.noHistory, usage: meters,
@@ -1867,7 +1886,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   if (ui.TTY) ui.say(c.dim('\n  Want projects, your chat history and a proper app? https://spar-ai-app.github.io/spar/'));
   // A match spar stopped for safety (disallowed config, a branch switch, .git/hooks changed), or one
   // where no turn finished, exits with an error.
-  return res.refused || !res.turns || (o.localAgents && res.ended === 'error') ? 1 : 0;
+  return res.refused || !res.turns || ((o.localAgents || o.noTools) && res.ended === 'error') ? 1 : 0;
 }
 
 // Writes to stdout before the process is ended. A full pipe can be non-blocking (Linux), and what a stream
@@ -1931,6 +1950,17 @@ async function checkSeats(o, list, { top, bytes, history, meters, both, used, de
     }
   }
 
+  // --no-tools: every seat is held to it or refused, before anything is sent to it.
+  const unlockable = seats => {
+    if (!o.noTools) return false;
+    for (const a of seats) {
+      const why = require('../lib/connector-recipes').noToolsRefusal(a);
+      if (why) { ui.say(c.red(`  ${why}`)); return true; }
+    }
+    return false;
+  };
+  const noTools = () => refuse('no_tools_unavailable', 1, 'unavailable');
+  if (unlockable(list.filter(a => a.api))) return noTools();
   const installed = new Map();
   for (const a of list) {
     if (a.kind === 'local' || (a.api && apiKeys.getProvider(a.id))) continue;
@@ -1962,6 +1992,7 @@ async function checkSeats(o, list, { top, bytes, history, meters, both, used, de
       if (!installed.get(a.bin)) { ui.say(c.red(`  ${a.name} isn't installed.`) + c.dim(` Install: ${a.install}, then sign in with: ${a.login}`)); return refuse(`missing_cli:${a.id}`); }
     }
   }
+  if (unlockable(list.filter(a => !a.api))) return noTools();
   if (o.code) {
     // Every file a launch runs (the CLI and, for Node-script CLIs, node itself) must live where no
     // turn can rewrite it: not in the repo, not in a temp folder.
@@ -2034,9 +2065,9 @@ async function checkSeats(o, list, { top, bytes, history, meters, both, used, de
     const cli = list.filter((a, i, all) => a.signedIn && (!o.keepKeys || a.id === 'gemini' || (checkBilling && a.bin === 'claude')) && all.findIndex(b => b.id === a.id) === i);
     const signed = await Promise.all(cli.map(a => a.signedIn(o.keepKeys, o.code ? '/' : undefined, top, method => {
       for (const seat of history?.players || []) if (o[seat.side] === a.id) seat.sign_in = method;
-    })));
+    }, o.noTools)));
     const out = cli.filter((a, i) => signed[i] === false && (!o.keepKeys || a.id === 'gemini'));
-    if (out.length) { for (const a of out) ui.say(c.red(`  ${a.name} isn't signed in.`) + c.dim(` Run: ${a.login}  (uses your ${a.bin === 'claude' ? 'Claude' : a.id === 'gemini' ? 'Google AI' : 'ChatGPT'} plan)`)); return refuse(`signed_out:${out.map(agent => agent.id).join(',')}`); }
+    if (out.length) { for (const a of out) ui.say(c.red(`  ${a.name} isn't signed in.`) + c.dim(` Run: ${o.noTools && a.id === 'gemini' ? require('../lib/connector-gemini').geminiSignIn(path.join(os.homedir(), '.spar', 'gemini-home')) : a.login}  (uses your ${a.bin === 'claude' ? 'Claude' : a.id === 'gemini' ? 'Google AI' : 'ChatGPT'} plan)`)); return refuse(`signed_out:${out.map(agent => agent.id).join(',')}`); }
   }
   for (const agent of list) {
     const limit = meters.limit(agent.id);
@@ -2054,7 +2085,7 @@ async function checkSeats(o, list, { top, bytes, history, meters, both, used, de
     const model = o.models[sideOf(agent)];
     if (!model || agent.api || agent.kind === 'local' || o.kind === 'plan') continue;
     ui.say(c.dim(`  ${agent.id} model ${model}. The check and match use your ${o.keepKeys && agent.bin !== 'agy' ? 'API key' : 'plan'} and may cost more.`));
-    try { used[both.indexOf(agent)].model = await require('../lib/connector-recipes').checkModel(agent, model, { top: o.code ? top : null, keepKeys: o.keepKeys, usage: meters, noHistory: o.alone && o.noHistory }) ?? model; }
+    try { used[both.indexOf(agent)].model = await require('../lib/connector-recipes').checkModel(agent, model, { connector: Boolean(o.noTools), top: o.code ? top : null, keepKeys: o.keepKeys, usage: meters, noHistory: o.alone && o.noHistory }) ?? model; }
     catch (error) {
       ui.say(c.red(`  ${error.message}`));
       // A used up limit, a missing sign-in or a busy hub says nothing about the model.

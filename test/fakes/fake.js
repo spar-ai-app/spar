@@ -78,6 +78,7 @@ const selectedModel = args[args.indexOf(who === 'codex' ? '-m' : '--model') + 1]
 if (selectedModel === 'missing-blue') { console.error('Unknown model missing-blue'); process.exit(1); }
 fs.appendFileSync(path.join(state, 'args.log'), `${who} ${JSON.stringify(args)}\n`);
 fs.writeFileSync(path.join(state, `path-${who}`), process.env.PATH || '');
+fs.appendFileSync(path.join(state, `cwd-${who}`), JSON.stringify({ cwd: process.cwd(), files: fs.readdirSync('.') }) + '\n');
 fs.writeFileSync(path.join(state, `nodeopts-${who}`), process.env.NODE_OPTIONS || '');
 // A turn that never ends. It records its PID so a test can check that spar stopped it.
 // FAKE_IGNORE_TERM: a hostile player that ignores SIGTERM, SIGINT and SIGHUP and leaves a helper that does too.
