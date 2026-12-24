@@ -165,6 +165,13 @@ try {
         peers: [], waiting: '${marker}', last_error: { code: '${marker}' }
       });
       if (mode === 'exit') process.exit(17);
+      if (mode === 'sql') {
+        const sync = require(${JSON.stringify(require.resolve('../lib/hub/sync'))});
+        const { DatabaseSync } = require('node:sqlite');
+        // A real SQLite error, whose message holds text that must not be shown.
+        sync.workerTick = () => new DatabaseSync(':memory:').exec('SELECT * FROM "${marker}"');
+        return;
+      }
       if (mode === 'codeless') {
         const sync = require(${JSON.stringify(require.resolve('../lib/hub/sync'))});
         sync.workerTick = () => sync.missing['${marker}'];
@@ -192,7 +199,7 @@ try {
     });
   `);
   const privateCodes = ['SPAR_PRIVATE_CUSTOMER_TOKEN', 'ERR_PRIVATE_CUSTOMER_TOKEN', 'SQLITE_PRIVATE_CUSTOMER_TOKEN'];
-  for (const mode of [...privateCodes, 'EPERM', 'held', 'codeless', 'ERR_SQLITE_ERROR', 'exit', 'open', 'persistent', 'private', 'mixed']) {
+  for (const mode of [...privateCodes, 'sql', 'EPERM', 'held', 'codeless', 'ERR_SQLITE_ERROR', 'exit', 'open', 'persistent', 'private', 'mixed']) {
     const result = spawnSync(process.execPath, [...process.execArgv, '-r', preload, '-r', fault,
       require.resolve('../scripts/lock-trace'), '--size', '0'],
     { env: { ...process.env, TEST_FAULT: mode }, encoding: 'utf8', timeout: 10000 });
@@ -233,6 +240,7 @@ try {
       const expected = { exit: /\(worker receive 17\)/, open: /\(worker receive EPERM\)/,
         persistent: /\(worker receive, shared folder unavailable EBUSY\)/, private: /\(worker receive, other other\)/,
         ERR_SQLITE_ERROR: /\(worker receive ERR_SQLITE_ERROR\)/,
+        sql: /\(worker receive ERR_SQLITE_ERROR, SQLite 1 SQL logic error\)/,
         codeless: /\(worker receive TypeError at scripts\/lock-trace\.js:\d+\)/ };
       if (mode === 'persistent') {
         assert.deepEqual(readReport(result.stderr).retries, { receive: { 'shared folder unavailable EBUSY': 4 } });
