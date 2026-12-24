@@ -771,14 +771,15 @@ module.exports = function testOverage(ok) {
   // Claude exits with code 1 and money is left. For error results the paid event comes before exit.
   const leaves = ending => ({ FAKE_CLAUDE_MOVE: JSON.stringify(event(true)), FAKE_MOVE_COST: '1', FAKE_MOVE_EXIT: ending });
   for (const [ending, after] of [['answer', 'a finished result'], ['nothing', 'no text'],
-    ['error', 'an error result'], ['partial', 'text and an error result']]) {
+    ['error', 'an error result'], ['partial', 'text and an error result'],
+    ['unmarked-error', 'an error result that only its subtype marks'], ['unmarked-partial', 'text and such a result']]) {
     inHome(({ run, launches, read, state }) => {
       assert.equal(run(['players', 'overage', 'claude', 'on', '--amount', '3']).status, 0);
       const result = run(match, leaves(ending));
       const output = result.stdout + result.stderr;
       assert.match(output, /Start again: the next turn stays inside the amount you allowed/);
       if (ending === 'answer') assert.match(output, /Finished answer\./);
-      if (ending === 'partial') assert.match(output, /Written before\./);
+      if (ending.endsWith('partial')) assert.match(output, /Written before\./);
       assert.doesNotMatch(output, /Broken spruce error/);
       assert.equal(launches().length, 1);
       assert.doesNotMatch(fs.readFileSync(path.join(state, 'args.log'), 'utf8'), /^codex /m, 'no other player gets a turn');
@@ -797,8 +798,8 @@ module.exports = function testOverage(ok) {
         const record = history(['match', history(['matches'])[0].id]);
         const [attempt] = record.turns[0].attempts;
         assert.doesNotMatch(JSON.stringify(record), /Broken spruce error/, 'the history holds no error result');
-        if (ending === 'error') assert.equal(attempt.reply, undefined);
-        if (ending === 'partial') assert.match(attempt.reply, /Written before\./);
+        if (ending.endsWith('error')) assert.equal(attempt.reply, undefined);
+        if (ending.endsWith('partial')) assert.match(attempt.reply, /Written before\./);
       }
       ok(`terminal: a paid stop after ${after} ends the match also when Claude exits with an error`);
     });

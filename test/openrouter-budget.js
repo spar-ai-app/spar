@@ -145,6 +145,11 @@ module.exports = async function (ok) {
       const error = await player.play({ ...turn, solo: true }).then(assert.fail, error => error);
       assert.equal(Boolean(error.usageLimit), limit, 'partway ' + code);
     }
+    // A stop that comes at the same moment does not take the limit away.
+    broken = 'data: {"error":{"code":402,"message":"Stopped"}}\n';
+    const stop = new AbortController();
+    const late = await player.play({ ...turn, solo: true, signal: stop.signal, onText: () => stop.abort() }).then(assert.fail, error => error);
+    assert.deepEqual([late.usageLimit, late.partialText], [true, 'A spruce grows.'], late.message);
     broken = '';
     process.env.SPAR_CONNECTOR_OPENROUTER_API_KEY = 'fixture-key';
     for (const [status, cause] of [[401, 'sign_in'], [429, 'limit'], [200, 'limit']]) {
