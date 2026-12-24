@@ -139,6 +139,12 @@ module.exports = async function (ok) {
       assert.match(error.message, /partway through its reply/);
       assert.equal(error.partialText, kept);
     }
+    // A limit that arrives inside the stream is a limit, like one that refuses the request.
+    for (const [code, limit] of [[402, true], [429, true], [500, false]]) {
+      broken = 'data: {"error":{"code":' + code + ',"message":"Stopped"}}\n';
+      const error = await player.play({ ...turn, solo: true }).then(assert.fail, error => error);
+      assert.equal(Boolean(error.usageLimit), limit, 'partway ' + code);
+    }
     broken = '';
     process.env.SPAR_CONNECTOR_OPENROUTER_API_KEY = 'fixture-key';
     for (const [status, cause] of [[401, 'sign_in'], [429, 'limit'], [200, 'limit']]) {

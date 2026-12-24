@@ -22,6 +22,7 @@ const silent = /was not checked because it gets no turn/g;
 module.exports = async function testUnusedPlayer(ok, run, { sqlite, code, claudeConfig }) {
   writer(ok);
   await localLimit(ok);
+  await limitBeatsCut(ok);
   await standby(ok);
   const home = fs.mkdtempSync(path.join(__dirname, '.home-unused-'));
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-unused-'));
@@ -42,6 +43,33 @@ module.exports = async function testUnusedPlayer(ok, run, { sqlite, code, claude
     for (const dir of [home, work]) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   }
 };
+
+// A limit or a paid stop is the cause also after some text, on every way a turn can end.
+async function limitBeatsCut(ok) {
+  const { play } = require('../lib/match');
+  const { soloAnswer } = require('../lib/solo-stream');
+  const fails = flags => async ({ onText }) => { onText('Half'); throw Object.assign(new Error('Stopped'), flags, { partialText: 'Half' }); };
+  const late = flags => async ({ onText, signal }) => {
+    onText('Half');
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    throw Object.assign(new Error('Stopped'), flags, { partialText: 'Half' });
+  };
+  for (const [name, turn, cause] of [['an overage', fails({ overage: true }), 'limit'],
+    ['a spent budget', fails({ budgetUnavailable: true }), 'limit'],
+    ['another failure', fails({}), 'cut_off'],
+    ['a limit at the deadline', late({ usageLimit: true }), 'limit'],
+    ['the deadline alone', late({}), 'cut_off'],
+    ['a paid stop of a cut reply', async () => ({ text: 'Half', cutShort: true, paidStop: 'Paid stop.' }), 'limit']]) {
+    for (const stream of [false, true]) {
+      const player = { id: 'claude', name: 'Claude', bin: 'claude', play: turn };
+      const result = await play({ task: 'Name a boat', materials: [], left: 'claude', right: 'claude', leftAgent: player, rightAgent: player,
+        turns: 1, solo: true, stream, answer: soloAnswer(stream ? () => {} : undefined), web: false, models: {}, efforts: {}, user: 'the user',
+        cwd: os.tmpdir(), noHistory: true, quiet: true, turnDeadlineMs: 100 });
+      assert.equal(result.cause, cause, name + (stream ? ' with --stream' : ''));
+    }
+  }
+  ok('a limit or a paid stop is named as the cause also after some text');
+}
 
 async function localLimit(ok) {
   const { play } = require('../lib/match');
@@ -82,6 +110,10 @@ function writer(ok) {
   assert.equal(collect(['The boat is Blue', tool, 'Blue'], 'Blue'), 'The boat is Blue\n\nBlue');
   assert.equal(collect(['Blue', tool, 'Blue', 'Blue lake'], 'Blue lake'), 'Blue\n\nBlue lake');
   assert.equal(collect(['The boat is Blue'], 'Blue'), 'The boat is Blue');
+  // A finished reply that is out already is not printed again: an earlier message, or a shorter part of this one.
+  assert.equal(collect(['Found it.', tool, 'Blue'], 'Found it.'), 'Found it.\n\nBlue');
+  assert.equal(collect(['Found it.', tool], 'Found it.'), 'Found it.');
+  assert.equal(collect(['Blue lake'], 'Blue'), 'Blue lake');
   ok('a solo answer is only appended to, never repeated, without control characters, and equals the saved text');
 }
 
@@ -284,6 +316,8 @@ function alone(ok, start, { home, work, sqlite }) {
     ['a limit', 40, live([init, reject], { code: 1 }), '', /stopped with an error/],
     ['a lost sign-in', 41, { FAKE_SIGNED_OUT: 'claude' }, '', /isn't signed in/],
     ['an empty answer', 1, live([init, done('')]), '', /gave no answer/],
+    ['an error result after real text', 43, live([init, says('Real answer'), broke('Request failed')]), 'Real answer\n', /error.*not complete/is],
+    ['an error result after a tool', 43, live([init, says('Found it'), tool, broke('Request failed')]), 'Found it\n', /error.*not complete/is],
     ['a refused result', 43, live([init, { ...done('Declined'), is_error: true }]), 'Declined\n', /error.*not complete/is],
     ['a refusal', 43, live([init, says('I will'), stops('refusal'), done('I will')]), 'I will\n', /refus.*not complete/is],
     ['a cut-off answer', 43, live([init, says('Half'), stops('max_tokens'), done('Half')]), 'Half\n', /not complete/],
@@ -318,7 +352,8 @@ function alone(ok, start, { home, work, sqlite }) {
   // Codex names its usage limit in the code of the error and may give no text.
   const thread = { type: 'thread.started', thread_id: 'thread-solo' };
   for (const [error, code, status] of [[{ code: 'usage_limit', message: 'Stopped' }, 0, 40], [{ code: 'usage_limit', message: 'Stopped' }, 1, 40],
-    [{ message: 'usage limit' }, 1, 1]]) {
+    [{ message: 'usage limit' }, 1, 1], [{ message: 'You\u2019ve hit your usage limit. Try again later.' }, 1, 40],
+    [{ message: 'Quota exceeded. Check your plan and billing details.' }, 1, 40]]) {
     const limited = start(['--solo', 'codex', '--no-web', 'Name a boat'], live([thread, { type: 'turn.failed', error }], { code }));
     assert.deepEqual([limited.status, limited.stdout], [status, ''], limited.stderr);
     assert.equal(calls(limited).length, 1);
@@ -552,7 +587,8 @@ async function ended(ok, { env, claudeConfig, work, sqlite }) {
         env: { ...process.env, ...env, ...events, SPAR_HUB_DIR: hub, FAKE_STATE: state, NO_COLOR: '1', SPAR_MANAGED_PATHS: '',
           CLAUDE_CONFIG_DIR: claudeConfig, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH } });
       child.stdin.end('The boat is wooden.');
-      child.stdout.resume();
+      let printed = '';
+      child.stdout.on('data', chunk => { printed += chunk; });
       child.stderr.resume();
       const exit = new Promise(resolve => child.on('exit', (status, by) => resolve([status, by])));
       const file = path.join(state, 'live-pid');
@@ -566,6 +602,7 @@ async function ended(ok, { env, claudeConfig, work, sqlite }) {
       const running = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
       for (let tries = 0; tries < 100 && running(); tries++) await new Promise(resolve => setTimeout(resolve, 50));
       assert.ok(!running(), signal + ': no player runs on');
+      assert.equal(printed.trim(), 'Half an answer', signal + ' ' + flags.join(' ') + ': the text is printed once');
       if (!sqlite) continue;
       const db = require('../lib/hub/store').openHub(hub);
       try {
@@ -574,6 +611,7 @@ async function ended(ok, { env, claudeConfig, work, sqlite }) {
         assert.equal(saved.outcome.completed_turns, 0);
         assert.equal(saved.exit_code, code);
         assert.equal(saved.turns[0].attempts[0].error, 'Interrupted');
+        assert.equal(saved.turns[0].attempts[0].reply?.trim(), 'Half an answer', signal + ' ' + flags.join(' '));
       } finally { db.close(); }
     }
   }

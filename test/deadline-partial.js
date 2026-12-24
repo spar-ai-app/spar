@@ -649,6 +649,27 @@ module.exports = async function testDeadlinePartial(ok) {
       }
       ok('a deadline after an error result keeps no text of the error');
 
+      // Alone, the text from before the last tool use is kept when the turn times out, and printed once.
+      const look = { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'look', name: 'Read', input: {} }] } };
+      for (const stream of [false, true]) {
+        const live = { events: [{ type: 'system', subtype: 'init', tools: [], mcp_servers: [] }, says('Found the cause'), look], wait: 60_000 };
+        await withEnv({ FAKE_LIVE: JSON.stringify(live) }, async () => {
+          const history = startMatch({ left: 'claude', right: 'claude', files: [], models: {}, efforts: {}, web: false }, 'Timeout after a tool', false);
+          let printed = '';
+          const answer = require('../lib/solo-stream').soloAnswer(stream ? text => { printed += text; } : undefined);
+          await play({
+            task: 'Timeout after a tool', left: 'claude', right: 'claude', leftAgent: AGENTS.claude, rightAgent: AGENTS.claude,
+            web: false, code: false, interactive: false, auto: true, solo: true, stream, turns: 1, answer,
+            models: {}, efforts: {}, history, persistHistory: () => {}, quiet: true, noAnim: true, cwd: root,
+            turnDeadlineMs: cliDeadlineMs
+          });
+          assert.equal(answer.text(), 'Found the cause');
+          if (stream) assert.equal(printed, 'Found the cause');
+          assert.equal(history.turns[0].attempts[0].reply, 'Found the cause');
+        });
+      }
+      ok('a deadline after a tool use keeps the text from before it, once');
+
       // A Codex breach after streamed text, with the real Codex path against the stand-in CLI. The stand-in
       // searches, streams text, then reports a command the turn must never run (FAKE_STREAM_BREACH).
       const breachEnv = { FAKE_STREAM_THEN_HANG: 'codex', FAKE_STREAM_PARTIAL: 'Unchecked breach text',
