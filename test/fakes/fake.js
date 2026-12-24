@@ -31,6 +31,8 @@ if (who === 'codex' && args[0] === 'features' && args[1] === 'list') {
   }
   process.exit(0);
 }
+// FAKE_UNPASS_HELP: a pass file that is emptied while the CLI answers --help.
+if (process.env.FAKE_UNPASS_HELP && args.includes('--help')) fs.writeFileSync(process.env.FAKE_UNPASS_HELP, '[]');
 if (who === 'codex' && args[0] === 'exec' && args[1] === '--help') {
   // FAKE_CODEX_NO_IGNORE_FLAG stands in for an older Codex whose exec has no --ignore-user-config.
   if (process.env.FAKE_KEEPS_HISTORY === 'mention') console.log('  --trust\n    Persists even with --ephemeral.');

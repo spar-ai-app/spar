@@ -13,6 +13,12 @@ function below(dir, prefix = '') {
   return entries.flatMap(entry => entry.isDirectory() ? below(path.join(dir, entry.name), prefix + entry.name + '/') : [prefix + entry.name]);
 }
 
+// FAKE_AGY_HELP_ENV: the names of the environment variables of a --help call.
+if (args[0] === '--help' && process.env.FAKE_AGY_HELP_ENV) {
+  fs.appendFileSync(path.join(state, 'agy-help.log'), JSON.stringify({ args, env: Object.keys(process.env) }) + '\n');
+}
+// FAKE_UNPASS_HELP: as in fake.js.
+if (args[0] === '--help' && process.env.FAKE_UNPASS_HELP) fs.writeFileSync(process.env.FAKE_UNPASS_HELP, '[]');
 // FAKE_AGY_NO_MODEL: an agy whose help does not list --model.
 if (args[0] === '--help') { console.log(process.env.FAKE_AGY_NO_MODEL ? 'help' : '--model'); process.exit(0); }
 if (args.includes('--version')) {
