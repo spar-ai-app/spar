@@ -550,6 +550,11 @@ test('no other code can take or close the number of a terminal at the end', () =
   };
   walk('lib');
   const withText = pattern => sources.filter(file => pattern.test(fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(withText(/\bnew (?:\w+\.)*Worker\(/), [path.join('lib', 'hub', 'sync.js')]);
+  // search-process.js: its timer thread runs only the timer below, and that child loads no lib/hangup, so
+  // nothing there frees 0, 1 or 2 for the thread's own descriptors.
+  assert.deepEqual(withText(/\bnew (?:\w+\.)*Worker\(/),
+    [path.join('lib', 'hub', 'search-process.js'), path.join('lib', 'hub', 'sync.js')]);
+  assert.deepEqual(fs.readFileSync(path.join(root, 'lib', 'hub', 'search-process.js'), 'utf8').match(/\bnew Worker\(.*$/gm),
+    ["new Worker(`setTimeout(() => process.kill(process.pid, 'SIGKILL'), ${Number(spec.ms) + 2000})`, { eval: true }).unref();"]);
   assert.deepEqual(withText(/\bclose(?:Sync)?\([012]\b/), []);
 });
