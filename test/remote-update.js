@@ -510,7 +510,7 @@ function storeReportsUpgrades(ok) {
     assert.equal(reports, 0, 'a new hub is not an upgrade');
     open().close();
     assert.equal(reports, 0, 'a current hub is not an upgrade');
-    for (const missing of ['DROP INDEX history_activity', 'DROP TABLE saved_by']) {
+    for (const missing of ['DROP INDEX history_activity', 'DROP TABLE saved_by; DROP TABLE saved_by_notice']) {
       const db = open();
       db.exec(missing);
       db.close();
