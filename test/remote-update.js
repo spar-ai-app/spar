@@ -133,6 +133,27 @@ function frontOptions(root, install, extra = {}) {
   };
 }
 
+// The processes a case starts. Its folder is removed only after each has really ended: on Windows a
+// process that is still ending holds its files, and removing them fails.
+function processes() {
+  const started = [];
+  return {
+    add(child) {
+      const one = { child, closed: false };
+      one.end = new Promise(resolve => child.once('close', () => { one.closed = true; resolve(); }));
+      started.push(one);
+      return child;
+    },
+    // Resolves when every one has ended, its pipes too.
+    async ended() { await Promise.all(started.map(one => one.end)); },
+    remove(root) {
+      const open = started.filter(one => !one.closed).map(one => one.child.pid);
+      assert.deepEqual(open, [], 'the folder would be removed while these processes have not ended');
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  };
+}
+
 // Two checks: an install counts once it read the same twice.
 async function check(front) {
   await front.checkNow();
@@ -390,9 +411,10 @@ async function realWorkers({ startLimit, upgradeLimit, change, env: extra = {} }
   const home = path.join(root, 'home');
   fs.mkdirSync(home, { mode: 0o700 });
   const children = [];
+  const started = processes();
   const realSpawn = childProcess.spawn;
   const spawn = (...args) => {
-    const child = realSpawn(...args);
+    const child = started.add(realSpawn(...args));
     children.push(child);
     return child;
   };
@@ -413,7 +435,8 @@ async function realWorkers({ startLimit, upgradeLimit, change, env: extra = {} }
     } finally {
       await front.stop();
       db.close();
-      fs.rmSync(root, { recursive: true, force: true });
+      await started.ended();
+      started.remove(root);
     }
   });
 }
@@ -868,6 +891,7 @@ async function upgradeSaidWhileBlocked(ok) {
   const home = path.join(root, 'home');
   fs.mkdirSync(home, { mode: 0o700 });
   const dir = path.join(root, 'hub');
+  const started = processes();
   const running = [];
   try {
     require('../lib/hub/store').openHub(dir).close();
@@ -877,7 +901,7 @@ async function upgradeSaidWhileBlocked(ok) {
         stdio: ['ignore', 'ignore', 'pipe', 'ipc', 'pipe'],
         env: { ...process.env, HOME: home, USERPROFILE: home, SPAR_REMOTE_WORKER: '1' }
       });
-      running.push(child);
+      running.push(started.add(child));
       const got = { pipe: '', messages: [] };
       child.stderr.resume();
       child.stdio[4].setEncoding('utf8').on('data', chunk => { got.pipe += chunk; });
@@ -898,7 +922,8 @@ async function upgradeSaidWhileBlocked(ok) {
     assert.equal(older.got.pipe, '');
   } finally {
     for (const child of running) child.kill('SIGKILL');
-    fs.rmSync(root, { recursive: true, force: true });
+    await started.ended();
+    started.remove(root);
   }
   ok('the front has the upgrade message while the worker is still blocked');
 }
