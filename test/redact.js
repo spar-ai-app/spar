@@ -887,6 +887,97 @@ module.exports = function testRedact(ok) {
     }
   });
 
+  ok.check('review of the whole file: folders, brackets, header options, bare numbers, pass options and pass results', () => {
+    const redact = redactor({ env: {} });
+    const stays = text => {
+      assert.equal(redact(text), text, text);
+      if (/^[[{]/.test(text)) assert.equal(redact(redact(text)), text, text);
+    };
+    const masked = (text, secret, expected) => {
+      const out = redact(text);
+      assert.ok(!out.includes(secret), text + ' -> ' + out);
+      if (expected !== undefined) assert.equal(out, expected, text);
+      assert.equal(redact(out), out, out);
+    };
+    // 1. A pwd or cwd field with a folder path.
+    for (const path of ['/home/demo', '~/work/site', 'C:\\Users\\demo', 'C:/Users/demo', '/srv/app 2']) {
+      for (const name of ['pwd', 'cwd', 'PWD', 'OLDPWD']) {
+        for (const text of [`${name}: ${path}`, `  ${name}: ${path}`, `${name}: "${path}"`, `${name}=${path}`,
+          `ran it\n${name}: ${path}\ndone`, JSON.stringify({ [name]: path }), `the tool said ${JSON.stringify({ [name]: path })} and stopped`,
+          'sent ' + JSON.stringify(JSON.stringify({ [name]: path }))]) stays(text);
+      }
+    }
+    masked('pwd: Summer2024x', 'Summer2024x');
+    masked('my pwd: Summer2024x and more', 'Summer2024x');
+    // 2. A closing bracket or a comma stays behind the mask.
+    for (const end of [')', ']', '}', ',', '),', ');']) {
+      const value = 'Abcdef123456';
+      masked(`run(API_KEY=${value}${end}`, value, `run(API_KEY=[redacted]${end}`);
+      masked(`run(x API_KEY=${value}${end} more`, value, `run(x API_KEY=[redacted]${end} more`);
+      masked(`run(API_KEY="${value}"${end}`, value, `run(API_KEY="[redacted]"${end}`);
+    }
+    for (const text of ['f(token=token)', 'f(api_key=self.api_key)', 'f(max_tokens=4096)', 'f(API_KEY=${API_KEY})']) stays(text);
+    // 3. A header without quotes behind -H or --header.
+    const key = 'abc123456789';
+    for (const option of ['-H ', '--header ', '--header=']) {
+      for (const head of ['Authorization: ', 'authorization:', 'Proxy-Authorization: ', 'Authorization: Bearer ', 'X-Api-Key: ', 'Cookie: sid=']) {
+        const text = `curl ${option}${head}${key} https://example.com/a`;
+        const out = redact(text);
+        assert.ok(!out.includes(key) && out.endsWith(' https://example.com/a'), text + ' -> ' + out);
+        assert.equal(redact(out), out, out);
+      }
+    }
+    for (const text of ['curl -H Accept: application/json https://example.com', 'curl -H Authorization: $TOKEN https://example.com',
+      'curl -H Authorization: <token> https://example.com', 'pass -H Authorization: required for every request']) stays(text);
+    // 4. A bare number under a clear credential name.
+    for (const name of ['api_key', 'apiKey', 'password', 'client_secret', 'access_token', 'token']) {
+      const number = '123456789012';
+      masked(`{"${name}": ${number}}`, number, `{"${name}": "[redacted]"}`);
+      masked(`[{"a":1,"${name}":${number},"b":2}]`, number, `[{"a":1,"${name}":"[redacted]","b":2}]`);
+      masked(`it sent {"${name}": ${number}} back`, number, `it sent {"${name}": [redacted]} back`);
+      masked('sent ' + JSON.stringify(`{"${name}": ${number}}`), number);
+    }
+    for (const text of ['{"api_key": 1234567}', '{"port": 123456789}', '{"max_tokens": 100000000}', '{"token_count": 123456789}',
+      '{"token_expires_at": 1790000000}', '{"created": 1790000000}', '{"password_changed_at": 1790000000}',
+      '{"first_pass": 123456789}', '{"api_key": 123456789.5}', 'it sent {"port": 123456789} back']) stays(text);
+    // 5. An option whose last word is a password word.
+    for (const option of ['--db-pass', '--admin-pw', '--db-pwd', '--db-password', '--db-passwd', '--smtp-pass']) {
+      for (const value of ['hunter2hunter2', 'sunflowers']) {
+        for (const text of [`tool ${option} ${value}`, `tool ${option}=${value}`, `tool ${option} "${value}" --verbose`]) {
+          if (/pwd|password|passwd/.test(option) && value === 'sunflowers') continue;
+          masked(text, value);
+        }
+      }
+    }
+    for (const text of ['tool --two-pass hunter2hunter2', 'tool --first-pass hunter2hunter2', 'tool --multi-pass hunter2hunter2',
+      'tool --bypass hunter2hunter2', 'tool --single-pass output.txt', 'tool --db-pass --verbose', 'tool --db-pass $DB_PASS',
+      'tool --compass north_west_1']) stays(text);
+    // 6. "pass" as a result.
+    for (const word of ['completed', 'ok', 'passed', 'failed', 'true', '12']) {
+      for (const text of [JSON.stringify({ pass: word }), `pass: ${word}`, `  pass: "${word}"`, `the run {"pass": "${word}"} ended`]) stays(text);
+    }
+    for (const text of ['pass: sunflower99', '{"pass": "sunflower99"}', 'pass=sunflower99']) masked(text, 'sunflower99');
+  });
+
+  ok.check('the whole file review rules stay linear on long input', () => {
+    const redact = redactor({ env: {} });
+    for (const [label, text] of [
+      ['header options', 'curl ' + '-H a: '.repeat(60_000)],
+      ['one long header option', '-H Authorization:' + ' '.repeat(500_000) + 'x'],
+      ['quoted keys', 'x ' + '"token": '.repeat(60_000)],
+      ['spaces behind a key', 'x "token":' + ' '.repeat(500_000) + '1'],
+      ['a run of quotes and backslashes', 'x ' + '"\\\\'.repeat(200_000)],
+      ['folder fields', 'pwd: /home/demo\\n'.repeat(30_000)],
+      ['brackets behind a value', 'f(API_KEY=abc' + ']'.repeat(4000) + ') '.repeat(100_000)],
+      ['pass options', 'tool ' + '--db-pass --two-pass '.repeat(30_000)]
+    ]) {
+      const begun = process.cpuUsage();
+      redact(text);
+      const { user, system } = process.cpuUsage(begun);
+      assert.ok((user + system) / 1000 < 8000, `${label} took ${(user + system) / 1000} ms`);
+    }
+  });
+
   ok.check('the new names and tables stay linear on long input', () => {
     const redact = redactor({ env: {} });
     const took = text => {
