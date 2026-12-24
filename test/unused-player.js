@@ -614,7 +614,7 @@ async function seen(check, what) {
   assert.ok(check(), what);
 }
 
-// Loaded into spar. held: the newest text spar keeps for a stop. full: a write to stdout did not go through at once.
+// Loaded into spar. held: every text spar kept for a stop, in order. full: a write to stdout did not go through at once.
 const marks = `'use strict';
 if (process.argv.includes('--solo')) {
   const fs = require('fs'), path = require('path');
@@ -626,8 +626,8 @@ if (process.argv.includes('--solo')) {
   const stream = require(${JSON.stringify(path.join(__dirname, '..', 'lib', 'solo-stream'))});
   const make = stream.soloAnswer;
   stream.soloAnswer = write => {
-    const answer = make(write), hold = answer.hold;
-    answer.hold = current => { hold(current); mark('held', current); };
+    const answer = make(write), hold = answer.hold, texts = [];
+    answer.hold = current => { hold(current); texts.push(current); mark('held', JSON.stringify(texts)); };
     return answer;
   };
   if (process.env.FAKE_NONBLOCKING) {
@@ -643,18 +643,20 @@ if (process.argv.includes('--solo')) {
         throw error;
       }
     };
+    // A stream also says false for a large text that goes out whole. Only what it still holds counts.
     const out = process.stdout.write;
     process.stdout.write = function () {
       const through = out.apply(this, arguments);
-      if (!through) mark('full', '');
+      if (process.stdout.writableLength > 0) mark('full', '');
       return through;
     };
   }
 }
 `;
-const heldIs = (state, text) => {
-  try { return fs.readFileSync(path.join(state, 'held'), 'utf8') === text; } catch { return false; }
+const heldTexts = state => {
+  try { return JSON.parse(fs.readFileSync(path.join(state, 'held'), 'utf8')); } catch { return []; }
 };
+const heldIs = (state, text) => heldTexts(state).at(-1) === text;
 
 // The caller ends its whole process group. The player runs in its own group, so spar has to end it.
 async function ended(ok, { env, claudeConfig, work, sqlite }) {
@@ -733,9 +735,10 @@ async function ended(ok, { env, claudeConfig, work, sqlite }) {
   // An interrupt right after an error result, before the player has ended, does not print the error.
   // A long answer on a full pipe is printed whole. The pipe is made non-blocking, as it is on Linux.
   const long = 'Blue boat '.repeat(10_000).trim();
-  for (const [name, said, held, expected] of [['an error result', [says('Overloaded'), broke('Overloaded')], '', ''],
-    ['text and an error result', [says('Half'), says('Overloaded'), broke('Overloaded')], 'Half', 'Half\n'],
-    ['a long answer', [says(long)], long, long + '\n']]) {
+  // held: what spar keeps, in order. With an error result, the last one follows that result.
+  for (const [name, said, held, expected] of [['an error result', [says('Overloaded'), broke('Overloaded')], ['Overloaded', ''], ''],
+    ['text and an error result', [says('Half'), says('Overloaded'), broke('Overloaded')], ['Half', 'HalfOverloaded', 'Half'], 'Half\n'],
+    ['a long answer', [says(long)], [long], long + '\n']]) {
     const folder = path.join(work, name.replaceAll(' ', '-'));
     fs.mkdirSync(folder);
     const player = spawn(process.execPath, ['--require', preload, spar, '--solo', 'claude', '--no-history', 'Name a boat'], {
@@ -750,7 +753,7 @@ async function ended(ok, { env, claudeConfig, work, sqlite }) {
     player.stdout.pause();
     player.stderr.on('data', chunk => { notices += chunk; });
     const closed = new Promise(resolve => player.on('close', resolve));
-    await seen(() => heldIs(folder, held), name + ': spar read the words');
+    await seen(() => JSON.stringify(heldTexts(folder)) === JSON.stringify(held), name + ': spar read what the player wrote');
     player.kill('SIGINT');
     // Nobody reads until a write did not go through, so a long text has filled the pipe.
     const full = () => fs.existsSync(path.join(folder, 'full'));
