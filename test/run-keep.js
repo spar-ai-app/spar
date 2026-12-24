@@ -113,6 +113,12 @@ async function testWhatGoes(root, ok) {
     const waiting = randomUUID();
     db.prepare('INSERT INTO connector_runs (id, account_id, project_id, plan, created) VALUES (?, ?, ?, ?, ?)')
       .run(waiting, account, project, JSON.stringify({ task: 'Check run ' + stay.waitingPlan }), ago(90));
+    // A plan that has started and still runs names its run too.
+    stay.activePlan = connectorRun(db, hub, 90);
+    const active = randomUUID();
+    db.prepare('INSERT INTO connector_runs (id, account_id, project_id, plan, created, started) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(active, account, project, JSON.stringify({ task: 'Read run ' + stay.activePlan }), ago(0), ago(0));
+    db.prepare("INSERT INTO connector_run_leases VALUES (?, 'player:lark', '{}', ?, NULL)").run(active, Date.now());
     const terminal = terminalMatch();
     saveMatch(db, terminal);
     db.prepare("INSERT INTO conversations VALUES ('chat', NULL, 'Imported chat', ?, ?)").run(ago(400), ago(400));
@@ -128,7 +134,7 @@ async function testWhatGoes(root, ok) {
 
     const kept = { memories: count(db, 'memory_entries'), checkpoints: count(db, 'checkpoints') };
     // A recent run, a running one and a copy from another computer are not old runs of this hub at all.
-    assert.deepEqual(keep.countOld(db, 30), { remove: 3, stay: 9 });
+    assert.deepEqual(keep.countOld(db, 30), { remove: 3, stay: 10 });
     keep.setKeep(db, 30);
     assert.deepEqual(await keep.cleanRuns(db), { removed: 3, done: true });
     assert.deepEqual(old.map(id => present(db, id)), [false, false]);
