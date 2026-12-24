@@ -506,7 +506,8 @@ function safeCode(code) {
 // ERR_SQLITE_ERROR says nothing by itself. SQLite's result code and its fixed text for that code name the
 // cause, and hold no path or data. The error's message is never shown.
 function sqliteReason({ errcode, errstr }) {
-  return Number.isInteger(errcode) && /^[a-z0-9 /,'-]{1,60}$/i.test(errstr) ? `SQLite ${errcode} ${errstr}` : undefined;
+  return Number.isInteger(errcode) && typeof errstr === 'string' && /^[a-z0-9 /,'-]{1,60}$/i.test(errstr)
+    ? `SQLite ${errcode} ${errstr}` : undefined;
 }
 
 // An error without a code is named by its type and the first line of spar's own code
