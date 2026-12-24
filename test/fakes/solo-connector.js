@@ -235,6 +235,14 @@ const removeCedar = () => keys.edit('remove', 'anthropic', 'cedar', undefined, k
         assert.equal(limited.attempts.length, 1, 'a player at its limit is not asked again');
         assert.equal(limited.attempts[0].reply, undefined);
       }
+      // Text before the limit is kept, and the cause is still the limit.
+      for (const code of [0, 1]) {
+        live([thread, wrote('Half'), stopped({ code: 'usage_limit', message: 'Stopped' })], code);
+        const limited = await run('codex');
+        assert.deepEqual([limited.status.status, limited.status.cause, limited.result.cause, limited.result.reply, limited.attempts[0].reply],
+          ['error', 'limit', 'limit', 'Half', 'Half'], code + ': ' + JSON.stringify(limited.status));
+        assert.equal(limited.attempts.length, 1);
+      }
       console.log(`${surface}: Codex at its usage limit is a limit, from the code of the error only`);
 
       // A limit that the model check finds is a limit too, and the time it ends is shown.
