@@ -433,6 +433,8 @@ module.exports = function testHub(ok) {
     }
     ok('canonical import preserves CRLF, final lines, split UTF-8, error line numbers and exact source hashes');
 
+    require('./file-ids')(ok, dir);
+
     require('./hub-large-import')(ok, dir, [prefix[0], prefix[1], conversation('Large', 'x'), segment('Large'), message('Large')]);
 
     // Problem details are capped so a huge import cannot grow memory without bound; the rest are counted.
