@@ -283,10 +283,12 @@ const removeCedar = () => keys.edit('remove', 'anthropic', 'cedar', undefined, k
         () => reject(Object.assign(new Error('Stopped'), { partialText: 'Half' }, fields))));
       try {
         timings.silent = 300;
-        for (const fields of [{ usageLimit: true }, { runFailure: 'usage_limit' }, { overage: true }]) {
+        // After a watchdog stop, a known limit is the cause, so the error code is not the watchdog's.
+        for (const [fields, errorCode] of [[{ usageLimit: true }, 'player_failed'], [{ runFailure: 'usage_limit' }, 'usage_limit'],
+          [{ overage: true }, 'paid_overage']]) {
           AGENTS.codex.play = atAbort(fields);
           const quiet = await run('codex');
-          assert.deepEqual([quiet.status.status, quiet.status.cause, quiet.result.reply], ['error', 'limit', 'Half'],
+          assert.deepEqual([quiet.status.status, quiet.status.cause, quiet.status.error_code, quiet.result.reply], ['error', 'limit', errorCode, 'Half'],
             JSON.stringify(fields) + ' ' + JSON.stringify(quiet.status));
         }
         timings.silent = silentWas;
@@ -300,12 +302,6 @@ const removeCedar = () => keys.edit('remove', 'anthropic', 'cedar', undefined, k
         delete hook.stopped;
         assert.deepEqual([paidOut.status.error_code, paidOut.status.cause, paidOut.result.reply], ['paid_overage', 'limit', 'Half'],
           JSON.stringify(paidOut.status));
-        // After a watchdog stop, a known limit is the cause, so the error code is not the watchdog's.
-        timings.silent = 300;
-        AGENTS.codex.play = atAbort({ usageLimit: true });
-        const stopped = await run('codex');
-        assert.notEqual(stopped.status.error_code, 'no_output_timeout', JSON.stringify(stopped.status));
-        timings.silent = silentWas;
         const notice = 'This turn moved onto paid extra usage.';
         AGENTS.codex.play = async () => ({ text: 'Half', cutShort: true, paidStop: notice });
         const overpaid = await run('codex');
@@ -358,6 +354,11 @@ const removeCedar = () => keys.edit('remove', 'anthropic', 'cedar', undefined, k
           JSON.stringify(declined.status) + JSON.stringify(declined.result));
         assert.ok(declined.record.warnings.some(line => line.includes('Declined spruce')), JSON.stringify(declined.record.warnings));
       }
+      // A key that lies across the length limit of the warning is replaced before the cut.
+      live([init, { type: 'result', subtype: 'success', is_error: true, result: 'z'.repeat(482) + ' sk-ant-api03-' + 'Qr7'.repeat(30) }], 0);
+      const keyed = await run('claude');
+      assert.ok(keyed.record.warnings.some(line => line.includes('zzz')), JSON.stringify(keyed.record.warnings));
+      assert.ok(!keyed.record.warnings.join('\n').includes('sk-ant'), JSON.stringify(keyed.record.warnings));
       console.log(`${surface}: an error result is never the solo answer`);
 
       // A limit that the model check finds is a limit too, and the time it ends is shown.

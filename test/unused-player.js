@@ -423,6 +423,24 @@ function errorText(ok, start, sqlite, dir) {
       if (sqlite) assert.equal(savedReply(dir)?.trim(), stream ? kept : saved, label);
     }
   }
+  // The CLI can end with exit 0 all the same. Shown text cannot be taken back, so the exit code and the record
+  // say that it is no answer.
+  for (const stream of [false, true]) {
+    const label = 'an error result with exit 0' + (stream ? ' with --stream' : '');
+    const failed = start(['--solo', 'claude', ...(stream ? ['--stream'] : []), 'Name a boat'], live([init, ...failure]), { history: true });
+    assert.equal(failed.status, 1, label + ': ' + failed.stderr);
+    assert.equal(failed.stdout.trim(), stream ? 'Overloaded' : '', label);
+    if (stream) assert.match(failed.stderr, /not complete/, label);
+    if (!sqlite) continue;
+    const db = require('../lib/hub/store').openHub(dir);
+    try {
+      const row = db.prepare('SELECT * FROM matches ORDER BY rowid DESC LIMIT 1').get();
+      const record = require('../lib/hub/matches').matchDetails(db, row, -1, 0, false);
+      const attempt = record.turns[0].attempts[0];
+      assert.deepEqual([record.outcome.ended_reason, record.outcome.completed_turns, attempt.reply, Boolean(attempt.error)],
+        ['error', 0, undefined, true], label + ': ' + JSON.stringify(record.outcome));
+    } finally { db.close(); }
+  }
   ok('a failed solo turn saves the newest text of the player, never the text of the error');
 }
 
@@ -590,24 +608,66 @@ function caller(ok, start) {
   ok('--solo takes material from stdin, keeps history off or refuses, and has one documented exit code per cause');
 }
 
-// The stand-in marks that its events are written. Its parent reads them from the pipe right after.
-async function wordsOut(state) {
-  const file = path.join(state, 'live-said');
-  for (let tries = 0; tries < 400 && !fs.existsSync(file); tries++) await new Promise(resolve => setTimeout(resolve, 25));
-  assert.ok(fs.existsSync(file), 'the player wrote its words');
-  await new Promise(resolve => setTimeout(resolve, 100));
+// Waits for what spar itself did, not for a time.
+async function seen(check, what) {
+  for (let tries = 0; tries < 400 && !check(); tries++) await new Promise(resolve => setTimeout(resolve, 25));
+  assert.ok(check(), what);
 }
+
+// Loaded into spar. held: the newest text spar keeps for a stop. full: a write to stdout did not go through at once.
+const marks = `'use strict';
+if (process.argv.includes('--solo')) {
+  const fs = require('fs'), path = require('path');
+  const mark = (name, text) => {
+    const file = path.join(process.env.FAKE_STATE, name);
+    fs.writeFileSync(file + '.new', text);
+    fs.renameSync(file + '.new', file);
+  };
+  const stream = require(${JSON.stringify(path.join(__dirname, '..', 'lib', 'solo-stream'))});
+  const make = stream.soloAnswer;
+  stream.soloAnswer = write => {
+    const answer = make(write), hold = answer.hold;
+    answer.hold = current => { hold(current); mark('held', current); };
+    return answer;
+  };
+  if (process.env.FAKE_NONBLOCKING) {
+    process.stdout._handle?.setBlocking(false);
+    const write = fs.writeSync;
+    fs.writeSync = function (fd, data, at) {
+      try {
+        const done = write.apply(this, arguments);
+        if (fd === 1 && done < data.length - (at || 0)) mark('full', '');
+        return done;
+      } catch (error) {
+        if (fd === 1 && error.code === 'EAGAIN') mark('full', '');
+        throw error;
+      }
+    };
+    const out = process.stdout.write;
+    process.stdout.write = function () {
+      const through = out.apply(this, arguments);
+      if (!through) mark('full', '');
+      return through;
+    };
+  }
+}
+`;
+const heldIs = (state, text) => {
+  try { return fs.readFileSync(path.join(state, 'held'), 'utf8') === text; } catch { return false; }
+};
 
 // The caller ends its whole process group. The player runs in its own group, so spar has to end it.
 async function ended(ok, { env, claudeConfig, work, sqlite }) {
   const spar = path.join(__dirname, '..', 'bin', 'spar.js');
   const events = live([init, says('Half an answer')], { wait: 60_000 });
+  const preload = path.join(work, 'marks.js');
+  fs.writeFileSync(preload, marks);
   for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130]]) {
     for (const flags of [[], ['--stream']]) {
       const state = path.join(work, signal + flags.length);
       fs.mkdirSync(state);
       const hub = path.join(state, 'hub');
-      const child = spawn(process.execPath, [...process.execArgv, spar, '--solo', 'claude', ...flags, 'Name a boat'], {
+      const child = spawn(process.execPath, [...process.execArgv, '--require', preload, spar, '--solo', 'claude', ...flags, 'Name a boat'], {
         cwd: state, detached: true, stdio: ['pipe', 'pipe', 'pipe'], timeout: 30_000,
         env: { ...process.env, ...env, ...events, SPAR_HUB_DIR: hub, FAKE_STATE: state, NO_COLOR: '1', SPAR_MANAGED_PATHS: '',
           CLAUDE_CONFIG_DIR: claudeConfig, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH } });
@@ -621,7 +681,7 @@ async function ended(ok, { env, claudeConfig, work, sqlite }) {
       for (let tries = 0; tries < 400 && !read(); tries++) await new Promise(resolve => setTimeout(resolve, 25));
       const pid = read();
       assert.ok(pid, signal + ': the player started');
-      await wordsOut(state);
+      await seen(() => (flags.length ? printed === 'Half an answer' : heldIs(state, 'Half an answer')), signal + ': spar read the words');
       process.kill(-child.pid, signal);
       assert.deepEqual(await exit, [code, null], signal);
       const running = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -645,7 +705,7 @@ async function ended(ok, { env, claudeConfig, work, sqlite }) {
   // The stop switch, without --stream: nothing was printed yet, and the text comes out once.
   const state = path.join(work, 'stop-switch'), hub = path.join(state, 'hub'), stop = path.join(env.HOME, '.spar', 'STOP');
   fs.mkdirSync(state);
-  const child = spawn(process.execPath, [...process.execArgv, spar, '--solo', 'claude', 'Name a boat'], {
+  const child = spawn(process.execPath, [...process.execArgv, '--require', preload, spar, '--solo', 'claude', 'Name a boat'], {
     cwd: state, stdio: ['pipe', 'pipe', 'pipe'], timeout: 30_000,
     env: { ...process.env, ...env, ...events, SPAR_HUB_DIR: hub, FAKE_STATE: state, NO_COLOR: '1', SPAR_MANAGED_PATHS: '',
       CLAUDE_CONFIG_DIR: claudeConfig, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH } });
@@ -656,7 +716,7 @@ async function ended(ok, { env, claudeConfig, work, sqlite }) {
   const exit = new Promise(resolve => child.on('close', resolve));
   try {
     for (let tries = 0; tries < 400 && !fs.existsSync(path.join(state, 'live-pid')); tries++) await new Promise(resolve => setTimeout(resolve, 25));
-    await wordsOut(state);
+    await seen(() => heldIs(state, 'Half an answer'), 'spar read the words');
     fs.writeFileSync(stop, JSON.stringify({ when: new Date().toISOString(), reason: 'test' }), { mode: 0o600 });
     assert.notEqual(await exit, 0);
   } finally { fs.rmSync(stop, { force: true }); }
@@ -671,18 +731,17 @@ async function ended(ok, { env, claudeConfig, work, sqlite }) {
   ok('the stop switch ends a solo player without --stream, and its text is printed once');
 
   // An interrupt right after an error result, before the player has ended, does not print the error.
-  // A long answer on a full pipe is printed whole. The preload makes the pipe non-blocking, as it is on Linux.
-  const long = 'Blue boat '.repeat(10_000).trim(), preload = path.join(work, 'nonblocking.js');
-  fs.writeFileSync(preload, "if (process.argv.includes('--solo')) process.stdout._handle?.setBlocking(false);\n");
-  for (const [name, said, expected] of [['an error result', [says('Overloaded'), broke('Overloaded')], ''],
-    ['text and an error result', [says('Half'), says('Overloaded'), broke('Overloaded')], 'Half\n'],
-    ['a long answer', [says(long)], long + '\n']]) {
+  // A long answer on a full pipe is printed whole. The pipe is made non-blocking, as it is on Linux.
+  const long = 'Blue boat '.repeat(10_000).trim();
+  for (const [name, said, held, expected] of [['an error result', [says('Overloaded'), broke('Overloaded')], '', ''],
+    ['text and an error result', [says('Half'), says('Overloaded'), broke('Overloaded')], 'Half', 'Half\n'],
+    ['a long answer', [says(long)], long, long + '\n']]) {
     const folder = path.join(work, name.replaceAll(' ', '-'));
     fs.mkdirSync(folder);
     const player = spawn(process.execPath, ['--require', preload, spar, '--solo', 'claude', '--no-history', 'Name a boat'], {
       cwd: folder, stdio: ['pipe', 'pipe', 'pipe'], timeout: 30_000,
       env: { ...process.env, ...env, ...live([init, ...said], { wait: 60_000 }), SPAR_HUB_DIR: path.join(folder, 'hub'), FAKE_STATE: folder,
-        NO_COLOR: '1', SPAR_MANAGED_PATHS: '', CLAUDE_CONFIG_DIR: claudeConfig,
+        NO_COLOR: '1', SPAR_MANAGED_PATHS: '', CLAUDE_CONFIG_DIR: claudeConfig, FAKE_NONBLOCKING: '1',
         PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH } });
     player.stdin.end();
     let out = '', notices = '';
@@ -691,12 +750,15 @@ async function ended(ok, { env, claudeConfig, work, sqlite }) {
     player.stdout.pause();
     player.stderr.on('data', chunk => { notices += chunk; });
     const closed = new Promise(resolve => player.on('close', resolve));
-    await wordsOut(folder);
-    await new Promise(resolve => setTimeout(resolve, 400));
+    await seen(() => heldIs(folder, held), name + ': spar read the words');
     player.kill('SIGINT');
-    await new Promise(resolve => setTimeout(resolve, 500)); // nobody reads yet, so a long text fills the pipe
+    // Nobody reads until a write did not go through, so a long text has filled the pipe.
+    const full = () => fs.existsSync(path.join(folder, 'full'));
+    if (expected.length > 1000) await seen(() => full() || player.exitCode !== null, name + ': the player ended or filled the pipe');
+    const tested = expected.length <= 1000 || full();
     player.stdout.resume();
     await closed;
+    assert.ok(tested, name + ': not tested, the pipe was never full');
     assert.ok(out === expected, `${name}: ${out.length} characters, ${JSON.stringify(out.slice(-60))}\n${notices.slice(-600)}`);
   }
   ok('an interrupt prints no error text, and a long answer is not cut on a full pipe');

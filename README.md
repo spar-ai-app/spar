@@ -104,6 +104,8 @@ A program can start `spar --solo`, write material to stdin, read the answer from
 | `44` | `--no-history` cannot be kept for this player; nothing was sent |
 | `1` | everything else, also a limit or sign-in problem that the player reports only as text |
 
+The text on stdout is an answer only with exit code 0. With `--stream`, shown text cannot be taken back, also when it turns out to be an error message; without it, the text of an error result never reaches stdout, and in both cases the turn is saved as failed, without that error text as its reply.
+
 A signal ends spar with 128 plus its number, such as 143 for SIGTERM. Matches without `--solo` keep their exit codes.
 
 To choose subscription models, use `spar --players 'claude:<model>,codex:<model>' "Review this"` or pass the same IDs in the connector's `players` array. Replace each `<model>` with a name your CLI accepts. Named accounts use `codex@work:<model>` or `claude@work:<model>`. For Gemini, use `gemini:<model>` or `agy:<model>`. Existing Gemini API catalog names and `gemini:<model>@<alias>` stay on the API budget. Use `agy:<model>` to select the subscription for a catalog name.
