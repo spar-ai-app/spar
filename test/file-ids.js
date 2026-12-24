@@ -17,6 +17,7 @@ const real = file => {
 };
 
 // ids: path -> [the ID by name, the ID of an open descriptor]. Bigint stats get it exactly, others rounded.
+// An array of IDs by name is handed out one stat at a time, the last one from then on: a file swapped mid-way.
 function withIds(ids, work) {
   const table = new Map([...ids].map(([file, both]) => [real(file), both]));
   const opened = new Map();
@@ -31,13 +32,30 @@ function withIds(ids, work) {
     return fd;
   };
   for (const name of ['statSync', 'lstatSync']) {
-    fs[name] = (file, options) => set(saved[name](file, options), typeof file === 'string' ? table.get(real(file))?.[0] : undefined, options);
+    fs[name] = (file, options) => {
+      const byName = typeof file === 'string' ? table.get(real(file))?.[0] : undefined;
+      const id = Array.isArray(byName) ? (byName.length > 1 ? byName.shift() : byName[0]) : byName;
+      return set(saved[name](file, options), id, options);
+    };
   }
   fs.fstatSync = (fd, options) => set(saved.fstatSync(fd, options), opened.get(fd)?.[1], options);
   try { return work(); }
   finally { Object.assign(fs, saved); }
 }
 const same = id => [id, id];
+
+// Runs work with this home folder. A variable that was unset before is deleted, not set to "undefined".
+function withHome(home, work) {
+  const saved = ['HOME', 'USERPROFILE'].map(key => [key, process.env[key]]);
+  for (const [key] of saved) process.env[key] = home;
+  try { return work(); }
+  finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
 
 module.exports = function testFileIds(ok, dir) {
   assert.equal(Number(ONE), Number(NEXT), 'the two IDs round to one number');
@@ -75,13 +93,11 @@ module.exports = function testFileIds(ok, dir) {
     fs.mkdirSync(path.join(home, '.spar'), { recursive: true });
     const file = path.join(home, '.spar', 'STOP');
     fs.writeFileSync(file, JSON.stringify({ when: '2026-12-01T00:00:00.000Z', reason: 'made up' }));
-    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
-    Object.assign(process.env, { HOME: home, USERPROFILE: home });
-    try {
+    withHome(home, () => {
       const { state } = require('../lib/stop');
       assert.equal(withIds(new Map([[file, same(ONE)]]), state).reason, 'made up');
       assert.equal(withIds(new Map([[file, [ONE, NEXT]]]), state).reason, 'stop record unavailable');
-    } finally { Object.assign(process.env, saved); }
+    });
   });
 
   check('an image or project file swapped for a neighbouring one is left out', () => {
@@ -118,14 +134,35 @@ module.exports = function testFileIds(ok, dir) {
     const file = path.join(folder, 'audit.jsonl');
     const line = event => JSON.stringify({ event }) + '\n';
     fs.writeFileSync(file, line('first'), { mode: 0o600 });
-    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
-    Object.assign(process.env, { HOME: home, USERPROFILE: home });
-    try {
+    withHome(home, () => {
       const read = require('../lib/remote/state').storage().auditReader();
       assert.deepEqual(withIds(new Map([[file, same(ONE)]]), read), []);
       fs.writeFileSync(file, line('other') + line('third'));
       assert.deepEqual(withIds(new Map([[file, same(NEXT)]]), read).map(entry => entry.event), ['other', 'third']);
-    } finally { Object.assign(process.env, saved); }
+    });
+  });
+
+  // IDs far apart and exact as numbers: only the swap between two stats of one name is at work here.
+  check('an image swapped between two stats of its name is left out', () => {
+    const { firstImage } = require('../lib/image');
+    const folder = path.join(root, 'swapped-image');
+    fs.mkdirSync(folder);
+    const image = path.join(folder, 'made-up.png');
+    fs.copyFileSync(path.join(root, 'scan', 'made-up.png'), image);
+    assert.equal(withIds(new Map([[image, [[1001n, 2002n], 2002n]]]), () => firstImage(folder)), undefined);
+  });
+
+  check('a project file swapped between two stats of its name is left out', () => {
+    const { readMatchFile } = require('../lib/hub/artifacts');
+    const note = path.join(root, 'swapped-note.txt');
+    fs.writeFileSync(note, 'made up');
+    assert.equal(withIds(new Map([[note, [[2002n, 1001n], 1001n]]]), () => readMatchFile(root, 'swapped-note.txt', true)), null);
+  });
+
+  check('a project file too large to keep is reported with a size that is a number', () => {
+    const { readMatchFile } = require('../lib/hub/artifacts');
+    fs.writeFileSync(path.join(root, 'large.bin'), Buffer.alloc(3 * 1024 * 1024));
+    assert.equal(readMatchFile(root, 'large.bin', false).size, 3 * 1024 * 1024);
   });
 
   if (failures.length) throw new Error(`${failures.length} file ID case(s) failed:\n\n${failures.join('\n\n')}`);
