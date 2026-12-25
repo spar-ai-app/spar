@@ -297,7 +297,7 @@ function inventory(transform = source => source) {
   other('hub/sync-download', 'spawnSync:file', 'file attributes');
   other('hub/sync-keystore', "spawnSync:file spawnSync:file spawnSync:'/usr/bin/security' spawnSync:'/usr/bin/fdesetup' spawnSync:path.join(root", 'OS keystore and disk encryption checks');
   other('hub/sync', 'spawnSync:process.execPath fork:__filename', 'Node sync workers');
-  other('output-watch', 'spawn:tail', 'GNU tail on Linux, with an empty environment');
+  other('output-watch', 'spawn:python spawn:tail', 'Python or GNU tail watching stdout on Linux, with an empty environment');
   other('reset-time', "run:'/bin/date'", 'the clock of the computer, with an environment of two time settings');
   other('players', 'spawnSync:file', 'System32 ACL utilities with an explicit minimal environment');
   other('ct6c/owner', 'spawnSync:command', 'CT-6c launcher through sudo; env is a fixed PATH and the root launcher builds the player env from nothing');

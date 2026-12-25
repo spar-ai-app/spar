@@ -37,6 +37,7 @@ module.exports = async function testUnusedPlayer(ok, run, { sqlite, code, claude
     alone(ok, start, { home, work, sqlite });
     streaming(ok, start, sqlite, env.SPAR_HUB_DIR);
     caller(ok, start);
+    await require('./output-watch')(ok, work);
     await closed(ok, start, { env, claudeConfig, work });
     if (process.platform !== 'win32') await ended(ok, { env, claudeConfig, work, sqlite });
   } finally {
@@ -794,6 +795,8 @@ async function closed(ok, start, { env, claudeConfig, work }) {
       if (shell) child.stdout.resume();
       else child.stdout.once('data', () => child.stdout.destroy());
       const status = await new Promise(resolve => child.on('exit', resolve));
+      if (shell) assert.ok(fs.existsSync(path.join(state, 'status')),
+        name + ': spar did not end after the reader of the pipe was gone, so the shell was killed and wrote no status');
       assert.equal(shell ? Number(fs.readFileSync(path.join(state, 'status'), 'utf8')) : status, 1, name);
       const pid = Number(fs.readFileSync(path.join(state, 'live-pid'), 'utf8'));
       const running = () => { try { process.kill(pid, 0); return true; } catch { return false; } };

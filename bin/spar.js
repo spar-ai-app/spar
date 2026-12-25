@@ -1538,7 +1538,7 @@ async function matchWithHistory(o, task, piped) {
       if (!interrupted) interrupt(1, new Error('The output was closed, so the player was stopped.'));
     };
     process.stdout.on('error', closed);
-    unwatchOutput = require('../lib/output-watch').watchOutput(closed);
+    unwatchOutput = require('../lib/output-watch').watchOutput(closed, { warn: line => ui.say(c.dim('  ' + line)) });
   }
   if (o.code) o.codeTurn = {};
   const cleanupFailed = ({ message, brief }) => {

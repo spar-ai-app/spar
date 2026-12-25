@@ -58,7 +58,7 @@ A match or run whose recall is too slow starts without it and says so. A thread 
 - Stored history still masks credentials, as for every match, so a masked secret is the one place where the record differs from stdout.
 - lib/solo-result.js names why an answer is not complete, from error codes and flags only. The terminal turns the cause into an exit code (README), the connector returns it as `cause` on a run and on a refusal. Connector runs are always recorded, so the cause `history` exists in the terminal only.
 - `--no-history` passes `--no-session-persistence` to Claude and `--ephemeral` to Codex. The CLI's help is read first, and a player without such an option, such as Gemini, is refused before anything is sent.
-- lib/output-watch.js notices a closed pipe while the player is silent. Every 200 ms it writes nothing to stdout, which fails on a closed socket and on a closed macOS pipe. On Linux, GNU tail watches the pipe. Windows, and Linux without GNU tail, notice it at the next write. Next change: a Windows watch, which needs a native call.
+- lib/output-watch.js notices a closed pipe while the player is silent. Every 200 ms it writes nothing to stdout, which fails on a closed socket and on a closed macOS pipe. On Linux a pipe accepts that empty write, so a few lines of Python poll the pipe and report POLLERR (no reader left) on a pipe of their own; without Python, GNU tail does it and only its SIGPIPE counts. Time, a failed helper or an unclear exit never stop a turn. If neither can watch, spar says so in one line and notices at the next write, as it always does on Windows. Next change: a Windows watch, which needs a native call.
 
 ### Review checks
 

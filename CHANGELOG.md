@@ -70,7 +70,7 @@
 - A player that gets no turn no longer stops a match or a connector relay with its sign-in, limit, model, version or missing program. One line says it was not checked.
 - `spar plan` checks the model of the planner only.
 - `spar --solo <player[:model]>` asks one player alone, with exit code 0 only for a complete answer. The record says nobody checked it.
-- `--solo --stream` prints the answer to stdout as it comes, and nothing else. On macOS and Linux, closing the pipe stops even a silent player.
+- `--solo --stream` prints the answer to stdout as it comes, and nothing else. On macOS and Linux, closing the pipe stops even a silent player (on Linux this needs Python 3 or GNU tail; without them spar says so and stops it at its next write).
 - `spar_run` and `spar_plan_run` take `solo: true` with one named player.
 - `spar runs keep <days>` removes connector runs that ended longer ago, in the background and at most once a day. The default stays forever, and `spar runs status` shows the setting. Nothing is cleaned up while hub sync with another computer is set up.
 - A code match started in a subfolder runs Claude where the test command was found, so the command works there. Without a Claude player that edits the folder, the match says that `--test-command` is not used.
