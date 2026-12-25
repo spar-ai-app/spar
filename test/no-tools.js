@@ -415,9 +415,16 @@ async function connector(env, use) {
     child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
   });
   const tool = async (name, args) => {
-    const { result } = await request('tools/call', { name: 'spar_' + name, arguments: args });
-    const text = result.content[0].text;
-    return result.isError ? { error: text } : JSON.parse(text);
+    const until = Date.now() + 60000;
+    for (;;) {
+      const { result } = await request('tools/call', { name: 'spar_' + name, arguments: args });
+      const text = result.content[0].text;
+      // Safe to ask again: the front answers this itself, so no worker saw the call and nothing ran.
+      if (!result.isError || text !== 'spar is upgrading your history, try again in a minute.' || Date.now() + 500 >= until) {
+        return result.isError ? { error: text } : JSON.parse(text);
+      }
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
   };
   const record = id => JSON.parse(db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(id).raw_json);
   try {
