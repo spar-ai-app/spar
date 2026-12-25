@@ -106,7 +106,7 @@ A program can start `spar --solo`, write material to stdin, read the answer from
 
 The text on stdout is an answer only with exit code 0. With `--stream`, shown text cannot be taken back, also when it turns out to be an error message; without it, the text of an error result never reaches stdout, and in both cases the turn is saved as failed, without that error text as its reply.
 
-When whatever reads stdout goes away, spar stops the player. On Linux it needs Python 3 or GNU tail to see that while the player is silent; without them it says so in one line and stops the player at its next write. Windows always stops it at the next write.
+When whatever reads stdout goes away, spar stops the player. On Linux it needs `python3` to see that while the player is silent; without it, spar says so in one line and the next write notices it. A named pipe that spar's own shell opened for reading and writing is never seen as closed. Windows always stops it at the next write.
 
 A signal ends spar with 128 plus its number, such as 143 for SIGTERM. Matches without `--solo` keep their exit codes.
 

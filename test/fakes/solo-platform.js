@@ -1,10 +1,16 @@
 'use strict';
 // Loaded with --require. Stands in for another system in the spar process only, not in the players it starts.
 // SOLO_PLATFORM: the platform to report. SOLO_CLOSED: the error code a closed pipe gives at the first write.
+// SOLO_NO_PYTHON: the output watch sees a Linux pipe and finds no Python.
 const path = require('node:path');
 
 if (path.basename(process.argv[1] || '') === 'spar.js') {
   if (process.env.SOLO_PLATFORM) Object.defineProperty(process, 'platform', { value: process.env.SOLO_PLATFORM });
+  if (process.env.SOLO_NO_PYTHON) {
+    const watch = require('../../lib/output-watch'), real = watch.watchOutput;
+    watch.watchOutput = (closed, options) => real(closed, { ...options, platform: 'linux',
+      stat: { isFIFO: () => true, isSocket: () => false }, pythons: [] });
+  }
   if (process.env.SOLO_CLOSED) {
     process.stdout.write = () => {
       setImmediate(() => process.stdout.emit('error', Object.assign(new Error('closed'), { code: process.env.SOLO_CLOSED })));
