@@ -920,3 +920,56 @@ test('without the option, claude, codex and gemini are launched as before, termi
     if (process.env.RECORD_LAUNCHES) return fs.writeFileSync(file, JSON.stringify(seen, null, 1) + '\n');
     assert.deepEqual(seen, JSON.parse(fs.readFileSync(file, 'utf8')));
   });
+
+// Main plays a ChatGPT turn that could not search a second time. A turn with no tools has no search to lose.
+test('codex: a turn with no tools is played once, locked, also when Codex says it cannot search', launches, () => {
+  const hostOff = cItem({ type: 'error', message: 'Code Mode is unavailable because code-mode host is disabled.' });
+  const result = run(['--no-tools', '--solo', 'codex', 'Name a tree'], { env: codexLive(cStart, cTurn, hostOff, cText('Oak'), cDone) });
+  assert.equal(result.status, 0, result.out);
+  assert.equal(argsOf(result.dir, 'codex').length, 1, result.out);
+  assert.ok(included(argsOf(result.dir, 'codex')[0], recipes.codex.lockdownArgs(false)));
+  assert.doesNotMatch(result.out, /without web search/);
+});
+
+test('codex: a locked turn that fails for want of search is not played again', async () => {
+  const codex = Object.create(require('../lib/agents').AGENTS.codex);
+  const runs = [];
+  codex.runTurn = async options => {
+    runs.push(options);
+    throw Object.assign(new Error('no search'), { webUnavailable: true });
+  };
+  await assert.rejects(codex.play({ web: true, connector: true, chat: true, noTools: true, prompt: 'x', usage: {} }));
+  assert.equal(runs.length, 1);
+  assert.ok(runs[0].noTools && runs[0].connector);
+});
+
+// Where Windows refuses the link, the turn gets a private copy of the sign-in. It has to come back.
+const signIn = n => JSON.stringify({ tokens: { account_id: 'owner', access_token: 'access-' + n, refresh_token: 'refresh-' + n } });
+for (const [what, live, stops] of [
+  ['ends clean', { events: [cStart, cTurn, cText('Oak'), cDone] }, false],
+  ['is ended for a tool call', { events: [cStart, cTurn, { type: 'item.started', item: { type: 'command_execution', command: 'ls' } }], wait: 20000 }, true],
+  ['is ended for a refused call on stderr', { events: [cStart, cTurn], stderr: 'ERROR codex_core::tools::router: error=code-mode host is disabled', wait: 20000 }, true],
+]) {
+  test('codex: the private sign-in copy is given back when a turn with no tools ' + what, launches, () => {
+    const account = fs.mkdtempSync(path.join(root, 'account-'));
+    fs.writeFileSync(path.join(account, 'auth.json'), signIn(1), { mode: 0o600 });
+    const result = run(['--no-tools', '--solo', 'codex', 'Name a tree'], { env: { CODEX_HOME: account,
+      NODE_OPTIONS: '--require ' + JSON.stringify(path.join(__dirname, 'fakes', 'refused-link.js')),
+      FAKE_CODEX_REFRESH: signIn(2), FAKE_LIVE: JSON.stringify(live) } });
+    assert.equal(result.status === 0, !stops, result.out);
+    assert.equal(fs.readFileSync(path.join(result.dir, 'turn-auth.log'), 'utf8').trim(), 'copy', result.out);
+    assert.equal(fs.readFileSync(path.join(account, 'auth.json'), 'utf8'), signIn(2));
+    assert.ok(!fs.existsSync(fs.readFileSync(path.join(result.dir, 'copied'), 'utf8')), 'the copy is deleted');
+    assert.deepEqual(fs.readdirSync(account), ['auth.json']);
+  });
+}
+
+test('codex: a refused turn with no tools makes no sign-in copy', launches, () => {
+  setPasses([]);
+  try {
+    const result = run(['--no-tools', '--solo', 'codex', 'Name a tree'],
+      { env: { NODE_OPTIONS: '--require ' + JSON.stringify(path.join(__dirname, 'fakes', 'refused-link.js')) } });
+    assert.equal(result.status, 42, result.out);
+    assert.ok(!fs.existsSync(path.join(result.dir, 'copied')));
+  } finally { setPasses(); }
+});

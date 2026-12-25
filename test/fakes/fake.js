@@ -152,6 +152,12 @@ process.stdin.on('end', async () => {
     const live = JSON.parse(process.env.FAKE_LIVE);
     const pause = require('node:timers/promises').setTimeout;
     fs.writeFileSync(path.join(state, 'live-pid'), String(process.pid));
+    // FAKE_CODEX_REFRESH: Codex saves a refreshed sign-in during the turn. turn-auth.log says what it had.
+    if (process.env.FAKE_CODEX_REFRESH && who === 'codex') {
+      const auth = path.join(process.env.CODEX_HOME, 'auth.json');
+      fs.appendFileSync(path.join(state, 'turn-auth.log'), (fs.lstatSync(auth).isFile() ? 'copy' : 'link') + '\n');
+      fs.writeFileSync(auth, process.env.FAKE_CODEX_REFRESH);
+    }
     const write = async events => {
       for (const event of events) { fs.writeSync(1, (typeof event === 'string' ? event : JSON.stringify(event)) + '\n'); await pause(30); }
     };
