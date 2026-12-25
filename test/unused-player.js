@@ -644,7 +644,25 @@ if (process.argv.includes('--solo')) {
   if (process.env.FAKE_NONBLOCKING) {
     process.stdout._handle?.setBlocking(false);
     const write = fs.writeSync;
+    // Linux buffers more than the long answer, so the channel is filled first. Down to single bytes,
+    // because small writes can still fit where large ones are refused. The filler never marks full.
+    let filled = 0, topped = false;
+    const fill = () => {
+      if (!process.env.FAKE_FILL) return;
+      const bytes = Buffer.alloc(65536, '#');
+      for (let size = bytes.length; size;) {
+        try { filled += write(1, bytes, 0, size); }
+        catch (error) { if (error.code !== 'EAGAIN') throw error; size >>= 1; }
+      }
+      mark('filler', String(filled));
+    };
+    fill();
+    // The parent buffers some even while paused, so what that freed is filled again before spar's first write.
+    const top = () => { if (!topped) { topped = true; fill(); } };
     fs.writeSync = function (fd, data, at) {
+      // The closed-pipe watch writes nothing on a timer. That is no answer, so it neither tops up nor marks full.
+      if (fd === 1 && !data.length) return write.apply(this, arguments);
+      if (fd === 1) top();
       try {
         const done = write.apply(this, arguments);
         if (fd === 1 && done < data.length - (at || 0)) mark('full', '');
@@ -657,6 +675,7 @@ if (process.argv.includes('--solo')) {
     // A stream also says false for a large text that goes out whole. Only what it still holds counts.
     const out = process.stdout.write;
     process.stdout.write = function () {
+      top();
       const through = out.apply(this, arguments);
       if (process.stdout.writableLength > 0) mark('full', '');
       return through;
@@ -762,6 +781,7 @@ async function ended(ok, { env, claudeConfig, work, sqlite }) {
       cwd: folder, stdio: ['pipe', 'pipe', 'pipe'], timeout: 30_000,
       env: { ...process.env, ...env, ...live([init, ...said], { wait: 60_000 }), SPAR_HUB_DIR: path.join(folder, 'hub'), FAKE_STATE: folder,
         NO_COLOR: '1', SPAR_MANAGED_PATHS: '', CLAUDE_CONFIG_DIR: claudeConfig, FAKE_NONBLOCKING: '1',
+        FAKE_FILL: expected.length > 1000 ? '1' : '',
         PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH } });
     player.stdin.end();
     let out = '', notices = '';
@@ -779,7 +799,10 @@ async function ended(ok, { env, claudeConfig, work, sqlite }) {
     player.stdout.resume();
     await closed;
     assert.ok(tested, name + ': not tested, the pipe was never full');
-    assert.ok(out === expected, `${name}: ${out.length} characters, ${JSON.stringify(out.slice(-60))}\n${notices.slice(-600)}`);
+    const filled = expected.length > 1000 ? Number(fs.readFileSync(path.join(folder, 'filler'), 'utf8')) : 0;
+    assert.ok(out.slice(0, filled) === '#'.repeat(filled), name + ': the filler came first, whole');
+    const answer = out.slice(filled);
+    assert.ok(answer === expected, `${name}: ${answer.length} characters, ${JSON.stringify(answer.slice(-60))}\n${notices.slice(-600)}`);
   }
   ok('an interrupt prints no error text, and a long answer is not cut on a full pipe');
 }
