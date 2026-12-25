@@ -18,8 +18,7 @@ module.exports = async function checkSameAccount(ok, run, hasSqlite) {
   // Outside the temp folders, where a code match refuses a HOME.
   const home = fs.mkdtempSync(path.join(__dirname, '.home-same-'));
   const env = { HOME: home, USERPROFILE: home, SPAR_HUB_DIR: path.join(home, 'hub') };
-  for (const name of ['.spar', '.spar/profiles', '.spar/profiles/claude-work']) fs.mkdirSync(path.join(home, name), { mode: 0o700 });
-  if (process.platform === 'win32') require('../lib/players').privateWindowsStorage(path.join(home, '.spar', 'profiles', 'claude-work'));
+  for (const name of ['.spar', '.spar/profiles', '.spar/profiles/claude-work']) require('./private-folder')(path.join(home, name));
   const opus = 'claude@work:claude-opus-5-6', fable = 'claude@work:claude-fable-5-2';
   const pair = opus + ',' + fable;
   const modelsPlayed = result => result.log.trim().split('\n').map(line => JSON.parse(line.slice(line.indexOf(' ') + 1)))

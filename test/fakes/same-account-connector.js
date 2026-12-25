@@ -15,11 +15,8 @@ Object.assign(process.env, { HOME: root, USERPROFILE: root, FAKE_STATE: root, SP
   SPAR_ERROR_LOG: path.join(root, 'mcp-errors.log'), SPAR_TEST_DISABLE_API_KEYCHAIN: '1', SPAR_MANAGED_PATHS: '',
   PATH: path.join(__dirname, 'bin') + path.delimiter + process.env.PATH });
 for (const name of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME']) delete process.env[name];
-for (const name of ['.spar', '.spar/profiles', '.spar/profiles/claude-work']) {
-  fs.mkdirSync(path.join(root, name), { mode: 0o700 });
-}
 require('./local-connector-stubs');
-if (process.platform === 'win32') require('../../lib/players').privateWindowsStorage(path.join(root, '.spar', 'profiles', 'claude-work'));
+for (const name of ['.spar', '.spar/profiles', '.spar/profiles/claude-work']) require('../private-folder')(path.join(root, name));
 const { AGENTS } = require('../../lib/agents');
 const calls = [];
 let held;
