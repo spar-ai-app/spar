@@ -21,6 +21,9 @@ const upgradingText = 'spar is upgrading your history, try again in a minute.';
 const gate = name => `{ const sleeper = new Int32Array(new SharedArrayBuffer(4));
   while (!require('node:fs').existsSync(process.env.FIXTURE_GATE + '.${name}')) Atomics.wait(sleeper, 0, 0, 20); }`;
 
+// A file of the made-up install that nothing reads before the fixture tool below does.
+const lateFile = text => `module.exports = '${text}'; if (require.main === module) console.log(module.exports);\n`;
+
 const fixtureTools = `'use strict';
 const fs = require('node:fs');
 const schema = { type: 'object', properties: {}, required: [], additionalProperties: false };
@@ -35,6 +38,12 @@ module.exports = (tools, stops) => {
     return { pid: process.pid };
   } });
   tools.set('spar_fixture_pid', { description: 'Worker pid.', inputSchema: schema, run: () => ({ pid: process.pid }) });
+  // A file loaded only now, and a process started only now by its path.
+  tools.set('spar_fixture_late', { description: 'Load late.', inputSchema: schema, run: () => ({
+    loaded: require('./fixture-late'),
+    child: require('node:child_process').spawnSync(process.execPath, [require('node:path').join(__dirname, 'fixture-late.js')],
+      { encoding: 'utf8', windowsHide: true }).stdout.trim()
+  }) });
   // A tool that writes: each run adds a line, then waits, so that it is under way while things change.
   tools.set('spar_fixture_write', { description: 'Write once.', inputSchema: schema, run: () => {
     fs.appendFileSync(process.env.FIXTURE_GATE + '.written', process.pid + '\\n');
@@ -71,6 +80,7 @@ function makeInstall() {
     .find(line => line.includes('available.set(imageToolName, imageTool('))?.trim();
   assert.ok(hook);
   fs.writeFileSync(path.join(install, 'lib', 'hub', 'fixture-tools.js'), fixtureTools);
+  fs.writeFileSync(path.join(install, 'lib', 'hub', 'fixture-late.js'), lateFile('first'));
   edit('lib/hub/mcp.js', before => "const fixtureTools = require('./fixture-tools');\n" +
     before.replace(hook, hook + ' fixtureTools(available, stops);'));
   return { root, install, edit };
@@ -306,6 +316,48 @@ async function runBegunDuringUpgrade(ok) {
   ok('a run begun while the new version upgrades keeps the old worker until it ends');
 }
 
+// A new version changes the data's version and cannot start. The old worker goes on with its own files,
+// also with those it loads, and the processes it starts, only after the install.
+async function oldWorkerKeepsItsFiles(ok) {
+  await withMcp({}, async ({ connect, edit, install, version }) => {
+    const session = connect();
+    await session.hello();
+    const old = await session.pid();
+    nextSchema(edit, { hold: '' });
+    atStart(edit, "throw new Error('made-up failure');");
+    fs.writeFileSync(path.join(install, 'lib', 'hub', 'fixture-late.js'), lateFile('second'));
+    for (let i = 0; i < 2; i++) assert.equal(await session.pid(), old);
+    assert.match(session.stderr, /did not start, so the running one stays in use/);
+    assert.deepEqual(await session.call('spar_fixture_late'), { loaded: 'first', child: 'first' });
+    const found = await session.text(session.tool('spar_search_history', { query: 'quokka' }));
+    assert.match(found, /^\{/);
+    assert.deepEqual(JSON.parse(found).items, []);
+    assert.equal(version(), schemaVersion);
+    session.answeredOnce();
+    await session.close();
+  });
+  ok('while an update cannot start, the old worker loads and starts only its own files, searches included');
+}
+
+// No folder for the copy: the server starts from the install, as before, and that is said once.
+async function noCopyPossible(ok) {
+  const prepare = ({ root }) => {
+    fs.mkdirSync(path.join(root, '.spar'), { mode: 0o700 });
+    fs.writeFileSync(path.join(root, '.spar', 'worker-code'), 'a plain file');
+  };
+  await withMcp({ prepare }, async ({ connect, edit }) => {
+    const session = connect();
+    assert.ok((await session.hello()).result, session.stderr);
+    const old = await session.pid();
+    edit('lib/hub/lines.js', before => before + '// an update\n');
+    await session.until(old);
+    assert.equal(count(session.stderr, /could not copy the installed files/g), 1, session.stderr);
+    session.answeredOnce();
+    await session.close();
+  });
+  ok('without a copy of its files the server starts from the install, and says so once');
+}
+
 async function hangIsStoppedAndTriedAgain(ok) {
   await withMcp({ env: { SPAR_MCP_START_MS: '1500' } }, async ({ connect, read, edit, advance }) => {
     const session = connect();
@@ -407,7 +459,7 @@ async function oldWorkerGoneAndPastTheLimit(ok) {
 
 // The crash restart fails while newer files land: no worker is left, and every request still gets an answer.
 async function restartFailsAsFilesChange(ok) {
-  await withMcp({}, async ({ connect, edit }) => {
+  await withMcp({}, async ({ connect, edit, install }) => {
     const session = connect();
     await session.hello();
     const old = await session.pid();
@@ -415,7 +467,7 @@ async function restartFailsAsFilesChange(ok) {
       const once = process.env.FIXTURE_GATE + '.once';
       if (!fs.existsSync(once)) {
         fs.writeFileSync(once, '');
-        fs.appendFileSync(require('node:path').join(__dirname, 'lines.js'), '// changed meanwhile\\n');
+        fs.appendFileSync(${JSON.stringify(path.join(install, 'lib', 'hub', 'lines.js'))}, '// changed meanwhile\\n');
         throw new Error('made-up failure');
       } }`);
     process.kill(old, 'SIGKILL');
@@ -464,7 +516,9 @@ async function runInRetiredWorker(ok) {
     addAccount(db, 'local', 'Runner');
     db.close();
     fs.mkdirSync(path.join(install, 'test', 'fakes'), { recursive: true });
-    fs.copyFileSync(path.join(source, 'test', 'fakes', 'connector-leases.js'), path.join(install, 'test', 'fakes', 'connector-leases.js'));
+    for (const name of ['connector-leases.js', 'in-copy.js']) {
+      fs.copyFileSync(path.join(source, 'test', 'fakes', name), path.join(install, 'test', 'fakes', name));
+    }
     edit('lib/hub/mcp.js', before => before.replace('count: stops.size',
       "count: require('node:fs').existsSync(process.env.FIXTURE_GATE + '.none') ? 0 : stops.size"));
   };
@@ -1136,7 +1190,11 @@ async function halfInstalledAfterStart(ok) {
     fs.writeFileSync(hold, `if (process.env.SPAR_MCP_WORKER === '1') ${gate('pass')}`);
     const session = connect({ preload: [hold] });
     await delay(1500);
-    fs.writeFileSync(path.join(install, 'lib', 'hub', 'mcp.js'), 'half written {');
+    // The server's own copy too, or it would send its list and the front's would not be needed.
+    const copies = path.join(root, '.spar', 'worker-code');
+    const made = fs.readdirSync(copies).map(name => path.join(copies, name));
+    assert.equal(made.length, 1);
+    for (const folder of [install, ...made]) fs.writeFileSync(path.join(folder, 'lib', 'hub', 'mcp.js'), 'half written {');
     open('pass');
     const { started, listed } = await first(session);
     assert.ok(names(listed)?.length > 20);
@@ -1320,6 +1378,48 @@ async function firstServerNotStarted(ok) {
     await session.close();
   });
   ok('a server that could not be started is tried again, and the connector stays');
+}
+
+// Each way in which a server does not get to run: no pipes, an error at once, or no such process.
+async function failedSpawnLeavesNoCopy(ok) {
+  await withMcp({}, async ({ connect, root, edit, advance }) => {
+    const failing = path.join(root, 'failing.js');
+    fs.writeFileSync(failing, `if (process.env.SPAR_MCP_WORKER !== '1') {
+      const processes = require('node:child_process');
+      const { EventEmitter } = require('node:events');
+      const spawn = processes.spawn;
+      let started = 0;
+      processes.spawn = (file, ...rest) => {
+        const number = ++started;
+        require('node:fs').appendFileSync(process.env.FIXTURE_GATE + '.spawns', '1');
+        if (number === 2) return Object.assign(new EventEmitter(), { kill() {} });
+        if (number === 3) throw new Error('made-up spawn failure');
+        return spawn(number === 4 ? file + '-missing' : file, ...rest);
+      };
+    }`);
+    const spawns = () => fs.readFileSync(path.join(root, 'gate.spawns'), 'utf8').length;
+    const copies = () => fs.readdirSync(path.join(root, '.spar', 'worker-code')).length;
+    const session = connect({ preload: [failing] });
+    await session.hello();
+    const old = await session.pid();
+    edit('lib/hub/lines.js', before => before + '// an update\n');
+    let ahead = 0;
+    for (const number of [2, 3, 4]) {
+      for (let i = 0; i < 20 && spawns() < number; i++) {
+        if (number > 2) advance(ahead += 31_000);
+        assert.equal(await session.pid(), old);
+      }
+      assert.equal(await session.pid(), old);
+      assert.equal(spawns(), number, session.stderr);
+      assert.equal(copies(), 1, `try ${number} left its copy`);
+    }
+    advance(ahead + 600_000);
+    await session.until(old);
+    assert.equal(copies(), 2);
+    session.answeredOnce();
+    await session.close();
+  });
+  ok('a server that could not be started leaves no copy of its files behind');
 }
 
 // A worker from older files says that its failure may pass.
@@ -1511,6 +1611,7 @@ async function refusedWithoutALiveWorker(ok) {
 }
 
 const cases = {
+  oldWorkerKeepsItsFiles, noCopyPossible, failedSpawnLeavesNoCopy,
   refusedWithoutALiveWorker, refusedBehindAWaitingRequest, refusedBeforeOpen, badInitializeWhileUpgrading, errorWithoutAnyList, firstServerNotStarted, olderPassingReport, badInitializeAndPassingFailure, halfInstalledAfterStart, toldAcrossFailures, uncertainLook, refusedBeforeTheDeadline,
   unreportedPassingFailure, frontThatDoesNotRead, machineNames, firstStartDuringUpgrade, lookChangesNothing, firstStartWithoutTheExactList, firstStartExactlyOnce, firstStartRefusals,
   fastStartUnchanged, crashKeepsTheOtherHold, firstWorkerEndsWithOutputHeld, crashWording,
@@ -1523,3 +1624,11 @@ module.exports = async function testMcpUpgrade(ok = console.log) {
   for (const run of Object.values(cases)) await run(ok);
 };
 module.exports.cases = cases;
+
+// Alone: node test/mcp-upgrade.js [case ...]
+if (require.main === module) {
+  (async () => {
+    const names = process.argv.slice(2);
+    for (const name of names.length ? names : Object.keys(cases)) await cases[name](console.log);
+  })().catch(error => { console.error(error); process.exitCode = 1; });
+}

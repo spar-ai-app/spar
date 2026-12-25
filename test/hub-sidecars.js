@@ -93,14 +93,14 @@ function simulate(dir) {
     if (file === target) {
       calls++;
       if (scenario === 'gone') fs.unlinkSync(file);
-      const replace = scenario === 'churn' || (scenario === 'late' && calls === 2) ||
+      const replace = scenario === 'churn' || scenario === 'swap' || (scenario === 'late' && calls === 2) ||
         (calls === 1 && !['gone', 'same'].includes(scenario));
       if (replace) {
         // Keep the old inode allocated so the replacement always has a distinct identity.
         fs.renameSync(file, file + '.' + calls);
         fs.writeFileSync(file, '');
       }
-      if (scenario === 'gone' || (replace && scenario !== 'success')) return { status: 1, stderr: 'File not found' };
+      if (scenario === 'gone' || (replace && !['success', 'swap'].includes(scenario))) return { status: 1, stderr: 'File not found' };
       wide = !replace && scenario !== 'private';
     }
     const grants = account + ':(F)' + (wide ? '\n Everyone:(R)' : '');
@@ -113,7 +113,7 @@ function simulate(dir) {
   for (const open of [store.openHub, store.openHubReadOnly]) {
     for (const suffix of ['-wal', '-shm']) {
       target = path.join(dir, 'spar.db' + suffix);
-      for (const [mode, count] of Object.entries({ gone: 1, private: 2, same: 1, wide: 2, late: 3, churn: 3, success: 2 })) {
+      for (const [mode, count] of Object.entries({ gone: 1, private: 2, same: 1, wide: 2, late: 3, churn: 3, swap: 3, success: 2 })) {
         scenario = mode;
         calls = 0;
         players.clearWindowsAclCacheForTest();
@@ -122,7 +122,8 @@ function simulate(dir) {
         try {
           if (mode === 'gone' || mode === 'private') attempt();
           else assert.throws(attempt, error => error.code === 'SPAR_PRIVATE_ACL' &&
-            (mode === 'churn' || error.grant?.name === 'Everyone'));
+            (mode === 'churn' ? error.aclReason === 'icacls.exe exit 1' :
+              mode === 'swap' ? error.aclReason === 'file replaced' : error.grant?.name === 'Everyone'));
           assert.equal(calls, count);
         } catch (error) {
           failures.push([open.name, suffix, mode, calls, error.code, error.message.split('\n')[0]]);

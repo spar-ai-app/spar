@@ -238,7 +238,7 @@ async function codeLines(ok) {
     const refused = await code(project(), null, null, pair(async () => {
       throw Object.assign(new Error(HOSTILE), tries++ ? { refusalReason: HOSTILE } : { code: 'local_response' });
     }, ready));
-    cleaned(refused, /Repair the rejected diff once: safeFORGED/, 'repair notice');
+    cleaned(refused, /Repair the rejected draft once: safeFORGED/, 'repair notice');
     cleaned(refused, /Refused local diff: safeFORGED/, 'refused local diff');
 
     const added = '+\tmaple FORGED\u009b ' + 'maple '.repeat(20) + 'end \t';

@@ -11,16 +11,11 @@ const { createHash } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const bin = path.join(__dirname, '..', 'bin', 'spar.js');
-const [major, minor] = process.versions.node.split('.').map(Number);
 
 async function testRemote(ok = console.log, { http = true } = {}) {
-  if (major < 22 || (major === 22 && minor < 5)) {
-    console.log('  Remote tests skipped: Node 22.5 or later is required.');
-    return;
-  }
-  const { openHub, sqlite } = require('../lib/hub/store');
+  const { openHub, sqlite, nodeRequired } = require('../lib/hub/store');
   if (!sqlite()) {
-    console.log('  Remote tests skipped: node:sqlite is unavailable.');
+    console.log(`  Remote tests skipped: ${nodeRequired}`);
     return;
   }
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-remote-test-'));
@@ -225,6 +220,7 @@ async function testRemote(ok = console.log, { http = true } = {}) {
     const continuityModule = require.resolve('../lib/hub/continuity');
     fs.writeFileSync(clockFile, '0');
     fs.writeFileSync(preload, `
+      require(${JSON.stringify(require.resolve('./fakes/in-copy'))});
       const fs = require('node:fs');
       const state = require(${JSON.stringify(stateModule)});
       const storage = state.storage;

@@ -6,13 +6,139 @@ const path = require('node:path');
 const os = require('node:os');
 const dns = require('node:dns').promises;
 const { spawn } = require('node:child_process');
-const { once } = require('node:events');
+const { once, getEventListeners } = require('node:events');
 const local = require('../lib/local-player');
 const keys = require('../lib/api-keys');
 const runs = require('../lib/hub/run-players');
 const fixture = require('./fakes/local-openai-server');
 const secret = 'fixture-blue-lake-only';
 const id = 'local:qwen';
+const { version } = require('../package.json');
+const sentBy = client => `spar/${version} (${client})`;
+
+// The thinking level: what reaches the server and history, and what a server that refuses it gets.
+async function effortTests({ agent, run, options, state }) {
+  const sent = () => state.chats.at(-1);
+  const field = 'reasoning_effort';
+  let provenance = {};
+  await agent.play({ prompt: 'Level', effort: 'high', provenance });
+  assert.equal(sent().reasoning_effort, 'high');
+  assert.equal(provenance.reasoning_effort, 'high');
+  for (const extra of [{}, { effort: 'low', connector: true }]) {
+    provenance = {};
+    await agent.play({ prompt: 'Level', ...extra, provenance });
+    assert(!(field in sent()) && !(field in provenance));
+  }
+  for (const status of [400, 422, 500]) {
+    options.refuseEffort = status;
+    const player = local.makePlayer('qwen'), warnings = [], onWarning = warning => warnings.push(warning);
+    let count = state.chats.length;
+    provenance = {};
+    const reply = await player.play({ prompt: 'Level', effort: 'medium', provenance, onWarning });
+    assert.equal(reply.text, 'Blue Lake Supply');
+    assert.deepEqual(state.chats.slice(count).map(chat => chat.reasoning_effort), ['medium', undefined]);
+    assert.deepEqual(warnings, ["Qwen's server refused effort medium. It answers at the server's own level."]);
+    assert.equal(provenance.reasoning_effort, null);
+    count = state.chats.length;
+    provenance = {};
+    await player.play({ prompt: 'Again', effort: 'high', provenance, onWarning });
+    assert.equal(state.chats.length, count + 1);
+    assert(!(field in sent()));
+    assert.equal(provenance.reasoning_effort, null);
+    assert.equal(warnings.length, 1);
+    delete options.refuseEffort;
+  }
+  // The request sent again without the level gets only what is left of the first limits.
+  const { prefill } = options;
+  Object.assign(options, { refuseEffort: 400, refuseDelay: 350, prefill: 350 });
+  for (const [localLimits, code] of [[{ total: 600 }, 'deadline'], [{ total: 5000, prefill: 600 }, 'local_prefill_timeout']]) {
+    const seen = state.chats.length;
+    await assert.rejects(local.makePlayer('qwen').play({ prompt: 'Level', effort: 'medium', localLimits }), { code });
+    assert.equal(state.chats.length, seen + 2);
+    await state.closed;
+  }
+  delete options.refuseEffort;
+  delete options.refuseDelay;
+  options.prefill = prefill;
+  options.refuseAll = 400;
+  let count = state.chats.length;
+  await assert.rejects(local.makePlayer('qwen').play({ prompt: 'Level', effort: 'medium' }), /HTTP 400/);
+  assert.equal(state.chats.length, count + 2);
+  delete options.refuseAll;
+  const right = options.secret;
+  options.secret = 'different';
+  count = state.requests;
+  await assert.rejects(local.makePlayer('qwen').play({ prompt: 'Level', effort: 'medium' }), /rejected/);
+  assert.equal(state.requests, count + 1);
+  options.secret = right;
+  // --no-history: the replay checks later count this home's matches.
+  await run(['--no-history', '--left', id, '--turns', '1', '--left-effort', 'high', 'Answer']);
+  assert.equal(sent().reasoning_effort, 'high');
+  const posts = state.posts;
+  const refused = await run(['--left', id, '--turns', '1', '--left-effort', 'banana', '--no-history', 'Answer'], '', false);
+  assert.match(refused.err, /takes effort low, medium, high, xhigh or max, not "banana"/);
+  // --solo keeps 2 for a wrong command, and an empty level is as wrong as an unknown one.
+  for (const level of ['banana', '']) {
+    const solo = await run(['--solo', id, '--left-effort', level, '--no-history', 'Answer'], '', false);
+    assert.equal(solo.status, 2, solo.err);
+    assert(solo.err.includes(`takes effort low, medium, high, xhigh or max, not "${level}".`), solo.err);
+  }
+  assert.equal(state.posts, posts);
+}
+
+// The limits of a request sent again without its effort level. A stand-in transport, so each answer and its
+// time are exact.
+async function resendLimits(ok) {
+  const http = require('node:http');
+  const { setTimeout: later } = require('node:timers');
+  const { request } = http, { resolve, read } = keys, { setTimeout: timer } = global;
+  const key = { id: 'gap', alias: 'gap', url: 'http://127.0.0.1:1', model: 'm', displayName: 'Gap', maxMinutes: 15,
+    contextTokens: 1000, auto: false, inputs: { text: true, images: false } };
+  let script, posts, gap, negative;
+  const reply = status => ({ statusCode: status, headers: {}, setEncoding() {}, destroy() {}, async *[Symbol.asyncIterator]() {
+    yield 'data: {"choices":[{"delta":{"content":"Blue"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+  } });
+  http.request = (url, options, answer) => ({
+    setHeader() {},
+    on(_, fail) { options.signal.addEventListener('abort', () => fail(new Error('aborted')), { once: true }); },
+    end() {
+      posts++;
+      const [status, after] = script.shift();
+      later(() => answer(reply(status)), after);
+    },
+  });
+  keys.resolve = () => key;
+  // The queue for the model's one slot lives there.
+  fs.mkdirSync(path.join(os.homedir(), '.spar', 'api-keys'), { recursive: true, mode: 0o700 });
+  // Holds up the second request before it is sent.
+  keys.read = () => {
+    if (posts === 1 && gap) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, gap);
+    return secret;
+  };
+  global.setTimeout = (callback, ms, ...args) => { if (ms < 0) negative.push(ms); return timer(callback, ms, ...args); };
+  const play = (answers, wait, localLimits, signal) => {
+    script = answers; posts = 0; gap = wait; negative = [];
+    return local.makePlayer('gap').play({ prompt: 'Level', effort: 'medium', localLimits, signal });
+  };
+  try {
+    // Busy after the refusal: the request after the wait has its full limits again.
+    assert.equal((await play([[400, 1000], [503, 0], [200, 1000]], 0, { total: 1800, backoff: 10 })).text, 'Blue');
+    assert.equal(posts, 3);
+    // Time between the two requests counts too. Past a limit, nothing is sent and no listener is left behind.
+    for (const [after, localLimits, code] of [[500, { total: 700 }, 'deadline'], [0, { total: 5000, prefill: 300 }, 'local_prefill_timeout']]) {
+      const stop = new AbortController();
+      await assert.rejects(play([[400, after], [200, 0]], 400, localLimits, stop.signal), { code });
+      assert.equal(posts, 1);
+      assert.deepEqual(negative, []);
+      assert.equal(getEventListeners(stop.signal, 'abort').length, 0);
+    }
+  } finally {
+    http.request = request;
+    Object.assign(keys, { resolve, read });
+    global.setTimeout = timer;
+  }
+  ok('a request sent again without its effort level counts the time since the first, and has full limits after a busy server');
+}
 
 async function policy(ok) {
   assert.equal(keys.getProvider('local').billing, 'local');
@@ -290,7 +416,7 @@ function cli(home, args, input = '', success = true, extra = {}) {
         resolve({ out, err, status });
       } catch (error) { reject(error); }
     });
-    child.stdin.end(input);
+    if (!extra.OPEN_STDIN) child.stdin.end(input);
   });
 }
 
@@ -336,7 +462,7 @@ async function attachedFile(home, run) {
   } finally { db.close(); }
 }
 
-async function replay(home, run, ok) {
+async function replay(home, run, ok, state) {
   const store = require('../lib/hub/store');
   const sync = require('../lib/hub/sync-data');
   const open = () => store.openHub(path.join(home, 'hub'));
@@ -356,7 +482,9 @@ async function replay(home, run, ok) {
   const preview = JSON.parse((await run(['plan', '--json', '--players', id, 'Private note'])).out);
   assert(preview.local_only && preview.disclosures[0].local_only && preview.web === false);
   assert(preview.notices.includes('Cloud always-player claude was skipped to keep this run local-only.'));
+  const sent = state.headers.length;
   const consult = await run([...args, '--turns', '1', 'Private note'], secret);
+  const [sentTurn] = state.headers.slice(sent).filter(entry => entry.path === '/v1/chat/completions');
   assert(consult.err.includes('Local-only run: Qwen runs on your PC ($0). Spar makes zero cloud model calls; outputs are recorded locally for replay and kept out of cloud sync.'));
   assert.match(consult.err, /Cloud always-player claude was skipped/);
   assert.match(consult.out, /Blue Lake Supply/);
@@ -368,6 +496,7 @@ async function replay(home, run, ok) {
   try {
     const matches = db.prepare('SELECT * FROM matches').all();
     assert.equal(matches.length, 2);
+    assert.equal(sentTurn.session,matches.find(row => JSON.parse(row.raw_json).task === 'Private note').id);
     for (const row of matches) {
       const match = JSON.parse(row.raw_json);
       assert(match.local_only && !match.web && match.cost_usd === 0 && match.billing === 'local');
@@ -744,6 +873,7 @@ module.exports = async function localTests(ok, sqlite) {
     // subprocesses load (local-cli). Install it before the first in-process play() reads a key.
     require('./fakes/windows-dpapi');
     await policy(ok);
+    await resendLimits(ok);
     const drafts = [];
     const drafter = name => ({ name, runs_on: 'this machine', id: 'local:' + name.toLowerCase(), api: true, kind: 'local',
       play: async ({ prompt }) => {
@@ -845,6 +975,50 @@ module.exports = async function localTests(ok, sqlite) {
     await run(['keys', 'set', 'local@pond', '--max-minutes', '6'], '', false);
     await run(['keys', 'set', 'local@pond', '--max-think-minutes', '16'], '', false);
     assert.equal(local.makePlayer('pond').context_tokens, 8192);
+    const qwenBefore = { ...keys.resolve('local', 'qwen') };
+    const twoMin = await run(['keys', 'set', 'local@pond', '--max-minutes', '20', '--max-think-minutes', '18']);
+    assert.match(twoMin.err, /Updated local@pond: 20 min, 18 min thinking/);
+    assert.equal(keys.resolve('local', 'pond').maxThinkMinutes, 18);
+    const beforeFail = { ...keys.resolve('local', 'pond') };
+    await run(['keys', 'set', 'local@pond', '--max-minutes', '5', '--max-think-minutes', '9'], '', false);
+    assert.deepEqual({ ...keys.resolve('local', 'pond') }, beforeFail);
+    const ctxOnly = await run(['keys', 'set', 'local@pond', '--context', '16384']);
+    assert.match(ctxOnly.err, /Updated local@pond: 16384 tokens/);
+    assert.equal(keys.resolve('local', 'pond').contextTokens, 16384);
+    const allThree = await run(['keys', 'set', 'local@pond', '--max-think-minutes', '12', '--context', '131072', '--max-minutes', '30']);
+    assert.match(allThree.err, /Updated local@pond: 131072 tokens, 30 min, 12 min thinking/);
+    const beforeBad = { ...keys.resolve('local', 'pond') };
+    const usageRe = /Use spar keys set local@<alias> \[--context N\] \[--max-minutes N\] \[--max-think-minutes N\]/;
+    const ctxRe = /Use a positive whole number for --context/;
+    for (const [args, re] of [
+      [['keys', 'set', 'local@pond'], usageRe],
+      [['keys', 'set', 'local@pond', '--bogus', '1'], usageRe],
+      [['keys', 'set', 'local@pond', '--context', '8192', '--context', '16384'], usageRe],
+      [['keys', 'set', 'local@pond', '--max-minutes', '20', '--max-minutes', '21'], usageRe],
+      [['keys', 'set', 'local@pond', '--context'], usageRe],
+      [['keys', 'set', 'local@pond', '--max-minutes'], usageRe],
+      [['keys', 'set', 'local@pond', '--max-think-minutes'], usageRe],
+      [['keys', 'set', 'local@pond', '--context', '0'], ctxRe],
+      [['keys', 'set', 'local@pond', '--context', '-1'], ctxRe],
+      [['keys', 'set', 'local@pond', '--context', '8192.0'], ctxRe],
+      [['keys', 'set', 'local@pond', '--context', '1e4'], ctxRe],
+      [['keys', 'set', 'local@pond', '--context', 'abc'], ctxRe],
+      [['keys', 'set', 'local@pond', '--max-minutes', '0'], /1 to 120/],
+      [['keys', 'set', 'local@pond', '--max-minutes', '121'], /1 to 120/],
+      [['keys', 'set', 'local@pond', '--max-think-minutes', '0'], /1 to 120/],
+      [['keys', 'set', 'local@pond', '--max-think-minutes', '121'], /1 to 120/],
+    ]) {
+      assert.match((await run(args, '', false)).err, re);
+      assert.deepEqual({ ...keys.resolve('local', 'pond') }, beforeBad);
+    }
+    const single = await run(['keys', 'set', 'local@pond', '--max-minutes', '22']);
+    assert.equal(keys.resolve('local', 'pond').maxMinutes, 22);
+    assert.ok(single.err && !/Updated local@pond:/.test(single.err));
+    await run(['keys', 'set', 'local@pond', '--context', '8192', '--max-minutes', '15', '--max-think-minutes', '7']);
+    assert.equal(local.makePlayer('pond').context_tokens, 8192);
+    assert.equal(local.makePlayer('pond').max_minutes, 15);
+    assert.equal(local.makePlayer('pond').max_think_minutes, 7);
+    assert.deepEqual({ ...keys.resolve('local', 'qwen') }, qwenBefore);
     await run(['keys', 'auto', 'local@pond', 'on']);
     await run(['keys', 'set-url', 'local@pond', '--url', url]);
     for (const bad of ['http://pc.lake.ts.net:8443', 'http://100.64.1.2:8080', 'https://100.64.1.2:8443', 'https://example.com']) {
@@ -895,6 +1069,51 @@ module.exports = async function localTests(ok, sqlite) {
       assert.equal(state.requests, before);
     }
     fs.writeFileSync(registry, saved);
+    // A renamed local player still answers to every name it had.
+    assert.equal(keys.currentLocal('local:lake'), 'local:pond');
+    assert.equal(keys.currentLocal('lake'), 'local:pond');
+    for (const other of ['nobody', 'claude', null]) assert.equal(keys.currentLocal(other), other);
+    assert.equal(local.makePlayer('lake').id, 'local:pond');
+    assert.equal(runs.realPlayer(' LAKE '), 'local:pond');
+    assert.match((await run(['keys', 'list', 'local'])).err, /local@pond .*old names: lake/);
+    await run(['keys', 'set', 'local@lake', '--max-minutes', '10'], '', false);
+    for (const name of ['local:lake', 'lake', 'pond']) {
+      assert.match((await run(['--no-history', '--solo', name, 'Old name'])).out, /Blue Lake Supply/);
+    }
+    // cli() also asserts that the secret is nowhere in the output.
+    const oldPlan = JSON.parse((await run(['plan', '--json', '--players', 'lake', 'Note'])).out);
+    assert.equal(oldPlan.pieces[0].player, 'local:pond');
+    assert.equal(require('../lib/plan').parsePrefer('writing=local:lake').player, 'local:pond');
+    const addLimited = name => run(['players', 'add', 'local', name, '--url', url, '--model', name + '-model',
+      '--context', '8192', '--from-file', file]);
+    const removeLimited = name => run(['keys', 'remove', 'local', name, '--yes']);
+    const oldNames = name => keys.inventory('local').find(key => key.alias === name).aliases;
+    await addLimited('fir');
+    await run(['keys', 'rename', 'local', 'fir', 'elm']);
+    await run(['keys', 'rename', 'local', 'elm', 'fir']);
+    assert.deepEqual(oldNames('fir'), ['elm']);
+    await addLimited('elm');
+    assert.equal(keys.currentLocal('elm'), 'local:elm');
+    assert.deepEqual(oldNames('fir'), []);
+    await removeLimited('elm');
+    assert.equal(keys.currentLocal('elm'), 'elm');
+    await removeLimited('fir');
+    const damaged = saved.replace('"aliases":["lake"]', '"aliases":"lake"');
+    assert.notEqual(damaged, saved);
+    fs.writeFileSync(registry, damaged);
+    assert.throws(() => keys.resolve('local', 'qwen'), /Invalid registry/);
+    fs.writeFileSync(registry, saved);
+    // Every request says who sends it, and a turn of a recorded match says which one.
+    const last = () => state.headers.filter(entry => entry.path === '/v1/chat/completions').at(-1);
+    await local.makePlayer('qwen').play({ prompt: 'Head', matchId: 'fixture-match' });
+    assert.deepEqual([last().agent, last().session], [sentBy('chat'), 'fixture-match']);
+    await local.makePlayer('qwen', { client: 'code' }).play({ prompt: 'Head' });
+    assert.deepEqual([last().agent, last().session], [sentBy('code'), undefined]);
+    const sent = state.headers.length;
+    await run(['--no-history', '--solo', id, 'No saved id']);
+    const unsaved = state.headers.slice(sent);
+    assert(unsaved.some(entry => entry.path === '/v1/chat/completions'));
+    assert(unsaved.every(entry => entry.agent === sentBy('chat') && entry.session === undefined));
     // A local player is never silently paired with a cloud player.
     const requests = state.requests;
     assert.match((await run(['--auto', '--left', id, '--turns', '2', 'Test'], '', false)).err, /Name the other player with --right/);
@@ -933,12 +1152,38 @@ module.exports = async function localTests(ok, sqlite) {
         git('commit', '-qm', 'start');
         const seated = await run(draft, '', false, { CWD: repo, HOME: own, USERPROFILE: own, FAKE_FAIL: '', FAKE_SIGNED_OUT: '', SPAR_MANAGED_PATHS: '' });
         assert.doesNotMatch(seated.err, /can't edit files|OpenRouter/);
-        if (here) assert.match(seated.err, /local players can only code in npm repos/);
+        if (here) {
+          assert.match(seated.err, /local players can only code in npm repos/);
+          assert.deepEqual([state.headers.at(-1).path, state.headers.at(-1).agent], ['/v1/models', sentBy('code')]);
+        }
       } finally {
         fs.rmSync(repo, { recursive: true, force: true });
         fs.rmSync(own, { recursive: true, force: true });
       }
       ok('a local draft reaches the match, and outside a repository the local player is never asked');
+    }
+    {
+      // Two local players and input that never ends: named after a few seconds, then refused.
+      const waited = await run(['--players', 'local:qwen,local:pond', '--no-history', 'Private note'], '', false,
+        { OPEN_STDIN: '1', NODE_OPTIONS: '--require ' + JSON.stringify(path.join(__dirname, 'fakes', 'short-wait.js')) });
+      assert.equal(waited.status, 2, waited.err);
+      assert.match(waited.err, /Still getting ready: waiting for piped input to end/);
+      assert.match(waited.err, /Nothing was sent/);
+      const held = path.join(home, '.gemini/antigravity-cli/agy-launcher.lock');
+      const match = 'cf66acb7-9639-48f6-851f-57346ec721a9';
+      fs.mkdirSync(path.dirname(held), { recursive: true });
+      try {
+        fs.writeFileSync(held, JSON.stringify({ pid: process.pid, estimated: true, start: 'live', match_id: match }));
+        const one = await run(['--auto', '--no-history', '--left', id, '--right', 'gemini', '--turns', '1', 'Test']);
+        assert.match(one.err, /was not checked because it gets no turn/);
+        assert.doesNotMatch(one.err, /waiting for Gemini/);
+        const two = ['--auto', '--no-history', '--left', id, '--right', 'gemini', '--turns', '2', '--no-wait-for-busy', 'Test'];
+        const busy = await run(two, '', false);
+        assert(busy.err.includes(match) && busy.err.includes('Held by process ' + process.pid), busy.err);
+        fs.writeFileSync(held, 'broken');
+        assert.match((await run(two, '', false)).err, /names no process/);
+      } finally { fs.rmSync(held, { force: true }); }
+      ok('an unused Gemini is not waited for, and a busy one names the process that holds it');
     }
     assert.deepEqual(runs.redactKeyInput([secret]), ['[redacted]']);
     const agent = local.makePlayer('qwen');
@@ -1069,6 +1314,7 @@ module.exports = async function localTests(ok, sqlite) {
       assert.match(cut.err, /model limit[\s\S]*not complete/);
     }
     delete options.length;
+    await effortTests({ agent, run, options, state });
     ok('authenticated SSE, split secrets, slow first byte, history, redirects and interrupted replies');
     // The terminal deadline never counts a local turn's wait for the local server: a turn that waits
     // longer than the deadline for its first byte still succeeds.
@@ -1085,8 +1331,13 @@ module.exports = async function localTests(ok, sqlite) {
     ok('a local turn that waits longer than the terminal deadline still succeeds');
     await queueTests({ agent, run, options, state, root, url, ok });
     await reachability(agent, state, run, ok);
+    for (const route of ['/v1/models', '/health']) {
+      const checks = state.headers.filter(entry => entry.path === route);
+      assert(checks.length, route);
+      assert(checks.every(entry => entry.agent?.startsWith(`spar/${version} (`) && entry.session === undefined), route);
+    }
     if (sqlite) {
-      await replay(home, run, ok);
+      await replay(home, run, ok, state);
       await connectors(ok);
     } else {
       await run(['--left', id, '--turns', '1', 'Private note']);

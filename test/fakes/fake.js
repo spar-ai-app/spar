@@ -62,6 +62,9 @@ const left = Boolean(leaving) && path.basename(config || '') === leaving &&
     .filter(([name, kind, folder]) => name === who && kind === 'status' && folder === config).length > Number(passes);
 const out_ = left || process.env.FAKE_SIGNED_OUT === who || (config && process.env.FAKE_SIGNED_OUT_CONFIG === config);
 if (checkingStatus) {
+  // FAKE_SIGN_IN_WAIT is "<cli>:<ms>": that CLI takes so long to answer a sign-in check.
+  const [slow, wait] = (process.env.FAKE_SIGN_IN_WAIT || '').split(':');
+  if (slow === who) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(wait));
   fs.appendFileSync(path.join(state, 'status.log'), `${who} ${process.cwd()}\n`);
   // Arm after preflight checks have read the CLI version.
   if (failVersion && fs.existsSync(failVersion + '.pending')) fs.renameSync(failVersion + '.pending', failVersion);
@@ -88,6 +91,21 @@ fs.appendFileSync(path.join(state, 'args.log'), `${who} ${JSON.stringify(args)}\
 fs.writeFileSync(path.join(state, `path-${who}`), process.env.PATH || '');
 fs.appendFileSync(path.join(state, `cwd-${who}`), JSON.stringify({ cwd: process.cwd(), files: fs.readdirSync('.') }) + '\n');
 fs.writeFileSync(path.join(state, `nodeopts-${who}`), process.env.NODE_OPTIONS || '');
+// FAKE_APART: a helper in its own session, outside the player's process group. The file gets its PID.
+if (process.env.FAKE_APART) {
+  const apart = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+  apart.unref();
+  fs.writeFileSync(process.env.FAKE_APART, String(apart.pid));
+}
+// Keeps the output open after a stop. Its parent is gone and it has no turn ID, so spar cannot tell it is the turn's.
+function holdOutput(ms) {
+  const env = { ...process.env };
+  delete env.SPAR_TURN_ID;
+  const options = "{ stdio: ['ignore', 'inherit', 'ignore'], detached: true }";
+  require('child_process').spawnSync(process.execPath, ['-e',
+    `require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, ${Number(ms)})'], ${options}).unref()`],
+  { stdio: ['ignore', 'inherit', 'ignore'], detached: true, env });
+}
 // A turn that never ends. It records its PID so a test can check that spar stopped it.
 // FAKE_IGNORE_TERM: a hostile player that ignores SIGTERM, SIGINT and SIGHUP and leaves a helper that does too.
 if (process.env.FAKE_HANG === who) {
@@ -151,25 +169,7 @@ process.stdin.on('end', async () => {
     return;
   }
   const cf = path.join(state, 'count');
-  // Use a directory lock so concurrent copies cannot read the same counter value.
-  const lock = cf + '.lock';
-  let n;
-  for (let attempt = 0; attempt < 1000; attempt++) {
-    try {
-      fs.mkdirSync(lock);
-      break;
-    } catch (e) {
-      if (e.code !== 'EEXIST' && e.code !== 'EPERM') throw e;
-      if (attempt === 999) throw new Error('launch counter is locked');
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
-    }
-  }
-  try {
-    n = (fs.existsSync(cf) ? +fs.readFileSync(cf, 'utf8') : 0) + 1;
-    fs.writeFileSync(cf, String(n));
-  } finally {
-    fs.rmdirSync(lock);
-  }
+  const n = require('./counter').next(cf);
   const mcpAt = args.indexOf('--mcp-config');
   const mcpArg = mcpAt >= 0 ? args[mcpAt + 1] : '';
   if (process.platform === 'win32' && who === 'claude' && mcpArg && !mcpArg.startsWith('{')) {
@@ -227,7 +227,15 @@ process.stdin.on('end', async () => {
   const code = /coding task|took a turn on the code/.test(prompt);
   let out;
   const resumed = args.includes('--resume') || args.includes('resume');
-  if (process.env.FAKE_ASK === who && !resumed) out = 'Happy to help. Which city are you in?';
+  const writeBuild = count => {
+    fs.mkdirSync('build', { recursive: true });
+    for (let i = 0; i < +count; i++) fs.writeFileSync(`build/f${i}.js`, 'x\n');
+  };
+  if (process.env.FAKE_ASK === who && !resumed) {
+    out = 'Happy to help. Which city are you in?';
+    // FAKE_ASK_FILES: the turn that asks also writes this many files.
+    if (code && process.env.FAKE_ASK_FILES) writeBuild(process.env.FAKE_ASK_FILES);
+  }
   // A fixed first reply, for the spar plan planner turn.
   else if (process.env.FAKE_REPLY && /You serve first|You go first/.test(prompt)) out = process.env.FAKE_REPLY;
   else if (resumed && !/^<peer_output from="/m.test(prompt)) out = `Thanks, noted: ${prompt.trim()}.\n<answer>Version ${n} by ${who}, using your answer</answer>`;
@@ -240,13 +248,14 @@ process.stdin.on('end', async () => {
           const fs = require('fs');
           setInterval(() => fs.appendFileSync('notes.txt', 'writing\\n'), 5);
           fs.writeFileSync(process.env.FAKE_SCOPE_WRITER, String(process.pid));
-        `], { stdio: 'ignore' });
+        `], { stdio: 'ignore', detached: Boolean(process.env.FAKE_SCOPE_APART) });
       }
       if (process.env.FAKE_EXISTING_BUG) {
         const branch = require('child_process').execFileSync('git', ['branch', '--show-current'], { encoding: 'utf8' }).trim();
         fs.writeFileSync('BUGS.md', `${process.env.FAKE_EXISTING_BUG} | ${branch}\n`);
       }
       if (process.env.FAKE_LARGE_DIFF) fs.appendFileSync('notes.txt', 'Juniper\n'.repeat(6250));
+      if (process.env.FAKE_BUILD_FILES) writeBuild(process.env.FAKE_BUILD_FILES);
     }
     // A turn that plants a fake "codex" in a relative PATH folder, for the CLI pinning test.
     if (code && process.env.FAKE_PLANT === who) { fs.mkdirSync('tools', { recursive: true }); fs.writeFileSync('tools/codex', `#!/bin/sh\necho ran > "${state}/planted-ran"\nexit 1\n`); fs.chmodSync('tools/codex', 0o755); }
@@ -377,7 +386,7 @@ process.stdin.on('end', async () => {
       if (event && !gate) streamEvents.push(event);
       const hold = +process.env.FAKE_STREAM_HOLD || 0;
       if (event && !gate && hold) {
-        require('child_process').spawn(process.execPath, ['-e', `setTimeout(() => {}, ${hold})`], { stdio: ['ignore', 'inherit', 'ignore'], detached: true }).unref();
+        holdOutput(hold);
       }
       process.stdout.write(lines(streamEvents));
       let sent = false;
@@ -494,7 +503,7 @@ process.stdin.on('end', async () => {
     }
     if (breach.tool) {
       // With linger, something outside the process group keeps the output pipe open after spar stops the player.
-      if (breach.linger) node(`setTimeout(() => {}, ${Number(breach.linger)})`, { detached: true }).unref();
+      if (breach.linger) holdOutput(breach.linger);
       fs.writeFileSync(path.join(state, 'breach-emitted'), String(process.pid));
       process.stdout.write(lines([...events.slice(0, at), ...(breach.usage ? [breach.usage] : []), call(breach.tool)]));
       // The real CLI would run the tool next. Leave a mark if spar has not stopped this process by then.

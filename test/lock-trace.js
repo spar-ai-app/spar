@@ -44,9 +44,26 @@ const why = ({ status, signal, error, stderr }) =>
 
 const command = args => [...process.execArgv, '-r', preload, require.resolve('../scripts/lock-trace'), ...args];
 const options = { encoding: 'utf8', timeout: 60000 };
+const began = Date.now();
+const timings = [];
+
+// Every child is timed, so a run that reaches its limit shows how far it got.
+function record(label, since) {
+  const ms = Date.now() - since;
+  timings.push({ label, ms });
+  // console.error may not flush while the next spawnSync blocks.
+  fs.writeSync(2, `timing ${label} ${ms} ms\n`);
+}
+
+function child(label, args, extra) {
+  const start = Date.now();
+  const result = spawnSync(process.execPath, args, { ...options, ...extra });
+  record(label, start);
+  return result;
+}
 
 function run(...args) {
-  return spawnSync(process.execPath, command(args), options);
+  return child(args.filter(arg => !path.isAbsolute(arg)).join(' '), command(args));
 }
 
 // Same as run, but other checks go on while it runs, so the run keeps the limit.
@@ -71,9 +88,9 @@ try {
   // A failed check must give exit 1 even when Node only warns about rejections.
   const broken = path.join(home, 'broken.cjs');
   fs.writeFileSync(broken, `require('node:assert/strict').throws = () => { throw Error('forced failed check'); };`);
-  const failed = spawnSync(process.execPath, [...process.execArgv, '-r', broken, __filename],
-    { encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_OPTIONS: '--unhandled-rejections=warn' } });
-  assert.equal(failed.status, 1, failed.stderr);
+  const failed = child('failed check', [...process.execArgv, '-r', broken, __filename],
+    { env: { ...process.env, NODE_OPTIONS: '--unhandled-rejections=warn' } });
+  assert.equal(failed.status, 1, why(failed));
   assert.match(failed.stderr, /forced failed check/);
 
   const { inside, sparCodes } = require('../scripts/lock-trace');
@@ -110,7 +127,7 @@ try {
   fs.symlinkSync(live, alias, directoryLink);
   function refuses(dir) {
     const result = run('--hub', dir);
-    assert.equal(result.status, 1);
+    assert.equal(result.status, 1, why(result));
     assert.match(result.stderr, /refused/);
     assert.equal(result.stdout, '');
   }
@@ -145,7 +162,7 @@ try {
   const plainFile = path.join(plain, 'spar.db');
   const bytes = fs.readFileSync(plainFile);
   const help = run('--help');
-  assert.equal(help.status, 0);
+  assert.equal(help.status, 0, why(help));
   assert.match(help.stdout, /Writer detection is best effort\.\nOn Windows, a copy that any program still has open is refused\./);
   assert.match(help.stdout, /SIGKILL.*private copy/);
   assert.match(help.stdout, /Windows.*taskkill.*kill\(\).*private copy/);
@@ -185,6 +202,15 @@ try {
         return;
       }
       if (site !== 'receive') return;
+      if (['acl', 'aclText', 'killed'].includes(mode)) {
+        const sync = require(${JSON.stringify(require.resolve('../lib/hub/sync'))});
+        sync.workerTick = () => {
+          if (mode === 'killed') process.kill(process.pid, 'SIGKILL');
+          throw Object.assign(Error('${marker}'), { code: 'SPAR_PRIVATE_ACL',
+            aclReason: mode === 'acl' ? 'icacls.exe exit 5' : '${marker}' });
+        };
+        return;
+      }
       if (mode.endsWith('_PRIVATE_CUSTOMER_TOKEN')) {
         const sync = require(${JSON.stringify(require.resolve('../lib/hub/sync'))});
         sync.workerTick = () => ({ peers: [], waiting: 'hub busy', last_error: { code: mode } });
@@ -228,18 +254,20 @@ try {
     });
   `);
   // The limit must stop a run while this process is blocked past it.
+  const since = Date.now();
   const limited = start(3000, '--size', '0', '--hold-ms', '6000');
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 12000);
   const stopped = await limited.done;
-  assert.equal(stopped.status, windows ? 1 : 143, stopped.stderr);
+  record('limit', since);
+  assert.equal(stopped.status, windows ? 1 : 143, why(stopped));
+  assert.ok(timings.some(t => t.label === 'limit' && t.ms >= 12000), 'the limit step is not timed');
   const privateCodes = ['SPAR_PRIVATE_CUSTOMER_TOKEN', 'ERR_PRIVATE_CUSTOMER_TOKEN', 'SQLITE_PRIVATE_CUSTOMER_TOKEN'];
-  for (const mode of [...privateCodes, 'sql', 'EPERM', 'held', 'codeless', 'ERR_SQLITE_ERROR', 'exit', 'open', 'persistent', 'private', 'mixed']) {
-    const result = spawnSync(process.execPath, [...process.execArgv, '-r', preload, '-r', fault,
-      require.resolve('../scripts/lock-trace'), '--size', '0'],
-    { env: { ...process.env, TEST_FAULT: mode }, encoding: 'utf8', timeout: 10000 });
+  for (const mode of [...privateCodes, 'sql', 'EPERM', 'held', 'codeless', 'ERR_SQLITE_ERROR', 'exit', 'open', 'persistent', 'private', 'mixed', 'acl', 'aclText', 'killed']) {
+    const result = child(mode, [...process.execArgv, '-r', preload, '-r', fault,
+      require.resolve('../scripts/lock-trace'), '--size', '0'], { env: { ...process.env, TEST_FAULT: mode } });
     assert.doesNotMatch(result.stdout + result.stderr, new RegExp(marker));
     if (privateCodes.includes(mode)) {
-      assert.equal(result.status, 1, result.stderr);
+      assert.equal(result.status, 1, why(result));
       assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE_CUSTOMER_TOKEN/);
       assert.deepEqual(readReport(result.stderr).retries, { receive: { 'hub busy other': 4 } });
       assert.match(result.stderr, /^retries receive\s+4 hub busy other$/m);
@@ -270,12 +298,15 @@ try {
       assert.ok(result.stderr.includes('retry pause ms receive ' + sites.receive.retryPause.toFixed(1)));
       assert.equal(result.stdout.match(/"event":"waiting"/g)?.length, 2);
     } else {
-      assert.equal(result.status, 1, result.stderr);
+      assert.equal(result.status, 1, why(result));
       const expected = { exit: /\(worker receive 17\)/, open: /\(worker receive EPERM\)/,
         persistent: /\(worker receive, shared folder unavailable EBUSY\)/, private: /\(worker receive, other other\)/,
         ERR_SQLITE_ERROR: /\(worker receive ERR_SQLITE_ERROR\)/,
         sql: /\(worker receive ERR_SQLITE_ERROR, SQLite 1 SQL logic error\)/,
-        codeless: /\(worker receive TypeError at scripts\/lock-trace\.js:\d+\)/ };
+        codeless: /\(worker receive TypeError at scripts\/lock-trace\.js:\d+\)/,
+        acl: /\(worker receive SPAR_PRIVATE_ACL, icacls\.exe exit 5\)/,
+        aclText: /\(worker receive SPAR_PRIVATE_ACL\)/,
+        killed: windows ? /\(worker receive 1\)/ : /\(worker receive SIGKILL\)/ };
       if (mode === 'persistent') {
         assert.deepEqual(readReport(result.stderr).retries, { receive: { 'shared folder unavailable EBUSY': 4 } });
       }
@@ -317,12 +348,12 @@ try {
   `);
   try {
     for (const mode of ['proc', 'lsof', 'none', 'held', 'free']) {
-      const result = spawnSync(process.execPath, [...process.execArgv, '-r', preload, '-r', detector,
+      const result = child(mode, [...process.execArgv, '-r', preload, '-r', detector,
         require.resolve('../scripts/lock-trace'), '--hub', plain],
-      { encoding: 'utf8', timeout: 10000, env: { ...process.env, TEST_DETECTOR: mode, TEST_DB: plainFile } });
-      if (mode === 'none' || mode === 'free') assert.equal(result.status, 0, result.stderr);
+      { env: { ...process.env, TEST_DETECTOR: mode, TEST_DB: plainFile } });
+      if (mode === 'none' || mode === 'free') assert.equal(result.status, 0, why(result));
       else {
-        assert.equal(result.status, 1, mode);
+        assert.equal(result.status, 1, why(result));
         assert.match(result.stderr, /refused/);
         assert.equal(result.stdout, '');
       }
@@ -364,10 +395,10 @@ try {
   `);
   const signals = windows ? [['SIGBREAK', 128 + os.constants.signals.SIGBREAK]] : [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]];
   for (const [signal, code] of [...signals, ['error', 1]]) {
-    const result = spawnSync(process.execPath, [...process.execArgv, '-r', preload, '-r', hook,
+    const result = child(signal, [...process.execArgv, '-r', preload, '-r', hook,
       require.resolve('../scripts/lock-trace'), '--hub', plain, '--hold-ms', '1000'],
-    { env: { ...process.env, TEST_SIGNAL: signal, TMPDIR: home, TEMP: home, TMP: home }, encoding: 'utf8', timeout: 10000 });
-    assert.equal(result.status, code, result.stderr);
+    { env: { ...process.env, TEST_SIGNAL: signal, TMPDIR: home, TEMP: home, TMP: home } });
+    assert.equal(result.status, code, why(result));
     const lines = result.stderr.split(/\r?\n/);
     const rootIndex = lines.findIndex(line => line.startsWith('{"root"'));
     const { root, workers } = JSON.parse(lines[rootIndex]);
@@ -380,7 +411,7 @@ try {
     assert.equal(fs.existsSync(root), false);
   }
   const replay = run('--hub', plain, '--matches', '2', '--saves', '4');
-  assert.equal(replay.status, 0, replay.stderr);
+  assert.equal(replay.status, 0, why(replay));
   const [, scratch] = /^Scratch directory: (.+)$/m.exec(replay.stderr);
   assert.equal(fs.existsSync(scratch), false);
   assert.deepEqual(fs.readFileSync(plainFile), bytes);
@@ -431,7 +462,9 @@ try {
   assert.ok(metrics.imports.some(i => i.kind === 'longer' && i.changed === 2 && i.rewritten === 2));
   assert.match(replay.stderr, /writer.*holds/);
   for (const args of [['--matches', '13'], ['--matches', '0'], ['--saves', '0'], ['--saves', '1.5']]) {
-    assert.equal(run(...args).status, 1);
+    const bad = run(...args);
+    assert.equal(bad.status, 1, why(bad));
+    assert.match(bad.stderr, /\(copy Error at scripts\/lock-trace\.js:\d+\)/);
   }
   const result = run('--hub', copy, '--hold-ms', '2000');
   assert.equal(result.status, 0, why(result));
@@ -502,9 +535,8 @@ try {
       };
     });
   `);
-  const timeout = spawnSync(process.execPath, [...process.execArgv, '-r', preload, '-r', late,
-    require.resolve('../scripts/lock-trace'), '--size', '0', '--hold-ms', '16500', '--saves', '2'],
-  { encoding: 'utf8', timeout: 90000 });
+  const timeout = child('late save', [...process.execArgv, '-r', preload, '-r', late,
+    require.resolve('../scripts/lock-trace'), '--size', '0', '--hold-ms', '16500', '--saves', '2'], { timeout: 90000 });
   assert.ok(!fs.existsSync(limit), 'the save did not give up while the lock was held for up to 60 s: ' + why(timeout));
   assert.equal(timeout.status, 0, why(timeout));
   const timed = readReport(timeout.stderr);
@@ -548,6 +580,8 @@ try {
   } finally { probe.close(); }
   assert.deepEqual(events.filter(r => r.event === 'acquired').map(r => r.site), ['match', 'receive', 'unlabelled', 'unlabelled']);
   assert.equal(summary(events).sites.unlabelled.count, 2);
+  const slowest = [...timings].sort((a, b) => b.ms - a.ms).slice(0, 5).map(t => `${t.label} ${t.ms} ms`);
+  fs.writeSync(2, `slowest: ${slowest.join(', ')}; total ${Date.now() - began} ms\n`);
   console.log('PASS isolation, real writers, shared clock, two second attribution, privacy and synthetic replay');
 } finally {
   fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 });

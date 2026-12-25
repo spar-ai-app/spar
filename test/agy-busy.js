@@ -135,7 +135,7 @@ async function checkRun() {
     hold(id);
     const result = await call('start_run', { plan_id: preview.plan_id, progress: false, wait_seconds: 0 });
     assert.equal(result.status, 'running');
-    assert.deepEqual(notes, Array(2).fill('waiting for Gemini to finish another match'));
+    assert.deepEqual(notes, Array(2).fill('waiting for Gemini to finish another match (' + id + ')'));
     await call('cancel_run', { run_id: result.run_id });
   } finally { db.close(); }
 }

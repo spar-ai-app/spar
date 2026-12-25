@@ -1,5 +1,6 @@
 'use strict';
 
+require('./in-copy');
 const fs = require('node:fs');
 const path = require('node:path');
 const child = require('node:child_process');

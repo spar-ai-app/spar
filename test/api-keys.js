@@ -428,15 +428,20 @@ function windowsStorage() {
   process.env.HOME = process.env.USERPROFILE = root;
   const account = 'FIXTURE\\' + os.userInfo().username;
   const calls = [];
-  let unsafe = false;
+  let unsafe = false, fault, whoFault, ownerFault;
   Object.defineProperty(process, 'platform', { value: 'win32' });
   process.env.SystemRoot = 'C:\\Windows';
   require('child_process').spawnSync = (file, args, options) => {
     const exe = path.win32.basename(file);
     calls.push({ exe, args, env: options.env });
     let stdout = '';
-    if (exe === 'whoami.exe') stdout = account + '\r\n';
+    if (exe === 'whoami.exe') {
+      if (whoFault) return whoFault;
+      stdout = account + '\r\n';
+    }
+    if (ownerFault && options.env.SPAR_ACL_ENTRY) return ownerFault();
     if (exe === 'icacls.exe' && args.length === 1) {
+      if (fault) return fault;
       stdout = args[0] + ' ' + account + ':(F)\r\n' + (unsafe ? ' Everyone:(F)\r\n' : '') + '\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n';
     }
     if (exe === 'powershell.exe') stdout = args.at(-1).includes('SecureStringToBSTR') ? '66697874757265' : 'encrypted';
@@ -512,6 +517,44 @@ function windowsStorage() {
         });
       }
     });
+    unsafe = false;
+    // The lock trace drops a reason it does not know, so each one must pass its filter too.
+    const traced = error => require('./scripts/lock-trace').aclReason(error);
+    const refused = (aclReason, check = () => privateWindowsAcl(checked)) => {
+      clearWindowsAclCacheForTest();
+      assert.throws(check, error => {
+        assert.equal(error.code, 'SPAR_PRIVATE_ACL');
+        assert.equal(error.aclReason, aclReason);
+        assert.equal(error.message,
+          `Cannot verify a private Windows ACL for ${checked}. Only the current user, SYSTEM and Administrators may have access.`);
+        assert.equal(traced(error), aclReason);
+        return true;
+      });
+    };
+    const listed = grants => ({ status: 0, stderr: '',
+      stdout: `${checked} ${grants}\r\n\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n` });
+    for (const [result, reason] of [
+      [{ status: null, error: { code: 'EAGAIN' } }, 'icacls.exe error EAGAIN'],
+      [{ status: null, error: { code: 'PRIVATE_MARKER' } }, 'icacls.exe error other'],
+      [{ status: 5, stdout: '', stderr: '' }, 'icacls.exe exit 5'],
+      [{ status: null, signal: 'SIGTERM' }, 'icacls.exe exit SIGTERM'],
+      [{ status: 0, stdout: '', stderr: 'secret C:\\x' }, 'icacls.exe stderr'],
+      [{ status: 0, stdout: 'broken', stderr: '' }, 'icacls.exe output'],
+      [listed('NT AUTHORITY\\SYSTEM:(F)'), 'current user has no access'],
+    ]) {
+      fault = result;
+      refused(reason);
+    }
+    fault = undefined;
+    unsafe = true;
+    refused('other account has access');
+    unsafe = false;
+    const mkdirSync = fs.mkdirSync;
+    fs.mkdirSync = () => { throw Object.assign(new Error('no'), { code: 'EPERM' }); };
+    try {
+      assert.throws(() => require('./lib/players').privateWindowsStorage(path.join(root, 'storage')),
+        error => error.code === 'SPAR_PRIVATE_ACL' && error.aclReason === 'storage EPERM' && traced(error) === 'storage EPERM');
+    } finally { fs.mkdirSync = mkdirSync; }
     assert.equal(count('whoami.exe'), 1);
     assert(calls.some(({ exe, args }) => exe === 'icacls.exe' && args[0] === dir && args.includes('/grant:r')));
     assert(calls.some(({ exe, args }) => exe === 'icacls.exe' && args[0] === path.join(dir, 'secret')));
@@ -522,6 +565,47 @@ function windowsStorage() {
       assert.deepEqual(Object.keys(env).sort(), exe === 'powershell.exe'
         ? ['APPDATA', 'LOCALAPPDATA', 'SystemRoot', 'USERPROFILE'] : ['SystemRoot']);
       assert(Object.values(env).every(value => !String(value).includes('fixture-credential')));
+    }
+
+    // The owner check: an untrusted owner has its own exit code, apart from a script that failed.
+    const trusted = () => privateWindowsAcl(checked, false, { trustedOwner: true });
+    clearWindowsAclCacheForTest();
+    trusted();
+    const script = Buffer.from(calls.findLast(({ exe }) => exe === 'powershell.exe').args.at(-1), 'base64').toString('utf16le');
+    assert.match(script, /\{ exit 3 \}$/, 'an untrusted owner must not exit as a failed script does');
+    for (const [result, reason] of [
+      [{ status: 3, stdout: '', stderr: '' }, 'powershell.exe exit 3'],
+      [{ status: 1, stdout: '', stderr: 'secret C:\\x' }, 'powershell.exe exit 1'],
+      [{ status: null, error: { code: 'ETIMEDOUT' } }, 'powershell.exe error ETIMEDOUT'],
+      [{ status: 0, stdout: '', stderr: 'secret C:\\x' }, 'powershell.exe stderr'],
+    ]) {
+      ownerFault = () => result;
+      refused(reason, trusted);
+    }
+    // Another folder under the same name by the time the owner was read.
+    ownerFault = () => {
+      fs.renameSync(checked, checked + '-checked');
+      fs.mkdirSync(checked);
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    refused('changed during the check', trusted);
+    ownerFault = undefined;
+
+    const systemRoot = process.env.SystemRoot;
+    process.env.SystemRoot = '';
+    try { refused('no SystemRoot'); }
+    finally { process.env.SystemRoot = systemRoot; }
+
+    // The account name is kept after it was read once, so each case loads the module again.
+    for (const [result, reason] of [
+      [{ status: null, error: { code: 'ENOENT' } }, 'whoami.exe error ENOENT'],
+      [{ status: 1, stdout: '', stderr: '' }, 'whoami.exe exit 1'],
+      [{ status: 0, stdout: '', stderr: 'secret C:\\x' }, 'whoami.exe stderr'],
+      [{ status: 0, stdout: 'nobody\r\n', stderr: '' }, 'whoami.exe output'],
+    ]) {
+      whoFault = result;
+      delete require.cache[require.resolve('./lib/players')];
+      refused(reason, () => require('./lib/players').privateWindowsAcl(checked));
     }
   } finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
 }

@@ -232,15 +232,19 @@ test('files: what is cut or left out is named', async () => {
 });
 
 test('a file that is not shown cannot be changed, and the answer is the same for a right and a wrong guess', async () => {
-  const guess = async old => match({ answers: Array(2).fill('Why.\n```diff\n--- a/lib/mcp.json\n+++ b/lib/mcp.json\n@@ -1 +1 @@\n-' + old + '\n+{}\n```') }).then(done => ({ said: done.said, prompts: done.prompts, reviews: done.reviews }), error => ({ error: error.message }));
-  const right = await guess('{ "blue-lake": "plain-made-up-words" }');
-  const wrong = await guess('{ "red-hill": "other" }');
-  assert.match(JSON.stringify(right), /cannot be changed/);
-  assert.match(JSON.stringify(wrong), /cannot be changed/);
-  // The second prompt repeats the writer's own first answer, so the two results differ only in the guessed line itself. Compare them without it.
-  const plain = (done, old) => JSON.stringify(done).split(JSON.stringify(old).slice(1, -1)).join('GUESS');
-  assert.equal(plain(right, '{ "blue-lake": "plain-made-up-words" }'), plain(wrong, '{ "red-hill": "other" }'));
-  assert.equal((right.reviews ?? []).length, 0);
+  const diffWay = old => 'Why.\n```diff\n--- a/lib/mcp.json\n+++ b/lib/mcp.json\n@@ -1 +1 @@\n-' + old + '\n+{}\n```';
+  const blockWay = old => ['lib/mcp.json', '<'.repeat(7) + ' SEARCH', old, '='.repeat(7), '{}', '>'.repeat(7) + ' REPLACE'].join('\n');
+  const guess = async (answer, old) => match({ answers: Array(2).fill(answer(old)) }).then(done => ({ said: done.said, prompts: done.prompts, reviews: done.reviews }), error => ({ error: error.message }));
+  for (const answer of [diffWay, blockWay]) {
+    const right = await guess(answer, '{ "blue-lake": "plain-made-up-words" }');
+    const wrong = await guess(answer, '{ "red-hill": "other" }');
+    assert.match(JSON.stringify(right), /cannot be changed/);
+    assert.match(JSON.stringify(wrong), /cannot be changed/);
+    // The second prompt repeats the writer's own first answer, so the two results differ only in the guessed line itself. Compare them without it.
+    const plain = (done, old) => JSON.stringify(done).split(JSON.stringify(old).slice(1, -1)).join('GUESS');
+    assert.equal(plain(right, '{ "blue-lake": "plain-made-up-words" }'), plain(wrong, '{ "red-hill": "other" }'));
+    assert.equal((right.reviews ?? []).length, 0);
+  }
 });
 
 test('how to work: test first, small change, no stubs, no guessing, and the task comes after the files', async () => {
@@ -253,8 +257,10 @@ test('local writers and the reviewer read exactly what they read before', async 
   const local = { id: 'local:glimmer', kind: 'local', name: 'Glimmer', api: true, context_tokens: 8192, proposesCode: undefined, refusesSecrets: undefined };
   const { prompts, reviews } = await match({ writer: local, answers: [change(), change()], tests: [failed('AssertionError: made-up')], scope: 'lib/boat.js' });
   const expected = repair => 'A boat of exactly 10 gets a long berth.\n\n--write-scope: lib/boat.js\n' + repair +
-    '\nReturn exactly one fenced ```diff block with a unified diff, --- a/path and +++ b/path, no prose inside. Explain outside. No tools.\n\nFile lib/boat.js\n' + files['lib/boat.js'];
-  assert.deepEqual(prompts, [expected(''), expected('Repair the rejected diff once: Sandboxed npm test failed. Output is not shown')]);
+    '\nReturn edit blocks, one per change, exactly like this:\npath/to/file\n' + '<'.repeat(7) + ' SEARCH\nold lines\n' + '='.repeat(7) + '\nnew lines\n' + '>'.repeat(7) + ' REPLACE\n' +
+    'Put the path alone on the line above each block. Copy whole old lines exactly. They must occur exactly once in the file, so include more lines if needed. Blocks must not overlap. An empty SEARCH creates a new file. To delete a file, change its final line break or edit text with such a marker line, return exactly one fenced ```diff block with a unified diff instead, --- a/path and +++ b/path, no prose inside. Never mix both. Explain outside. No tools.\n' +
+    '\nFile lib/boat.js\n' + files['lib/boat.js'];
+  assert.deepEqual(prompts, [expected(''), expected('Repair the rejected draft once: Sandboxed npm test failed. Output is not shown')]);
   const diff = change().split('```diff\n')[1].split('```')[0];
   const review = 'A boat of exactly 10 gets a long berth.\n\n--write-scope: lib/boat.js\nReview the patch for correctness and safety. Reject weakened tests or scripts. ' +
     'Reply exactly PASS only if approved. Otherwise report BLOCKING findings. Do not run tests or use tools.\nHost tests from the base commit: npm test exited 0. Output is not shown.\n' +

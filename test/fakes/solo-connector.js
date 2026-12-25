@@ -361,6 +361,13 @@ const removeCedar = () => keys.edit('remove', 'anthropic', 'cedar', undefined, k
       assert.ok(!keyed.record.warnings.join('\n').includes('sk-ant'), JSON.stringify(keyed.record.warnings));
       console.log(`${surface}: an error result is never the solo answer`);
 
+      live([init, broke('Prompt is too long')], 1);
+      const long = await run('claude');
+      assert.ok(long.record.warnings.some(line => line.includes('The player reported an error: Prompt is too long')),
+        JSON.stringify(long.record.warnings));
+      assert.doesNotMatch(JSON.stringify([long.status, long.result, long.record]), /sign-in on this computer/);
+      console.log(`${surface}: a too long prompt is not recorded as a sign-in problem`);
+
       // A limit that the model check finds is a limit too, and the time it ends is shown.
       for (const player of ['claude:finch-full', 'claude:finch-rate', 'codex:finch-rate']) {
         const { status, result, attempts } = await run(player);

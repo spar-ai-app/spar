@@ -153,7 +153,7 @@ module.exports = function testGemini(ok) {
       fs.writeFileSync(usageLog, '');
       usageEnv.FAKE_SIGNED_OUT = 'agy';
       listed = list();
-      assert.match(listed.stderr, /gemini \|.* signed out \| usage unknown/);
+      assert.match(listed.stderr, /gemini \|.* signed out \| connector runs: [^|]+ \| usage unknown/);
       assert.equal(usageRuns(), 0, 'agy usage ran for a signed-out agy');
       delete usageEnv.FAKE_SIGNED_OUT;
       ok('players list retries a failed agy usage read, never saves a failed read, and skips usage when signed out');

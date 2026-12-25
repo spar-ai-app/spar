@@ -18,23 +18,54 @@ spar --code --auto --players local:glimmer,codex --write-scope 'src/**' "Fix the
 spar --code --auto --players local:qwen,claude --write-scope 'test/*.js' "Add parser tests"
 ```
 
-The local player proposes one fenced unified diff. It sees the task, scope and
-tracked text that fits its context window, with files named in the task first.
+The local player answers with edit blocks, one per change:
+
+    path/to/file
+    <<<<<<< SEARCH
+    old lines
+    =======
+    new lines
+    >>>>>>> REPLACE
+
+- The path stands alone on the line above each block. One fence line may stand
+  between them.
+- The old lines must be whole lines, copied exactly, that occur exactly once in
+  the file. All blocks refer to the original file and must not overlap.
+- An empty SEARCH creates a new file, with one block and some text.
+- An existing file keeps its line endings and its final line break, or the lack
+  of one. A file with mixed line endings is refused. Without any lines left, the
+  file stays and is empty.
+- One bad block rejects the whole draft. The writer gets one repair.
+
+Git builds the diff from the blocks. The terminal and the reviewer see that
+diff, never the raw blocks.
+
+One fenced unified diff works too. It is needed to delete a file, to change its
+final line break, to edit a file with mixed line endings or to edit text that
+contains a marker line. A reply with both blocks and a diff is refused.
+
+The writer sees the task, scope and tracked text that fits its context window, with files named in the task first.
 A note marks truncated context. Its local endpoint receives no tools. Its key
-settings control thinking and generation. The subscription reviewer must have a verified offline
+settings control thinking and generation. spar asks it for `medium` effort, and
+one step higher for the second try if it replied and its first diff was rejected
+(`low`, `medium`, `high`, `xhigh`; `xhigh` and `max` stay). A broken or cut-off
+reply keeps the level. Choose it with `--left-effort` or `--right-effort`, on the
+local player's side. If the server answers HTTP 400, 422 or 500 to the level,
+spar repeats the request once without it; if that works, spar warns you and the
+player uses the server's own level for the rest of the match. The subscription reviewer must have a verified offline
 connector recipe on this machine. Run `spar runs probe claude` or
 `spar runs probe codex` to verify it. Gemini currently requires web search,
-so spar refuses it before asking the writer for a diff.
+so spar refuses it before asking the writer for a draft.
 
-Use `--- a/path` and `+++ b/path`, or `/dev/null` for creation or deletion.
+In a diff, use `--- a/path` and `+++ b/path`, or `/dev/null` for creation or deletion.
 Use plain paths. Checks exclude links, submodules, binary data, mode changes,
-private settings and generated folders. Put explanations outside the fence.
+private settings and generated folders. Put explanations outside the blocks or the fence.
 The host checks the patch with Git and applies it in a temporary copy of
 tracked regular files. The writer and reviewer share the same private path
-exclusions. Local diffs cannot change any `.npmrc` file.
+exclusions. Local drafts cannot change any `.npmrc` file.
 
 Local writers require a nonempty npm test script in the base commit's
-`package.json`. Otherwise the host refuses before asking for a diff.
+`package.json`. Otherwise the host refuses before asking for a draft.
 Use a cloud writer for other test tools until DAYWALKER-CODE-RUNNERS.
 Targets must be absent or regular files with mode `0644` or `0755`.
 Special bits, links, submodules and Git's assume-unchanged and skip-worktree
@@ -158,6 +189,16 @@ symlinked Git storage and bare repositories. It checks shared and enabled
 per-worktree config, hooks and attribute filters before recording edits.
 Config includes are refused. Player sandboxes protect the link, worktree
 metadata and shared Git directory. Managed Claude policy checks still apply.
+
+## Large changes
+
+The next player gets the whole diff of the last turn, up to 300,000 bytes
+(300 KB). A larger diff is never cut: spar stops the match before that player
+starts and names the folders with the most files. A large diff on the last turn
+is fine. The work of earlier turns stays committed on the branch.
+
+If the files are generated, such as a build folder, remove them from Git, add
+them to `.gitignore` and start a new match.
 
 ## Limit a writer's changes
 

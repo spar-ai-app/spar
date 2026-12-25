@@ -97,6 +97,18 @@ const { callTool } = require('../../lib/hub/mcp');
         for (const set of [state.blocked, state.unproven, state.signedOut, state.missing]) set.clear();
       };
 
+      // Another process holds Gemini. A relay that never reaches it neither waits nor looks.
+      const held = path.join(root, '.gemini', 'antigravity-cli', 'agy-launcher.lock');
+      fs.mkdirSync(path.dirname(held), { recursive: true });
+      fs.writeFileSync(held, JSON.stringify({ pid: process.pid, estimated: true, start: 'live', match_id: 'cf66acb7-9639-48f6-851f-57346ec721a9' }));
+      try {
+        reset();
+        const free = await plan({ players: ['claude', 'gemini'], turns: 1 });
+        assert.ok(free.plan_id, JSON.stringify(free));
+        assert.equal((await finish(free.plan_id)).status, 'completed');
+        assert.ok(!state.touched.includes('gemini'), JSON.stringify(state.touched));
+      } finally { fs.rmSync(held, { force: true }); }
+
       // Each reason a player can be refused for, on a player this relay never reaches.
       for (const [reason, name] of [['blocked', 'codex'], ['unproven', 'gemini'], ['signedOut', 'codex@two'], ['missing', 'codex@two']]) {
         reset();

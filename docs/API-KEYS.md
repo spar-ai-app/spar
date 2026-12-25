@@ -58,16 +58,27 @@ For a local-only plan, try `spar plan --players local:qwen --json "Draft a note"
 
 A local player such as Qwen (`spar keys add local qwen --url ...`) costs `$0` and needs no spending budget. Chat apps can pick it by name: ask for "Qwen" and the app passes `qwen` or `local:qwen`. It is listed with the other players. Name it to use it. With `spar keys auto local@qwen on` (off by default) spar may also pick it for a private, local or offline request, to join as a free player, or to stand in when a subscription player is capped, unavailable or signed out. It never replaces two healthy subscription players, and a plan names each local player it left out and why (for example `skipped: Qwen, auto-pick is off`). Its address and key stay on your computer and are never shown to a chat app. If the PC is off or asleep, the app is told to start it or pick another player. See [Ask a local player from a chat app](REMOTE.md#ask-a-local-player-from-a-chat-app).
 
+### Renaming a local player
+
+After `spar keys rename local glimmer daywalker`, the old name still works: `glimmer` and `local:glimmer` reach `daywalker` wherever you name a player. Key commands (`keys set`, `set-url`, `auto`, `rename`, `remove`, `default`) need the current name. If you give the old name to another player, it moves to that player. Removing a key ends its old names. Paid keys keep no old names.
+
+### What your server sees
+
+Every request to a local player carries `User-Agent: spar/<version> (chat|code|connector)`: `code` for the local player in a `--code` match, `connector` for chat apps through `spar mcp` or remote access, and `chat` for everything else in the terminal. A check shared for 30 seconds carries the label of whoever started it. Each turn of a recorded match or run also carries `X-Spar-Session: <match or run id>`. With `--no-history` there is no saved id, so that header is left out. Neither header holds a task, project, account, host name or key name.
+
 ### Time per local turn
 
-Choose a whole number from 1 to 120 minutes. New and existing keys default to 15 minutes. Use `spar keys list local` to see each limit.
+Choose a whole number from 1 to 120 minutes. New and existing keys default to 15 minutes. Use `spar keys list local` to see each limit. Change context and minute limits together with one `spar keys set local@<alias>` command using `--context`, `--max-minutes` and `--max-think-minutes` in any order.
 
 ```
 spar keys add local qwen --url http://127.0.0.1:8080 --max-minutes 30
 spar keys set local@qwen --max-minutes 45
+spar keys set local@qwen --context 131072 --max-minutes 30 --max-think-minutes 12
 ```
 
 Before the answer starts, spar shows estimated thinking tokens and elapsed time. The thinking limit defaults to 40% of the turn, rounded up to at least two minutes. Use `--max-think-minutes` when adding a key or run `spar keys set local@qwen --max-think-minutes 8` (1 to the turn limit).
+
+In the terminal, `--left-effort` and `--right-effort` work for a local player (`low`, `medium`, `high`, `xhigh` or `max`). Without the flag, chat sends no level. Chat apps use the server's own level. A server may ignore the field without saying so.
 
 The timer starts after the local slot opens. Waiting for the slot or a busy server has a separate 10 minute limit. The first response bytes must arrive within five minutes or the total limit, whichever is shorter. After that, a gap of two minutes stops the reply. A timeout names the limit and estimates the prompt and reply sizes.
 

@@ -176,6 +176,8 @@ async function main() {
   initialize(db);
   // This matrix repeats the same prompt across player combinations.
   require('../../lib/hub/run-guards').configure(db, ['loop', '100']);
+  // Both stdio surfaces share one account, and together they start more runs than the burst guard allows.
+  require('../../lib/hub/run-guards').configure(db, ['burst', '200']);
   db.exec("INSERT INTO sync_config(singleton,enabled,device,folder,group_id) VALUES(1,1,'device','folder','group1')");
   // A private bridge reads this table on every request.
   db.exec(`CREATE TABLE IF NOT EXISTS remote_checkpoint_grants (
@@ -594,6 +596,103 @@ async function main() {
     }
   }
 
+  // A renamed local player keeps its old name, and every turn says which run it belongs to.
+  async function renamed(surface, call) {
+    const wait = { progress: false, wait_seconds: 40 };
+    const finish = args => call('run', { recall: false, ...wait, ...args });
+    const clean = () => db.prepare('DELETE FROM connector_runs WHERE started IS NULL AND account_id = ?').run(surface.account);
+    const plan = async args => {
+      const reply = await call('plan_run', { recall: false, ...args });
+      assert.equal(reply.error, undefined, surface.name + ' ' + JSON.stringify(reply));
+      return reply;
+    };
+    const sentBy = `spar/${require('../../package.json').version} (connector)`;
+    let name = 'glimmer';
+    keys.add('local', name, secret, { url, model: 'glimmer-model', displayName: 'Glimmer', contextTokens: 8192, auto: false });
+    try {
+      clean();
+      let first;
+      for (const args of [{ players: ['glimmer'] }, { players: ['glimmer', cloud] },
+        { players: ['glimmer', cloud], mode: 'relay', turns: 2 }]) {
+        const sent = qwen.state.headers.length;
+        const run = await finish({ task: 'Say who sends this', ...args });
+        assert.equal(run.status, 'completed', surface.name + ' ' + JSON.stringify(run));
+        const turns = qwen.state.headers.slice(sent).filter(entry => entry.path === '/v1/chat/completions');
+        assert.ok(turns.length);
+        assert.ok(turns.every(entry => entry.agent === sentBy && entry.session === run.run_id), JSON.stringify(turns));
+        first ??= run;
+      }
+      const alone = await plan({ task: 'Planned before the rename', players: ['glimmer'] });
+      const pair = await plan({ task: 'Picked before the rename', players: [cloud, 'glimmer'], mode: 'relay', turns: 2 });
+      db.prepare('UPDATE connector_runs SET plan = ? WHERE id = ?')
+        .run(JSON.stringify({ ...stored(pair.plan_id), auto_locals: ['local:glimmer'] }), pair.plan_id);
+      keys.edit('rename', 'local', 'glimmer', 'daywalker');
+      name = 'daywalker';
+      for (const spelled of ['glimmer', 'local:glimmer', 'LOCAL:Glimmer']) {
+        const reply = await plan({ task: 'Old name', players: [spelled] });
+        assert.deepEqual(stored(reply.plan_id).players, ['local:daywalker']);
+        if (spelled === 'glimmer') {
+          assert.ok(reply.notices.includes('Player names: glimmer means local:daywalker.'), JSON.stringify(reply.notices));
+        }
+      }
+      const twice = await call('plan_run', { task: 'Twice', players: ['glimmer', 'daywalker'], recall: false });
+      assert.match(twice.error, /distinct players/);
+      const listed = await call('list_players', { limit: 100 });
+      assert.deepEqual(listed.items.find(entry => entry.id === 'local:daywalker')?.aliases, ['daywalker', 'glimmer']);
+      assert.ok(!listed.items.some(entry => entry.id === 'local:glimmer'));
+      const started = await call('start_run', { plan_id: alone.plan_id, ...wait });
+      assert.equal(started.status, 'completed', JSON.stringify(started));
+      assert.deepEqual(row(started.run_id).players.map(entry => entry.id), ['local:daywalker']);
+      const skipped = await call('start_run', { plan_id: pair.plan_id, ...wait });
+      assert.equal(skipped.status, 'completed', JSON.stringify(skipped));
+      assert.deepEqual([...new Set(speakers(row(skipped.run_id)))], [cloud]);
+      const notice = 'Picked player local:daywalker was skipped because auto-pick was turned off. Continuing with the other players.';
+      assert.ok(row(skipped.run_id).notices.includes(notice), JSON.stringify(row(skipped.run_id).notices));
+      for (const player of ['glimmer', 'local:glimmer', 'daywalker']) {
+        const result = await call('get_run_result', { run_id: first.run_id, player });
+        assert.equal(result.error, undefined, JSON.stringify(result));
+        assert.match(JSON.stringify(result.player_replies), /Blue Lake Supply/);
+      }
+      keys.edit('auto', 'local', 'daywalker', 'on');
+      setting('always-player:local:glimmer', true);
+      const added = await plan({ task: 'Compare two designs', players: [cloud, 'reef'] });
+      assert.deepEqual(stored(added.plan_id).players, [cloud, 'local:reef', 'local:daywalker']);
+    } finally {
+      setting('always-player:local:glimmer', false);
+      keys.edit('remove', 'local', name, undefined, keys.removalTarget('local', name));
+      clean();
+    }
+    await reused(surface, call, finish);
+    clean();
+  }
+
+  // A saved seat stays selectable after another player takes its name.
+  async function reused(surface, call, finish) {
+    const names = new Set(['ash', 'oak']);
+    const drop = name => {
+      keys.edit('remove', 'local', name, undefined, keys.removalTarget('local', name));
+      names.delete(name);
+    };
+    for (const name of names) {
+      keys.add('local', name, secret, { url, model: name + '-model', displayName: name, contextTokens: 8192, auto: false });
+    }
+    try {
+      const run = await finish({ task: 'Two local answers', players: ['ash', 'oak'] });
+      assert.equal(run.status, 'completed', surface.name + ' ' + JSON.stringify(run));
+      drop('oak');
+      keys.edit('rename', 'local', 'ash', 'oak');
+      names.delete('ash');
+      names.add('oak');
+      for (const [player, seat] of [['local:oak', 'local:oak'], [' OAK ', 'local:oak'], ['ash', 'local:ash']]) {
+        const result = await call('get_run_result', { run_id: run.run_id, player });
+        assert.equal(result.error, undefined, JSON.stringify(result));
+        assert.deepEqual(result.player_replies.map(entry => entry.player), [seat], player);
+      }
+    } finally {
+      for (const name of names) drop(name);
+    }
+  }
+
   async function suite(surface) {
     const call = async (tool, args) => {
       const result = await surface.call(tool, args);
@@ -782,6 +881,7 @@ async function main() {
     assert.equal(row(twins.run_id).local_only, true);
     assert.deepEqual(speakers(row(twins.run_id)), ['local:qwen', 'local:reef']);
     assert.equal(qwen.state.maxConcurrency, 1);
+    assert.ok(qwen.state.chats.every(chat => !('reasoning_effort' in chat)));
     note('named local players run alone and with a cloud player, fast and relay, and are recorded like any player', surface);
 
     // The local key never reaches a reply, a plan, an error or the hub, even when the model repeats it.
@@ -835,6 +935,7 @@ async function main() {
     }
     note('with auto-pick off a local player is never in an automatic roster, a recommendation or the always-player, and the plan says so', surface);
 
+    await renamed(surface, call);
     await roster(surface, call);
     await queue(surface, call);
     db.prepare('DELETE FROM connector_runs WHERE started IS NULL AND account_id = ?').run(surface.account);

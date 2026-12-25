@@ -4,6 +4,7 @@
 // statement in a search child blocks inside one SQLite step until the gate file exists, and the
 // child's process ID is written beside the gate. In a server or CLI process it loads this same file
 // into the child and applies SPAR_TEST_SEARCH_MS.
+require('./in-copy');
 const fs = require('node:fs');
 const gate = process.env.SPAR_TEST_GATE;
 

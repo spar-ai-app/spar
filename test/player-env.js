@@ -278,7 +278,7 @@ function inventory(transform = source => source) {
   other('api-key-store', "spawnSync:'/usr/bin/security'", 'Keychain');
   player('connector-child', 'spawn:file', 'supervised CLI',
     "file, args, { ...launchOptions, env: require('./run').playerEnv(), stdio: 'inherit', shell: false })");
-  other('connector-probe', 'spawn:process.execPath', 'Node probe worker');
+  other('connector-probe', 'spawn:process.execPath spawn:process.execPath spawn:process.execPath', 'Node probe workers and start checks');
   other('gemini-code-probe', "spawnSync:file spawnSync:'git'", 'generated script tests OS utilities and Git under the profile');
   player('hub/acp-gemini', 'spawn:plan.command', 'agy capture',
     "plan.command, plan.args, { ...plan.options, stdio: ['pipe', 'pipe', 'ignore'] })");
@@ -321,6 +321,7 @@ function inventory(transform = source => source) {
   player('run', 'spawn:plan.command', 'sign-in, probes and turns',
     "plan.command, plan.args, plan.options)");
   other('run', 'spawnSync:exe spawn:exe', 'gitBin for global config and Git commands');
+  other('turn-processes', "spawnSync:'/bin/ps' execFile:'/bin/ps'", 'process list and turn ID, with an environment of two settings');
   other('websync-status', "spawn:'/usr/bin/osascript' spawn:exe spawn:electron", 'desktop notifications and sync');
   other('windows-connector-job', 'spawn:command', 'PowerShell job guard');
   function visit(dir) {

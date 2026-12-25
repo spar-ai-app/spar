@@ -485,7 +485,7 @@ async function syncReplay(tick, site, mark, retries, deadline = Infinity) {
 }
 
 const sparCodes = Object.freeze([
-  'SPAR_HUB_NEWER', 'SPAR_PRIVATE_ACL', 'SPAR_STOPPED', 'SPAR_SYNC_APPLY', 'SPAR_SYNC_AUTH',
+  'SPAR_HUB_NEWER', 'SPAR_INSTALL_CHANGED', 'SPAR_PRIVATE_ACL', 'SPAR_STOPPED', 'SPAR_SYNC_APPLY', 'SPAR_SYNC_AUTH',
   'SPAR_SYNC_JOURNAL', 'SPAR_SYNC_JSON', 'SPAR_SYNC_MISSING', 'SPAR_SYNC_STALE_CURSOR', 'SPAR_SYNC_TIME'
 ]);
 const safeCodes = new Set([
@@ -508,6 +508,19 @@ function safeCode(code) {
 function sqliteReason({ errcode, errstr }) {
   return Number.isInteger(errcode) && typeof errstr === 'string' && /^[a-z0-9 /,'-]{1,60}$/i.test(errstr)
     ? `SQLite ${errcode} ${errstr}` : undefined;
+}
+
+// The Windows ACL check names its failed step in fixed words. Anything else is dropped whole.
+const errorNames = [...Object.keys(os.constants.errno), 'UNKNOWN', 'other'].join('|');
+const signalNames = Object.keys(os.constants.signals).join('|');
+const aclWords = new RegExp('^(?:' + [
+  `(?:whoami|icacls|powershell)\\.exe (?:error (?:${errorNames})|exit (?:\\d+|${signalNames})|stderr)`,
+  '(?:whoami|icacls)\\.exe output', `storage (?:${errorNames})`, 'no SystemRoot', 'other account has access',
+  'current user has no access', 'changed during the check', 'file replaced'
+].join('|') + ')$');
+
+function aclReason({ code, aclReason: reason }) {
+  return code === 'SPAR_PRIVATE_ACL' && typeof reason === 'string' && aclWords.test(reason) ? reason : undefined;
 }
 
 // An error without a code is named by its type and the first line of spar's own code
@@ -607,15 +620,17 @@ async function wave(sites, options, rows) {
     child.once('close', () => activeWorkers.delete(child));
     child.stdout.resume();
     child.stderr.resume();
-    let answered = false, failure, waiting, place, sqlite;
-    const done = once(child, 'close').then(([code]) => {
+    let answered = false, failure, waiting, place, sqlite, acl;
+    const done = once(child, 'close').then(([code, signal]) => {
       if (code !== 0 || !answered || failure || waiting) {
         if (waiting) throw Object.assign(new ReplayWait(waiting, failure), { worker: site });
-        throw Object.assign(Error(), { worker: site, code: failure, place, sqlite, exit: code });
+        throw Object.assign(Error(), { worker: site, code: failure, place, sqlite, acl, exit: code, signal });
       }
     });
     const ready = once(child, 'message').then(([value]) => {
-      if (value !== 'ready') throw Object.assign(Error(), { worker: site, code: value.failure, place: value.place, sqlite: value.sqlite });
+      if (value !== 'ready') {
+        throw Object.assign(Error(), { worker: site, code: value.failure, place: value.place, sqlite: value.sqlite, acl: value.acl });
+      }
     });
     let completedHere = 0;
     function advance(count) {
@@ -631,6 +646,7 @@ async function wave(sites, options, rows) {
       if (value.failure) failure = value.failure;
       if (value.place) place = value.place;
       if (value.sqlite) sqlite = value.sqlite;
+      if (value.acl) acl = value.acl;
       if (value.rows) {
         answered = true;
         Object.assign(options.retries, value.retries);
@@ -787,15 +803,18 @@ if (require.main === module) {
     worker(options).catch(error => {
       process.exitCode = 1;
       const failure = safeCode(error.code);
-      process.send({ failure, place: failure ? undefined : safePlace(error), sqlite: sqliteReason(error),
+      process.send({ failure, place: failure ? undefined : safePlace(error), sqlite: sqliteReason(error), acl: aclReason(error),
         waiting: error instanceof ReplayWait ? error.waiting : undefined });
     }).finally(() => process.disconnect());
   });
   else main().catch(error => {
     if (interrupted) return;
-    const code = safeCode(error.code) ?? error.place ?? (Number.isInteger(error.exit) ? error.exit : 'unknown');
+    const code = safeCode(error.code) ?? error.place ?? (Number.isInteger(error.exit) ? error.exit : undefined) ??
+      error.signal ?? safePlace(error) ?? 'unknown';
     const sqlite = error.sqlite ?? sqliteReason(error);
-    const detail = error instanceof ReplayWait ? ', ' + error.reason() : ' ' + code + (sqlite ? ', ' + sqlite : '');
+    const acl = error.acl ?? aclReason(error);
+    const detail = error instanceof ReplayWait ? ', ' + error.reason() :
+      ' ' + code + (sqlite ? ', ' + sqlite : '') + (acl ? ', ' + acl : '');
     console.error(`Replay refused or failed (${error.worker ? 'worker ' + error.worker : step}${detail}). Use a stopped local hub copy without links or --size <messages>.`);
     process.exitCode = 1;
   }).finally(() => {
@@ -803,4 +822,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { inside, instrument, sparCodes, summary };
+module.exports = { aclReason, inside, instrument, sparCodes, summary };

@@ -8,6 +8,7 @@
 // and 'start-busy' fails the start transaction with SQLITE_BUSY for 800 ms. FAKE_TIMINGS overrides
 // run timings (a short start window, for example).
 
+require('./in-copy');
 const fs = require('node:fs');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');

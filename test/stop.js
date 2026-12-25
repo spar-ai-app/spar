@@ -125,17 +125,20 @@ const gone = async (pids, until) => {
   while (Date.now() < until && pids.some(alive)) await delay(40);
   for (const pid of pids) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, `process ${pid} survived`);
 };
+// A helper in a session of its own ends with the turn on macOS and Linux only.
+const apart = state => process.platform === 'win32' ? {} : { FAKE_APART: path.join(state, 'apart.pid') };
+const endApart = state => { try { process.kill(Number(fs.readFileSync(path.join(state, 'apart.pid'), 'utf8')), 'SIGKILL'); } catch { /* gone */ } };
 const hostilePids = async (state, live) => {
   const pidFile = path.join(state, 'agent.pid');
   for (let i = 0; i < 200 && !fs.existsSync(pidFile) && live(); i++) await delay(50);
   assert.ok(fs.existsSync(pidFile), 'the hostile player started');
-  return ['agent.pid', 'helper.pid'].map(name => Number(fs.readFileSync(path.join(state, name), 'utf8')));
+  return [pidFile, path.join(state, 'helper.pid'), ...Object.values(apart(state))].map(name => Number(fs.readFileSync(name, 'utf8')));
 };
-test('a match player that ignores SIGTERM, and the helper it left, are killed within five seconds', async () => {
+test('a match player that ignores SIGTERM, and the helpers it left, are killed within five seconds', async () => {
   fs.rmSync(file, { force: true });
   for (const name of ['agent.pid', 'helper.pid']) fs.rmSync(path.join(home, name), { force: true });
   const child = spawn(process.execPath, [bin, '--auto', '--left', 'claude', '--right', 'codex', 'task'],
-    { cwd: home, env: { ...process.env, FAKE_HANG: 'claude', FAKE_IGNORE_TERM: '1' }, stdio: ['ignore', 'ignore', 'pipe'] });
+    { cwd: home, env: { ...process.env, ...apart(home), FAKE_HANG: 'claude', FAKE_IGNORE_TERM: '1' }, stdio: ['ignore', 'ignore', 'pipe'] });
   let output = '';
   child.stderr.on('data', data => { output += data; });
   try {
@@ -147,7 +150,10 @@ test('a match player that ignores SIGTERM, and the helper it left, are killed wi
     assert.equal(child.exitCode, 1, output);
     assert.ok(Date.now() - start < 5000);
     assert.ok(output.split(/\r?\n/).some(text => line.test(text.trim())), output);
-  } finally { if (child.exitCode === null) child.kill('SIGKILL'); }
+  } finally {
+    if (child.exitCode === null) child.kill('SIGKILL');
+    endApart(home);
+  }
 });
 test('the cancel path connector runs use kills a player that ignores SIGTERM within five seconds', async () => {
   // Connector runs abort the turn's signal from their running() poll (every 150 ms in lib/hub/runs.js);
@@ -159,7 +165,7 @@ test('the cancel path connector runs use kills a player that ignores SIGTERM wit
   const controller = new AbortController();
   let settled = false, unwatch = () => {};
   const turn = runCli('claude', ['-p', 'task'], { cwd: home, signal: controller.signal,
-    env: { ...process.env, FAKE_STATE: state, FAKE_HANG: 'claude', FAKE_IGNORE_TERM: '1' } }).finally(() => { settled = true; });
+    env: { ...process.env, ...apart(state), FAKE_STATE: state, FAKE_HANG: 'claude', FAKE_IGNORE_TERM: '1' } }).finally(() => { settled = true; });
   const ended = turn.catch(() => {});
   try {
     const pids = await hostilePids(state, () => !settled);
@@ -174,6 +180,7 @@ test('the cancel path connector runs use kills a player that ignores SIGTERM wit
   } finally {
     unwatch();
     if (!settled) controller.abort();
+    endApart(state);
   }
 });
 test('scheduled capture refuses before provider setup', () => {
@@ -186,6 +193,11 @@ test('an unreadable stop fails closed and a repeated stop preserves the original
   const saved = fs.readFileSync(file, 'utf8');
   assert.equal(cli('stop').status, 0);
   assert.equal(fs.readFileSync(file, 'utf8'), saved);
+});
+test('help is shown while stopped', () => {
+  const result = cli('help');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout + result.stderr, /Usage/);
 });
 test('doctor and player list show the stop state', () => {
   for (const args of [['doctor'], ['players', 'list']]) {

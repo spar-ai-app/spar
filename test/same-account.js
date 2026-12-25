@@ -162,6 +162,60 @@ module.exports = async function checkSameAccount(ok, run, hasSqlite) {
       assert.match(named.stderr, /avoided by a directive/);
       assert.equal(named.log, '');
     });
+    await surface('an avoided model also leaves out a seat whose default model is unknown', () => {
+      const avoid = ['--prefer', 'avoid=claude:opus'], work = [piece('Write', 'writing')];
+      const unnamed = plan(['--players', 'claude,codex', ...avoid], work);
+      assert.deepEqual([unnamed.planner, unnamed.pieces[0].player], ['claude', 'codex'], unnamed.stderr);
+      assert.match(unnamed.stderr, /the default model of claude is not known/);
+      assert.equal(plan(['--players', 'claude:haiku,codex', ...avoid], work).pieces[0].player, 'claude');
+      const alone = plan(['--players', 'claude', ...avoid], work);
+      assert.deepEqual([alone.status, alone.pieces[0].player], [3, null], alone.stderr);
+      const named = run(['plan', '--players', 'claude,codex', '--planner', 'codex', '--prefer', 'avoid=codex:gpt-6.3-astra', 'write'], { env, history: true });
+      assert.equal(named.status, 1, named.stderr);
+      assert.match(named.stderr, /avoided by a directive.*default model is not known/);
+      assert.equal(named.log, '');
+    });
+    await surface('a limit learned by a model check changes the planner', () => {
+      // Each case has its own home: the reading of one would block the next before its check.
+      const limited = (utilization, args, check, extra = {}) => {
+        const own = fs.mkdtempSync(path.join(__dirname, '.home-same-'));
+        try {
+          for (const name of ['.spar', '.spar/profiles', '.spar/profiles/claude-work']) require('./private-folder')(path.join(own, name));
+          const usage = { type: 'rate_limit_event', rate_limit_info: { status: 'allowed',
+            unifiedWindows: { seven_day: { utilization, resetsAt: Math.floor(Date.now() / 1000) + 3600 } } } };
+          const result = run(['plan', ...args, 'write'], { history: true, env: { ...env, HOME: own, USERPROFILE: own,
+            SPAR_HUB_DIR: path.join(own, 'hub'), FAKE_CLAUDE_CHECK_USAGE: JSON.stringify(usage),
+            FAKE_REPLY: JSON.stringify([piece('Write', 'writing')]), ...extra } });
+          check(result, result.log.split('\n').filter(line => line.startsWith('claude ')).length);
+        } finally { fs.rmSync(own, { recursive: true, force: true }); }
+      };
+      const codexPlans = (result, launches) => {
+        assert.equal(result.status, 0, result.stderr);
+        const shown = JSON.parse(result.stdout);
+        assert.deepEqual([shown.planner, shown.pieces[0].player, launches], ['codex', 'codex', 1], result.stderr);
+      };
+      const wrong = [];
+      for (const [name, ...scenario] of [
+        ['A', 0.85, ['--json', '--players', 'claude,claude@work,codex', '--prefer', 'avoid=claude:opus', '--prefer', 'avoid=claude@work:opus'],
+          (result, launches) => {
+            codexPlans(result, launches);
+            assert.doesNotMatch(result.stderr, /claude@work model haiku/);
+          }, { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-opus-5-6' }],
+        ['B', 0.85, ['--json', '--players', 'claude:haiku,codex'], codexPlans],
+        ['C', 0.85, ['--players', 'codex', '--planner', 'claude:haiku'], result => {
+          assert.equal(result.status, 1, result.stderr);
+          assert.match(result.stderr, /claude couldn't plan this task: out of usage \(Claude is at 85% of its weekly limit/);
+          assert.ok(!fs.existsSync(path.join(result.state, 'prompt-1.md')));
+        }],
+        ['D', 0.79, ['--json', '--players', 'claude:haiku,codex'], result => {
+          assert.equal(result.status, 0, result.stderr);
+          assert.equal(JSON.parse(result.stdout).planner, 'claude');
+        }],
+      ]) {
+        try { limited(...scenario); } catch (error) { wrong.push(name + ': ' + error.message.slice(0, 600)); }
+      }
+      assert.deepEqual(wrong, []);
+    });
     await surface('a default account redirected to a profile is that profile in chat and in the plan', () => {
       const redirected = { ...env, CLAUDE_CONFIG_DIR: path.join(home, '.spar', 'profiles', 'claude-work') };
       for (const args of [['--auto', '--turns', '2'], ['plan']]) {
