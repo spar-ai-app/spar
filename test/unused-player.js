@@ -560,6 +560,7 @@ function streaming(ok, start, sqlite, dir) {
     assert.equal(linux.status, 0, linux.stderr);
     assert.equal(linux.stdout, good.stdout);
     // Without Python on Linux, the CLI says once on stderr that it cannot watch, and stdout holds the answer only.
+    // Not on Windows: the watch forced here writes nothing to the pipe, which can look like its end there.
     const blind = start(args, { ...live(events), SOLO_NO_PYTHON: '1', NODE_OPTIONS: preload });
     assert.equal(blind.status, 0, blind.stderr);
     assert.equal(blind.stdout, good.stdout);
