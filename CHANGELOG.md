@@ -7,6 +7,7 @@
 - Ctrl+C during such a turn, also in `spar runs probe codex`, now stops Codex, saves a refreshed sign-in and deletes the private copy.
 - An app that starts the desktop connector (`spar mcp`) right after an update now connects and lists its tools within seconds, also while your history is still being upgraded. Tool calls made meanwhile answer that spar is upgrading, and are not run later.
 - New `--no-tools` for chat matches and `--solo`: conversation only, with no file, shell, connector or SPAR tools. A player that cannot be held to it is refused before anything is sent. Gemini may still search the web. `spar_plan_run`, `spar_run` and `spar_consult` take `tools: false`. Claude Code, Codex and Gemini need a lockdown pass for the installed version (`spar runs probe claude`, `codex` or `gemini`). The first other tool call ends the player at once, and no text from Codex or Gemini leaves spar until the turn has ended clean.
+- Grok is refused with `--no-tools` and `tools: false`, before any sign-in, safety pass or weekly limit is looked at.
 - A running `spar remote start` picks up an update whole: the new sign-in handler loads every file it needs from the new install, and says why if it cannot. An update that needs a long data upgrade is let finish, and a new version that did not start is tried again by itself.
 - A remote connector that is already running needs one restart to get this, because the old handling is in its running process.
 - The desktop connector (`spar mcp`) no longer stops a new version in the middle of a data upgrade. The running one answers meanwhile, a new version that did not start is tried again by itself, and a replaced one that still owns a run is left to finish it. Restart each app that is already running once to get this.
@@ -147,6 +148,54 @@
 - A plan directive that names a model, such as `avoid: claude:opus`, now also works when the account has one seat. A Claude planner without a named model plays haiku, so `avoid: claude:haiku` keeps it from planning. A directive also follows the model the CLI reports when settings point a name at another model, and both names of a redirected account.
 - `spar plan --planner <player>` now stops when an `avoid` directive covers that player, also one for the whole account.
 - `spar plan` without `--players` lists an account once when the default is redirected to a named profile.
+- Grok (via Cursor) gets better instructions when it writes code: how to work, a complete example of a diff, and which files of `--write-scope` it does not see. Its second try now gets its refused diff, the reason and what the failed test printed, up to 6,000 characters with short paths. Nothing that looks like it holds a password or key goes along. If Grok needs a file it was not shown, spar tells you which one.
+
+- Run `spar runs probe grok` again for revision 29. The last words of a code turn and the shell check changed, and they are part of the safety check.
+- The Grok probe now proves that the kernel refused /bin/sh to Grok's process while the call ran, by what did not happen and by the kernel's report in macOS's live log, not by the words Cursor reports. If the live log cannot be read, or spar's own denial does not show up in it before the turn, it says NOT TESTED. If the log worked and does not have the line, it says NO EFFECT SEEN. Neither is a pass.
+- The notes of `SPAR.md` are checked for passwords and keys before they go to a Grok planner, and spar says first that they go to Cursor and xAI.
+
+- `spar plan` takes Grok (via Cursor) on a Mac when you name it in `--players` or `--planner`. It gets no code pieces, and its billing shows as unknown.
+
+- Grok (via Cursor) reviews code in terminal matches on a Mac when it sits second: `spar --code --players codex,grok`. It reads the diff as text and sends findings back until it approves. The project must be clean at the start, and files that git does not have are never sent. Nothing is sent when a part looks like it holds a password or key, or a changed file has a name that can.
+
+- After a lost conversation in a code match, the fresh prompt says again which fix round it is.
+
+- Grok gets no text that looks like it holds a password or key: attached files, project files and recalled text in any chat, and in code matches also the task and the files in `--write-scope`. Nothing is sent, and the message names the part and what to do. A file in a folder such as `.aws` or `.ssh` counts too, also through a link. A code match names the scope files that Grok does not get. Known limit: a workflow line such as `token: ${{ secrets.NAME }}` is refused too, although it only names a secret.
+
+- Terminal matches with Grok say before the first turn that the prompt goes to Cursor and xAI. Code matches check where Cursor is installed before they start it. Saved matches record its version.
+
+- A removed local player named `grok` or `xai` can be added again. Saving a safety pass recovers from a leftover lock folder of a stopped process. `spar doctor` says that apps sharing one connection label share the answer to the Grok notice.
+
+- The first Grok run of each chat app or phone connection waits until its notice was returned to the chat: the prompt goes to Cursor and xAI. This also holds for `spar runs always-player grok`. Later runs start at once. The notice returns after 30 days, when its text changes, and the first time recalled text or files go along. Run records no longer call Grok's billing a subscription, because Cursor does not say what paid.
+
+- A local player named `grok` or `xai` keeps its name in chat app runs. New local players cannot take those names. After a Grok breach the block stays until a probe passes, also when another provider saves its safety pass at the same moment. An unusable Grok keychain password is replaced at sign-in, and an old keychain copy goes at the next turn.
+
+- `spar players credits grok` records promotional or purchased Cursor credits, apart from the plan allowance and on-demand charges. Matches, runs, `spar_list_players` and `spar doctor` show the three separately. `spar doctor` now covers Grok.
+
+- Grok (via Cursor) plays in chat app, phone, web and remote runs on a Mac: ask for `grok` or `xai`, or add it with `spar runs always-player grok`. The run says that text goes to Cursor and xAI. A tool start ends the run and Grok is refused until the probe passes again. Windows and Linux refuse Grok with one plain sentence.
+
+- Grok (via Cursor) writes code in terminal matches on a Mac. It proposes a diff inside `--write-scope`. Spar applies and tests a copy, and Claude or ChatGPT must approve it before it reaches your branch.
+
+- Run `spar runs probe grok` again for revision 24. The event check now also treats a cut-off tool event as a breach when its type starts with `tool_` or when it names an ordinary type first.
+
+- A new Grok sign-in removes the confirmation about extra charges and the recorded credits, because it can be another account. If your local players cannot be read, `grok` and `xai` are refused in chat apps instead of going to Cursor.
+
+- A Grok sign-in that is cancelled or fails keeps the account that worked before. `spar players list` shows whether Grok is ready, when the confirmation expires and the recorded credits. A code match refuses a Cursor install that other users of the Mac can change.
+
+- Run `spar runs probe grok` again for revision 21. With Cursor rules off, only a denial from the macOS sandbox counts, for the shell too. Grok stays refused after a breach even when the disk is full, a probe in another terminal clears that, a cut-off sign-in keeps the earlier keychain, and a quota error is named even when the connection also failed.
+
+- Run `spar runs probe grok` again for revision 20. The probe reports allowed system and Cursor program reads separately and checks mkdir denials more strictly.
+
+- Run `spar runs probe grok` again for revision 16. File attempt reports now count unrecognized result keys without saving their names.
+
+- Run `spar runs probe grok` again for revision 14. With Cursor rules off, unverified file successes fail and the probe needs clear denials on both requested outside files. Inconclusive web search calls prevent a pass.
+
+- Run `spar runs probe grok` again for revision 13. With Cursor rules off, the report counts successful reads, deletes and edits by location, including zero counts. Reads and deletes recheck the original path at completion and fail outside the work folder or when their location is unclear. Each turn also checks the outside files on disk.
+- The probe retries missing tool checks and requests where Cursor could not name a tool. Each phase reports turns, retried tools, recovered calls and unnamed events. Harm still fails immediately.
+
+- Run `spar runs probe grok` again for revision 11. The probe tracks repeated requests separately and reports provider web search separately when testing the local sandbox. With Cursor rules on, an approved or successful search still fails the probe. Probe errors name unfamiliar events when safe.
+
+- Run `spar runs probe grok` again. Grok now checks every tool result and edit location. Unfinished calls and unclear results prevent a pass. An interrupted event withdraws the pass only when its top-level `type` is `tool_call`.
 
 - The hub now opens when another process removes SQLite helper files on macOS, Linux or Windows. Windows reuses recent permission checks for unchanged files.
 
@@ -208,6 +257,24 @@
 
 - Stopping a --write-scope turn waits for the player and its children, checks the edits and warns if cleanup fails or exceeds ten seconds plus at most one process group check. A stop during a successful commit keeps that commit and the stop exit code.
 - If a locked chat turn reports a restricted tool, spar discards the reply and tries once in a fresh session within the original time limit. Match details keep the reason and both attempts. Review prompts state which tools are available, and Claude startup errors identify the restricted tool.
+- The Grok safety probe recognizes new Cursor tool names and fails if network or screen tools report success without Cursor rules. Run `spar runs probe grok` again. Live turns still stop on every tool call.
+
+- Stopping Grok while its proxy closes no longer replaces a timeout or error. Grok still reports shutdown failures alongside the original reason, and a breach takes priority.
+
+- A named Grok player keeps its model when Claude reaches the weekly limit, even if Grok plays alone. Live turns withdraw the safety pass on a confirmed breach.
+- Run `spar runs probe grok` again for the updated checks. A probe withdraws the pass at its start. Successful checks and cleanup grant the pass. If saving the report or releasing the lock then fails, spar warns you and keeps the pass. Network errors and timeouts keep a pass only in live turns.
+
+- Grok can reach only the Cursor API through a temporary proxy. Run `spar runs probe grok` again before playing. Each run now allows 1024 connections. Routine resets no longer mask timeouts. A sandbox timeout lists unanswered checks.
+
+- Grok (via Cursor) runs in a sandbox that denies everything it does not need: no shell or other programs, no local network, no home folder and no access to your login keychain. It signs in with `spar players signin grok` and must pass `spar runs probe grok` before it can play. A tool start or an unknown event stops the turn and discards the reply.
+
+- Grok is refused in `--no-web` matches, because spar cannot prove that Cursor's web search stays off. Grok error files no longer keep raw output, and old ones are deleted.
+
+- Grok billing confirmations expire after 30 days. Run `spar players limit grok` to check the expiry. Confirm again if your old record has no date.
+
+- Grok accepts explicit `--players` pairs, keeps five private error files under ~/.spar/grok-errors.
+
+- Choose Grok (via Cursor) in macOS terminal chat after recording your extra charge setting with `spar players limit grok off` or `spar players limit grok capped`.
 
 - Paid API replies keep their settled cost and show a warning if the spend log entry fails. Replaying failed settlements counts each overrun once, even after 50 entries or a restart.
 

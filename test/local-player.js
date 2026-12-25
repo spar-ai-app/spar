@@ -20,6 +20,33 @@ async function policy(ok) {
   assert(!runs.budgetIds().includes(id) && !runs.isBudgetPlayer(id));
   // Naming works in any case; automatic paths still refuse (see the connector tests below).
   assert.equal(runs.realPlayer(' Local:QWEN '), id);
+  // Your own local player keeps its name, also where a built-in player got the same one later.
+  const { inventory } = keys;
+  try {
+    keys.inventory = () => ['grok', 'qwen', 'xai'].map(alias => ({ alias }));
+    for (const alias of ['grok', 'xai']) {
+      assert.equal(runs.realPlayer(alias.toUpperCase()), 'local:' + alias);
+      assert.throws(() => require('../lib/hub/run-owner').runOwner(['always-player', alias]), new RegExp('local:' + alias));
+    }
+    assert.deepEqual(runs.cloudAliases('grok'), []);
+    keys.inventory = () => [];
+    assert.deepEqual(['grok', 'xai'].map(runs.realPlayer), ['grok', 'grok']);
+    assert.deepEqual(runs.cloudAliases('grok'), ['xai']);
+    // A list that cannot be read: the name may be yours, so it never becomes Grok via Cursor.
+    keys.inventory = () => { throw new Error('made-up damage'); };
+    for (const alias of ['grok', 'xai']) {
+      const unknown = { expose: true, message: new RegExp('cannot tell whether ' + alias + ' is one of them\\. Nothing was sent') };
+      assert.throws(() => runs.realPlayer(alias.toUpperCase()), unknown);
+      assert.throws(() => require('../lib/hub/run-owner').runOwner(['always-player', alias]), unknown);
+    }
+    assert.deepEqual([runs.cloudAliases('grok'), runs.realPlayer('chatgpt'), runs.realPlayer('qwen'), runs.localIds()], [[], 'codex', 'qwen', []]);
+  } finally { keys.inventory = inventory; }
+  // New ones cannot take it. One that has it already still loads and can be renamed away.
+  for (const alias of ['grok', 'xai']) {
+    assert.throws(() => local.newAlias(alias), /not a built-in player name/);
+    const saved = { alias, url: 'http://127.0.0.1:1', model: 'm', displayName: 'Mine', contextTokens: 1000, auto: false, inputs: { text: true, images: false }, maxSlots: 1 };
+    local.validate(saved);
+  }
   assert(!require('../lib/players').playerIds().includes(id));
   const plan = require('../lib/plan');
   const { fastPlan } = require('../lib/hub/run-engine');

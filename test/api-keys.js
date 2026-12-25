@@ -325,6 +325,17 @@ async function main(home, ok) {
     assert(outputIsSafe(fs.readFileSync(registry, 'utf8')));
     keys.edit('remove', 'local', 'orchard', undefined, local.id);
     assert(!installed.has('spar-api/local/' + local.id));
+    // A local player named grok before spar took that name can be removed and added again. A new xai cannot.
+    const lamp = { url: 'http://127.0.0.1:8080', model: 'lamp', displayName: 'Lamp', contextTokens: 8192 };
+    assert.throws(() => keys.add('local', 'grok', studioKey, lamp), /not a built-in player name/);
+    keys.add('local', 'lamp', studioKey, lamp);
+    const before = JSON.parse(fs.readFileSync(registry, 'utf8'));
+    before.local.keys.find(key => key.alias === 'lamp').alias = 'grok';
+    fs.writeFileSync(registry, JSON.stringify(before));
+    keys.edit('remove', 'local', 'grok', undefined, keys.resolve('local', 'grok').id);
+    keys.add('local', 'grok', studioKey, lamp);
+    assert.throws(() => keys.add('local', 'xai', labKey, lamp), /not a built-in player name/);
+    keys.edit('remove', 'local', 'grok', undefined, keys.resolve('local', 'grok').id);
     ok('local Keychain entries round-trip and delete without credentials in arguments');
 
     const disk = path.join(home, 'disk');

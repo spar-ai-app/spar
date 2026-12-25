@@ -18,6 +18,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Check copied file text against the source checksum and path. A sibling can have the same bytes.
 - Treat both resume commands as handoffs even in an owner terminal. Test marked owner reading separately with history show and export.
 - `npm test -- --help` starts the whole suite. The runner ignores arguments, so read test/shards.js instead of probing it.
+- Check edit targets while the turn folder still exists. A tool name alone cannot prove where an edit landed.
 
 - Set HOME on the existing process.env object and verify os.homedir() before starting isolated hub work. Replacing the object can leave native home lookup unchanged.
 
@@ -29,7 +30,10 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Probe profiles first in every caller. Only ENOENT from the initial profiles lstat is silent. A failed doctor recheck cannot prove absence. Only terminal `spar players list` stops other reads on refusal. Connector listings and doctor keep independent checks. Doctor alone can downgrade a readable empty registry to a notice.
 - Check for a stop before looking up a finished commit, including on failed turns. Check the clock after synchronous probes because they block timers.
 - Wait for the player group before checking scoped edits. A closed output pipe alone does not mean all writers have stopped.
+- Validate Cursor tool names separately from judging what each call did. Cursor can add tools between probe runs.
 - Keep staged tests inside the host test profile. A reviewer with file or command tools can expose private data even when it only runs tests.
+- Attach an error handler to every accepted socket before closing it. Even a probe control can receive a late reset.
+- Launch the probe outside Seatbelt first to verify its executable permission and confirm both bait files are readable.
 - Test Windows CLI lookup through the shared launcher and pass PowerShell split arguments separately in CLI tests.
 - Verify rollback against both snapshots, including absent targets.
 - Pin npm project and user settings alongside lifecycle scripts.
@@ -321,7 +325,6 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 
 - Use the saved connector plan to identify how a player joined. The owner can change the always-player setting after planning.
 
-
 - Give the POSIX connector supervisor the run lease deadline. It can stop its player while the owner process is suspended.
 
 - Classify player failures at the player call so prompt and other internal errors keep their own status.
@@ -438,3 +441,10 @@ A sync version can also describe a local publication. Check origin and actual wr
 - Match injected run reads by table and both ID filters. Selected columns and joins can change without changing which run is read.
 
 - Test history upgrades with missing capture IDs and overlapping checkpoint and conversation IDs. Keep positional writes from older versions working.
+- Test billing errors with a short stderr label alongside structured stdout and with short credentials embedded in prose.
+- Header continuations can survive line-based credential filters. Use fixed errors and keep raw Cursor diagnostics private.
+- A keychain file named login.keychain-db is special on macOS: its password is checked against the person's real login, even in another folder. Use another name for any keychain spar or a test makes.
+- `security` reads the default keychain from $HOME/Library/Preferences/com.apple.security.plist. DefaultKeychain there is an array with one entry, not a dictionary. In a sandbox, keychain writes also need the security.mac.sandbox.sentinel sysctl.
+- On macOS, a localhost deny beside a broad port 443 allow still let connections through. Allow one proxy port and test loopback, interface and outside addresses for permission errors.
+- Cursor keeps HTTP/1 connections open and resets established tunnels during successful turns. Track connection setup separately and check the turn outcome before reporting a network failure.
+- A process killed with SIGKILL cannot run cleanup. Persist withdrawal before the first probe check and test it from a surviving process.

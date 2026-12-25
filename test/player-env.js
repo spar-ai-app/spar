@@ -282,6 +282,11 @@ function inventory(transform = source => source) {
   other('gemini-code-probe', "spawnSync:file spawnSync:'git'", 'generated script tests OS utilities and Git under the profile');
   player('hub/acp-gemini', 'spawn:plan.command', 'agy capture',
     "plan.command, plan.args, { ...plan.options, stdio: ['pipe', 'pipe', 'ignore'] })");
+  other('grok-keychain', "spawnSync:sandbox.SECURITY spawnSync:'/usr/bin/sandbox-exec'", 'Grok keychain through security, each with a fixed minimal environment');
+  other('grok-launch', "spawn:'/usr/bin/log' spawnSync:'/bin/ps'", "the kernel's log and the process list for the Grok probe, both with spar's own environment");
+  other('grok-launch', "spawn:'/usr/bin/sandbox-exec' spawn:process.execPath", 'a denied shell to calibrate the log with an empty environment, and a Node control process with one marker variable');
+  other('grok-probe', "spawnSync:'/usr/bin/sandbox-exec' spawn:command", 'throwaway keychain and escape checks with an explicit environment');
+  other('grok-probe', 'spawnSync:file', 'inside the generated escape script');
   other('hub/autocapture', "run:'/bin/launchctl' run:system(file", 'system scheduler');
   player('hub/capture-gemini', 'spawnSync:process.execPath', 'ACP helper',
     "process.execPath, [helper], { input: JSON.stringify({ launch, known, exclude, callMs, overallMs }), env: playerEnv(geminiEnv()), cwd: os.homedir(), encoding: 'utf8', shell: false, windowsHide: true, timeout: overallMs + 10000, killSignal: 'SIGTERM', maxBuffer: 256 * 1024 * 1024 })");

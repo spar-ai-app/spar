@@ -57,6 +57,85 @@ and index entry including flags, then verifies the restore. If it detects new
 content or index changes after applying the patch, it preserves them and
 reports the affected paths.
 
+## Grok
+
+The first seat writes, the second reviews. Grok can take either.
+
+### Grok writes
+
+```sh
+spar --code --auto --players grok,claude --write-scope 'src/**' "Fix the parser"
+```
+
+Grok (via Cursor) takes the same route as a local writer, with the same checks,
+tests and review. It needs `--write-scope`, at least two turns and Claude or
+ChatGPT as the reviewer. A Grok turn in a code match is the same as in chat: the
+same sandbox, arguments and safety probe, an empty folder and no tools. Cursor must
+be installed outside the project and temp folders. The files
+are text in its prompt, so they go to Cursor and xAI. Private and generated files
+are left out, and so are files whose names can hold secrets, such as `mcp.json` or
+`secrets/a.txt`. spar lists those before the first try. If the task, recalled text, an attachment or a file in the scope looks
+like it holds a password or key, nothing is sent and the message names it. Take it
+out or narrow `--write-scope`. The check knows common shapes, not every secret.
+
+The prompt says how to work, shows one complete diff, marks each file as complete or
+cut, and names the files that did not fit or are not text. Private, generated and
+secret-looking ones are only counted. If Grok cannot do the task without something it
+was not shown, it answers `MISSING: <path or fact> | <why>` instead of a diff. Spar
+shows you that line and ends the match without a second try.
+
+A refused diff gets one second try, in a new conversation. Grok then reads its first
+answer, the reason, and what the failed test printed on the copy: at most 6,000
+characters, with the paths of your computer shortened. Spar checks all of it for
+passwords and keys first. If it finds one, or a line of a file such as `mcp.json`, Grok
+reads only that the output was held back and why. The first answer is checked for
+passwords and keys too. What Git said about the diff is not sent. There is no second try
+when the diff would add a file that was in your folder but not in Git. The output can hold text of files outside `--write-scope`.
+
+Any tool start ends the match, discards the reply and removes the
+probe pass.
+
+Spar cannot prove that web search stays off for Grok. The match says so, and
+`--no-web` refuses Grok.
+
+### Grok reviews
+
+```sh
+spar --code --auto --players codex,grok "Fix the parser"
+spar --code --auto --players local:glimmer,grok --write-scope 'src/**' "Fix the parser"
+```
+
+Any code writer may take the first seat: Claude, ChatGPT or Gemini on any account,
+or a local player with `--write-scope`. Grok gets no files and no tools. Its prompt
+holds the task, recalled text, attached files, the writer's report, the full diff of
+the match, its own earlier review when that had a BLOCKING finding, and the text of
+the changed files, up to 96,000 bytes. All of that goes to Cursor and xAI. Files that
+did not change are not sent.
+
+The project must be clean at the start: nothing changed, staged or new, also with
+`--allow-dirty`. Commit or stash first. Ignored files may be there. The diff and the
+files are read from the commits of the match, not from the folder. Spar notes at the
+start which files git does not have, ignored ones included. When the change holds one
+of them, under its old or a new name, or a file with the same content, nothing is
+sent and spar names it. Spar does not recognize a part of such a file that a player
+wrote into another file, or a copy it changed. What you change in the project while
+the writer works counts as the writer's, so leave it alone until the match ends.
+
+The match ends only when Grok's last line is exactly PASS, with nothing but LATER
+findings before it. Every other answer goes back to the writer. After two fix rounds
+the match stops, and the report says that Grok did not approve. Spar does not run
+the tests in this route, except for a local writer. Grok is told so.
+
+Nothing is sent when the change is too large, when a changed file is generated or
+binary, or when its name says it can hold a secret, such as `.env`, `.npmrc`, `.ssh/`
+or a key file. Other dotfiles, such as `.github/` and `.eslintrc`, are normal code.
+Nothing is sent either when spar's redaction would change the task, an attachment,
+the report, the diff, a file or the earlier review: spar names the part that looks
+like it holds a password or key. That check knows common shapes and your stored
+keys, not every secret. The branch stays, so another reviewer can take over. An
+approval does not count if the files changed during the review. Such an edit stays
+in the folder, uncommitted.
+
 ### Connector and phone requests
 
 Chat apps, phone, remote and PC connector clients cannot launch code matches.
