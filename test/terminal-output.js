@@ -233,7 +233,7 @@ async function codeLines(ok) {
     const pair = (writer, review) => ({ writeScope: 'edit,copy.txt',
       leftAgent: { id: 'local:maple', name: 'Maple', kind: 'local', api: true, context_tokens: 8192, play: writer },
       rightAgent: { id: 'codex', name: 'Birch', bin: 'codex', play: review } });
-    local.snapshot = async () => ({ prompt: () => 'Draft', stage: async () => assert.fail('nothing to stage') });
+    local.snapshot = async () => ({ held: [], prompt: () => 'Draft', stage: async () => assert.fail('nothing to stage') });
     let tries = 0;
     const refused = await code(project(), null, null, pair(async () => {
       throw Object.assign(new Error(HOSTILE), tries++ ? { refusalReason: HOSTILE } : { code: 'local_response' });
@@ -243,7 +243,7 @@ async function codeLines(ok) {
 
     const added = '+\tmaple FORGED\u009b ' + 'maple '.repeat(20) + 'end \t';
     const propose = blob => {
-      local.snapshot = async () => ({ prompt: () => 'Draft', stage: async (text, say) => {
+      local.snapshot = async () => ({ held: [], prompt: () => 'Draft', stage: async (text, say) => {
         say('--- /dev/null\n+++ b/copy.txt\n' + added + '\n', 'diff');
         return { files: ['copy.txt'], expected: new Map([['copy.txt', blob]]), sizes: new Map([['copy.txt', 20n]]), baseModes: new Map(),
           configs: [], diff: added, context: '', tests: 'none', explanation: 'Draft', close() {} };

@@ -67,10 +67,42 @@ async function testRemote(ok = console.log, { http = true } = {}) {
       const greeting = wireRequest('initialize', { protocolVersion: '2025-06-18' });
       const listing = wireRequest('tools/list');
       assert.equal(createHash('sha256').update(JSON.stringify([greeting.instructions, listing])).digest('hex'),
-        '00acef4280154a4ca40670661886a1037ca1e9b26a6b506289459df87c119c01');
+        '95edf2b2c4f56bb0c7d128d31023a0e4741ab2b0f395e95bc2ed1263d5009395');
       assert.match(listing.tools.find(tool => tool.name === 'spar_plan_run').inputSchema.properties.web.description,
         /Gemini may still search the web/);
       ok('remote MCP keeps its original instructions, tool names and descriptions with SPAR_MACHINE set');
+      // Phone and web clients start runs over this same remote MCP bridge.
+      const project = require('../lib/hub/store').addProject(wireDb, 'Phone');
+      wireDb.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(client.id, project, require('../lib/hub/runs').runScope);
+      const phoneActivation = { mode: 'RUNS' };
+      const phone = createMcpHandler({ activation: phoneActivation, db: wireDb, store: {
+        state: () => phoneActivation, config: () => ({ clients: [{ ...client, approved: true }] }), audit() {}
+      } });
+      // No Grok is set up here, so every call names the first thing missing. Runs that work are in grok-connector.js.
+      const grokRefusal = require('../lib/grok').connectorRefusal();
+      assert.match(grokRefusal, process.platform === 'darwin' ? /cursor-agent|signin grok/ : /runs only on a Mac/);
+      const refused = async (name, args) => {
+        const raw = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+        const call = phone.handle(client, raw, {}, (status, body) => {
+          assert.equal(status, 200);
+          return JSON.parse(body).result;
+        }, undefined, undefined, undefined, undefined, () => ({}));
+        const result = await (call.afterLock ? call.afterLock() : call);
+        assert.equal(result.isError, true);
+        assert.ok(result.content[0].text.startsWith(grokRefusal), result.content[0].text);
+      };
+      for (const player of ['grok', 'grok:model']) {
+        const plan = { project, task: 'Question', players: [player], turns: 1 };
+        await refused('spar_plan_run', plan);
+        await refused('spar_run', plan);
+        await refused('spar_consult', { project, player, question: plan.task });
+        const id = require('node:crypto').randomUUID();
+        wireDb.prepare('INSERT INTO connector_runs (id, account_id, project_id, plan, created) VALUES (?, ?, ?, ?, ?)')
+          .run(id, client.id, project, JSON.stringify(plan), new Date().toISOString());
+        await refused('spar_start_run', { plan_id: id });
+        assert.equal(wireDb.prepare('SELECT started FROM connector_runs WHERE id = ?').get(id).started, null);
+      }
+      ok('remote and phone MCP refuse Grok where it is not set up, in plans, direct calls and stored starts');
       const auditEntries = [];
       const activation = { mode: 'SYNTHETIC' };
       // The answer of a search is checked against the connection again, which reads this table.

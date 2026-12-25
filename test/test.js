@@ -213,6 +213,33 @@ check('player-ids', () => {
   ok('player discovery matches the base folder rules and keeps listing warnings');
 });
 
+// test/grok.js runs one group per part.
+function grokGroup(group, message) {
+  const grok = spawnSync(process.execPath, [path.join(__dirname, 'grok.js'), group], { encoding: 'utf8', timeout: 900000 });
+  assert.equal(grok.status, 0, grok.stdout + grok.stderr);
+  ok(message);
+}
+check('grok', () => grokGroup('seats', process.platform === 'darwin' ? 'Grok terminal chat, sign-in, seats, isolation and refusals'
+  : process.platform === 'win32' ? 'Grok is refused before anything starts, and its checks without a Mac program (sign-in and turns: not on Windows)'
+    : 'Grok is refused before anything starts. Terminal chat, sign-in and seats with a stand-in (real sandbox and keychain: macOS only)'));
+check('grok-units', () => grokGroup('units', process.platform === 'darwin' ? 'Grok probe evidence, the shell launch and what a code writer reads'
+  : 'Grok probe evidence and the shell launch (code prompts: macOS only)'));
+// Code reviews run on Linux too. Code matches and the probe need the Mac's sandbox.
+if (process.platform !== 'win32') check('grok-review', () => grokGroup('review', 'Grok reviews code from the second seat'));
+if (process.platform === 'darwin') {
+  check('grok-code', () => grokGroup('code', 'Grok proposes code by patch, is reviewed, plans and plays alone (macOS)'));
+  check('grok-probe', () => grokGroup('probe', 'Grok safety probe: pass, live log, stops and failed turns (macOS)'));
+  check('grok-probe-faults', () => grokGroup('probe-faults', 'Grok safety probe: failures, interrupted grants and kills (macOS)'));
+}
+
+check('grok-connector', () => {
+  const grok = spawnSync(process.execPath, [path.join(__dirname, 'grok-connector.js')], { encoding: 'utf8', timeout: 900000 });
+  assert.equal(grok.status, 0, grok.stdout + grok.stderr);
+  ok(process.platform === 'darwin' ? 'Grok in chat app, phone, web and remote runs, and its refusals elsewhere'
+    : process.platform === 'win32' ? 'Grok is refused in chat app, phone, web and remote runs (setup: not on Windows, runs that play it: macOS only)'
+      : 'Grok is refused in chat app, phone, web and remote runs. Sign-in, confirmation, credits and probe gate with a stand-in (runs that play it: macOS only)');
+});
+
 check('stop', () => {
   const stop = spawnSync(process.execPath, [path.join(__dirname, 'stop.js')], { encoding: 'utf8', timeout: 60000 });
   assert.equal(stop.status, 0, stop.stdout + stop.stderr);

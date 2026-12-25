@@ -11,6 +11,7 @@ const anthropicBudget = require('../lib/anthropic-budget');
 const apiKeys = require('../lib/api-keys');
 const { runCli, cliLaunch, cliVersion, which, agentEnv, geminiEnv, CODE_PLATFORMS, pinCli, pinnedFiles, inside, inWritable, writableConfigDirs, findRepoTop, managedClaudeSources, WRITABLE_WAY_OUT, terminalReason } = require('../lib/run');
 const { probeStatus } = require('../lib/connector-recipes');
+const { placesOf } = require('../lib/secret-check');
 const { play, report, matchSchedule } = require('../lib/match');
 const { registerMatch, activeSummary } = require('../lib/active');
 const { soloExit, soloCause, failureCause, historyProblem } = require('../lib/solo-result');
@@ -86,6 +87,10 @@ const HELP = `
     spar keys remove <provider> <alias> [--yes]
     spar keys budget <provider>[@alias] [--amount <usd> --expires <date>]
     spar players weekly-cap <1-100>         set the Claude subscription stop percentage
+    spar players limit grok [off|capped]   show expiry or confirm for 30 days
+    spar players credits grok [none|promotional|purchased|both]
+                                          show or record Cursor credits, apart from the plan
+    spar players signin grok              sign in Grok (via Cursor), in its own keychain (macOS)
     spar players overage <claude player> on [--amount <usd>]|off   allow paid extra usage
                                             up to an amount in total (default $5)
     spar players overage <claude player> clear   forget a used-up plan limit that Claude has reset early
@@ -141,7 +146,7 @@ const HELP = `
                                use agy:<model> for a Gemini API catalog name on subscription
     -l, --left <player>        who serves first (default: claude)
     -r, --right <player>       who returns (default: the other one of claude/codex)
-                               claude, codex, gemini, claude@<profile>, codex@<profile>,
+                               claude, codex, gemini, grok[:model] (macOS), claude@<profile>, codex@<profile>,
                                or anthropic:<model>[@alias], gemini:<model>[@alias], openai:<model>[@alias], or openrouter:<model>
                                (e.g. openrouter:google/gemini-2.5-pro, with OPENROUTER_API_KEY set)
         --no-wait-for-busy     refuse a busy Gemini instead of waiting up to 30 minutes
@@ -156,7 +161,7 @@ const HELP = `
         --no-web               no web search except Gemini, which may still search
         --no-tools             conversation only: no file, shell, connector or SPAR tools (not with
                                --code). Gemini may still search the web. A player spar cannot
-                               hold to this is refused (exit code ${soloExit.unavailable} with --solo)
+                               hold to this, Grok among them, is refused (exit code ${soloExit.unavailable} with --solo)
         --web                  allow web search in a code match (off by default)
         --left-model <m>       e.g. opus, sonnet, haiku, or a GPT model
         --right-model <m>
@@ -313,6 +318,7 @@ function parseArgs(argv) {
   if (o.keepCliKeys && !o.code && !o.keepKeys) {
     throw new Error('--keep-keys is for code matches. To let a chat match use API keys from your shell, which can cost money, pass --use-api-keys.');
   }
+  o.noWeb = o.web === false;
   if (o.noTools) {
     const clash = o.code ? '--code' : o.webExplicit ? '--web' : o.keepKeys ? '--use-api-keys' : null;
     if (clash) throw new Error(`--no-tools is conversation only, so it cannot be used with ${clash}.`);
@@ -326,6 +332,7 @@ function parseArgs(argv) {
       if (o.models[side] && o.models[side] !== model) throw new Error(`Choose one model for --${flag}.`);
       o.models[side] = model;
     }
+    if (id === 'grok' && process.platform !== 'darwin') throw Object.assign(new Error(require('../lib/grok').refusal), o.alone && { unknownPlayer: true });
     if (o[side] !== null && !validPlayer(o[side])) {
       throw Object.assign(new Error(`Invalid --${flag} player ID. See ${SPAR} players list.`), o.alone && { unknownPlayer: true });
     }
@@ -339,6 +346,19 @@ const unfinished = 'The text on stdout is not complete.';
 const SPAR = /[\\/]_npx[\\/]/.test(__dirname) ? 'npx github:spar-ai-app/spar' : 'spar';
 // What the prompts call you.
 const USER = 'the user';
+
+// Reads what is recorded on this computer. Cursor itself only starts inside its sandbox, in a turn.
+function grokDoctor(say) {
+  const grok = require('../lib/grok');
+  if (!grok.present() && !which('cursor-agent')) return;
+  const refusal = grok.connectorRefusal();
+  say(refusal ? `${c.dim('·')} ${grok.name}: not ready. ${refusal}`
+    : `${c.green('✓')} ${grok.name}: installed, signed in and probed for this version. ${c.dim('spar checks the sign-in itself at the next turn.')}`);
+  if (process.platform !== 'darwin') return;
+  say('· ' + grok.limitStatus());
+  say('· ' + grok.billingNotice());
+  say('· ' + grok.sharedNotice);
+}
 
 async function doctor() {
   const { probeStatus, geminiProbeNotice } = require('../lib/connector-recipes');
@@ -402,6 +422,8 @@ async function doctor() {
     try { ui.say(`  · ${id} usage: ${usage.describe(id, fallback)}`); }
     catch (error) { ui.say(`  · ${id} usage unavailable: ${error.message}`); }
   }
+  try { grokDoctor(line => ui.say('  ' + line)); }
+  catch (error) { ui.say('  · ' + error.message); }
   try { await require('../lib/players').listLocal(line => ui.say('  ' + line)); }
   catch (error) { ui.say('  ' + error.message); }
   for (const id of apiKeys.budgetProviderIds) {
@@ -525,8 +547,13 @@ async function runPlan(args) {
   }
   o.planner = account(o.planner);
   if (o.players) o.players = o.players.map(account);
+  const grok = require('../lib/grok');
+  const isGrok = id => id !== null && seatAccount(id) === 'grok';
+  const withGrok = [o.planner, ...(o.players ?? [])].some(isGrok);
+  if (withGrok && process.platform !== 'darwin') throw new Error(grok.refusal);
+  if (withGrok && o.noWeb) throw new Error(grok.noWeb);
   if (o.planner !== null && !validPlayer(seatAccount(o.planner))) throw new Error(`Invalid --planner player ID. See ${SPAR} players list.`);
-  if (o.planner !== null && !plan.eligible(o.planner, 'plan')) throw new Error(`${o.planner} can't plan. Use a Claude, Codex or Gemini player.`);
+  if (o.planner !== null && !plan.eligible(o.planner, 'plan')) throw new Error(`${o.planner} can't plan. Use a Claude, Codex, Gemini or Grok player.`);
   // Code pieces run only on subscriptions (as in code matches), so a --code plan on API keys could assign nothing.
   if (o.code && o.keepKeys) throw new Error("--use-api-keys can't be used with --code: code pieces run only on your plans. Drop one of them.");
   if (o.players && !o.players.length) throw new Error('--players needs at least one player ID.');
@@ -553,6 +580,13 @@ async function runPlan(args) {
   const check = async id => {
     // Usage, limits and sign-in belong to the account, whatever the seat's model.
     const base = seatAccount(id);
+    if (base === 'grok') {
+      // The same checks as before a chat turn. They start nothing.
+      const problem = grok.connectorRefusal();
+      if (problem) return { problem: problem.replace(/\.$/, '') };
+      usage[id] = plan.usageFor(store, base);
+      return { descriptor: { id, account: base, model: choices.get(id), kind: base, api: false, billing: 'unknown', optIn: Boolean(o.players?.includes(id)) } };
+    }
     let a;
     try { a = player(base); } catch (e) { return { problem: e.message }; }
     if (a.kind === 'local') {
@@ -679,7 +713,9 @@ async function runPlan(args) {
       ui.say(c.dim(`  ${rule.from} asked for ${rule.player} to plan, not available.`));
       told = true;
     }
-    return (named.length ? named : able).sort((a, b) => a.used - b.used || a.i - b.i)[0]?.id ?? null;
+    // Naming Grok for pieces is not asking it to plan. It does when nobody else named can.
+    const late = p => Number(isGrok(p.id));
+    return (named.length ? named : able).sort((a, b) => late(a) - late(b) || a.used - b.used || a.i - b.i)[0]?.id ?? null;
   };
   let planner = o.planner;
   if (planner) {
@@ -695,6 +731,12 @@ async function runPlan(args) {
   }
   const checkSeat = async (id, model) => {
     const base = seatAccount(id);
+    if (base === 'grok') {
+      // Its turn checks the model itself. Asked here only for the name, before a directive is applied to it.
+      checked.add(id);
+      reported.set(id, (await grok.prepare(model)).model);
+      return;
+    }
     ui.say(c.dim(`  ${base} model ${model}. The model check uses your plan and may cost more.`));
     checked.add(id);
     reported.set(id, await require('../lib/connector-recipes').checkModel(player(base), model, { usage: store }) ?? model);
@@ -710,8 +752,10 @@ async function runPlan(args) {
   // Settings can also point the planner at an avoided model. Haiku, which spar picks for a Claude planner
   // without a named model, is checked only when a directive avoids a Claude model.
   const avoidsClaudeModel = directives.some(d => d.type === 'avoid' && /^claude[^:]*:/.test(d.player));
+  const avoidsGrokModel = directives.some(d => d.type === 'avoid' && /^grok:/.test(d.player));
   while (planner) {
-    if (!checked.has(planner) && (choices.has(planner) || (avoidsClaudeModel && plan.kindOf(planner) === 'claude'))) await checkSeat(planner, plannerModel(planner));
+    const needed = isGrok(planner) ? avoidsGrokModel : choices.has(planner) || (avoidsClaudeModel && plan.kindOf(planner) === 'claude');
+    if (!checked.has(planner) && needed) await checkSeat(planner, plannerModel(planner));
     if (!avoided(plannerSeat(planner))) break;
     if (o.planner) return refuseAvoided(planner);
     planner = pickPlanner();
@@ -735,8 +779,11 @@ async function runPlan(args) {
   // The player behind a seat, shown under its seat name when two seats share the account.
   const seatPlayer = id => {
     const base = seatAccount(id);
-    return base === id ? player(id) : { ...player(base), name: id };
+    const agent = base === 'grok' ? unusedSeat(base) : player(base);
+    return base === id ? agent : { ...agent, name: id };
   };
+  if (!withGrok && directives.some(d => d.type !== 'avoid' && plan.matchesPattern(d.player, 'grok'))) ui.say(c.dim('  ' + grok.planNotice));
+  if (available.some(p => p.kind === 'grok') || (planner && isGrok(planner))) ui.say('  ' + grok.runNotice);
   let pieces = null, problem = null;
   if (localOnly) pieces = plan.fallbackPieces(task, o.code);
   else if (!planner) problem = 'no signed-in chat player is available to plan';
@@ -745,6 +792,11 @@ async function runPlan(args) {
     // A cheap turn: Claude on haiku; Codex and Gemini on low effort (no model names are guessed).
     const kind = plan.kindOf(planner);
     const pool = available.filter(p => !avoided(p));
+    // In a chat the owner's own words are not judged, but SPAR.md is a file of the folder.
+    if (isGrok(planner) && spar.context) {
+      require('../lib/secret-check').refuseSecrets(grok.name, [{ name: 'SPAR.md', text: spar.context, file: true }], 'choose another planner');
+      ui.say('  ' + grok.contextNotice);
+    }
     ui.say(c.dim(`  Asking ${planner} to split the task.`));
     let stopPlan = null;
     let roster = null;
@@ -773,7 +825,7 @@ async function runPlan(args) {
     };
     const m = {
       files: [], left: seatAccount(planner), right: seatAccount(planner), web: false, webExplicit: false, code: false, auto: true, turns: 1, save: false,
-      models: plannerModel(planner) ? { left: plannerModel(planner) } : {}, efforts: kind === 'claude' ? {} : { left: 'low' }, rest: [], quiet: true,
+      models: plannerModel(planner) ? { left: plannerModel(planner) } : {}, efforts: ['claude', 'grok'].includes(kind) ? {} : { left: 'low' }, rest: [], quiet: true,
       noAnim: o.noAnim,
       onTurnStart: agent => { setBusy(planner); stopPlan?.step(`${agent.name}: splitting task`); },
       onStep: (step, agent) => { stopPlan?.step(`${agent.name}: ${step}`); },
@@ -785,7 +837,7 @@ async function runPlan(args) {
       capture: res => { reply = res.log[0]?.text ?? null; },
     };
     try {
-      status = await matchWithHistory(m, plan.plannerTask(task, { code: o.code, roster: plan.rosterLines(pool, { code: o.code }), context: spar.context }), false);
+      status = await matchWithHistory(m, plan.plannerTask(task, { code: o.code, roster: plan.rosterLines(pool, { code: o.code }), context: spar.context, byPiece: plan.hasGrok(pool) }), false);
     } catch (e) { ui.say(c.red(`  ${e.message}`)); status = 1; }
     finally { stopPlan?.(); }
     // Stopped (Ctrl-C and the like): no plan, same exit status.
@@ -808,6 +860,7 @@ async function runPlan(args) {
     if (/^claude(?:@|$)/.test(base)) usage[id] = plan.usageFor(store, base);
   }
   const planned = plan.assign(pieces, available, usage, { directives, code: o.code, web, local: policy });
+  const byPiece = plan.hasGrok(available);
   for (const p of planned) {
     for (const r of p.refused) ui.say(c.yellow(`  Piece ${p.id}: ${r.from} asked for ${r.player}, refused: ${r.reason}.`));
   }
@@ -825,8 +878,8 @@ async function runPlan(args) {
       const reason = store.weekly(seatAccount(p.id));
       return skip(reason ? reason + otherPlayers : 'usage limit reached');
     }
-    const matching = planned.filter(piece => plan.eligible(p, piece.type, { code, web }));
-    if (!matching.length && p.kind === 'local' && web && planned.some(piece => piece.type === 'research')) return skip(rules.reasons.web);
+    const matching = planned.filter(piece => plan.eligible(p, piece.type, { code, web: plan.needsWeb(piece, web, byPiece) }));
+    if (!matching.length && p.kind === 'local' && planned.some(piece => piece.type === 'research' && plan.needsWeb(piece, web, byPiece))) return skip(rules.reasons.web);
     if (!matching.length && p.kind === 'local' && planned.some(piece => piece.type === 'image')) return skip(rules.reasons.images);
     if (!matching.length) return skip('no matching capability');
     if (p.billing === 'paid' && !p.optIn) return skip('paid player, not opted in');
@@ -844,6 +897,7 @@ async function runPlan(args) {
   if (!web && [planner, ...assigned].some(id => plan.kindOf(id) === 'gemini')) {
     notices.push(require('../lib/connector-recipes').geminiWebWarning);
   }
+  if ([planner, ...assigned].some(id => id && isGrok(id))) notices.push(grok.runNotice, grok.billingNotice());
   if (free && !policy.prefer) for (const p of picked) notices.push(rules.pickNotice(p.name, 'free'));
   if (privacy && o.json) notices.push(privacy);
   const ok = !problem && planned.every(p => p.player);
@@ -862,13 +916,13 @@ async function runPlan(args) {
     process.stdout.write(json({ version: plan.VERSION, ok, task, planner, fallback: problem, plan_only: true,
       ...(disclosed.length && { local_only: localOnly, web, disclosures: disclosed.map(item => ({ ...item, local_only: localOnly, web: false })) }),
       players: available.map(p => p.id), ...(choices.size && { models: Object.fromEntries(choices) }), directives, usage: accountUsage, ...(Object.keys(seatAccounts).length && { seat_accounts: seatAccounts }), ...(notices.length && { notices }),
-      pieces: planned.map(p => ({ id: p.id, title: p.title, type: p.type, size: p.size, brief: p.brief, depends: p.depends,
+      pieces: planned.map(p => ({ id: p.id, title: p.title, type: p.type, size: p.size, brief: p.brief, depends: p.depends, ...(byPiece && p.type === 'research' && { web: plan.needsWeb(p, web, true) }),
         player: p.player, source: p.source, billing: p.billing, mode: p.mode, cost_estimate: p.cost_estimate,
         score: p.score, score_breakdown: p.score_breakdown, runners_up: p.runners_up, proposed: p.proposed,
         refused: p.refused, reason: p.reason })) }, 2) + '\n');
   } else {
     for (const [id, model] of choices) console.log(ui.clean(`${id} model ${model}`));
-    for (const line of plan.formatPlan(planned)) console.log(ui.clean(line));
+    for (const line of plan.formatPlan(planned, byPiece ? web : undefined)) console.log(ui.clean(line));
     for (const line of notices) console.log(ui.clean(line));
     console.log('Plan only. Nothing was run.');
   }
@@ -1152,7 +1206,7 @@ async function main() {
   const automatic = o.auto && !named.left && !named.right;
   o.rosterNotices = [];
   const skipped = automatic && !o.code ? await autoSeats(o, task, piped) : undefined;
-  if (!o.solo && !(o.code && o.keepKeys)) {
+  if (!o.solo && !(o.code && o.keepKeys) && !grokWithNoTools(o)) {
     const refusal = await replaceCappedClaude(o, o.named, task, piped);
     if (refusal) { ui.say(c.red('  ' + refusal)); return 1; }
   }
@@ -1189,7 +1243,7 @@ async function main() {
       const starters = playing.map(index => [o.left, o.right][index]);
       for (const id of new Set(seated)) {
         if (!id.startsWith('local:')) continue;
-        if (!starters.includes(id)) {
+        if (!starters.includes(id) || grokWithNoTools(o)) {
           o.localAgents[id] = unusedLocal(id);
           continue;
         }
@@ -1217,12 +1271,16 @@ async function main() {
 // See matchSchedule in lib/match.js.
 function seatPlan(o) {
   return matchSchedule(o, [o.left, o.right].map(id => ({
-    id, kind: id.startsWith('local:') ? 'local' : undefined, autoPicked: id === o.autoLocal,
+    id, kind: id.startsWith('local:') ? 'local' : undefined, autoPicked: id === o.autoLocal, proposesCode: id === 'grok',
   })));
 }
 
+// --no-tools with Grok in a seat that speaks. checkSeats refuses it, so nothing is looked at before that.
+const grokWithNoTools = o => Boolean(o.noTools) && seatPlan(o).playing.some(index => [o.left, o.right][index] === 'grok');
+
 // A seat that gets no turn. Its program, sign-in, key, model and profile folder are never looked at.
 function unusedSeat(id) {
+  if (id === 'grok') return { id, name: require('../lib/grok').name, bin: 'cursor-agent', color: 'blue', proposesCode: true };
   if (Object.hasOwn(AGENTS, id)) return { ...AGENTS[id] };
   if (isNamedPlayer(id)) {
     const [provider, profile] = id.split('@');
@@ -1312,6 +1370,11 @@ async function replaceCappedClaude(o, named, task, piped) {
       if (ready.includes(id)) kept.push(side);
       continue;
     }
+    // parseArgs has checked the platform and mode. Only prepare can check a named Grok seat.
+    if (id === 'grok') {
+      kept.push(side);
+      continue;
+    }
     if (usage.weekly(id)) return usage.weekly(id) + await alternatives();
     const roster = require('../lib/hub/run-players');
     const usable = roster.isBudgetPlayer(id) ? !o.code && roster.budgetStatus(id).ok
@@ -1336,6 +1399,8 @@ async function replaceCappedClaude(o, named, task, piped) {
     if (o.autoLocal) seated.push(o.autoLocal);
   }
   if (!seated.length) return reason + await alternatives();
+  // With one turn Grok may sit idle. It is never moved up to speak with no tools.
+  if (o.noTools && seated.length === 1 && seated[0] === 'grok') return reason + await alternatives();
   if (seated.length === 1 && !o.solo) {
     if (o.code) return reason + ' Code needs a writer and a different reviewer.' + await alternatives();
     for (const settings of [o.models, o.efforts]) {
@@ -1702,6 +1767,7 @@ function recallForMatch(o, recall, sides, history) {
   const named = able => used.filter(side => Boolean(search[side]) === able).map(side => sides[side].name);
   return {
     block, text, search,
+    masked: Boolean(block) && recall.masked,
     lookups: side => (logs[side] ? hub.readCalls(logs[side], seen[side]) : []),
     // Codex is left out of search on purpose, so the line says why.
     line: hub.recallLine({ project: recall.project.name, items: block ? recall.items : none, searching: named(true), briefOnly: named(false),
@@ -1748,6 +1814,15 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
       return refuse('unsupported_code_player');
     }
   }
+  if (o.code && [o.left, o.right].includes('grok')) {
+    // The seat decides: first it proposes a diff, second it reviews what the other player wrote.
+    const writes = o.left === 'grok';
+    const fits = writes ? o.writeScope && /^(?:claude|codex)(?:@|$)/.test(o.right) : /^(?:(?:claude|codex)(?:@|$)|gemini$|local:)/.test(o.left);
+    if (!fits || o.turns === 1) {
+      ui.say(c.red('  ' + require('../lib/grok')[writes ? 'codeRefusal' : 'reviewRefusal']));
+      return refuse('grok_code_setup', 2);
+    }
+  }
   if (o.code && o.keepKeys) {
     ui.say(c.red("  API keys aren't allowed in code matches. Run code matches on your plans."));
     return refuse('code_api_keys', 2);
@@ -1764,7 +1839,8 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     const seat = index => {
       const id = ids[index];
       if (o.localAgents?.[id]) return { ...o.localAgents[id], autoPicked: id === o.autoLocal };
-      if (idle.includes(index)) return unusedSeat(id);
+      // Grok gets the rest of its seat in checkSeats, after the checks that need no Cursor.
+      if (idle.includes(index) || id === 'grok') return unusedSeat(id);
       if (!standby.includes(index)) return player(id);
       // A missing profile only matters if this seat has to step in. It is looked up again then.
       try { return player(id); } catch { return { ...unusedSeat(id), missing: true }; }
@@ -1789,7 +1865,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     if (history && top) history.git = { repo: top };
     if (!top) { ui.say(c.red('  Code matches need a git repository so every turn can be undone.\n  Run `git init && git add -A && git commit -m start` first.')); return refuse('missing_repo'); }
   }
-  const held = await waitForSeats(o, starters);
+  const held = grokWithNoTools(o) ? null : await waitForSeats(o, starters);
   if (held) return refuse(held.reason);
   const interactive = !o.auto && !piped && !o.alone && ui.TTY && !!process.stdin.isTTY;
   if (o.code && playingIds.includes('gemini') && probeStatus('gemini-code', null) === 'no_pass') {
@@ -1805,7 +1881,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
         ui.say(c.red(`  --no-tools sends files as text, and ${path.basename(f)} is not a text file. Attach a text file or drop --no-tools.`));
         return refuse('no_tools_file', 2);
       }
-      materials.push({ name: path.basename(f), text: bytes.toString('utf8') });
+      materials.push({ name: path.basename(f), text: bytes.toString('utf8'), places: placesOf(f) });
       if (history) {
         const artifact = require('../lib/hub/artifacts').fileArtifact(f, bytes);
         if (artifact?.text && o.clean) artifact.text = o.clean(artifact.text);
@@ -1940,6 +2016,27 @@ async function checkSeats(o, list, { top, bytes, history, meters, both, used, de
   const sideOf = agent => (agent === both[0] ? 'left' : 'right');
   const recordOf = agent => history.players.find(entry => entry.side === sideOf(agent));
   const geminiPlays = o.code && list.some(agent => agent.id === 'gemini');
+  let cursorSeat; // in a code match: the Cursor files that were checked, so exactly those start
+  const grokRefusal = error => {
+    ui.say(c.red(`  ${error.message}`));
+    const cause = soloCause(error);
+    return refuse(error.message, 2, cause === 'other' ? 'unavailable' : cause);
+  };
+  // Cursor's own install only: someone else's account on this computer must not be able to change it.
+  const openRefusal = files => {
+    for (const f of files) {
+      const { uid, mode } = fs.statSync(f);
+      if (uid === process.getuid() && !(mode & 0o022)) continue;
+      ui.say(c.red(`  The installed Cursor (${f}) ${uid === process.getuid() ? 'can be changed by other users of this computer' : 'does not belong to you'}. spar won't run it in a code match. Reinstall cursor-agent for your own account.`));
+      return refuse('cli_in_writable_location');
+    }
+  };
+  // Grok cannot be held to no tools. It is refused before any other seat is looked at, whatever the order.
+  if (o.noTools && list.some(agent => agent.id === 'grok')) {
+    ui.say(c.red(`  ${require('../lib/connector-recipes').noToolsRefusal({ id: 'grok' })}`));
+    return refuse('no_tools_unavailable', 1, 'unavailable');
+  }
+
   // A local player is never sent a prompt past its context window: refused here, with the reason, before
   // anything starts. (A player spar picked on its own was already checked with the same estimate.)
   {
@@ -1963,7 +2060,7 @@ async function checkSeats(o, list, { top, bytes, history, meters, both, used, de
   if (unlockable(list.filter(a => a.api))) return noTools();
   const installed = new Map();
   for (const a of list) {
-    if (a.kind === 'local' || (a.api && apiKeys.getProvider(a.id))) continue;
+    if (a.id === 'grok' || a.kind === 'local' || (a.api && apiKeys.getProvider(a.id))) continue;
     if (a.api) {
       if (!process.env.OPENROUTER_API_KEY) { ui.say(c.red('  No OpenRouter key.') + c.dim(' Get one at https://openrouter.ai/settings/keys and set OPENROUTER_API_KEY.')); return refuse('openrouter_key_missing'); }
       let known;
@@ -1996,11 +2093,25 @@ async function checkSeats(o, list, { top, bytes, history, meters, both, used, de
   if (o.code) {
     // Every file a launch runs (the CLI and, for Node-script CLIs, node itself) must live where no
     // turn can rewrite it: not in the repo, not in a temp folder.
-    for (const a of list.filter(x => !x.api)) {
-      for (const f of pinnedFiles(a.bin)) {
-        if (inside(f, top)) { ui.say(c.red(`  The ${a.bin} on your PATH (${f}) is inside this repository. spar won't run it.`)); return refuse('cli_in_writable_location'); }
-        if (inWritable(f, top)) { ui.say(c.red(`  The ${a.bin} on your PATH (${f}) is in a temp folder the agents can write to. spar won't run it.`)); return refuse('cli_in_writable_location'); }
+    const launchRefusal = (bin, files) => {
+      for (const f of files) {
+        if (inside(f, top)) { ui.say(c.red(`  The ${bin} on your PATH (${f}) is inside this repository. spar won't run it.`)); return refuse('cli_in_writable_location'); }
+        if (inWritable(f, top)) { ui.say(c.red(`  The ${bin} on your PATH (${f}) is in a temp folder the agents can write to. spar won't run it.`)); return refuse('cli_in_writable_location'); }
       }
+    };
+    for (const a of list.filter(x => !x.api && x.id !== 'grok')) {
+      const refused = launchRefusal(a.bin, pinnedFiles(a.bin));
+      if (refused) return refused;
+    }
+    // Asking Cursor for its models already starts it, so its own files are checked first.
+    if (!o.noWeb && list.some(a => a.id === 'grok')) {
+      try { cursorSeat = require('../lib/grok').locate(); }
+      catch (error) { return grokRefusal(error); }
+      const { install } = cursorSeat;
+      const files = require('../lib/grok').launchFiles(cursorSeat);
+      const versions = path.dirname(install);
+      const refused = launchRefusal('cursor-agent', files) ?? openRefusal([path.dirname(versions), versions, install, ...files]);
+      if (refused) return refused;
     }
     const badDirs = writableConfigDirs(top);
     if (badDirs.length) { ui.say(c.red(`  ${badDirs.join(', ')} points into this repo or a temp folder, where the agents could change your settings. Point it elsewhere for code matches.`)); return refuse('config_in_writable_location'); }
@@ -2044,7 +2155,7 @@ async function checkSeats(o, list, { top, bytes, history, meters, both, used, de
   }
   if (history) {
     await Promise.all(list.map(async agent => {
-      if (agent.api) return;
+      if (agent.api || agent.id === 'grok') return;
       const side = recordOf(agent);
       if (o.keepKeys && agent.id !== 'gemini' && (agent.bin === 'claude'
         ? process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN
@@ -2083,9 +2194,22 @@ async function checkSeats(o, list, { top, bytes, history, meters, both, used, de
       if (kept) { ui.say(c.red(`  ${kept}`)); return refuse('history_not_off'); }
     }
   }
+  // The other seats are fine, so Cursor may start now: it is asked for its version and its models.
+  for (const agent of list) {
+    if (agent.id !== 'grok') continue;
+    const side = sideOf(agent);
+    try {
+      const { name: _name, ...seat } = await require('../lib/grok').prepare(o.models[side], { web: !o.noWeb, seat: cursorSeat });
+      Object.assign(agent, seat); // the name stays: it can carry the model or a number
+      used[both.indexOf(agent)].model = o.models[side] = seat.model;
+      if (history) Object.assign(recordOf(agent), {
+        requested_model: seat.model, cli_path: seat.seat.found, cli_realpath: seat.command, ...seat.details,
+      });
+    } catch (error) { return grokRefusal(error); }
+  }
   for (const agent of list) {
     const model = o.models[sideOf(agent)];
-    if (!model || agent.api || agent.kind === 'local' || o.kind === 'plan') continue;
+    if (!model || agent.id === 'grok' || agent.api || agent.kind === 'local' || o.kind === 'plan') continue;
     ui.say(c.dim(`  ${agent.id} model ${model}. The check and match use your ${o.keepKeys && agent.bin !== 'agy' ? 'API key' : 'plan'} and may cost more.`));
     try { used[both.indexOf(agent)].model = await require('../lib/connector-recipes').checkModel(agent, model, { connector: Boolean(o.noTools), top: o.code ? top : null, keepKeys: o.keepKeys, usage: meters, noHistory: (o.alone || o.noTools) && o.noHistory, noTools: o.noTools }) ?? model; }
     catch (error) {

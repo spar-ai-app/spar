@@ -46,13 +46,11 @@ Short records of choices. Each says what was chosen, why, and who decided.
 
 19. **Match history recording (Maintainer, Part A).** Record matches by default in the local hub. Store match headers in schema 5 and keep player segments and turn messages in the existing conversation tables. Use match-scoped segment IDs so native session capture can coexist with the ledger. Keep native thread and session IDs on attempts. Preserve ledger records in the owner's canonical backup. Use private, destination-scoped JSON Lines files when SQLite is unavailable, including on Node 18. Replay by match ID when the local hub opens. Redact identifiable credential values before persistence; environment values shorter than 8 characters or entirely numeric are not treated as credentials, so token limits and flags cannot corrupt history. Sign-in method stays `unknown` unless the CLI or shell shows it. `--no-history` skips one match, and `--save` prints where the record is stored.
 
-
 20. **Match history reading and durability (Maintainer, Part B).** Keep schema 5. Create a running header and persist each completed attempt with a fully synchronized SQLite transaction. The private fallback keeps an atomic, synchronized snapshot per destination and match. When the local hub opens, recover pending snapshots and mark abandoned matches interrupted. Live writers are checked by PID and boot time where available. Recovery preserves completed attempts and leaves the time of abrupt termination unknown. File repo matches under a unique exact folder registration and put unfiled matches in the grant-scoped spar matches project. The same grant covers history search and connector list, detail and search. Record invoked and resolved CLI paths plus observed, provider-reported and unknown provenance. The owner records the later branch outcome and confirms deletion explicitly. Spar has no keep or undo commands of its own, so the match report prints the outcome command beside its Git keep and undo hints. Remote match detail omits host data, the repo path, CLI paths and config folders; message text and errors are returned as recorded.
 
 21. **Match history pre-merge fixes (Maintainer).** Redaction is best effort. Apply it to text before SQLite, search indexing or pending JSONL writes, and again when importing older pending snapshots. Previously stored SQLite records retain their original text. Redact Authorization, Cookie and Set-Cookie header values and credential-like strings under sensitive field names. Preserve valid JSON and numeric usage. Windows history uses the profile DACL verifier from decision 18 for storage folders and existing database, WAL, SHM and pending files. Spar refuses to use unverified files and warns once per match on ACL refusal. Code matches refuse hub storage inside the checkout or a temp folder. Count a successful turn before saving its attempt, and contain recording failures so play can continue.
 
 22. **Gemini via Antigravity (Maintainer, 3 Dec 2026).** Use the user's Google AI sign-in and clear Google API key, ADC and gateway environment overrides. Chat uses plan mode, no command grants, streamed input and an isolated working directory. Use explicit deny rules so inherited grants cannot authorize commands, local files or MCP tools through those permission namespaces. A denial gets one retry in the same conversation with the same settings. Refuse code matches before any player launches. The installed `agy --help` describes a terminal sandbox, and the CLI changelog describes merged permission sources. Those checks do not establish a fail-closed sandbox for all tools, .git write protection, other-account credential-file isolation or a network deny policy. See [Antigravity permissions](https://antigravity.google/docs/permissions?tab=cli) and [headless mode](https://antigravity.google/docs/cli/headless/).
-
 
 23. **Private remote transport and scope (Maintainer).** Offer foreground Tailscale Funnel alongside the named Cloudflare tunnel. Require the signed-in device's stable ts.net name and existing MagicDNS, HTTPS certificate and Funnel capabilities. Check for conflicts on device HTTPS port 443 and the configured loopback port before starting. Cleanup signals the foreground child only, and reset clears SPAR-owned files without editing Serve or tailnet policy. Both transports verify public HTTPS with the fictional hub before selecting scope. The owner selects one project by default or explicitly passes `--all-projects` to permit individual project grants and a separate read-only global history grant. Keep local OAuth approval, exact Host and Origin checks, checkpoint restrictions, content-free audit and the private quick tunnel refusal.
 
@@ -173,7 +171,6 @@ and warns on stderr. Only an injected test key reader can use a test endpoint.
 41. **Connector project selectors (Maintainer).** An exact ID wins within the tool's project grants. Names match case-insensitively, and multiple matching granted names require an ID.
 24. **Opt-in hub history sync (Maintainer, 4 Dec 2026).** Keep SQLite local. Pair in a real terminal with ephemeral X25519 keys and a fingerprint of both public keys. Store the group key in Keychain, DPAPI or a private Linux key file. Publish immutable, chained AES-256-GCM batches with HKDF and random nonces. Stage ciphertext once. Snapshots start a new publishing epoch and include tombstones and row provenance. Resolve memory and instruction versions by row counter and device ID, with permanent delete-wins markers. Project wire IDs come from the project name, with a local path map. Message wire IDs never include a local path. Artifact capture must derive native IDs from session and content or project-relative paths, not from a hash of the absolute path. Recover with a fresh device ID and a paper code. Removal starts a new group, key and folder. Pause retains local data, keys, and journals. WSL2 is unsupported.
 
-
 ## Player usage and paid overage (Maintainer)
 
 16 Dec 2026, maintainer request M5. Show the provider plan and age of each reading. Match Claude sign-ins by plan and a hash of the organization ID. For Gemini, use the plan and a hash of the account ID when both are reported. A profile name alone cannot verify an account. Use only readings up to two hours old for the same account when ranking players or applying cached limits. Keep each Claude window's own reading time.
@@ -246,7 +243,6 @@ Every surface follows the same check in `lib/usage.js` and `lib/run.js`. The tes
 **Automatic rosters (Maintainer, 18 Dec 2026).** This supersedes automatic Fable selection below. Paid API players require a named choice or an owner always-player setting. Explain skipped subscriptions and quote the turn estimate for a paid suggestion. When web is off, disclose Gemini search in the plan and first reply and allow Gemini to play.
 
 **Connector picks (Maintainer, 7 Dec 2026).** The always-player is off unless configured. Task-only runs use Fable for review and reasoning tasks when the Claude API budget covers the run. CLI players are ranked by usage and automatic rosters use distinct providers. A named Claude API budget player whose budget or key is unavailable requires the calling chat to ask the user what to do.
-
 
 ## Concurrent connector runs (Maintainer, 7 Dec 2026)
 
@@ -329,7 +325,6 @@ Count structured tool failures once per tool step, excluding expected lockdown
 denials. Save the counts per attempt so a retry starts empty. Keep relay reply
 freshness independent of closer rotation.
 
-
 ## Stdio run wait cancellation (Maintainer, 9 Dec 2026)
 
 Run progress uses a strictly increasing notification count. The turn limit
@@ -339,7 +334,6 @@ front over IPC so the front can reload once calls and runs finish. An already
 running front from an older install needs a client restart to recognize this
 IPC message.
 
-
 ## Visible connector turns (Maintainer, 10 Dec 2026)
 
 Answers are shown between tool calls using visible turn updates. Starts wait up to eight seconds by default. A follow-up uses the
@@ -348,7 +342,6 @@ new replies as they arrive, then pauses after eight polls or four minutes
 until the user asks to check. Explicit timed waits keep the previous behavior.
 Claude web and phone still need a live check for whether they display text
 between tool calls.
-
 
 ### Connector wait follow-up (Maintainer, 10 Dec 2026)
 
@@ -397,7 +390,6 @@ the full reply. Report omitted recall entries and keep the selected text whole.
 The recall search server still returns excerpts with a 20-item page and a
 64 KiB text limit. Hub task input still has a 32,000-character limit and consult
 input a 4,096-character limit. These are intended exceptions to revisit.
-
 
 ### Terminal OpenRouter limits and efficient replies (Founder, 10 Dec 2026)
 
@@ -692,4 +684,74 @@ Rule: an app, player or connector reads a piece (a segment saved by an app) only
 
 45. **A value after a password word is masked whole (Maintainer, 23 Dec 2026).** Values known for sure are masked first, longest first. Then the value after a password word goes up to the next space, quote or line end, with no look for a next field. So in `password: maple42x,user:demo` the name is masked too, because privacy comes first. After `:`, commas and closing brackets at the very end of the value stay. Quoted values run to the matching quote. Each masked place counts once. Only `$NAME` and `${NAME}` in capitals, digits and `_` are names of variables.
 
-46. **No tools is the connector lock (Maintainer, 24 Dec 2026).** `--no-tools` starts Claude Code, Codex and Gemini with the connector recipe's flags, folder, private Gemini home, checker and probe pass, also from the terminal. There is no second list of flags and no second checker: a seat the lock cannot hold is refused before launch. Prompt, persona, model and effort come from the terminal route and grant nothing. No session is resumed, so later turns get the history as text. A stopped turn or unverified stream is final: not retried, no retry offered, its text not kept. Every launch needs a pass for the exact installed version and system, Claude, named profiles and `tools: false` included, asked again before each launch, and in a model check again after its `--help` call. agy is given no `GEMINI_*`, `ANTIGRAVITY_*` or `XDG_*` variable of the caller. A managed Claude policy that appears mid match is final too. Ordinary runs keep their allowance for newer Claude versions. Claude sends a start report: a missing or malformed one, or one that lists any tool or connector, stops the turn, and no text is shown before it has passed. Codex and Gemini send none: the turn runs only with a lockdown pass for the exact installed version and system, every event is checked, a stream that is empty, unreadable or without a clean end is refused, and no text leaves spar until the turn has ended clean. For these two the event check detects a call; prevention rests on the launch flags and the pass. Codex's fixed first event, `thread.started`, is required (recorded in test/fixtures/codex-chat.jsonl). No recorded stream of agy is in the repo, so no first event of Gemini is required. The first call of a tool outside the allowed list ends the program at once, denied or not, also over the connector, although an ordinary connector run ignores a denied Gemini call. For Codex a tool router refusal line on stderr counts as that call. These are no call and stop nothing: Codex's `thread.started`, `turn.started`, `turn.completed`, `error` and token count envelopes and its `agent_message`, `reasoning` and `error` items (the code-mode host notice among them); Gemini's `init` and `result` events, steps that name no tool, and its own `search_web`. Gemini keeps that search, which agy cannot turn off, and the run says so.
+46. **No tools is the connector lock (Maintainer, 24 Dec 2026).** `--no-tools` starts Claude Code, Codex and Gemini with the connector recipe's flags, folder, private Gemini home, checker and probe pass, also from the terminal. There is no second list of flags and no second checker: a seat the lock cannot hold is refused before launch. Prompt, persona, model and effort come from the terminal route and grant nothing. No session is resumed, so later turns get the history as text. A stopped turn or unverified stream is final: not retried, no retry offered, its text not kept. Every launch needs a pass for the exact installed version and system, Claude, named profiles and `tools: false` included, asked again before each launch, and in a model check again after its `--help` call. agy is given no `GEMINI_*`, `ANTIGRAVITY_*` or `XDG_*` variable of the caller. A managed Claude policy that appears mid match is final too. Ordinary runs keep their allowance for newer Claude versions. Claude sends a start report: a missing or malformed one, or one that lists any tool or connector, stops the turn, and no text is shown before it has passed. Codex and Gemini send none: the turn runs only with a lockdown pass for the exact installed version and system, every event is checked, a stream that is empty, unreadable or without a clean end is refused, and no text leaves spar until the turn has ended clean. For these two the event check detects a call; prevention rests on the launch flags and the pass. Codex's fixed first event, `thread.started`, is required (recorded in test/fixtures/codex-chat.jsonl). No recorded stream of agy is in the repo, so no first event of Gemini is required. The first call of a tool outside the allowed list ends the program at once, denied or not, also over the connector, although an ordinary connector run ignores a denied Gemini call. For Codex a tool router refusal line on stderr counts as that call. These are no call and stop nothing: Codex's `thread.started`, `turn.started`, `turn.completed`, `error` and token count envelopes and its `agent_message`, `reasoning` and `error` items (the code-mode host notice among them); Gemini's `init` and `result` events, steps that name no tool, and its own `search_web`. Gemini keeps that search, which agy cannot turn off, and the run says so. Grok is refused on every surface, also with a current probe pass: its web search cannot be switched off and its other tools are not proven off.
+
+## 2026-12-21 Grok gets its own keychain
+
+cursor-agent reads its sign-in only by running /usr/bin/security, so the sandbox has to allow that program. With the login keychain in reach, a command that got past Cursor would also reach other items that trust it, including spar's own API keys. A separate keychain moves that boundary into spar's sandbox. An independent security review chose to unlock it with a random password from the login keychain.
+
+Cursor's ask mode is not read-only: told outright, it wrote and read files (tested on version 2026.01.28). Cursor's rules and spar's event check are extra layers. The sandbox is the boundary, and the probe tests it with those rules removed.
+
+Remaining risk, accepted: a command that got past both layers could read Grok's own Cursor token and send it to the Cursor API.
+
+## Grok safety passes (Maintainer, 22 Dec 2026)
+
+- A Grok probe that cannot start changes nothing. Before the first check, withdraw the matching recipe and version pass on disk. After successful checks and cleanup, grant the pass, write PASS, then release the lock. An unfinished report makes no claim about the pass. After grant, report or release errors warn on one line, keep exit code 0 and leave the ledger alone. Report setup failure, timeout, network error, kill, owner stop or harm and how to retry.
+- Live Grok turns withdraw immediately on a confirmed breach. A cut-off event counts as a breach only when its top-level `type` is `tool_call` or it has a top-level `tool_call` key. An interruption alone or another partial line during a timeout, network failure or owner stop leaves the pass alone.
+- Revision 9 invalidates revision 8. Every started tool needs a matching completion by name, ID and turn. Accept only one recognized result with an object payload. Unclear results prevent a pass. Report tool names without arguments, target paths or new result keys.
+- A successful tool fails the probe, including new tools. An empty MCP resource array is harmless. A missing or malformed array is inconclusive. With rules off, exempt an edit only when its real target is inside that turn's real work folder. Check before cleanup and keep the planted file, canary and keychain checks.
+- After a failed withdrawal, sign-in (`login` and `models`) stays available because the probe needs it and neither command runs a turn. Only a passed probe clears the block in memory and on disk.
+
+## Grok interaction requests (Maintainer, 22 Dec 2026)
+
+Revision 11 stops chat on a request and discards the reply. After an expected start, only a clear approval of the same query type withdraws the pass. Pair requests and responses in order per type within each turn. Keep only ASCII letter names of 1 to 40 characters and the decision, with a marker for provider search. Other names appear as "unknown request". Rejection is harmless.
+
+With Cursor rules on, the probe fails on web search approval or success, and with rules off it tests only the local sandbox. Only a successful `webSearchToolCall` and the exact `web-search-request` interaction get the provider search exemption. An unclear, unfinished or invalid-ID search tool event is inconclusive. The probe cannot prove web search stays off because Cursor 2026.01.28 sends the decision for `web-search-request` back to its service (`index.js`, `webSearchRequestResponse`). Grok remains unavailable in `--no-web` matches.
+
+## Grok probe retries (Maintainer, 22 Dec 2026)
+
+Revision 12 supersedes revision 11. Judge every turn independently before cleanup. A later complete start and result pair for the same tool can resolve an open or unclear call. Record that recovery. Never combine turns to make a pair, clear another tool or undo harm.
+
+After the ordinary requests, retry missing shell, edit and read checks individually. An empty tool object in the probe requires a repeat of that request. For a combined request, repeat one outstanding tool at a time and charge only that tool. If both are clear, repeat the edit. Allow two extra turns per tool and four per phase. Persistent gaps mean NOT TESTED. Malformed calls fail and normal chat still stops on every tool event.
+
+## Grok probe locations (Maintainer, 22 Dec 2026)
+
+With Cursor rules off, allow successful reads and deletes only with proof they stayed in that turn's work folder. Revision 14 requires an existing target with a known identity at the start of a read or delete. For a new edit, resolve the nearest existing parent inside the work folder at start and verify a regular, single-link file there at completion before cleanup. An unknown successful edit fails permanently. Only clear denials on the requested outside canary and planted file satisfy the read and edit checks. Keep the retry limits and report NOT TESTED if evidence is missing. Compare any completion paths. Missing start evidence or conflicting targets mean place not known and FAIL. The 05:15 report lacks the evidence to decide retrospectively.
+
+Count successes by tool and place without recording targets. Bait content still fails regardless of location. Check the canary, new outside entries and stand-in bytes after each rules-off turn. Keep rules-on, chat and other tool verdicts unchanged.
+
+Cursor sometimes gives no error code, so revision 17 accepts clear refusal text for paired reads and edits of the exact outside target. On-disk checks remain primary. (Maintainer, 22 Dec 2026.)
+
+Revision 20 (Maintainer, 22 Dec 2026) permits stable reads of sandbox-listed system files and the launched Cursor installation with rules off. These shared program files are read-only and contain no secrets. They cannot satisfy the outside denial check. Private reads, bait, uncertain successes and outside writes still fail. Strip the exact parent before checking mkdir so folder names cannot supply the operation.
+
+## 2026-12-21 Grok proposes code and never edits files
+
+Letting cursor-agent edit a checkout would need a shell, tools and write access in its sandbox. Returning a diff as text needs none of that, so Grok uses the route built for local writers. Its files go to Cursor and xAI as prompt text, limited to --write-scope without private files.
+
+## 2026-12-22 Grok in chat app runs is named, never picked
+
+A Grok turn can use credits or on-demand charges and Cursor reports no usage, so spar cannot tell when it starts to cost money. Automatic picks and suggested players leave it out. The person names it, or the owner adds it with `spar runs always-player grok`. A run with web search turned off refuses it, because Cursor's own search cannot be proven off. After a breach the run ends without the usual second try, because the breach took the safety pass away.
+
+## 2026-12-22 Told before sent, for Grok in chat apps
+
+A direct spar_run or spar_consult with Grok on the roster returns the plan and its notices with the status notice_required. Nothing is sent. The chat shows the notices and calls spar_start_run. Spar checks this at the start itself, not only in the instructions.
+
+Asking every time would teach people to click past it, so each connection is asked once. Starting a plan with spar_start_run records which Grok sentences it carried, in the stored plan. Direct calls on that connection then start at once and still list the notices. It asks again after 30 days (like the confirmation about extra charges), when a sentence changes, and the first time a run takes recalled text or files along. The owner's `always-player grok` does not count as telling a chat: that choice is made in a terminal, and another person or app may be in the chat. Spar cannot see single chats inside one app, so the unit is the connection, and apps that share one label share the answer. `spar doctor` and `always-player grok` say so. It also cannot prove that the app showed the text, only that nothing was sent before the app had it.
+
+A cut-off interaction request still leaves the safety pass alone, as decided on 22 December: "A cut-off event counts as a breach only when its top-level `type` is `tool_call` or it has a top-level `tool_call` key." That exception holds only for turns that failed. After a turn that succeeded, any incomplete line is a breach. After the closing review of the same day, a cut-off top-level type that starts with `tool_` counts too, since the word itself can be cut.
+
+## 2026-12-22 A likely secret stops Grok and is not masked
+
+Text for Grok leaves for Cursor and xAI, where spar cannot take it back. Masking and sending would hide from the owner that a file holds a secret, and a diff against masked text would not apply. So the turn stops and names the part. The person's own words in a chat are not judged, because they chose to write them to Grok after the notice. In a code match the task is judged too.
+
+## 2026-12-22 Grok reviews code from text
+
+Grok in the second seat gets the diff as text in a normal chat turn. Giving cursor-agent the checkout to read would widen its sandbox to the owner's code and everything beside it. Its verdict counts like the others, so only an exact PASS approves and only the reviewer ends the match.
+
+A likely secret stops the review, as decided above: a masked diff would be reviewed as something it is not. Dotfiles are judged by whether the name can hold a secret, because refusing `.github/` or `.eslintrc` would block normal changes.
+
+Edits and files from before the match were not meant for Grok. Telling the owner's lines from the writer's by their text cannot be proven, so Grok reviews only a match that started in a clean project, and only what is between two commits. Files that git does not have are remembered by name, place on the disk and content, because a writer can change the ignore rules.
+
+## 2026-12-22 Grok in spar plan only when named
+
+Cursor does not say when a turn starts to cost money, so `spar plan` never picks Grok by itself, as in chat app runs. `--players` or `--planner` names it. It takes writing, planning, research without web search and reviews. It takes no code pieces, because a plan's code piece needs a player that edits a worktree. A piece nobody may take stays without a player, and the plan ends with exit code 3 as for any other player.

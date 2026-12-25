@@ -286,8 +286,104 @@ test('managed Claude settings are refused, also with --allow-managed-claude', ()
 
 test('a player spar has no locked launch for is refused', () => {
   const { noToolsRefusal } = require('../lib/connector-recipes');
-  assert.match(noToolsRefusal({ id: 'grok', bin: 'grok', name: 'Grok' }), /Grok cannot be held to no tools/);
+  for (const id of ['grok', 'grok:grok-demo']) {
+    assert.match(noToolsRefusal({ id, bin: 'cursor-agent', name: 'Grok (via Cursor)' }), /^Grok cannot be held to no tools .*another player.*without --no-tools/);
+  }
 });
+
+// Alone, first or second, and as the planner of a match, Grok is refused before any player is started.
+test('--no-tools refuses Grok in a match and with --solo', () => {
+  const said = process.platform === 'darwin' ? /Grok cannot be held to no tools .*another player.*without --no-tools/
+    : /Grok .*runs only on a Mac/;
+  for (const args of [['--solo', 'grok'], ['--solo', 'grok:grok-demo'], ['--left', 'grok'], ['--right', 'grok'], ['--left', 'claude', '--right', 'grok', '--no-web']]) {
+    const result = run(['--no-tools', ...args, 'Name a tree']);
+    assert.notEqual(result.status, 0, result.out);
+    assert.match(result.stderr, said, args.join(' '));
+    assert.equal(turns(result.dir).length, 0, result.out);
+    assert.equal(argsOf(result.dir, 'claude').length + argsOf(result.dir, 'codex').length, 0, result.out);
+  }
+  // spar plan has no --no-tools, so it cannot be asked for there at all.
+  const planned = run(['plan', '--no-tools', '--players', 'claude,grok', 'Name a tree']);
+  assert.notEqual(planned.status, 0, planned.out);
+  assert.match(planned.out, /Unknown option --no-tools/);
+});
+
+test('--no-tools refuses Grok before Claude\'s sign-in, pass or weekly limit is looked at',
+  { skip: process.platform !== 'darwin' && 'Grok runs only on a Mac' }, () => {
+    const bins = fs.mkdtempSync(path.join(root, 'cursor-'));
+    fs.writeFileSync(path.join(bins, 'cursor-agent'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    // Writes down every read of the pass file and every program that is started.
+    const spy = path.join(root, 'spy.js');
+    fs.writeFileSync(spy, `const fs = require('node:fs'), cp = require('node:child_process'), path = require('node:path');
+const note = (file, line) => fs.appendFileSync(path.join(process.env.FAKE_STATE, file), JSON.stringify(line) + '\\n');
+const read = fs.readFileSync;
+fs.readFileSync = function (file, ...rest) {
+  if (String(file).endsWith('lockdown-probes.json')) note('pass-reads.log', String(file));
+  return read.call(this, file, ...rest);
+};
+for (const name of ['spawn', 'spawnSync', 'execFile', 'execFileSync']) {
+  const real = cp[name];
+  cp[name] = function (...args) { note('starts.log', [args[0], args[1]]); return real.apply(this, args); };
+}
+`);
+    const env = { NODE_OPTIONS: '--require ' + JSON.stringify(spy), PATH: bins + path.delimiter + process.env.PATH };
+    const looked = dir => ({ signIn: fs.existsSync(path.join(dir, 'status.log')), pass: lines(dir, 'pass-reads.log').length > 0,
+      started: lines(dir, 'starts.log').filter(start => /claude|codex|cursor-agent/.test(JSON.stringify(start))).length > 0 });
+    const refused = (args, extra = {}) => {
+      const result = run(['--no-tools', ...args, 'Name a tree'], { env: { ...env, ...extra } });
+      assert.notEqual(result.status, 0, result.out);
+      assert.match(result.stderr, /Grok cannot be held to no tools/, args.join(' ') + result.out);
+      assert.doesNotMatch(result.stderr, /Claude|spar runs probe/, result.out);
+      assert.deepEqual(looked(result.dir), { signIn: false, pass: false, started: false }, args.join(' '));
+      return result;
+    };
+    const pair = ['--left', 'claude', '--right', 'grok'];
+    // The same notes do see Claude's checks when Claude plays without Grok.
+    const control = run(['--no-tools', '--solo', 'claude', 'Name a tree'], { env: { ...env, FAKE_SIGNED_OUT: 'claude' } });
+    assert.deepEqual(looked(control.dir), { signIn: true, pass: true, started: true }, control.out);
+    refused(pair, { FAKE_SIGNED_OUT: 'claude' });
+    setPasses([]);
+    try { refused(pair); } finally { setPasses(); }
+    // With Claude over the weekly cap, a seat spar filled itself is not looked at either.
+    const usage = require('../lib/usage');
+    usage.claudeAccount('claude', require('./fixtures/player-usage.json').signIn);
+    usage.createUsage({ home }).observe('claude', { type: 'rate_limit_event', rate_limit_info: {
+      status: 'allowed', unifiedWindows: { seven_day: { utilization: 0.9, resetsAt: Math.floor(Date.now() / 1000) + 3600 } } } });
+    try {
+      refused(['--right', 'grok'], { FAKE_SIGNED_OUT: 'claude' });
+      // With one turn Grok is idle. When no one can replace Claude, spar does not move Grok up to speak.
+      const others = fs.mkdtempSync(path.join(root, 'signed-out-'));
+      for (const name of ['codex', 'agy']) fs.writeFileSync(path.join(others, name), '#!/bin/sh\necho "Not logged in"\nexit 1\n', { mode: 0o755 });
+      const alone = run(['--no-tools', '--turns', '1', '--right', 'grok', 'Name a tree'],
+        { env: { ...env, PATH: others + path.delimiter + env.PATH } });
+      assert.equal(alone.status, 1, alone.out);
+      assert.match(alone.stderr, /Claude is at 90% of its weekly limit/);
+      assert.doesNotMatch(alone.stderr, /Grok cannot be held to no tools/, alone.out);
+      assert.equal(turns(alone.dir).length, 0, alone.out);
+      assert.ok(!lines(alone.dir, 'starts.log').some(start => /cursor-agent/.test(JSON.stringify(start))), alone.out);
+    } finally { fs.rmSync(path.join(home, '.spar', 'usage.json'), { force: true }); }
+    // A local player too small for the prompt does not speak before Grok's refusal. It has a home of its own.
+    const other = fs.mkdtempSync(path.join(root, 'local-home-'));
+    const added = spawnSync(process.execPath, ['-e', `require(${JSON.stringify(path.resolve(__dirname, '../lib/api-key-store'))}).newRef = () => 'file';
+require(${JSON.stringify(path.resolve(__dirname, '../lib/api-keys'))}).add('local', 'fir', 'made-up-local-key',
+  { url: 'http://127.0.0.1:9/v1', model: 'fixture-qwen', displayName: 'Fir', contextTokens: 32768, auto: false });`],
+    { encoding: 'utf8', env: { ...process.env, HOME: other, USERPROFILE: other } });
+    assert.equal(added.status, 0, added.stderr);
+    const big = path.join(root, 'big.txt');
+    fs.writeFileSync(big, 'tree '.repeat(12288));
+    const first = refused(['--left', 'local:fir', '--right', 'grok', '-f', big], { HOME: other, USERPROFILE: other });
+    assert.doesNotMatch(first.stderr, /context window/, first.out);
+    const solo = refused(['--solo', 'grok']);
+    assert.equal(solo.status, 42, solo.out);
+    if (sqlite) {
+      const { DatabaseSync } = require('node:sqlite');
+      const file = fs.readdirSync(path.join(solo.dir, 'hub')).find(name => name.endsWith('.db'));
+      const db = new DatabaseSync(path.join(solo.dir, 'hub', file), { readOnly: true });
+      const record = JSON.parse(db.prepare('SELECT raw_json FROM matches').get().raw_json);
+      db.close();
+      assert.equal(record.outcome.refusal_reason, 'no_tools_unavailable');
+    }
+  });
 
 test('--code, --web, --use-api-keys, image jobs and a file that needs a tool are refused', () => {
   const picture = path.join(root, 'fern.png');

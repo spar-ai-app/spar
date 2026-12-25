@@ -386,6 +386,37 @@ module.exports = function checkPlan(ok, run) {
   assert.equal(plan.assign([piece('Write it', 'writing'), piece('Review it', 'review', 'small', [0])], ['claude', { id: or, optIn: true }], { claude: { used: 99 } })[1].player, or);
   ok('plan: anything that sees code goes only to claude, codex or gemini on a subscription, never a paid player');
 
+  // Grok: named only, billing unknown, text only.
+  const seat = { id: 'grok', optIn: true };
+  assert.deepEqual(plan.describe(seat), { id: 'grok', kind: 'grok', api: false, billing: 'unknown', optIn: true });
+  assert.equal(plan.whyNot(seat, 'code'), 'Grok writes code only as a proposed diff, in spar --code');
+  assert.equal(plan.whyNot(seat, 'research', { web: true }), 'no web search');
+  assert.match(plan.whyNot(seat, 'writing', { code: true }), /only to Claude Code or Codex/);
+  assert.match(plan.whyNot(seat, 'image'), /cannot generate images/);
+  // Research on what the task already holds needs no search. Only a clear false from the planner counts.
+  for (const [web, who] of [[false, 'grok'], [true, null], [undefined, null], ['false', null], [0, null]]) {
+    const [found] = plan.assign(parsedOf([{ ...piece('Compare the notes', 'research'), web }]), [seat], {}, { web: true });
+    assert.equal(found.player, who, String(web));
+    // The plain list says it as well as the JSON.
+    assert.match(plan.formatPlan([found], true)[0], web === false ? /\(research, \w+, no web search\) -> grok/ : /\(research, \w+, searches the web\) -> nobody/);
+    assert.match(plan.formatPlan([found], false)[0], /, no web search\)/);
+  }
+  // The planner's answer about the web counts only when Grok is in the roster. Without Grok a local player takes no
+  // research piece of a web run, as before.
+  const searchless = () => parsedOf([{ ...piece('Compare the notes', 'research'), web: false }]);
+  const local = { id: 'local:glimmer', optIn: true };
+  assert.equal(plan.assign(searchless(), [local], {}, { web: true })[0].player, null);
+  assert.equal(plan.assign(searchless(), [local, seat], { grok: { used: 99 } }, { web: true })[0].player, 'local:glimmer');
+  // Read from a planner's reply: only a research piece keeps its answer about the web.
+  const read = type => plan.parsePieces(JSON.stringify([{ ...piece('Piece', type), web: false }]))[0].web;
+  assert.deepEqual([read('research'), read('writing')], [false, undefined]);
+  assert.match(plan.plannerTask('do it', { roster: plan.rosterLines([seat]), byPiece: true }), /"web": true when it must search[\s\S]*- grok \(unknown\): review 2, research 2 without web search, writing 2, plan 2/);
+  for (const [type, ctx] of [['plan'], ['writing'], ['research', {}], ['review', { code: true, seesCode: true }]]) assert.equal(plan.whyNot(seat, type, ctx), null, type);
+  const [coded, checked] = plan.assign(parsedOf([piece('Write', 'code'), piece('Check', 'review', 'small', [0])]), ['codex', seat]);
+  assert.deepEqual([coded.player, checked.player, checked.billing], ['codex', 'grok', 'unknown']);
+  assert.equal(plan.assign(parsedOf([piece('Write', 'writing')]), ['grok'])[0].player, null, 'a bare grok was not named');
+  ok('plan: Grok takes writing, planning and reviews when named, never code, and its billing is unknown');
+
   // C. Under --code, writing goes only to code players and API players leave the pool. Each piece has a mode.
   const codeTask = plan.assign([piece('Change it', 'code'), piece('Write the notes', 'writing'), piece('Look things up', 'research')],
     ['gemini', { id: or, optIn: true }, 'codex'], { gemini: { used: 0 }, codex: { used: 99 } }, { code: true });
