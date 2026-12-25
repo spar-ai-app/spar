@@ -11,11 +11,11 @@ jobs:
     # macOS arm64 runners are scarce: jobs that GitHub never starts are cancelled after about
     # 15 minutes with no log, which looked like a hanging test (rerun those). One failing job no
     # longer cancels the others (fail-fast off), and a real hang stops at the limit with its log
-    # kept. The limit is 45 minutes for now: on Windows with Node 22 and 24 the weekly gate test
-    # alone takes over 9 minutes, because it starts spar about 45 times in a row, so the whole job
-    # takes 28 to 31. It goes back to 30 once those cases run at the same time and the suite is split.
+    # kept. The Mac runner has 3 cores, so by default the tests get one worker there; it names two.
+    # With one, macOS Node 22 took 43.6 to 44.0 minutes on green runs and was twice cancelled at
+    # 45. Linux, 4 cores and two workers, takes 16 to 23. The limit is 60 minutes.
     # Every job name here is a required check.
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -31,6 +31,8 @@ jobs:
         with: { node-version: '${{ matrix.node }}' }
       - run: git config --global user.email ci@example.com && git config --global user.name ci
       - run: npm test
+        env:
+          SPAR_TEST_WORKERS: ${{ runner.os == 'macOS' && '2' || '' }}
       # Windows: install tiny local packages and the real @anthropic-ai/claude-code and @openai/codex
       # packages with the real npm, print the .cmd shims it writes, and run windowsLaunch on them
       # (test/npm-shim-ci.js). Local packages are packed first so npm copies them rather than linking.
