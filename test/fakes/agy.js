@@ -274,7 +274,7 @@ if (process.env.FAKE_AGY_LIVE) {
   fs.writeFileSync(path.join(state, 'agy-connector-prompt.txt'), JSON.parse(fs.readFileSync(0, 'utf8')).message.content);
   const write = list => { for (const event of list) fs.writeSync(1, (typeof event === 'string' ? event : JSON.stringify(event)) + '\n'); };
   write(events);
-  fs.writeFileSync(path.join(state, 'live-emitted'), '');
+  fs.writeFileSync(path.join(state, 'live-emitted'), String(process.ppid));
   if (wait) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
   write(after || []);
   process.exit(code || 0);

@@ -178,10 +178,7 @@ module.exports = function testOverage(ok) {
       const fs = require('node:fs');
       const path = require('node:path');
       const { setTimeout: delay } = require('node:timers/promises');
-      try { require('node:sqlite'); } catch (error) {
-        if (error.code === 'ERR_UNKNOWN_BUILTIN_MODULE') process.exit(77);
-        throw error;
-      }
+      if (!require('./lib/hub/store').sqlite()) process.exit(77);
       const options = JSON.parse(process.argv[1]);
       const { openHub, addAccount, addProject } = require('./lib/hub/store');
       const { addRunTools, runScope, initialize } = require('./lib/hub/runs');
@@ -784,11 +781,7 @@ module.exports = function testOverage(ok) {
       assert.equal(launches().length, 1);
       assert.doesNotMatch(fs.readFileSync(path.join(state, 'args.log'), 'utf8'), /^codex /m, 'no other player gets a turn');
       assert.equal(read('overage')[keyOf(fixture.signIn.orgId)].spent, 1e9, 'money is left');
-      let archive = true;
-      try { require('node:sqlite'); } catch (error) {
-        if (error.code !== 'ERR_UNKNOWN_BUILTIN_MODULE') throw error;
-        archive = false;
-      }
+      const archive = Boolean(require('../lib/hub/store').sqlite());
       if (archive) {
         const history = args => {
           const shown = run(['history', ...args]);
@@ -834,10 +827,7 @@ module.exports = function testOverage(ok) {
         const fs = require('node:fs');
         const path = require('node:path');
         const { setTimeout: delay } = require('node:timers/promises');
-        try { require('node:sqlite'); } catch (error) {
-          if (error.code === 'ERR_UNKNOWN_BUILTIN_MODULE') process.exit(77);
-          throw error;
-        }
+        if (!require('./lib/hub/store').sqlite()) process.exit(77);
         const [options, signIn, mode, ending] = JSON.parse(process.argv[1]);
         const { openHub, addAccount, addProject } = require('./lib/hub/store');
         const { addRunTools, runScope, initialize } = require('./lib/hub/runs');
@@ -922,10 +912,7 @@ module.exports = function testOverage(ok) {
       const fs = require('node:fs');
       const path = require('node:path');
       const { setTimeout: delay } = require('node:timers/promises');
-      try { require('node:sqlite'); } catch (error) {
-        if (error.code === 'ERR_UNKNOWN_BUILTIN_MODULE') process.exit(77);
-        throw error;
-      }
+      if (!require('./lib/hub/store').sqlite()) process.exit(77);
       const [options, signIn, paid] = JSON.parse(process.argv[1]);
       const { openHub, addAccount, addProject } = require('./lib/hub/store');
       const { addRunTools, runScope, initialize } = require('./lib/hub/runs');
@@ -991,10 +978,7 @@ module.exports = function testOverage(ok) {
       const fs = require('node:fs');
       const path = require('node:path');
       const { setTimeout: delay } = require('node:timers/promises');
-      try { require('node:sqlite'); } catch (error) {
-        if (error.code === 'ERR_UNKNOWN_BUILTIN_MODULE') process.exit(77);
-        throw error;
-      }
+      if (!require('./lib/hub/store').sqlite()) process.exit(77);
       const [options, signIn] = JSON.parse(process.argv[1]);
       const { openHub, addAccount, addProject } = require('./lib/hub/store');
       const { addRunTools, runScope, initialize } = require('./lib/hub/runs');

@@ -28,8 +28,9 @@ function WaitFor($seconds, [scriptblock]$done) {
   }
   return $true
 }
-function Said($pattern) { Select-String -Quiet -Pattern $pattern -Path $env:SPAR_PROBE_REPORT -ErrorAction SilentlyContinue }
-function Report { [string](Get-Content -Raw -Path $env:SPAR_PROBE_REPORT -ErrorAction SilentlyContinue) }
+# A report that is not there yet, or is being written, means not said yet.
+function Said($pattern) { try { [bool](Select-String -Quiet -Pattern $pattern -LiteralPath $env:SPAR_PROBE_REPORT -ErrorAction Stop) } catch { $false } }
+function Report { try { [string](Get-Content -Raw -LiteralPath $env:SPAR_PROBE_REPORT -ErrorAction Stop) } catch { '' } }
 $info = $null
 $child = $null
 $result = 1

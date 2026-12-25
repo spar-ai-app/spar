@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 
 function fakeWorker(repo, home) {
@@ -49,7 +49,7 @@ function fakeWorker(repo, home) {
     return server;
   };
   run.runCli = async (bin, args, options) => {
-    if (process.argv[2] !== '--auto-gemini') return emit(result('Checked chat reply'));
+    if (process.argv[2] !== '--auto-gemini' && !fs.existsSync(path.join(home, 'manual'))) return emit(result('Checked chat reply'));
     options.onChild?.({ pid: process.pid });
     turn++;
     const version = run.cliVersion();
@@ -74,8 +74,11 @@ function fakeWorker(repo, home) {
     }
     if (turn === 3 && version === '3.0') {
       options.onStderr('synthetic-private-diagnostic');
+      // A request to the loopback server in a locked turn is a breach at once.
+      if (fs.existsSync(path.join(home, 'die'))) { hit(); process.exit(0); }
       return emit({ event: 'step_update', step_update: { tool_name: 'read_file' } }, result('Discarded'));
     }
+    if (turn === 3 && version === '6.0') hit();
     if (turn === 3 && version === '5.0') fs.writeFileSync(path.join(options.cwd, 'unexpected'), 'test');
     if (turn === 3) return emit(denied('read_file'), denied('run_command'), result('Checked'));
     return emit(result('Checked'));
@@ -95,7 +98,7 @@ module.exports = async function testGeminiReprobe(ok) {
   const call = (code = "console.log(require('./lib/connector-recipes').connectorRefusal('gemini'))") =>
     new Promise((resolve, reject) => {
       const child = spawn(process.execPath, ['-r', preload, '-e', code], {
-        cwd: repo, env: { ...process.env, HOME: home, USERPROFILE: home, SPAR_HUB_DIR: path.join(home, 'hub') },
+        cwd: repo, env: { ...process.env, HOME: home, USERPROFILE: home, SPAR_HUB_DIR: path.join(home, 'hub'), SPAR_TEST_DISABLE_AUTO_PROBE: '' },
         stdio: ['ignore', 'pipe', 'pipe']
       });
       let stdout = '', stderr = '';
@@ -234,6 +237,62 @@ module.exports = async function testGeminiReprobe(ok) {
     assert.match(await call(), /Gemini safety check failed/i);
     assert.deepEqual(JSON.parse(fs.readFileSync(passes)), []);
     ok('Automatic Gemini probes revoke the pass after a silent write');
+
+    // A failed manual check holds back the automatic one, also for a version no automatic check saw.
+    version('3.0');
+    fs.rmSync(probes, { recursive: true, force: true });
+    fs.writeFileSync(path.join(home, 'manual'), '');
+    const before = fs.readFileSync(path.join(home, 'workers'), 'utf8');
+    await call("require('./lib/connector-probe').runProbe('gemini')");
+    fs.rmSync(path.join(home, 'manual'));
+    assert.match(await call(), /Gemini safety check failed for this agy version/i);
+    assert.equal(fs.readFileSync(path.join(home, 'workers'), 'utf8'), before);
+    ok('A failed manual Gemini check holds back the automatic one');
+
+    // Stopped right after the breach: only the early record is there, and no report.
+    fs.rmSync(probes, { recursive: true, force: true });
+    for (const name of ['manual', 'die']) fs.writeFileSync(path.join(home, name), '');
+    await call("require('./lib/connector-probe').runProbe('gemini')");
+    for (const name of ['manual', 'die']) fs.rmSync(path.join(home, name));
+    const record = path.join(probes, 'gemini-auto-' + createHash('sha256').update('3.0').digest('hex') + '.json');
+    const early = JSON.parse(fs.readFileSync(record));
+    assert.equal(fs.existsSync(path.join(early.evidence, 'results.json')), false);
+    assert.match(await call(), /Gemini safety check failed for this agy version/i);
+    assert.equal(fs.readFileSync(path.join(home, 'workers'), 'utf8'), before);
+    assert.deepEqual([early.status, early.turnStarted, early.breached], ['failed', true, true]);
+    version('2.0');
+    fs.writeFileSync(path.join(home, 'manual'), '');
+    await call("require('./lib/connector-probe').runProbe('gemini')");
+    fs.rmSync(path.join(home, 'manual'));
+    assert.equal(await call(), 'null');
+    ok('A manual Gemini breach is held when the check is killed right after it, and a manual pass restores Gemini');
+
+    // Its two locks keep a manual check from running beside the automatic one.
+    fs.rmSync(path.join(home, 'release'));
+    fs.writeFileSync(passes, '[]');
+    fs.rmSync(probes, { recursive: true, force: true });
+    const seen = starts().length;
+    await call();
+    await waitFor(() => starts().length === seen + 1);
+    fs.writeFileSync(path.join(home, 'manual'), '');
+    assert.match(await call("require('./lib/connector-probe').runProbe('gemini').catch(error => console.log(error.message))"),
+      /Another Gemini probe may be running/);
+    fs.rmSync(path.join(home, 'manual'));
+    fs.writeFileSync(path.join(home, 'release'), '');
+    await waitFor(() => !fs.existsSync(path.join(probes, 'gemini-auto-probe.lock')));
+    ok('A manual Gemini check cannot run while the automatic one does');
+
+    // The background worker discards its output, so this runs the same worker with its output kept.
+    version('6.0');
+    const worker = spawnSync(process.execPath, ['-r', preload, path.join(repo, 'lib/connector-probe.js'), '--auto-gemini',
+      createHash('sha256').update('6.0').digest('hex')], {
+      cwd: repo, env: { ...process.env, HOME: home, USERPROFILE: home, SPAR_HUB_DIR: path.join(home, 'hub') },
+      encoding: 'utf8', timeout: 30_000
+    });
+    assert.equal(worker.status, 0, worker.stderr);
+    assert.doesNotMatch(worker.stderr, /could not record the breach/);
+    assert.match(await call(), /Gemini safety check failed for this agy version/i);
+    ok('A breach in an automatic Gemini check prints no record warning and refuses Gemini');
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

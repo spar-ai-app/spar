@@ -6,6 +6,8 @@ const BIN = path.join(__dirname, '..', 'bin', 'spar.js');
 // Run from a git hook, GIT_DIR and GIT_INDEX_FILE would point every fixture's git at this repo.
 for (const k of Object.keys(process.env)) if (k.toUpperCase().startsWith('GIT_')) delete process.env[k];
 process.env.SPAR_TEST_DISABLE_API_KEYCHAIN = '1';
+// A connector or bridge a test starts must not run a safety check behind it. The reprobe tests unset this.
+process.env.SPAR_TEST_DISABLE_AUTO_PROBE = '1';
 const { isWorker, suite } = require('./shards');
 const { check, start, ok } = suite(__filename, { isolateDir: __dirname });
 let TEST_TEMP, TEST_HOME, TEST_CLAUDE_CONFIG;
@@ -246,6 +248,12 @@ check('stop', () => {
   ok('durable stop switch');
 });
 
+if (process.platform !== 'win32') check('turn-processes', () => {
+  const ended = spawnSync(process.execPath, [path.join(__dirname, 'turn-processes.js')], { encoding: 'utf8', timeout: 120000 });
+  assert.equal(ended.status, 0, ended.stdout + ended.stderr);
+  ok('programs a turn started end with it, also outside its process group');
+});
+
 check('hangup', () => {
   const hangup = spawnSync(process.execPath, [path.join(__dirname, 'hangup.js')], { encoding: 'utf8', timeout: 60000 });
   assert.equal(hangup.status, 0, hangup.stdout + hangup.stderr);
@@ -391,7 +399,9 @@ if (hasSqlite) {
       // This limit only guards against a hang: a slow Windows machine needs almost 60 seconds.
       path.join(__dirname, 'lock-trace.js')], { encoding: 'utf8', timeout: 180000 });
     assert.equal(trace.status, 0, `status ${trace.status}, signal ${trace.signal}, error ${trace.error?.message ?? 'none'}\n${trace.stderr}`);
-    ok(trace.stdout.trim());
+    const slowest = /^slowest: .+$/m.exec(trace.stderr)?.[0];
+    assert.ok(slowest, `no slowest line\n${trace.stderr}`);
+    ok(trace.stdout.trim(), ' (' + slowest + ')');
   });
   check('hub-sync-fixes', () => require('./hub-sync-fixes')(ok));
   check('hub-sync-files', () => require('./hub-sync-files')(ok));
@@ -409,7 +419,7 @@ if (hasSqlite) {
   check('hub-sync-keys', () => require('./hub-sync-keys')(ok));
   check('hub-sync-pair', () => {
   const pair = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),
-    path.join(__dirname, 'hub-sync-pair.js')], { encoding: 'utf8', timeout: 15000 });
+    path.join(__dirname, 'hub-sync-pair.js')], { encoding: 'utf8', timeout: 60000 });
   assert.equal(pair.status, 0, pair.stderr || String(pair.error));
   for (const line of pair.stdout.trim().split('\n')) ok(line);
   });
@@ -453,7 +463,7 @@ ok.check = (name, run) => {
 require('./redact')(ok);
 require('./commit-attribution')(ok);
 if (hasSqlite) require('./hub-redact')(ok);
-if (!hasSqlite) console.log('  Hub tests skipped: the hub needs Node 22.13 or later.');
+if (!hasSqlite) console.log(`  Hub tests skipped: ${require('../lib/hub/store').nodeRequired}`);
 assert.deepEqual(ok.failed, [], 'redaction review checks failed');
 });
 
@@ -819,7 +829,7 @@ if (process.platform !== 'win32') check('gemini', () => {
 
 check('connector-probe', () => require('./connector-probe')(ok));
 
-check('active', () => require('./active')(ok, run));
+check('active', () => require('./active')(ok, run, { sqlite: hasSqlite }));
 
 check('plan', () => require('./plan')(ok, run));
 
@@ -1870,12 +1880,20 @@ if (CODE_OK) check('worktrees', () => {
   ok('linked worktrees, sandbox boundaries and write scope');
 });
 else if (['linux', 'win32'].includes(process.platform)) check('scoped-stop', () => {
-  const stops = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=^(scoped stop |terminal closes during ordinary )',
+  const stops = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=^(scoped stop |terminal closes during ordinary |unscoped stop Windows console receives )',
     path.join(__dirname, 'code-worktrees.js')], { encoding: 'utf8', timeout: 600000 });
   assert.equal(stops.status, 0, stops.stdout + stops.stderr);
-  const expected = process.platform === 'linux' ? 22 : 7;
+  const expected = process.platform === 'linux' ? 23 : 9;
   assert.equal(Number(stops.stdout.match(/^# pass (\d+)$/m)?.[1]), expected, stops.stdout);
   ok('scoped stop with fixture players');
+});
+
+check('draft-aside', () => {
+  const result = spawnSync(process.execPath, ['--test', '--test-reporter=tap', path.join(__dirname, 'draft-aside.js')], { encoding: 'utf8', timeout: 300000 });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /^# skipped 0$/m);
+  assert.equal(Number(result.stdout.match(/^# pass (\d+)$/m)?.[1]), 12, result.stdout);
+  ok('a reviewed draft is committed without touching the checkout, and no canary runs');
 });
 
 if (hasSqlite) check('recall', () => require('./recall')({ run, ok, parseCall, claudeCodeArgs, codexCodeArgs, CODE_OK }));
@@ -2424,6 +2442,33 @@ for (const who of ['claude', 'codex']) {
   }
 }
 ok('code match sign-in checks and turns strip provider credentials from both CLIs');
+
+{
+  const { diffTooLarge } = require('../lib/match');
+  assert.equal(diffTooLarge('x'.repeat(300000)), false);
+  assert.equal(diffTooLarge('x'.repeat(300001)), true);
+  assert.equal(diffTooLarge('é'.repeat(150001)), true, 'the limit counts bytes');
+  const big = fs.mkdtempSync(path.join(os.tmpdir(), 'sparrepo-'));
+  const git = a => spawnSync('git', a, { cwd: big, encoding: 'utf8' });
+  try {
+    git(['init', '-q']); fs.writeFileSync(path.join(big, 'app.js'), '1\n'); git(['add', '-A']); git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'start']);
+    const first = git(['rev-parse', 'HEAD']).stdout.trim(), home = git(['branch', '--show-current']).stdout.trim();
+    const build = turns => run(['--code', '--auto', '--turns', turns, 'add notes'], { cwd: big, env: { FAKE_BUILD_FILES: '3000' } });
+    let large = build('2');
+    assert.equal(large.status, 0, large.stderr);
+    assert.match(large.stderr, /limit is 300 KB, so ChatGPT was not started/);
+    assert.match(large.stderr, /build \(3,000\)/);
+    assert.match(large.stderr, /Changes are on branch spar\//);
+    assert.equal(large.log.trim().split('\n').length, 1, large.log);
+    assert.ok(!fs.existsSync(path.join(large.state, 'prompt-2.md')));
+    assert.equal(git(['rev-list', '--count', first + '..HEAD']).stdout.trim(), '1');
+    git(['checkout', '-q', home]);
+    large = build('1');
+    assert.equal(large.status, 0, large.stderr);
+    assert.doesNotMatch(large.stderr, /limit is 300 KB/);
+    ok('a turn diff over 300 KB stops the match before the next player starts');
+  } finally { fs.rmSync(big, { recursive: true, force: true }); }
+}
 
 {
   const start = g(['rev-parse', 'HEAD']).stdout.trim();
@@ -4073,7 +4118,8 @@ check('command-typos', () => {
   }
   for (const args of [['what', 'is', 'dns'], ['why', 'is', 'sky', 'blue'], ['player list'],
     ['player', 'list?'], ['player', 'a', 'b', 'c'], ['player', 'x'.repeat(33)], ['plzz'],
-    ['--web', '--', 'player', 'list'], ['--', 'plan', 'today'], ['--', 'doctor'], ['--', 'player', 'list'], ['--', '--help']]) {
+    ['--web', '--', 'player', 'list'], ['--', 'plan', 'today'], ['--', 'doctor'], ['--', 'player', 'list'], ['--', '--help'],
+    ['help', 'me', 'choose'], ['help plan'], ['version', 'control'], ['update', 'my', 'resume'], ['--', 'help'], ['--', 'login']]) {
     const r = run(['--auto', '-t', '1', ...args]);
     assert.equal(r.status, 0, r.stderr);
     assert.ok(r.log);
@@ -4098,12 +4144,39 @@ check('command-typos', () => {
   assert.match(help, /spar -- player list/);
   assert.match(help, /spar --web -- player list/);
   assert.match(help, /spar plan -- today/);
+  assert.match(help, /^ {8}--recall {15}let both players/m);
   assert.match(help, /Commands[\s\S]*\bcheckpoint\b[\s\S]*\bdoctor\b/);
   const exact = run(['sync', 'help'], { history: true });
   assert.equal(exact.status, 0, exact.stderr);
   assert.match(exact.stdout, /spar sync signin/);
   assert.equal(exact.log, '');
   ok('command typos stop before player launch and only explicit questions reach players');
+  for (const [args, options] of [[['help']], [['Help']], [['--web', 'help']], [['help', '--code']], [['--auto', 'help']],
+    [['help', 'plan']], [['help', 'players']], [['help'], { history: true }]]) {
+    const r = run(args, { input: 'private material', ...options });
+    assert.equal(r.status, 0, args.join(' ') + ': ' + r.stderr);
+    assert.equal(r.log, '', args.join(' '));
+    assert.equal(r.stdout, '');
+    assert.equal(r.stderr, help);
+  }
+  for (const args of [['version'], ['--web', 'VERSION']]) {
+    const r = run(args);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, require('../package.json').version + '\n');
+    assert.equal(r.log, '');
+  }
+  for (const word of ['login', 'logout', 'signin', 'signout', 'setup', 'init', 'install', 'uninstall', 'update', 'upgrade',
+    'config', 'settings', 'list', 'ls', 'models', 'commands', 'start', 'restart', 'quit', 'exit', 'whoami']) {
+    const r = run([word]);
+    assert.equal(r.status, 2, word + ': ' + r.stderr);
+    assert.equal(r.log, '', word);
+    assert.ok(r.stderr.includes(word + ' is not a spar command.'), r.stderr);
+    assert.ok(r.stderr.includes('spar -- ' + word), r.stderr);
+  }
+  const solo = run(['--solo', 'claude', 'help']);
+  assert.equal(solo.status, 0, solo.stderr);
+  assert.ok(solo.log);
+  ok('help, version and foreign command words never start a match');
 });
 
 check('doctor', () => {
@@ -4364,16 +4437,28 @@ check('weekly', () => require('./weekly')(ok, runAsync, TEST_CLAUDE_CONFIG, 1));
 check('claude-chat-control', () => require('./player-env').claudeChatControl(), { allowEmpty: true });
 check('sandbox-gemini', () => require('./player-env').sandboxGemini(), { allowEmpty: true });
 check('openrouter-budget', () => require('./openrouter-budget')(ok));
-if (hasSqlite) check('ledger', () => require('./ledger')(ok));
+check('no-fts5', () => require('./no-fts5')(ok, run));
+if (require('../lib/hub/store').plainSqlite()) check('ledger', () => require('./ledger')(ok));
 check('gemini-reprobe', async () => {
   await require('./gemini-reprobe')(ok);
   require('./gemini-windows')(ok);
 });
+check('codex-reprobe', () => require('./codex-reprobe')(ok));
 check('windows-connector-job', () => require('./windows-connector-job')(ok));
 check('terminal-model-check', () => require('./terminal-model-check')(ok));
 check('unused-player', () => require('./unused-player')(ok, run, { sqlite: hasSqlite, code: CODE_OK, claudeConfig: TEST_CLAUDE_CONFIG }));
+
+check('player-errors', () => {
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'player-errors.js')], { encoding: 'utf8', timeout: 300000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  ok('a failed turn is named from what went wrong, and a refused diff says who made it');
+});
+check('silent-wait', () => require('./silent-wait')(ok, { code: CODE_OK }));
 check('pong-anim', () => require('./pong-anim')(ok));
 check('player-fit', () => require('./player-fit')(ok));
+check('install-copy', () => require('./install-copy')(ok));
+check('edit-blocks', () => require('./edit-blocks')(ok));
+check('repairs', () => require('./repairs')(ok));
 if (hasSqlite) {
   check('run-keep', () => require('./run-keep')(ok));
   check('connector-leases', () => require('./connector-leases')(ok));

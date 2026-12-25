@@ -3,6 +3,7 @@
 // Stand-ins for the local connector tests (test/fakes/local-connector.js). Loaded first, in the test
 // process and in the spar mcp children, before any spar module reads what it patches: no CLI starts, no
 // cloud call is made and no name is looked up. Cloud players answer with fixed text.
+require('./in-copy');
 const child = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -112,8 +113,8 @@ router.makePlayer = model => ({ ...makePlayer(model), play: async () => {
 // deadline observable so a short fixed stage limit cannot pass as the key's configured limit.
 const local = require('../../lib/local-player');
 const makeLocal = local.makePlayer;
-local.makePlayer = alias => {
-  const agent = makeLocal(alias);
+local.makePlayer = (alias, options) => {
+  const agent = makeLocal(alias, options);
   const play = agent.play;
   agent.play = options => {
     if (options.prompt.includes('Time the thinking')) options.localLimits.think = 50;

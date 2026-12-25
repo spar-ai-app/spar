@@ -4,6 +4,26 @@
 
 - `fable` now means Claude Fable 5.2 on your Claude subscription, in chat apps and in the terminal, on the account with more room. With no room spar says so, with each reset time, and never switches to the paid API player on its own. Name `anthropic:claude-fable-5-2` in full to pay for it. Automatic picks are unchanged. `spar runs always-player` now refuses the plain name and takes the paid player only by its full name. `spar_list_players` shows each Claude account's Fable week.
 - An empty history search or run list now says when the connection may read no project, and `spar_list_runs` shows the runs the connection started.
+- `spar hub sync join` and `pair` now wait up to 30 minutes for each Dropbox file instead of 5, say which file they wait for, and `pair` refuses an expired request at once. Keys pressed before the fingerprint prompt no longer answer it, and an empty answer asks again. Update spar on both devices.
+- Claude usage windows with names spar does not know no longer hide one another. Before, only one of them was kept, so a fuller one could disappear.
+- `spar plan`: an avoid with a model, such as `claude:opus`, now also leaves out a player whose default model spar does not know. Name a model in `--players` to use it.
+- `spar plan` now picks another planner when the model check shows a usage limit, instead of failing. A planner named with `--planner` is refused with its limit.
+- `spar plan` now gives pieces to an OpenAI API player named in `--players`: research, writing and review, always paid. Before, it got none.
+- `spar help` and `spar version` no longer start a match, and a lone word such as `login` or `update` stops with a hint. To ask it anyway, use `spar -- <word>`.
+- Ctrl+C in the moment a match ends is no longer lost: spar exits with 130.
+- On a Node whose SQLite has no full-text search, such as 22.13.0, the hub now stops before writing anything and says which Node to install, instead of failing with `no such module: fts5`.
+- After a Codex update, or a changed ChatGPT (Codex) or Claude recipe, spar starts the safety check by itself when a chat app or bridge starts, or at the next request, and says so. The first check on a computer is still `spar runs probe`.
+- The lock trace now names the failed step of a Windows permission check.
+- An overlong prompt is now named as such instead of as an expired sign-in.
+- A code match stops before the next player when a turn's diff is over 300 KB, and names the folders with the most files.
+- While an update cannot start, the running connector keeps working with its own files, searches included. Restart each app and `spar remote start` once to get this.
+- spar no longer sits silent before the first turn: after about 3 seconds it says what it waits for and, where known, which process is in the way, except while another code match is registering. Piped input that stays open with no new data for 30 minutes now ends with exit code 2 and nothing sent, where spar used to wait forever.
+- A renamed local player still answers to its old name, in the terminal and from chat apps. Bare local names now work in the terminal too.
+- Requests to a local player now say which spar surface sent them (`User-Agent`), and each turn of a saved match or run carries its id (`X-Spar-Session`).
+- A local player that writes code is now asked for `medium` effort, and one step higher for its second try if its first diff was rejected. `--left-effort` and `--right-effort` now reach local players in the terminal. A server that refuses the level is asked once more without it.
+- Local writers in code matches now answer with edit blocks (old lines and new lines), and Git builds the diff from them. One fenced diff still works, for example to delete a file. See docs/CODE.md.
+- `--test-command` can be given several times, flags included. Before, only the last one counted. Both players are now told which exact lines Claude may run.
+- On macOS and Linux, a turn that ends or is stopped now also ends programs it left running in the background.
 - A match with web on no longer stops at ChatGPT's turn with "Codex reported no web_search items". Current ChatGPT models can search only through a Codex part that spar keeps off for safety, on every system. ChatGPT now plays that turn without web search and says so. Other players still search.
 - On Windows, `spar runs probe codex` and ChatGPT in runs started from a chat no longer need Developer Mode or admin rights. When Windows refuses the link to your Codex sign-in, spar uses a private copy for that turn, saves a refreshed sign-in and deletes the copy.
 - Ctrl+C during such a turn, also in `spar runs probe codex`, now stops Codex, saves a refreshed sign-in and deletes the private copy.

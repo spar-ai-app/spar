@@ -946,6 +946,69 @@ test('a local stream without a usable reply gets one bounded repair prompt', asy
   assert.match(prompts[1], /incomplete/);
 });
 
+const missingDiff = '```diff\n--- a/edit\n+++ b/edit\n@@ -1 +1 @@\n-missing\n+after\n```';
+// A writer that records the level of each try. `code` makes its stream fail instead of replying.
+function effortMatch(main, { efforts, code, right, diff = missingDiff, run = play, ...extra }) {
+  const writerEfforts = [], reviewerEfforts = [];
+  const writer = { id: 'local:qwen', name: 'Qwen', api: true, kind: 'local', context_tokens: 8192,
+    async play({ effort }) {
+      writerEfforts.push(effort);
+      if (code) throw Object.assign(new Error('The local reply was incomplete. Try again.'), { code });
+      return { text: diff };
+    } };
+  const reviewer = { id: 'codex', bin: 'codex', name: 'ChatGPT',
+    async play({ effort }) { reviewerEfforts.push(effort); return { text: 'PASS' }; } };
+  const result = run({ cwd: main, code: true, quiet: true, noHistory: true, turns: 2, task: 'Change edit', writeScope: 'edit',
+    models: {}, efforts, leftAgent: right ? reviewer : writer, rightAgent: right ? writer : reviewer, ...extra });
+  return { result, writerEfforts, reviewerEfforts };
+}
+
+for (const [name, options, expected] of [
+  ['no flag', { efforts: {} }, ['medium', 'high']],
+  ['a broken reply', { efforts: {}, code: 'local_response' }, ['medium', 'medium']],
+  ['a length limit', { efforts: {}, code: 'local_length' }, ['medium', 'medium']],
+  ['the right seat', { efforts: { right: 'low' }, right: true }, ['low', 'medium']],
+  ['high', { efforts: { left: 'high' } }, ['high', 'xhigh']],
+  ['xhigh', { efforts: { left: 'xhigh' } }, ['xhigh', 'xhigh']],
+  ['max', { efforts: { left: 'max' } }, ['max', 'max']],
+]) test('local code effort with ' + name, async t => {
+  const { main } = npmFixture(t);
+  const match = effortMatch(main, options);
+  assert((await match.result).refused);
+  assert.deepEqual(match.writerEfforts, expected);
+});
+
+test('local code effort leaves the reviewer its own level', async t => {
+  const { main } = npmFixture(t);
+  localWith(t, { runUnderProfile: () => ({ code: 0 }) });
+  const diff = '```diff\n--- a/edit\n+++ b/edit\n@@ -1 +1 @@\n-edit\n\\ No newline at end of file\n+changed\n```';
+  const match = effortMatch(main, { efforts: { right: 'low' }, diff, run: require('../lib/match').play });
+  assert.equal((await match.result).refused, false);
+  assert.deepEqual(match.writerEfforts, ['medium']);
+  assert.deepEqual(match.reviewerEfforts, ['low']);
+});
+
+test('local code refuses an unknown effort before any request or branch', async t => {
+  const { main } = npmFixture(t);
+  const state = () => [git(main, 'rev-parse', 'HEAD'), git(main, 'branch', '--list')];
+  const before = state();
+  for (const level of ['banana', '']) {
+    const match = effortMatch(main, { efforts: { left: level } });
+    await assert.rejects(match.result, { code: 'bad_effort', message: `Qwen takes effort low, medium, high, xhigh or max, not "${level}".` });
+    assert.deepEqual(match.writerEfforts, []);
+    assert.deepEqual(state(), before);
+  }
+});
+
+test('local code announces its effort levels', async t => {
+  const { main } = npmFixture(t);
+  for (const [efforts, notice] of [[{}, 'Effort: medium, high if its first diff is rejected.'], [{ left: 'xhigh' }, 'Effort: xhigh.']]) {
+    const history = { turns: [], players: [{}, {}] };
+    await effortMatch(main, { efforts, quiet: false, noAnim: true, history, persistHistory: () => {} }).result;
+    assert(history.notices.some(line => line.endsWith('review. ' + notice)), history.notices.join('\n'));
+  }
+});
+
 test('local code publish rollback cleans newly added files and preserves error', async t => {
   const { main } = npmFixture(t);
   localWith(t, { runUnderProfile: () => ({ code: 0 }) });
@@ -1117,7 +1180,7 @@ test('chat clients cannot request code even with a legacy host grant', async t =
       assert(!Object.hasOwn(schema.properties, 'code'));
       // These runs are chat only, so a test command is refused too, never accepted and ignored.
       assert(!Object.hasOwn(schema.properties, 'test_command'));
-      for (const extra of [{ code: true }, { test_command: 'npm test' }, { code: true, test_command: 'npm test' }]) {
+      for (const extra of [{ code: true }, { test_command: 'npm test' }, { test_command: ['npm test', 'make test'] }, { code: true, test_command: 'npm test' }]) {
         const result = await call(name, { ...args, ...extra });
         assert.equal(result.isError, true);
         assert.match(result.content[0].text, /Unknown tool argument/);
@@ -1189,6 +1252,37 @@ function localWith(t, overrides) {
 }
 
 const localEdit = '--- a/edit\n+++ b/edit\n@@ -1 +1 @@\n-edit\n\\ No newline at end of file\n+changed\n';
+
+test('a staged draft is committed aside and the checkout stays as it was', async t => {
+  const { main } = npmFixture(t);
+  // Git now shows other content for a file of the draft and for one that it does not touch.
+  for (const name of ['edit', 'old']) git(main, 'replace', git(main, 'rev-parse', 'HEAD:' + name), git(main, 'rev-parse', 'HEAD:delete'));
+  let tested;
+  const { snapshot } = localWith(t, { runUnderProfile(profile, exe, args, { cwd }) {
+    tested = ['edit', 'old'].map(name => fs.readFileSync(path.join(cwd, name), 'utf8'));
+    return { code: 0 };
+  } });
+  const state = () => [git(main, 'rev-parse', 'HEAD'), git(main, 'branch', '--show-current'), git(main, 'status', '--porcelain'),
+    fs.readFileSync(path.join(main, 'edit'), 'utf8')];
+  const before = state();
+  const draft = await snapshot(main, () => true, { context_tokens: 8192 }, '');
+  // stage only reads the status, so a touched file must not make it save the index.
+  fs.utimesSync(path.join(main, 'old'), new Date('2001-01-01'), new Date('2001-01-01'));
+  const savedIndex = fs.readFileSync(path.join(main, '.git', 'index'));
+  const proposal = await draft.stage('```diff\n' + localEdit + '```', () => {});
+  t.after(proposal.close);
+  assert.deepEqual(fs.readFileSync(path.join(main, '.git', 'index')), savedIndex);
+  const commit = await draft.publishAside(proposal, async () => {}, 'spar: draft', 'spar/untested/test');
+  assert.equal(git(main, 'rev-parse', 'refs/heads/spar/untested/test'), commit);
+  assert.equal(git(main, 'show', 'spar/untested/test:edit'), 'changed');
+  assert.deepEqual(state(), before);
+  assert.deepEqual(before.slice(2), ['', 'edit']);
+  assert.deepEqual(tested, ['changed\n', 'old']);
+  // The same bytes with another time are no change of the owner, so publish still works.
+  fs.utimesSync(path.join(main, 'edit'), new Date('2001-01-01'), new Date('2001-01-01'));
+  await draft.publish(proposal, async () => {}, 'spar: draft', before[1]);
+  assert.equal(git(main, 'rev-parse', 'HEAD^{tree}'), git(main, 'rev-parse', commit + '^{tree}'));
+});
 
 for (const fault of ['second write', 'different blob']) test('publication restores snapshot after ' + fault, async t => {
   const { main } = npmFixture(t);
@@ -2132,13 +2226,13 @@ function assertNotWritten(file, message) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
   assert.equal(fs.existsSync(file), false, message);
 }
-if (windows) for (const event of ['Ctrl-Break', 'Ctrl-C']) {
-  test('scoped stop Windows console receives ' + event, { timeout: budgets.test * 1000 }, async t => {
+if (windows) for (const scoped of [true, false]) for (const event of ['Ctrl-Break', 'Ctrl-C']) {
+  test((scoped ? 'scoped' : 'unscoped') + ' stop Windows console receives ' + event, { timeout: budgets.test * 1000 }, async t => {
     const { main, root } = fixture(t);
     const ready = path.join(root, 'writer');
     const steps = path.join(root, 'console-steps');
     const args = [...fixtureArgs(path.resolve(__dirname, '../bin/spar.js'), root),
-      '--code', '--auto', '--no-history', '--turns', '2', '--write-scope', 'BUGS.md', 'edit'];
+      '--code', '--auto', '--no-history', '--turns', '2', ...(scoped ? ['--write-scope', 'BUGS.md'] : []), 'edit'];
     // Ctrl-C cannot target a process group. Use a private console for the broadcast,
     // with the default group since CREATE_NEW_PROCESS_GROUP disables Ctrl-C.
     const script = consoleScript(event);
@@ -2161,6 +2255,8 @@ if (windows) for (const event of ['Ctrl-Break', 'Ctrl-C']) {
     assert.equal(result.error, undefined, failure);
     assert.ok(fs.existsSync(ready));
     await assertWriterEnded(Number(fs.readFileSync(ready)), probe);
+    // Without a scope nothing is rolled back, so the file is there until the test removes it.
+    if (!scoped) fs.rmSync(path.join(main, 'notes.txt'));
     assertNotWritten(path.join(main, 'notes.txt'));
   });
 }
@@ -2211,21 +2307,35 @@ test('Windows console sender stand-in: a failure shows the steps and the probe r
 
 // Takes the Windows job path of lib/run.js on macOS and Linux, with a guard that stands in for PowerShell.
 // Only how spar acts on the guard's answer is shown here, not Windows itself.
+// STAND_IN_END: proven, unproven and error end the whole tree. held and held-proven end only the supervisor, so
+// the player still holds the output, and answer "not proven" or "ended". silent ends the tree and never answers.
 function standInGuard(root) {
   const preload = path.join(root, 'stand-in-guard.cjs');
   fs.writeFileSync(preload, `
     const fs = require('fs'), Module = require('module');
     const run = ${JSON.stringify(require.resolve('../lib/run'))};
+    const edits = {
+      [run]: [
+        ['const windowsJob = IS_WIN && (', 'const windowsJob = ('],
+        ['if (!IS_WIN && !info && !lifeline) tracker =', 'if (false) tracker ='],
+      ],
+      [${JSON.stringify(require.resolve('../bin/spar.js'))}]: [["o.writeScope || (o.code && process.platform === 'win32')", 'o.code']],
+    };
     const load = Module._extensions['.js'];
     Module._extensions['.js'] = (module, file) => {
-      if (file !== run) return load(module, file);
-      const source = fs.readFileSync(file, 'utf8');
-      const changed = source.replace('const windowsJob = IS_WIN && (', 'const windowsJob = (');
-      if (changed === source) throw new Error('the job condition moved');
+      if (!edits[file]) return load(module, file);
+      let changed = fs.readFileSync(file, 'utf8');
+      for (const [search, replacement] of edits[file]) {
+        const next = changed.replace(search, replacement);
+        if (next === changed) throw new Error('the job condition moved in ' + file);
+        changed = next;
+      }
       module._compile(changed, file);
     };
     require(${JSON.stringify(require.resolve('../lib/windows-connector-job'))}).guardWindowsConnector = child => {
       const end = process.env.STAND_IN_END;
+      // For the test's own cleanup, should spar leave the player behind.
+      fs.writeFileSync(__dirname + '/stand-in-group', String(child.pid));
       let resolve, stopped = false;
       const done = new Promise(answer => { resolve = answer; });
       // Says whether killRunning asked the job itself, or only ended processes and left the job to notice.
@@ -2242,12 +2352,12 @@ function standInGuard(root) {
         if (end === 'exit') fs.writeFileSync(process.env.STAND_IN_ASKED, String(asking));
         if (end === 'error') child.emit('error', new Error('made-up child error'));
         // Like a job, end the whole tree: here the supervisor's process group.
-        try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+        if (!end.startsWith('held')) try { process.kill(-child.pid, 'SIGKILL'); } catch {}
         child.kill('SIGKILL');
-        resolve(end === 'proven');
+        if (end !== 'silent') resolve(end === 'proven' || end === 'held-proven');
       };
       child.once('exit', stop);
-      return { stop, done, reason: 'Guard: made-up reason' };
+      return { stop, done, reason: end === 'silent' ? undefined : 'Guard: made-up reason' };
     };
   `);
   return preload;
@@ -2288,6 +2398,139 @@ if (!windows) for (const [name, end, status] of [
     child.kill('SIGKILL');
     try { process.kill(Number(fs.readFileSync(ready)), 'SIGKILL'); } catch { /* gone */ }
   }
+});
+
+// Starts a match without a scope, waits for the player's first edit and stops it. limit: how long the end may take.
+async function stopUnscoped(t, end, how, { limit = 20000, preload } = {}) {
+  const { main, root } = fixture(t);
+  const ready = path.join(root, 'writer'), notes = path.join(main, 'notes.txt');
+  const delay = require('node:timers/promises').setTimeout;
+  const args = ['--require', standInGuard(root)];
+  if (preload) {
+    fs.writeFileSync(path.join(root, 'preload.cjs'), preload);
+    args.push('--require', path.join(root, 'preload.cjs'));
+  }
+  const child = spawn(process.execPath, [...args, ...fixtureArgs(path.resolve(__dirname, '../bin/spar.js'), root),
+    '--code', '--auto', '--no-history', '--turns', '2', 'edit'], { cwd: main,
+    stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, STAND_IN_END: end, FAKE_STATE: root,
+      PATH: path.join(__dirname, 'fakes/bin') + path.delimiter + process.env.PATH,
+      FAKE_STREAM_THEN_HANG: 'claude', FAKE_SCOPE_WRITER: ready } });
+  let output = '', timer;
+  child.stderr.on('data', data => { output += data; });
+  const exited = require('node:events').once(child, 'close');
+  try {
+    for (let i = 0; i < writerPolls && !(fs.existsSync(ready) && fs.existsSync(notes)) && child.exitCode === null; i++) await delay(50);
+    assert.ok(fs.existsSync(ready) && fs.existsSync(notes), output);
+    const late = new Promise(resolve => { timer = setTimeout(resolve, limit, 'late'); });
+    if (how === 'spar stop') await stopMatch(t);
+    else child.kill('SIGINT');
+    const result = await Promise.race([exited, late]);
+    assert.notEqual(result, 'late', 'spar had not ended after ' + limit + ' ms: ' + output);
+    return { status: result[0], output, notes, log: git(main, 'log', '--format=%s') };
+  } finally {
+    clearTimeout(timer);
+    child.kill('SIGKILL');
+    for (const pid of [() => -Number(fs.readFileSync(path.join(root, 'stand-in-group'))), () => Number(fs.readFileSync(ready))]) {
+      try { process.kill(pid(), 'SIGKILL'); } catch { /* gone */ }
+    }
+  }
+}
+const mayRun = /may still be running/;
+
+if (!windows) for (const [name, end, status] of [
+  ['a proven end keeps the files', 'proven', 130],
+  ['an unproven end fails the stop', 'unproven', 1],
+  ['a child error with no proof fails the stop', 'error', 1],
+]) test('Windows job stand-in without a scope: ' + name + ' (POSIX only because it sends SIGINT)', { timeout: 30000 }, async t => {
+  const run = await stopUnscoped(t, end, 'Ctrl-C');
+  assert.equal(run.status, status, run.output);
+  assert.ok(fs.existsSync(run.notes), run.output);
+  assert.equal(run.log, 'base');
+  if (end === 'proven') return assert.doesNotMatch(run.output, mayRun);
+  assert.match(run.output, /Guard: made-up reason/);
+  assert.match(run.output, mayRun);
+});
+
+// The player outlives its supervisor and holds the output open. The job's answer has to end the wait.
+if (!windows) for (const how of ['Ctrl-C', 'spar stop']) for (const end of ['held', 'held-proven']) {
+  test('Windows job stand-in without a scope: ' + how + ' ends when a player holds its output, ' + end +
+    ' (POSIX only because it uses process groups)', { timeout: 30000 }, async t => {
+    const run = await stopUnscoped(t, end, how, { limit: 8000 });
+    assert.equal(run.status, end === 'held-proven' && how === 'Ctrl-C' ? 130 : 1, run.output);
+    assert.doesNotMatch(run.output, /within 10 seconds/);
+    if (end === 'held') {
+      assert.match(run.output, /Guard: made-up reason/);
+      assert.match(run.output, mayRun);
+    } else assert.doesNotMatch(run.output, mayRun);
+    if (end === 'held-proven' && how === 'spar stop') assert.match(run.log, /^spar: turn 1 \(.*, stopped early\)\nbase$/);
+    else assert.equal(run.log, 'base');
+  });
+}
+
+if (!windows) test('Windows job stand-in without a scope: a job that never answers is not exit 130 (POSIX only because it sends SIGINT)',
+  { timeout: 40000 }, async t => {
+    const run = await stopUnscoped(t, 'silent', 'Ctrl-C');
+    assert.equal(run.status, 1, run.output);
+    assert.match(run.output, /within 10 seconds/);
+    assert.match(run.output, mayRun);
+    assert.doesNotMatch(run.output, /undefined/);
+  });
+
+if (!windows) test('Windows job stand-in without a scope: a proven end with a slow finish stays 130 (POSIX only because it sends SIGINT)',
+  { timeout: 40000 }, async t => {
+    const run = await stopUnscoped(t, 'proven', 'Ctrl-C', { preload: `
+      const run = require(${JSON.stringify(require.resolve('../lib/run'))}), { runCli } = run;
+      run.runCli = async (bin, args, options) => {
+        try { return await runCli(bin, args, options); }
+        finally { if (!options?.info) await new Promise(resolve => setTimeout(resolve, 12000)); }
+      };
+    ` });
+    assert.equal(run.status, 130, run.output);
+    assert.match(run.output, /within 10 seconds/);
+    assert.doesNotMatch(run.output, mayRun);
+  });
+
+// The commit of the stopped turn refuses with the turn's own error, which is on the screen already.
+if (!windows) for (const scope of [null, 'notes.txt']) test('Windows job stand-in ' + (scope ? 'with' : 'without') +
+  ' a scope: a turn that ends on its own with no proof says so once (POSIX only because it uses process groups)', t => {
+  const { main, root } = fixture(t);
+  const run = spawnSync(process.execPath, ['--require', standInGuard(root), ...fixtureArgs(path.resolve(__dirname, '../bin/spar.js'), root),
+    '--code', '--auto', '--no-history', '--turns', '2', ...(scope ? ['--write-scope', scope] : []), 'edit'], {
+    cwd: main, encoding: 'utf8', timeout: 25000, env: { ...process.env, STAND_IN_END: 'unproven', FAKE_STATE: root,
+      PATH: path.join(__dirname, 'fakes/bin') + path.delimiter + process.env.PATH } });
+  assert.equal(run.status, 1, run.stderr);
+  assert.equal(run.stderr.split('could not verify Windows connector process cleanup').length - 1, 1, run.stderr);
+  assert.match(run.stderr, /Guard: made-up reason/);
+  assert.ok(fs.existsSync(path.join(main, 'notes.txt')), run.stderr);
+  assert.equal(git(main, 'log', '--format=%s'), 'base');
+});
+
+// Runs on Windows too, with its real pipes: only the guard's answer is made up. The holder outlives the player.
+test('Windows job stand-in: closing a held output ends the launch', { timeout: 60000 }, t => {
+  const root = temp(), holder = path.join(root, 'holder');
+  t.after(() => {
+    try { process.kill(Number(fs.readFileSync(holder)), 'SIGKILL'); } catch { /* gone */ }
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  });
+  const player = `const held = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 50000)'],
+      { stdio: 'inherit', detached: true, windowsHide: true });
+    require('fs').writeFileSync(${JSON.stringify(holder)}, String(held.pid));
+    held.unref();`;
+  const launch = `const { runCli, scopedTurn } = require(${JSON.stringify(require.resolve('../lib/run'))});
+    const started = Date.now();
+    const say = said => {
+      process.kill(Number(require('fs').readFileSync(${JSON.stringify(holder)})), 0); // throws if the holder has ended
+      process.stdout.write(JSON.stringify({ said, ms: Date.now() - started }), () => process.exit());
+    };
+    scopedTurn.run({}, () => runCli('player', ['-e', ${JSON.stringify(player)}], { launch: { command: process.execPath, prefix: [] } }))
+      .then(() => say('resolved'), error => say(error.message));`;
+  const run = spawnSync(process.execPath, ['--require', standInGuard(root), '-e', launch],
+    { cwd: root, encoding: 'utf8', timeout: 40000, env: { ...process.env, STAND_IN_END: 'held' } });
+  assert.equal(run.status, 0, run.error + '\n' + run.stderr);
+  const { said, ms } = JSON.parse(run.stdout);
+  // With a started child, only the close handler ends the launch with this.
+  assert.match(said, /could not verify Windows connector process cleanup.*Guard: made-up reason/);
+  assert.ok(ms >= 1000 && ms < 20000, ms + ' ms');
 });
 
 // A taskkill would end processes before the guard has listed them, so they would never be waited for.
@@ -2461,14 +2704,15 @@ if (!windows) test('scoped stop group refuses an expired probe (POSIX only becau
 });
 
 // Put an executable ahead of Git on PATH. Windows spawn needs a native .exe.
-function slowGit(root, env, waitForClose = false) {
+// pattern and seconds: which Git command waits, and for how long. The Windows program knows only the defaults.
+function slowGit(root, env, waitForClose = false, pattern = 'clean -f', seconds = 30) {
   env.REAL_GIT = require('../lib/run').which('git');
   env.SLOW_MARK = path.join(root, 'slow-clean');
   env.PATH = home + path.delimiter + env.PATH;
   if (!windows) {
     fs.writeFileSync(path.join(home, 'git'), `#!/bin/sh
 case " $* " in
-  *" clean -f "*) echo $$ > "$SLOW_MARK"; ${waitForClose ? 'while test -e "$SLOW_MARK"; do sleep 0.02; done' : 'sleep 30'} ;;
+  *" ${pattern} "*) echo $$ > "$SLOW_MARK"; ${waitForClose ? 'while test -e "$SLOW_MARK"; do sleep 0.02; done' : 'sleep ' + seconds} ;;
 esac
 exec "$REAL_GIT" "$@"
 `, { mode: 0o755 });
@@ -2628,7 +2872,7 @@ function stopMatch(t) {
 for (const [signal, code, scenario = 'outside'] of [
   ...(windows ? [] : [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', null]].flatMap(([signal, code]) =>
     [[signal, code], [signal, code, 'allowed']])),
-  ...(windows ? [] : [['SIGTERM', 143, 'write error'], ['SIGTERM', 1, 'guards'], ['SIGTERM', 1, 'filters']]),
+  ...(windows ? [] : [['SIGTERM', 143, 'write error'], ['SIGTERM', 143, 'writer in its own session'], ['SIGTERM', 1, 'guards'], ['SIGTERM', 1, 'filters']]),
   ...['outside', 'allowed', 'guards', 'timeout'].map(name => ['stop', 1, name]),
 ]) {
   const reason = signal === 'stop' ? '' : ' (POSIX only because Windows child.kill terminates the process)';
@@ -2655,6 +2899,7 @@ for (const [signal, code, scenario = 'outside'] of [
       args.unshift('--require', preload);
     }
     if (scenario === 'timeout') slowGit(root, env);
+    if (scenario === 'writer in its own session') env.FAKE_SCOPE_APART = '1';
     if (scenario === 'outside' || scenario === 'guards') env.FAKE_OVERWRITE = '1';
     const scope = scenario === 'allowed' ? 'notes.txt' : 'BUGS.md';
     const probe = windows ? startProbe(root, ready) : null;
@@ -2807,6 +3052,66 @@ if (!windows) for (const [name, then, message] of [
   assert.equal(git(main, 'log', '--format=%s'), 'base');
 });
 
+// On Windows this goes through the real job, which has to prove the end before anything is committed.
+test('unscoped spar stop ends the player and commits what it changed', { timeout: windows ? 180000 : 30000 }, async t => {
+  const { main, root } = fixture(t);
+  const ready = path.join(root, 'writer');
+  const delay = require('node:timers/promises').setTimeout;
+  const probe = windows ? startProbe(root, ready) : null;
+  if (probe) t.after(() => probe.stop());
+  const child = spawn(process.execPath, [...fixtureArgs(path.resolve(__dirname, '../bin/spar.js'), root),
+    '--code', '--auto', '--no-history', '--turns', '2', 'edit'], { cwd: main, stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, PATH: path.join(__dirname, 'fakes/bin') + path.delimiter + process.env.PATH,
+      FAKE_STATE: root, FAKE_STREAM_THEN_HANG: 'claude', FAKE_SCOPE_WRITER: ready } });
+  let output = '';
+  child.stderr.on('data', data => { output += data; });
+  const exited = require('node:events').once(child, 'close');
+  try {
+    probe?.spar(child.pid);
+    for (let i = 0; i < writerPolls && !fs.existsSync(ready) && child.exitCode === null; i++) await delay(50);
+    assert.ok(fs.existsSync(ready), output);
+    // No stop before the probe holds the writer.
+    for (let i = 0; probe && i < writerPolls && !probe.held() && child.exitCode === null; i++) await delay(50);
+    if (probe) assert.ok(probe.held(), 'the writer probe did not hold the writer\n' + output);
+    await stopMatch(t);
+    assert.deepEqual(await exited, [1, null], output);
+    if (windows) await assertWriterEnded(Number(fs.readFileSync(ready)), probe);
+    assert.doesNotMatch(output, mayRun);
+    assert.match(git(main, 'log', '--format=%s'), /^spar: turn 1 \(.*, stopped early\)\nbase$/);
+    fs.rmSync(path.join(main, 'notes.txt'));
+    assertNotWritten(path.join(main, 'notes.txt'), output);
+  } finally {
+    child.kill('SIGKILL');
+    try { process.kill(Number(fs.readFileSync(ready)), 'SIGKILL'); } catch { /* gone */ }
+  }
+});
+
+// spar stop has no time limit of its own: the commit of what the turn changed may take long.
+if (!windows) test('unscoped spar stop waits for a slow commit (POSIX only because it uses a shell wrapper)', { timeout: 60000 }, async t => {
+  const { main, root } = fixture(t);
+  const notes = path.join(main, 'notes.txt');
+  const delay = require('node:timers/promises').setTimeout;
+  const env = { ...process.env, PATH: path.join(__dirname, 'fakes/bin') + path.delimiter + process.env.PATH,
+    FAKE_STATE: root, FAKE_STREAM_THEN_HANG: 'claude' };
+  t.after(() => fs.rmSync(path.join(home, 'git'), { force: true }));
+  slowGit(root, env, false, 'add -A', 12);
+  const child = spawn(process.execPath, [...fixtureArgs(path.resolve(__dirname, '../bin/spar.js'), root),
+    '--code', '--auto', '--no-history', '--turns', '2', 'edit'], { cwd: main, env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let output = '';
+  child.stderr.on('data', data => { output += data; });
+  const exited = require('node:events').once(child, 'close');
+  try {
+    for (let i = 0; i < writerPolls && !fs.existsSync(notes) && child.exitCode === null; i++) await delay(50);
+    assert.ok(fs.existsSync(notes), output);
+    assert.equal(fs.existsSync(env.SLOW_MARK), false, 'the slow command ran before the stop');
+    await stopMatch(t);
+    assert.deepEqual(await exited, [1, null], output);
+    assert.ok(fs.existsSync(env.SLOW_MARK), output);
+    assert.match(git(main, 'log', '--format=%s'), /^spar: turn 1 \(.*, stopped early\)\nbase$/);
+    assert.doesNotMatch(output, /within 10 seconds/);
+  } finally { child.kill('SIGTERM'); }
+});
+
 test('a failed local turn checks filters before retrying or collecting artifacts', async t => {
   const { main } = npmFixture(t);
   let calls = 0;
@@ -2880,7 +3185,7 @@ for (const [name, file, reply] of [
     onStep: line => events.push(line), writeScope: file, models: {}, efforts: {}, leftAgent: writer, rightAgent: { id: 'codex', name: 'codex', bin: 'codex' } });
   assert.equal(result.refused, true);
   assert.equal(prompts.length, 2);
-  assert.match(prompts[1], /Repair the rejected diff once: /);
+  assert.match(prompts[1], /Repair the rejected draft once: /);
   for (const seen of [lines.join('\n'), events.join('\n'), JSON.stringify(history)]) assert.doesNotMatch(seen, /private sample|937461/);
   assert.match(events.join('\n'), /Refused local diff: ./);
 });
@@ -2901,6 +3206,92 @@ test('a local draft is shown once the guard has passed', async t => {
   assert.doesNotMatch(before, /\+changed/);
   assert.match(lines.join('\n'), /\+changed/);
   assert.equal(git(main, 'show', 'HEAD:edit'), 'changed');
+});
+
+const editBlock = (name, search, replace) => [name, '<<<<<<< SEARCH', ...search, '=======', ...replace, '>>>>>>> REPLACE', ''].join('\n');
+
+test('edit blocks are staged and published', async t => {
+  const { main } = npmFixture(t);
+  const { snapshot } = localWith(t, { runUnderProfile: () => ({ code: 0 }) });
+  const spaced = path.join(main, 'my file.txt');
+  fs.writeFileSync(spaced, 'one\r\ntwo\r\n');
+  fs.chmodSync(spaced, 0o755);
+  git(main, 'add', '.');
+  git(main, 'commit', '-qm', 'spaced');
+  const base = git(main, 'rev-parse', 'HEAD');
+  const draft = await snapshot(main, () => true, { context_tokens: 8192 }, '');
+  const shown = [];
+  const proposal = await draft.stage('Reason\n' + editBlock('my file.txt', ['two'], ['TWO']) + editBlock('edit', ['edit'], ['changed']) +
+    editBlock('src/new.txt', [], ['new']), (line, event) => { if (event === 'diff') shown.push(line); });
+  t.after(proposal.close);
+  assert.equal(proposal.explanation, 'Reason');
+  assert.match(proposal.diff, /\+TWO\r\n/);
+  assert.match(shown.join('\n'), /\+TWO\n/);
+  assert.doesNotMatch(shown.join('\n'), /\\x0d|SEARCH/);
+  assert.equal(git(main, 'status', '--porcelain'), '');
+  await draft.publish(proposal, async () => {}, 'msg', git(main, 'branch', '--show-current'));
+  assert.equal(fs.readFileSync(spaced, 'utf8'), 'one\r\nTWO\r\n');
+  assert.equal(fs.statSync(spaced).mode & 0o7777, 0o755);
+  assert.match(git(main, 'ls-files', '-s', 'my file.txt'), /^100755 /);
+  assert.equal(fs.readFileSync(path.join(main, 'edit'), 'utf8'), 'changed');
+  assert.equal(fs.readFileSync(path.join(main, 'src/new.txt'), 'utf8'), 'new\n');
+  assert.equal(git(main, 'rev-parse', 'HEAD^'), base);
+  assert.equal(git(main, 'status', '--porcelain'), '');
+});
+
+for (const [name, bad, message] of [
+  ['no match', editBlock('delete', ['private sample'], ['x']), /^Block 3: .* 0 times in delete$/],
+  ['a path outside the scope', editBlock('package.json', ['private sample'], ['x']), /^Outside --write-scope: package\.json$/],
+  ['an unsafe path', editBlock('../x', [], ['x']), /^Unsafe path \.\.\/x$/],
+  ['.npmrc', editBlock('.npmrc', [], ['x']), /^Changes to \.npmrc are refused$/],
+  ['an empty SEARCH for an existing file', editBlock('delete', [], ['x']), /^Block 3: an empty SEARCH .* already delete$/],
+]) test('one bad edit block changes nothing: ' + name, async t => {
+  const { main } = npmFixture(t);
+  const { snapshot } = localWith(t, { runUnderProfile: () => ({ code: 0 }) });
+  const state = () => [git(main, 'rev-parse', 'HEAD'), git(main, 'ls-files', '-s'), git(main, 'status', '--porcelain'),
+    ...['edit', 'old', 'delete'].map(file => fs.readFileSync(path.join(main, file), 'utf8'))];
+  const before = state();
+  const draft = await snapshot(main, file => file !== 'package.json', { context_tokens: 8192 }, '');
+  const said = [];
+  await assert.rejects(draft.stage(editBlock('edit', ['edit'], ['changed']) + editBlock('old', ['old'], ['changed']) + bad, line => said.push(line)), error => {
+    assert.match(error.message, message);
+    assert.equal(Boolean(error.noRetry), name === '.npmrc');
+    assert.doesNotMatch(error.message + error.brief, /private sample/);
+    return true;
+  });
+  assert.deepEqual(said, []);
+  assert.deepEqual(state(), before);
+});
+
+test('a rejected edit block gets one repair', async t => {
+  const { main } = npmFixture(t);
+  localWith(t, { runUnderProfile: () => ({ code: 0 }) });
+  const count = Number(git(main, 'rev-list', '--count', 'HEAD'));
+  const lines = [], events = [], prompts = [], reviews = [], ui = require('../lib/ui'), say = ui.say;
+  t.after(() => { ui.say = say; });
+  ui.say = (line = '') => lines.push(stripAnsi(line));
+  const writer = { id: 'local:qwen', name: 'Qwen', kind: 'local', api: true, context_tokens: 8192, async play({ prompt }) {
+    prompts.push(prompt);
+    return { text: editBlock('edit', [prompts.length === 1 ? 'missing private words' : 'edit'], ['changed']) };
+  } };
+  const reviewer = { id: 'codex', name: 'codex', bin: 'codex', async play({ prompt }) { reviews.push(prompt); return { text: 'PASS' }; } };
+  const history = { turns: [], players: [{}, {}] };
+  const result = await play({ cwd: main, code: true, quiet: true, history, persistHistory: () => {}, noHistory: true, turns: 2, task: 'Change edit',
+    onStep: line => events.push(line), writeScope: 'edit', models: {}, efforts: {}, leftAgent: writer, rightAgent: reviewer });
+  const [format] = /^Return [^]*?No tools\.\n/m.exec(prompts[0]);
+  assert.match(format, /^<<<<<<< SEARCH$/m);
+  assert(Buffer.byteLength(format) < 900, 'small contexts share this space');
+  assert.equal(result.refused, false);
+  assert.deepEqual([prompts.length, reviews.length], [2, 1]);
+  assert.match(prompts[1], /Repair the rejected draft once: Block 1: .*occurs 0 times/);
+  assert.match(reviews[0], /\+changed/);
+  assert.match(lines.join('\n'), /\+changed/);
+  for (const seen of [lines.join('\n'), events.join('\n'), JSON.stringify(history), reviews[0]]) {
+    assert.doesNotMatch(seen, /<<<<<<< SEARCH|missing private words/);
+  }
+  assert.equal(Number(git(main, 'rev-list', '--count', 'HEAD')), count + 1);
+  assert.equal(fs.readFileSync(path.join(main, 'edit'), 'utf8'), 'changed');
+  assert.equal(git(main, 'status', '--porcelain'), '');
 });
 
 test('a scoped stop with a filter error saves the count and not the names', async t => {

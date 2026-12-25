@@ -2,6 +2,8 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- A process that outlives an install must also start its children from its own version.
+- A process group does not hold everything a CLI started: a shell tool that detaches gets a group of its own. Record descendants while their parents live.
 - Test printed selectors through a shell with a leading dash and a space in the ID. Quote the whole option including its equals sign.
 - Check release membership by message ID for each imported web source and export in both directions.
 - Compare the complete file list on both sides of confirmation. Checking only current files misses removals.
@@ -254,6 +256,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - A server started for one launch does not confine a CLI. Check everything else that launch can reach: its file tools and shell, the user's own settings and MCP servers, and its environment.
 - Redact the whole text before cutting an excerpt from it. A cut can drop the header or prefix that makes a secret recognisable.
 - `node:sqlite` ignores `readOnly` before Node 22.12. Set `PRAGMA query_only = ON` as well and check that it took.
+- `node:sqlite` can lack FTS5 (Node 22.13.0). Test for the feature, not the version.
 - If a CLI's `--help` cannot be run in a session, treat its flags as unverified and take the fallback that needs none.
 
 - Test value-based redaction in the process that returns archive text. A filtered child environment can omit credentials the parent knows.
@@ -266,6 +269,7 @@ One line per mistake, so no agent makes it twice. Add a line whenever an agent g
 - Keep capability canary observations in the evidence and apply pass criteria to the turns named in the decision.
 - Run direct connector refusal fixtures under their fixture HOME so a real probe pass cannot change the result.
 - A one-shot signal listener removes itself before its callback runs. Check for other cleanup listeners before that callback can run.
+- Node delivers a signal on a later turn of the event loop. Removing the last listener in the same step loses a signal that already arrived.
 - An elevated Windows process can create a directory owned by BUILTIN\Administrators. Validate the token and ACL without relying on an ownership rewrite.
 - Compare registry modes when diagnosing subprocess failures. The CLI test helper adds `--no-history` by default, so it exercises the temp registry even when in-process registration uses the home registry.
 - Preserve known Anthropic token counts across null streaming fields. Require a non-null final output count before settling a reservation.

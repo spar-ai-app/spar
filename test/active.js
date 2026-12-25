@@ -9,7 +9,7 @@ const { spawnSync } = require('node:child_process');
 const { signalWhenReady } = require('./fakes/signal-runner');
 const { activeMatches, registerMatch, pidAlive } = require('../lib/active');
 
-module.exports = function checkActive(ok, run) {
+module.exports = function checkActive(ok, run, { sqlite }) {
   const dir = path.join(os.homedir(), '.spar', 'active');
   fs.mkdirSync(path.dirname(dir), { recursive: true, mode: 0o700 });
   const node = process.execPath;
@@ -169,6 +169,86 @@ module.exports = function checkActive(ok, run) {
   assert.equal(once.stdout.trim(), 'cleanup completed');
   assert.deepEqual(fs.readdirSync(dir), []);
   ok('active match cleanup lets pre-registered one-shot SIGINT handlers finish');
+
+  // Windows ends the process outright on process.kill, so real signals are sent elsewhere only.
+  if (process.platform !== 'win32') {
+    for (const order of ['alone', 'second']) {
+      for (const [signal, expected] of [['SIGINT', [130, null]], ['SIGTERM', [143, null]], ['SIGQUIT', [131, null]],
+        ['SIGHUP', [null, 'SIGHUP']]]) {
+        const result = child(`
+          const fs = require('node:fs');
+          const { registerMatch } = require(${JSON.stringify(activeModule)});
+          const signal = '${signal}', order = '${order}';
+          const unlink = fs.unlinkSync;
+          let armed = order === 'alone', sent = 0;
+          fs.unlinkSync = file => {
+            if (armed && String(file).endsWith('.json')) { sent++; process.kill(process.pid, signal); }
+            return unlink(file);
+          };
+          process.on('exit', () => console.log('sent=' + sent));
+          const first = registerMatch(['codex']);
+          // Queued before the release, so it runs just ahead of the first removal.
+          if (order === 'second') setImmediate(() => setImmediate(() => {
+            const next = registerMatch(['codex']);
+            armed = true;
+            next.release();
+          }));
+          first.release();
+          setTimeout(() => console.log('went on'), 300);
+        `);
+        const context = `${signal} ${order}: ${result.stdout}${result.stderr}`;
+        assert.deepEqual([result.status, result.signal], expected, context);
+        assert.match(result.stdout, /sent=1/, context);
+        assert.doesNotMatch(result.stdout, /went on/, context);
+        assert.deepEqual(fs.readdirSync(dir), []);
+      }
+    }
+    ok('a signal during the release of a match record still ends spar');
+  }
+
+  const counted = child(`
+    const assert = require('node:assert/strict');
+    const { registerMatch } = require(${JSON.stringify(activeModule)});
+    const counts = () => ['SIGINT', 'SIGTERM', 'SIGHUP', 'exit'].map(name => process.listenerCount(name));
+    const none = counts();
+    const first = registerMatch(['codex']);
+    const held = counts();
+    assert.deepEqual(held, none.map(count => count + 1));
+    first.release();
+    assert.deepEqual(counts(), held, 'kept right after the release');
+    registerMatch(['codex']).release();
+    assert.deepEqual(counts(), held, 'no second exit listener');
+    setImmediate(() => setImmediate(() => { assert.deepEqual(counts(), none); console.log('counted'); }));
+  `);
+  assert.equal(counted.status, 0, counted.stderr);
+  assert.equal(counted.stdout.trim(), 'counted');
+  assert.deepEqual(fs.readdirSync(dir), []);
+  ok('signal handlers stay for two turns of the event loop after the last release');
+
+  if (process.platform !== 'win32') {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-release-signal-'));
+    try {
+      const preload = path.join(temp, 'preload.cjs');
+      fs.writeFileSync(preload, `
+        const fs = require('node:fs'), path = require('node:path');
+        const unlink = fs.unlinkSync;
+        fs.unlinkSync = file => {
+          if (/^\\d+-[a-f0-9-]{36}\\.json$/.test(path.basename(String(file)))) process.kill(process.pid, 'SIGINT');
+          return unlink(file);
+        };
+      `);
+      // A recorded match has its own signal listeners too, so it is checked apart.
+      for (const history of sqlite ? [false, true] : [false]) {
+        const hub = path.join(temp, 'hub');
+        const env = { NODE_OPTIONS: '--require ' + JSON.stringify(preload), SPAR_HUB_DIR: hub };
+        const match = run(['--auto', '-t', '1', 'question'], { history, env });
+        assert.equal(match.status, 130, `history ${history}: ${match.stderr}`);
+        assert.ok(match.stdout);
+        assert.equal(fs.existsSync(path.join(hub, 'spar.db')), history, match.stderr);
+      }
+    } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+    ok('Ctrl-C while a finished match is given back exits with 130');
+  }
 
   const dead = Number(child('console.log(process.pid)').stdout);
   assert.ok(Number.isInteger(dead) && dead > 0);

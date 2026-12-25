@@ -36,6 +36,7 @@ module.exports = async function testUnusedPlayer(ok, run, { sqlite, code, claude
     planner(ok, start);
     refusals(ok, start);
     alone(ok, start, { home, work, sqlite });
+    promptTooLong(ok, start);
     streaming(ok, start, sqlite, env.SPAR_HUB_DIR);
     caller(ok, start);
     await require('./output-watch')(ok, work);
@@ -45,6 +46,34 @@ module.exports = async function testUnusedPlayer(ok, run, { sqlite, code, claude
     for (const dir of [home, work]) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   }
 };
+
+// A player error is named from what the player reported, never from events that hold paths and its own text.
+function promptTooLong(ok, start) {
+  const events = [{ ...init, cwd: '/work/auth-service' }];
+  const solo = result => start(['--solo', 'claude', 'Name a boat'], live([...events, result], { code: 1 }));
+  for (const result of [broke('Prompt is too long'), { ...broke(''), api_error: 'prompt_too_long' }]) {
+    const long = solo(result);
+    assert.deepEqual([long.status, long.stdout], [1, ''], long.stderr);
+    assert.match(long.stderr, /prompt is too long for its model/);
+    assert.doesNotMatch(long.stderr, /sign-in on this computer|"type":/);
+  }
+  const busy = solo(broke('Overloaded'));
+  assert.match(busy.stderr, /stopped with an error \(exit 1\)/);
+  assert.match(busy.stderr, /Overloaded/);
+  assert.doesNotMatch(busy.stderr, /sign-in on this computer|"type":/);
+  const codex = start(['--solo', 'codex', '--no-web', 'Name a boat'], live([
+    { type: 'thread.started', thread_id: 'thread-solo' },
+    { type: 'item.completed', item: { type: 'agent_message', text: 'I read src/author.js' } },
+    { type: 'turn.failed', error: { message: 'Codex ran out of room in the model\'s context window.' } }], { code: 1 }));
+  assert.match(codex.stderr, /prompt is too long for its model/, codex.stderr);
+  assert.doesNotMatch(codex.stderr, /sign-in on this computer|"type":/);
+  const match = start(['--auto', '--turns', '1', '--players', 'claude,codex', 'x'], live([init, broke('Prompt is too long')]));
+  assert.deepEqual([match.status, match.stdout], [1, ''], match.stderr);
+  assert.match(match.stderr, /prompt is too long for its model/);
+  const signedOut = solo(broke('Not logged in · Please run /login'));
+  assert.match(signedOut.stderr, /sign-in on this computer has expired or is missing\. Run: claude auth login/);
+  ok('a prompt that is too long is named so, never as a sign-in problem, alone and in a match');
+}
 
 // A limit or a paid stop is the cause also after some text, on every way a turn can end.
 async function limitBeatsCut(ok) {

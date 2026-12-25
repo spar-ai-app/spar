@@ -386,6 +386,89 @@ async function passingFault(ok) {
   ok('a new version that failed in passing is used on a later try without new files');
 }
 
+// Files change while a new worker's copy of them is made: no worker starts from the mixture, nothing
+// failed, and the next checks take the newer files.
+async function changedWhileCopied(ok) {
+  const { root, install } = makeInstall();
+  const workers = fakeWorkers();
+  const home = path.join(root, 'home');
+  fs.mkdirSync(home, { mode: 0o700 });
+  await withFront(workers.spawn, { SPAR_REMOTE_CHECK_MS: '0', HOME: home, USERPROFILE: home }, async ({ createRemoteFront }) => {
+    const { options, logs, db } = frontOptions(root, install);
+    const front = createRemoteFront(options);
+    const write = fs.writeFileSync;
+    let changed = 0;
+    try {
+      await front.start();
+      edit(install, 'lib/hub/quarantine.js', append('// made-up update'));
+      fs.writeFileSync = (file, ...rest) => {
+        write(file, ...rest);
+        if (!changed && String(file).includes('worker-code') && path.basename(String(file)) === 'clean.js') {
+          changed++;
+          fs.appendFileSync(path.join(install, 'lib', 'clean.js'), '// changed meanwhile\n');
+        }
+      };
+      await check(front);
+      assert.equal(changed, 1, 'no copy was made');
+      assert.equal(workers.children.length, 1, 'a worker was started from files that changed');
+      assert.deepEqual(logs, []);
+      await check(front);
+      assert.equal(workers.children.length, 2);
+      assert.equal(logs.at(-1), 'switched to updated server.');
+    } finally {
+      fs.writeFileSync = write;
+      await front.stop();
+      db.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+  ok('files that change while they are copied start no worker and count as no failure');
+}
+
+// A replacement that gets no process, or whose start fails at once, leaves no copy with the front.
+async function failedSpawnLeavesNoCopy(ok) {
+  const { root, install } = makeInstall();
+  const workers = fakeWorkers();
+  const home = path.join(root, 'home');
+  fs.mkdirSync(home, { mode: 0o700 });
+  let now = 1_000_000;
+  let spawns = 0;
+  const spawn = () => {
+    const number = ++spawns;
+    if (number === 3) throw new Error('made-up spawn failure');
+    if (number !== 2) return workers.spawn();
+    const child = Object.assign(new EventEmitter(), { connected: false, kill() {} });
+    setImmediate(() => { child.emit('error', new Error('made-up')); child.emit('close', -1); });
+    return child;
+  };
+  await withFront(spawn, { SPAR_REMOTE_CHECK_MS: '0', HOME: home, USERPROFILE: home }, async ({ createRemoteFront }) => {
+    const { options, logs, db } = frontOptions(root, install, { clock: () => now });
+    const front = createRemoteFront(options);
+    const copies = () => fs.readdirSync(path.join(home, '.spar', 'worker-code')).length;
+    try {
+      await front.start();
+      edit(install, 'lib/hub/quarantine.js', append('// made-up update'));
+      await check(front);
+      assert.equal(spawns, 2, logs.join('\n'));
+      assert.equal(copies(), 1, 'a worker without a process left its copy');
+      for (const number of [3, 4]) {
+        for (let i = 0; i < 20 && spawns < number; i++) {
+          now += 30_000;
+          await front.checkNow();
+        }
+        assert.equal(spawns, number, logs.join('\n'));
+        assert.equal(copies(), number - 2, 'a failed start left its copy');
+      }
+      assert.equal(logs.at(-1), 'switched to updated server.');
+    } finally {
+      await front.stop();
+      db.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+  ok('a remote worker that could not be started leaves no copy of its files behind');
+}
+
 // A made-up next version of the data: one more step, which takes slow milliseconds. A checkout on
 // Windows may end its lines with CR LF, and a step that was not put in would test nothing.
 function slowUpgrade(install, slow, failure = '') {
@@ -1091,6 +1174,8 @@ module.exports = async function testRemoteUpdate(ok = console.log) {
   await failsForGood(ok);
   await passingFault(ok);
   await crashedAndCannotStart(ok);
+  await changedWhileCopied(ok);
+  await failedSpawnLeavesNoCopy(ok);
   await slowUpgradeFinishes(ok);
   await upgradeBeyondTheLimit(ok);
   await failingUpgradeKeepsOneCopy(ok);
@@ -1113,8 +1198,20 @@ module.exports = async function testRemoteUpdate(ok = console.log) {
 };
 module.exports.withoutSqlite = registryAlone;
 module.exports.cases = {
-  newFunctionUsedAtLoad, newFunctionUsedLater, generationsStayApart, failsForGood, passingFault, crashedAndCannotStart,
+  newFunctionUsedAtLoad, newFunctionUsedLater, generationsStayApart, failsForGood, passingFault, crashedAndCannotStart, changedWhileCopied, failedSpawnLeavesNoCopy,
   slowUpgradeFinishes, upgradeBeyondTheLimit, failingUpgradeKeepsOneCopy, hangWithoutUpgrade, storeReportsUpgrades,
   recoveryPastTheLimit, backupRule, diagnosisIsSafe, unreadableFailure, failureLoadsNothing, upgradeStepOnWindows, registryAlone,
   hangInsideOpenHub, hangAfterOpenHub, twoPiecesOfWork, upgradeSaidWhileBlocked, cutLineIsDropped, logFailureAfterSwap, cutLineAcrossPromotion, crashWhileUpgradePastTheLimit
 };
+
+// Alone: node test/remote-update.js [case ...], with a home folder of its own
+if (require.main === module) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-remote-update-home-'));
+  process.once('exit', () => fs.rmSync(home, { recursive: true, force: true }));
+  withEnv({ HOME: home, USERPROFILE: home }, async () => {
+    const { cases } = module.exports;
+    const names = process.argv.slice(2);
+    if (!names.length) return module.exports();
+    for (const name of names) await cases[name](console.log);
+  }).catch(error => { console.error(error); process.exitCode = 1; });
+}

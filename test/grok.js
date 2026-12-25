@@ -1187,7 +1187,7 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', result: prompt.
     const bad = run(task);
     assert.notEqual(bad.status, 0, bad.output);
     assert.match(bad.output, expected);
-    if (task === 'act:missing') assert.doesNotMatch(bad.output, /Refused the diff|Repair the rejected diff|✗/);
+    if (task === 'act:missing') assert.doesNotMatch(bad.output, /Refused the diff|Repair the rejected draft|✗/);
     else assert.match(bad.output, /Refused the diff from Grok/);
     assert.deepEqual([bad.head, bad.dirty, Boolean(bad.review)], [base, '', reviews], bad.output);
     if (task !== 'act:failing') continue;
@@ -1228,7 +1228,7 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', result: prompt.
   const late = run('act:repair');
   environment = {};
   assert.notEqual(late.status, 0);
-  assert.match(late.output, /Repair the rejected diff once[\s\S]*src\/edit\.txt holds something that looks like a password or key/);
+  assert.match(late.output, /Repair the rejected draft once[\s\S]*src\/edit\.txt holds something that looks like a password or key/);
   assert.equal(starts().filter(([, args]) => args.includes('-p') && args.includes('--mode')).length, 1);
   assert.doesNotMatch(late.asked.prompt, /hunter2x|This is the last try/);
   assert.deepEqual([late.head, late.review], [base, null]);

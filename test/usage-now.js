@@ -151,6 +151,54 @@ module.exports = function testUsageNow(ok) {
       store.observe('claude', event({ seven_day: 54 }), T - minute);
       assert.equal(weekly(open(T + 2 * hour)), 54);
     });
+    const unnamed = (...windows) => ({ claudeAccounts: { [A]: { ...line(0, T), windows } } });
+    const usedNow = store => (store.applicable('claude')?.windows ?? []).map(w => w.used).sort((a, b) => a - b);
+    const written = () => fs.readFileSync(file, 'utf8');
+    const two = open => {
+      open().observe('claude', event({ 'weekly-opus': 95 }), T - 10 * minute);
+      open().observe('claude', event({ 'weekly-sonnet': 10 }), T);
+    };
+    scene('two unknown windows are two windows', open => {
+      two(open);
+      assert.deepEqual(usedNow(open()), [10, 95]);
+      const info = require('../lib/plan').usageFor(open(), 'claude', undefined, T);
+      assert.deepEqual([info.used, info.window], [95, null]);
+      assert.doesNotMatch(written(), /weekly-/);
+      open().observe('claude', event({ 'weekly-opus': 20 }), T);
+      assert.deepEqual(usedNow(open()), [10, 20]);
+    });
+    scene('an expired unknown window leaves the other one', open => {
+      open().observe('claude', event({ 'weekly-opus': 99 }, { reset: T / 1000 + 60 }), T);
+      open().observe('claude', event({ 'weekly-sonnet': 40 }), T);
+      assert.deepEqual(usedNow(open(T + 2 * minute)), [40]);
+    });
+    scene('two unknown windows with the sign-in unknown', open => {
+      claudeAccount('claude');
+      two(open);
+      assert.deepEqual(usedNow(open()), [10, 95]);
+    });
+    scene('raw names in an old file', open => {
+      save(unnamed({ name: 'weekly-opus', used: 95, reset: R, at: T }, { name: 'weekly-sonnet', used: 10, reset: R, at: T }));
+      assert.deepEqual(usedNow(open()), [10, 95]);
+    });
+    scene('a saved key that is no hash is dropped', open => {
+      save(unnamed({ name: null, key: 'x private-marker', used: 50, reset: R, at: T }));
+      const store = open();
+      assert.doesNotMatch(JSON.stringify([store.report('claude'), store.applicable('claude')]), /private-marker/);
+      store.observe('claude', event({ seven_day: 10 }), T);
+      assert.doesNotMatch(written(), /private-marker/);
+    });
+    scene('an old unnamed window that could never expire is dropped', open => {
+      const old = { name: null, used: 95, reset: null, at: T };
+      save({ ...unnamed(old), claude: { latest: { ...line(0, T), accountId: undefined, windows: [old] } } });
+      open().observe('claude', event({ 'weekly-opus': 5 }), T);
+      assert.deepEqual(usedNow(open()), [5]);
+      assert.doesNotMatch(open().report('claude').usage, /95%/);
+      assert.equal(open().notice('claude'), undefined);
+      claudeAccount('claude');
+      assert.equal(open().notice('claude'), undefined);
+      assert.doesNotMatch(written(), /"used": ?95/);
+    });
     scene('9 a percentage never clears a block or starts a paid turn', open => {
       const paid = event({ seven_day: 100 }, { status: 'rejected', overageStatus: 'allowed' });
       const used = /plan limit is used up/;
@@ -310,10 +358,7 @@ module.exports = function testUsageNow(ok) {
         save(fault(T - 9 * minute));
         const result = node(['-e', `
           const path = require('node:path');
-          try { require('node:sqlite'); } catch (error) {
-            if (error.code === 'ERR_UNKNOWN_BUILTIN_MODULE') process.exit(77);
-            throw error;
-          }
+          if (!require('./lib/hub/store').sqlite()) process.exit(77);
           const { openHub, addAccount, addProject } = require('./lib/hub/store');
           const { addRunTools, runScope, initialize } = require('./lib/hub/runs');
           const db = openHub(path.join(process.env.HOME, 'connector-hub'));

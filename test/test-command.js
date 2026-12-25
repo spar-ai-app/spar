@@ -102,6 +102,52 @@ module.exports = function testTestCommand({ run, ok, parseCall, CODE_OK }) {
     assert.match(none.note, /cannot run its tests/);
     assert.deepEqual(matchTests({ named: 'python3 -m unittest', folders: [full] }).rules, ['Bash(python3 -m unittest)']);
 
+    const several = matchTests({ named: ['npm test', 'npm test -- --grep lake', 'make  test', 'npm test'], folders: [lake] });
+    assert.deepEqual(several.rules, ['Bash(npm test)', 'Bash(npm test -- --grep lake)', 'Bash(make test)',
+      'Bash(npm test -- test/all.js)', 'Bash(npm test -- test/one.js)',
+      'Bash(npm test -- --grep lake -- test/all.js)', 'Bash(npm test -- --grep lake -- test/one.js)']);
+    assert.equal(several.line, 'Test command for Claude: `npm test`, `npm test -- --grep lake`, `make test`.');
+    assert.ok(several.note.includes('such as `npm test -- test/all.js`, `npm test -- --grep lake -- test/all.js`.'));
+    assert.match(several.note, /Only these exact lines, or the same form for another committed test file, are allowed\. Any other flag, argument or test command is refused\./);
+    const both = matchTests({ named: ['node test/all.js', 'node test/one.js'], folders: [lake] });
+    assert.deepEqual(both.rules, ['Bash(node test/all.js)', 'Bash(node test/one.js)']);
+    assert.doesNotMatch(both.note, /such as/);
+    assert.match(make.note, /Only these exact lines are allowed\./);
+    assert.throws(() => chooseTests({ named: ['npm test', 'bash'], folders: [lake] }),
+      /^Error: --test-command was refused: number 2: bash can run any command\. [^\n]+$/);
+    ok('test command: several named commands are each allowed exactly as written, and the players are told which');
+
+    // Named lines replace the others, so the hint must say to repeat the flag for the ones to keep.
+    for (const { note } of [several, make]) assert.ok(note.endsWith('so the user can allow it with --test-command, repeating it for every line to keep.'), note);
+    ok('test command: the players are told that the flag is repeated for every line to keep');
+
+    // An npm line that already names a test file keeps its rules, but gives no odd example with a second file.
+    const fileToo = matchTests({ named: ['npm test', 'npm test -- test/all.js'], folders: [lake] });
+    assert.deepEqual(fileToo.rules, ['Bash(npm test)', 'Bash(npm test -- test/all.js)', 'Bash(npm test -- test/one.js)',
+      'Bash(npm test -- test/all.js -- test/all.js)', 'Bash(npm test -- test/all.js -- test/one.js)']);
+    assert.ok(fileToo.note.includes('such as `npm test -- test/one.js`. Run it'), fileToo.note);
+    for (const command of ['npm test -- test/all.js', 'npm run test:unit -- --bail ./src/boat.test.ts', 'npm test -- --spec=test/all.js', 'npm run pytest -- tests/test_lake.py']) {
+      const { note } = testRules(chooseTests({ named: command, folders: [lake] }), ['test/one.js', 'tests/test_boat.py']);
+      assert.doesNotMatch(note, /such as/, command);
+      assert.match(note, /Only these exact lines are allowed\./, command);
+    }
+    assert.match(matchTests({ named: 'npm test -- --grep test-boat', folders: [lake] }).note, /such as `npm test -- --grep test-boat -- test\/all\.js`/);
+    ok('test command: an npm line that names a test file gives no example with a second one');
+
+    // The commands share the room for file rules. Once it runs out, the note promises only some files.
+    const many = Array.from({ length: 2000 }, (_, i) => `test/boat-${i}.js`);
+    for (const lines of [['npm test'], ['npm test', 'npm test -- --grep lake']]) {
+      const chosen = chooseTests({ named: lines, folders: [lake] });
+      const cut = testRules(chosen, many);
+      assert.deepEqual(cut.rules.slice(0, lines.length), lines.map(line => `Bash(${line})`));
+      assert.ok(cut.rules.length > lines.length && cut.rules.length < many.length);
+      assert.ok(!cut.rules.some(rule => rule.includes('--grep lake -- ')), 'the second command has no room left');
+      assert.match(cut.note, /, whole or for some committed test files, such as `npm test -- test\/boat-0\.js`\. /);
+      assert.match(cut.note, /Only these exact lines, or the same form for some committed test files, are allowed\./);
+      assert.doesNotMatch(testRules(chosen, many.slice(0, 5)).note, /some committed test files/);
+    }
+    ok('test command: the players are told when only some test files have a rule');
+
     // A turn's own test files: the command stays the one chosen at the start, and the file rules come
     // from what Git has committed, never from the folder on disk. Paths from Git are the same on
     // macOS, Linux and Windows.
@@ -161,6 +207,12 @@ module.exports = function testTestCommand({ run, ok, parseCall, CODE_OK }) {
     assert.equal(r.status, 2, r.stderr);
     assert.match(r.stderr, /--test-command was refused: bash can run any command/);
     assert.equal(r.log, '');
+    for (const [flags, number] of [[['npm test', 'bash'], 2], [['bash', 'npm test'], 1]]) {
+      r = run(['--code', ...flags.flatMap(command => ['--test-command', command]), 'Fix the lake']);
+      assert.equal(r.status, 2, r.stderr);
+      assert.ok(r.stderr.includes(`--test-command was refused: number ${number}: bash can run any command`), r.stderr);
+      assert.equal(r.log, '');
+    }
     ok('test command: the terminal flag needs --code and refuses a shell before any player starts');
 
     if (!CODE_OK) return;
@@ -196,6 +248,12 @@ module.exports = function testTestCommand({ run, ok, parseCall, CODE_OK }) {
 
     r = match({ ...python, 'test/one.js': '' }, '--test-command', 'node test/all.js');
     assert.ok(r.allowed.includes('Bash(node test/one.js)') && r.allowed.includes('Bash(node test/all.js)') && !r.allowed.some(rule => rule.includes('unittest')), r.allowed.join(' '));
+
+    r = match({ ...python, 'test/one.js': '' }, '--test-command', 'node test/one.js --grep lake', '--test-command', 'make test');
+    assert.deepEqual(r.allowed.filter(rule => rule.startsWith('Bash(')), ['Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)',
+      'Bash(node test/one.js --grep lake)', 'Bash(make test)']);
+    assert.match(r.stderr, /Test command for Claude: `node test\/one\.js --grep lake`, `make test`\./);
+    for (const turn of [1, 2, 3]) assert.match(r.prompt(turn), /Claude may run `node test\/one\.js --grep lake`, `make test` in this match/);
 
     r = match({ 'app.js': '1\n' });
     assert.deepEqual(r.allowed.filter(rule => rule.startsWith('Bash(')), ['Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)']);

@@ -168,7 +168,7 @@ module.exports = () => {
   const winReg = spawnSync(process.execPath, ['-e', `
     Object.defineProperty(process, 'platform', { value: 'win32' });
     delete process.getuid;
-    require(${JSON.stringify(require.resolve('../lib/hub/store'))}).sqlite = () => null;
+    Object.assign(require(${JSON.stringify(require.resolve('../lib/hub/store'))}), { sqlite: () => null, plainSqlite: () => null });
     const shards = require(${JSON.stringify(path.join(__dirname, 'shards.js'))});
     const names = [];
     shards.suite = () => ({ check: n => names.push(n), start: () => { console.log(JSON.stringify(names)); process.exit(0); }, ok: () => {} });

@@ -4,9 +4,10 @@ const http = require('node:http');
 const { setTimeout: delay } = require('node:timers/promises');
 
 function fixture(options = {}) {
-  const state = { inFlight: 0, maxConcurrency: 0, requests: 0, posts: 0, chats: [] };
+  const state = { inFlight: 0, maxConcurrency: 0, requests: 0, posts: 0, chats: [], headers: [] };
   const server = http.createServer(async (req, res) => {
     state.requests++;
+    state.headers.push({ path: req.url, agent: req.headers['user-agent'], session: req.headers['x-spar-session'] });
     const end = (status, data = {}) => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(data));
@@ -37,6 +38,11 @@ function fixture(options = {}) {
     const chat = JSON.parse(body);
     if (!chat.stream) return end(400);
     state.chats.push(chat);
+    if (options.refuseEffort && 'reasoning_effort' in chat) {
+      await delay(options.refuseDelay || 0);
+      return end(options.refuseEffort);
+    }
+    if (options.refuseAll) return end(options.refuseAll);
     if (options.hang) return;
     await delay(options.prefill || 0);
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });

@@ -432,6 +432,7 @@ module.exports = function testUsage(ok) {
     // It named no account, and these matches do not check the sign-in, so its block would stop the next one.
     fs.rmSync(file);
     {
+      const own = fs.mkdtempSync(path.join(__dirname, '.home-usage-'));
       const repo = path.join(home, 'spec-stop');
       fs.mkdirSync(repo);
       const git = (...args) => spawnSync('git', args, { cwd: repo, env: { ...env, GIT_AUTHOR_NAME: 'Blue Lake', GIT_AUTHOR_EMAIL: 'blue@example.invalid',
@@ -440,6 +441,7 @@ module.exports = function testUsage(ok) {
       fs.writeFileSync(path.join(repo, 'README.md'), 'Blue Lake Supply\n');
       assert.equal(git('add', '.').status, 0);
       assert.equal(git('commit', '-q', '-m', 'start').status, 0);
+      try {
       result = script(`
         const fs = require('node:fs');
         const assert = require('node:assert/strict');
@@ -460,10 +462,13 @@ module.exports = function testUsage(ok) {
           code: true, cwd: process.env.FAKE_REPO, noHistory: true, noAnim: true, history, persistHistory() {} }).then(res => {
           assert.equal(res.ended, 'spec');
         }).catch(error => { console.error(error); process.exitCode = 1; });
-      `, { FAKE_CLAUDE_USAGE: JSON.stringify(claude), FAKE_REPO: repo });
+      `, { FAKE_CLAUDE_USAGE: JSON.stringify(claude), FAKE_REPO: repo, HOME: own, USERPROFILE: own });
       assert.equal(result.status, 0, result.stderr);
       assert.match(result.stderr, message);
       ok('a spec stop in the same turn as a usage stop still shows the usage message');
+      } finally {
+        fs.rmSync(own, { recursive: true, force: true });
+      }
     }
 
     result = script(`
@@ -1466,10 +1471,7 @@ module.exports = function testUsage(ok) {
         const fs = require('node:fs');
         const path = require('node:path');
         const { setTimeout: delay } = require('node:timers/promises');
-        try { require('node:sqlite'); } catch (error) {
-          if (error.code === 'ERR_UNKNOWN_BUILTIN_MODULE') process.exit(77);
-          throw error;
-        }
+        if (!require('./lib/hub/store').sqlite()) process.exit(77);
         const { openHub, addAccount, addProject } = require('./lib/hub/store');
         const { addRunTools, runScope, initialize } = require('./lib/hub/runs');
         const { recipes, probeFile } = require('./lib/connector-recipes');

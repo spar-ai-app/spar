@@ -38,9 +38,8 @@ const setPasses = (providers = ['claude', 'codex', 'gemini']) => fs.writeFileSyn
 setPasses();
 
 // Older Node has no SQLite, so it keeps no hub to look into.
-let sqlite = true;
-try { require('node:sqlite'); } catch { sqlite = false; }
-const needsHub = { skip: launches.skip || (!sqlite && 'this Node has no SQLite, so there is no hub') };
+const sqlite = Boolean(require('../lib/hub/store').sqlite());
+const needsHub = { skip: launches.skip || (!sqlite && 'this Node has no SQLite with full-text search, so there is no hub') };
 const spar = path.resolve(__dirname, '../bin/spar.js');
 const state = () => fs.mkdtempSync(path.join(root, 'run-'));
 function run(args, { dir = state(), cwd = dir, env = {}, input } = {}) {
@@ -1144,4 +1143,217 @@ test('codex: a refused turn with no tools makes no sign-in copy', launches, () =
     assert.equal(result.status, 42, result.out);
     assert.ok(!fs.existsSync(path.join(result.dir, 'copied')));
   } finally { setPasses(); }
+});
+
+// --- Gemini alone with no history, with tools. ---
+
+const oak = () => agyLive(gText('Oak'), gDone('Oak'));
+const alone = (args, env = oak()) => run(['--solo', 'gemini', '--no-history', ...args, 'Name a tree'], { env });
+function withoutToken(body) {
+  const token = path.join(tokenDir, 'antigravity-oauth-token');
+  fs.renameSync(token, token + '.away');
+  try { body(); } finally { fs.renameSync(token + '.away', token); }
+}
+
+test('--solo gemini --no-history runs in a private home that is removed', launches, () => {
+  const before = stored(path.join(home, '.spar', 'gemini-home'));
+  const result = alone([]);
+  assert.equal(result.status, 0, result.out);
+  assert.equal(result.stdout, 'Oak\n');
+  const [only, ...more] = geminiTurns(result.dir);
+  assert.equal(more.length, 0);
+  assert.notEqual(only.home, home);
+  assert.ok(!fs.existsSync(only.home));
+  assert.equal(stored(path.join(home, '.spar', 'gemini-home')), before);
+  const streamed = alone(['--stream']);
+  assert.equal(streamed.stdout, 'Oak\n', streamed.out);
+  const offline = alone(['--no-web']);
+  assert.equal(offline.status, 0, offline.out);
+  assert.match(offline.stderr, /Gemini may still search the web even when web is off\./);
+  const given = dir => fs.readFileSync(path.join(dir, 'agy-connector-prompt.txt'), 'utf8');
+  assert.match(given(offline.dir), /Do not search the web\./);
+  assert.doesNotMatch(given(offline.dir), /search_web/);
+  assert.match(given(result.dir), /Your only tool is search_web/);
+});
+
+test('--solo gemini --no-history with a sign-in that Google refuses is 41', launches, () => {
+  const result = alone([], liveOf('gemini', '', { events: [{ event: 'error', message: 'authentication required' }], wait: 0, after: [], code: 1 }));
+  assert.equal(result.status, 41, result.out);
+  assert.match(result.stderr, /sign-in has expired/);
+});
+
+test('a pass that goes stale before the turn is history_not_off', launches, async () => {
+  const { AGENTS } = require('../lib/agents');
+  setPasses([]);
+  try {
+    await assert.rejects(AGENTS.gemini.play({ prompt: 'Name a tree', web: true, connector: true, solo: true, noHistory: true }),
+      error => error.code === 'history_not_off' && require('../lib/solo-result').soloCause(error) === 'history');
+  } finally { setPasses(); }
+});
+
+test('the model check of --solo gemini --no-history is private too', launches, () => {
+  const config = Object.fromEntries(['GEMINI_CONFIG_DIR', 'ANTIGRAVITY_CONFIG_DIR'].map(name => [name, path.join(home, '.gemini')]));
+  const result = run(['--solo', 'gemini:reported-gemini', '--no-history', 'Name a tree'],
+    { env: { ...oak(), ...config, FAKE_AGY_HELP_ENV: '1' } });
+  assert.equal(result.status, 0, result.out);
+  assert.equal(geminiTurns(result.dir).length, 2);
+  for (const one of geminiTurns(result.dir)) assert.notEqual(one.home, home);
+  for (const one of [...geminiTurns(result.dir), ...lines(result.dir, 'agy-help.log')]) {
+    for (const name of Object.keys(config)) assert.ok(!one.env.includes(name), name + JSON.stringify(one.args));
+  }
+});
+
+test('--solo gemini --no-history refuses xhigh and max before anything is sent', launches, () => {
+  for (const effort of ['xhigh', 'max']) {
+    const result = run(['--solo', 'gemini:reported-gemini', '--no-history', '--left-effort', effort, 'Name a tree'], { env: oak() });
+    assert.equal(result.status, 2, result.out);
+    assert.match(result.stderr, /takes effort low, medium or high with --no-history.*Nothing was sent/);
+    assert.equal(geminiTurns(result.dir).length, 0);
+  }
+  const high = alone(['--left-effort', 'high']);
+  assert.equal(high.status, 0, high.out);
+});
+
+test('a model check that can no longer keep history off says so, and tells a busy agy apart', launches, async () => {
+  const { AGENTS } = require('../lib/agents');
+  const { checkModel } = require('../lib/connector-recipes');
+  const check = () => checkModel(AGENTS.gemini, 'reported-gemini', { connector: true, noHistory: true });
+  setPasses([]);
+  try { await assert.rejects(check(), { modelRefusal: /lockdown pass/, runFailure: 'history_not_off' }); }
+  finally { setPasses(); }
+  const lock = path.join(home, '.gemini', 'antigravity-cli', 'agy-launcher.lock');
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  fs.writeFileSync(lock, '{}');
+  try { await assert.rejects(check(), { modelRefusal: /busy/, runFailure: 'busy' }); }
+  finally { fs.rmSync(lock); }
+});
+
+// spar stopped while its player waits. Returns how it ended and the temporary folder it used.
+async function interrupted(args, env, stop) {
+  const dir = state(), temp = state();
+  const child = spawn(process.execPath, [spar, ...args], { cwd: dir, env: { ...process.env, FAKE_STATE: dir,
+    SPAR_HUB_DIR: path.join(dir, 'hub'), TMPDIR: temp,
+    NODE_OPTIONS: '--require ' + JSON.stringify(path.join(__dirname, 'fakes', 'stop-order.js')), ...env } });
+  let stderr = '';
+  child.stderr.on('data', data => { stderr += data; });
+  child.stdout.resume();
+  child.stdin.end();
+  const closed = new Promise(resolve => child.once('close', (status, signal) => resolve({ status, signal })));
+  const limit = Date.now() + 30000;
+  while (!fs.existsSync(path.join(dir, 'live-emitted')) && child.exitCode === null && Date.now() < limit) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.ok(fs.existsSync(path.join(dir, 'live-emitted')), stderr);
+  if (stop === 'closed output') child.stdout.destroy(); else child.kill(stop);
+  return { ...await closed, stderr, dir, temp };
+}
+
+// The group of the player that waited (the fake wrote its leader) is sent SIGKILL before the home is removed.
+function killedFirst(dir, turn) {
+  const order = fs.readFileSync(path.join(dir, 'stop-order.log'), 'utf8').split('\n');
+  const killed = order.indexOf('kill ' + fs.readFileSync(path.join(dir, 'live-emitted'), 'utf8'));
+  const removed = order.indexOf('rm ' + path.basename(path.dirname(turn.home)));
+  assert.ok(killed >= 0 && removed > killed, order.join());
+}
+
+// A SIGHUP ends spar by the signal itself. Windows has none of these signals.
+const endings = { SIGINT: [130, null], SIGTERM: [143, null], SIGHUP: [null, 'SIGHUP'], 'closed output': [1, null] };
+for (const option of ['--no-history', '--no-tools']) {
+  for (const [stop, ending] of Object.entries(endings)) {
+    test(`--solo gemini ${option} stopped by ${stop} leaves no private home`, launches, async () => {
+      const result = await interrupted(['--solo', 'gemini', option, 'Name a tree'], liveOf('gemini', 'Oak', { wait: 20000 }), stop);
+      assert.deepEqual([result.status, result.signal], ending, result.stderr);
+      const [turn] = geminiTurns(result.dir);
+      assert.equal(path.basename(turn.home), 'home');
+      assert.ok(!fs.existsSync(path.dirname(turn.home)), result.stderr);
+      killedFirst(result.dir, turn);
+    });
+  }
+}
+
+for (const [stop, status] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129], ['SIGQUIT', 131]]) {
+  test(`runs probe gemini stopped by ${stop} leaves no private home`, launches, async () => {
+    const result = await interrupted(['runs', 'probe', 'gemini'], liveOf('gemini', 'Oak', { wait: 20000 }), stop);
+    assert.deepEqual([result.status, result.signal], [status, null], result.stderr);
+    const [turn] = geminiTurns(result.dir);
+    assert.ok(!fs.existsSync(path.dirname(turn.home)), result.stderr);
+    killedFirst(result.dir, turn);
+  });
+}
+
+// Its folder can hold the only copy of a refreshed sign-in.
+test('a stopped codex turn keeps its folder', launches, async () => {
+  const result = await interrupted(['--no-tools', '--solo', 'codex', 'Name a tree'], liveOf('codex', 'Oak', { wait: 20000 }), 'SIGTERM');
+  assert.equal(result.status, 143, result.stderr);
+  assert.equal(fs.readdirSync(result.temp).filter(name => name.startsWith('spar-connector-')).length, 1, result.stderr);
+});
+
+test('--solo gemini --no-history without a current pass is 44 and launches nothing', launches, () => {
+  const refused = env => {
+    const result = alone([], env);
+    assert.equal(result.status, 44, result.out);
+    assert.match(result.stderr, /--no-history cannot be kept.*spar runs probe gemini.*Nothing was sent/);
+    assert.equal(geminiTurns(result.dir).length, 0);
+  };
+  try {
+    setPasses(['claude', 'codex']);
+    refused(oak());
+    setPasses();
+    refused({ ...oak(), FAKE_AGY_VERSION: '9.9.9' });
+  } finally { setPasses(); }
+});
+
+test('--solo gemini --no-history without spar\'s token is 41 and prints the sign-in command', launches, () => {
+  withoutToken(() => {
+    const result = alone([]);
+    assert.equal(result.status, 41, result.out);
+    assert.match(result.stderr, /AGY_CLI_FORCE_FILE_TOKEN_STORAGE/);
+    assert.equal(geminiTurns(result.dir).length, 0);
+  });
+});
+
+test('--solo gemini --no-history: no end mark is 43, a denied call does not end the turn', launches, () => {
+  const cut = alone([], agyLive(gText('Oak')));
+  assert.equal(cut.status, 43, cut.out);
+  assert.equal(cut.stdout, 'Oak\n');
+  const step = gStep({ state: 'ERROR', tool_info: { name: 'run_command', error: { message: denied } } });
+  const result = alone([], agyLive(step, gText('Oak'), gDone('Oak')));
+  assert.equal(result.status, 0, result.out);
+});
+
+test('--solo gemini --no-history: an agy too slow to report its version is 42, not 44', launches, () => {
+  const result = alone([], { ...oak(), FAKE_AGY_VERSION_WAIT: 'hang' });
+  assert.equal(result.status, 42, result.out);
+  assert.match(result.stderr, /took too long to report its version\. Nothing was sent\./);
+  assert.doesNotMatch(result.stderr, /cannot be kept/);
+  assert.equal(geminiTurns(result.dir).length, 0);
+});
+
+test('a busy agy is told apart from history that cannot be kept, before and at the turn', launches, async () => {
+  const lock = path.join(home, '.gemini', 'antigravity-cli', 'agy-launcher.lock');
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  fs.writeFileSync(lock, '{}');
+  try {
+    const { historyProblem } = require('../lib/solo-result');
+    const { AGENTS } = require('../lib/agents');
+    let busy = 0;
+    assert.equal(await historyProblem(AGENTS.gemini, { onBusy: () => busy++ }),
+      'Gemini is busy in another match; it will be free when that ends. Nothing was sent.');
+    assert.equal(busy, 1);
+    await assert.rejects(async () => AGENTS.gemini.play({ connector: true, noHistory: true, web: true, prompt: 'x' }), { code: 'busy' });
+  } finally { fs.rmSync(lock); }
+});
+
+test('players list and doctor name both Gemini sign-ins', launches, () => {
+  const listed = () => run(['players', 'list']).stderr;
+  assert.match(listed(), /gemini \| .* \| signed in \| connector runs: signed in \| usage/);
+  withoutToken(() => {
+    assert.match(listed(), /\| signed in \| connector runs: not signed in \(run spar runs probe gemini\) \| usage/);
+    assert.match(run(['doctor']).out, /Gemini connector runs: not signed in \(run spar runs probe gemini\)/);
+  });
+});
+
+test('geminiConnectorSignIn names a missing token and how to get one', () => {
+  withoutToken(() => assert.equal(require('../lib/connector-gemini').geminiConnectorSignIn(),
+    'connector runs: not signed in (run spar runs probe gemini)'));
 });

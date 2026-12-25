@@ -465,6 +465,10 @@ module.exports = (ok, hasSqlite) => {
     assert.equal(matched.status, 0, matched.stderr);
     assert.match(matched.stdout + matched.stderr, /OpenAI API cost this match/);
     assert.match(matched.stdout + matched.stderr, /回答😀/);
+    const planned = run(['--terminal', 'plan', '--json', '--no-web', '--players', selector + '@lab', 'Draft a note']);
+    assert.equal(planned.status, 3, planned.stderr);
+    const [only] = JSON.parse(planned.stdout).pieces;
+    assert.deepEqual([only.player, only.billing], [selector + '@lab', 'paid'], planned.stderr);
     if (hasSqlite) {
       const signedHub = path.join(home, 'signed-hub');
       const signed = spawnSync(process.execPath, [...flags, '--require', require.resolve('./fakes/api-keys-cli'),

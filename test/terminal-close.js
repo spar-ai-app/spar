@@ -482,7 +482,7 @@ test('remote start handles one hangup when a write fails during its cleanup', t 
   if (!sqlite()) {
     // Remote needs SQLite, so without it there is no session to hang up on.
     assert.equal(status, 9, output);
-    assert.match(output, /Remote requires Node 22\.5 or later/);
+    assert.match(output, /needs SQLite with full-text search/);
     return;
   }
   assert.equal(status, 6, output);

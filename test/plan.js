@@ -244,16 +244,23 @@ module.exports = function checkPlan(ok, run) {
   assert.ok(plan.fallbackPieces('y'.repeat(200), false)[0].title.length <= 80);
   ok('plan: the fallback is one piece, code with --code and writing otherwise');
 
+  // An OpenAI API player is a paid chat player of the same vendor as Codex.
+  const luna = 'openai:gpt-6-luna';
+  assert.deepEqual([plan.kindOf(luna), plan.kindOf('openai'), plan.vendorOf(luna)], ['openai-api', null, 'codex']);
+  const [, checkedBy] = plan.assign([{ ...piece('Write', 'writing'), id: 'p1' }, { ...piece('Check', 'review'), id: 'p2', depends: ['p1'] }],
+    ['codex', { id: luna, optIn: true }, 'gemini'], { [luna]: { used: 0 }, gemini: { used: 90 } }, { locked: { p1: 'codex' } });
+  assert.equal(checkedBy.player, 'gemini');
+
   // The billing and safety filter, over every type and every player kind.
   const ids = ['claude', 'claude@work', 'codex', 'codex@home', 'gemini', 'openrouter:google/gemini-2.5-pro',
-    'anthropic:claude-haiku-5-5', 'gemini@x', 'mystery', 'openrouter:nomodel'];
+    'anthropic:claude-haiku-5-5', 'openai:gpt-6-luna', 'gemini@x', 'mystery', 'openrouter:nomodel'];
   for (const type of plan.TYPES) {
     for (const id of ids) {
       const kind = plan.kindOf(id);
       const allowed = plan.eligible(id, type);
       if (type === 'code') assert.equal(allowed, ['claude', 'claude@work', 'codex', 'codex@home'].includes(id), `${id} code`);
       if (type === 'image') assert.equal(allowed, ['codex', 'codex@home'].includes(id), `${id} image`);
-      if (['gemini', 'openrouter', 'anthropic'].includes(kind)) assert.notEqual(type === 'code' && allowed, true, `${id} must never get code`);
+      if (['gemini', 'openrouter', 'anthropic', 'openai-api'].includes(kind)) assert.notEqual(type === 'code' && allowed, true, `${id} must never get code`);
       if (['gemini@x', 'mystery', 'openrouter:nomodel'].includes(id)) assert.equal(allowed, false, `${id} is not a valid player`);
       if (allowed) assert.ok(plan.strength(id, type) > 0);
       // assign agrees with the filter, alone and among others.
@@ -265,7 +272,7 @@ module.exports = function checkPlan(ok, run) {
       assert.ok(mixed.player === null || plan.eligible(mixed.player, type), `${type} went to ${mixed.player}`);
     }
   }
-  for (const kind of ['openrouter', 'anthropic']) {
+  for (const kind of ['openrouter', 'anthropic', 'openai-api']) {
     for (const type of plan.TYPES) assert.equal(plan.STRENGTHS[kind][type] > 0, ['research', 'writing', 'review'].includes(type), `${kind} ${type}`);
   }
   ok('plan: code goes only to claude or codex, image only to codex, never to an invalid ID (every type x every kind)');
@@ -569,6 +576,31 @@ module.exports = function checkPlan(ok, run) {
   const missing = plan.assign(research, ['gemini'], quiet, { directives: [{ type: 'research', player: 'codex', from: '--prefer' }] })[0];
   assert.equal(missing.player, 'gemini');
   assert.match(missing.reason, /\(--prefer asked for codex, not available\)$/);
+  // An avoid of a model also holds where the default model of a seat is not known.
+  const avoidOf = player => ({ type: 'avoid', player, from: 'SPAR.md' });
+  const haiku = { id: 'claude', model: 'haiku' };
+  const wrong = [];
+  for (const [type, players, used, avoid, expected] of [
+    ['writing', ['claude', 'codex'], [0, 50], 'claude:opus', 'codex'],
+    ['writing', ['claude', 'codex'], [0, 50], 'claude:opus*', 'codex'],
+    ['writing', ['claude', 'codex'], [0, 50], 'claude:*', 'codex'],
+    ['writing', [haiku, 'codex'], [0, 50], 'claude:opus', 'claude'],
+    ['writing', [{ id: 'claude', reported: 'claude-haiku-5-5' }, 'codex'], [0, 50], 'claude:opus', 'claude'],
+    ['writing', ['claude', 'codex'], [0, 50], 'claude@work:opus', 'claude'],
+    ['research', ['codex', 'claude'], [0, 50], 'codex:gpt-6.3-astra', 'claude'],
+    ['research', ['gemini', 'codex'], [], 'agy:pro', 'codex'],
+    ['research', ['gemini'], [], 'gemini:gemini-2.5-flash*', 'gemini'],
+    ['research', ['gemini', 'codex'], [], 'gemini:*', 'codex'],
+    ['research', ['gemini', 'codex'], [], 'gemini:g*', 'codex'],
+    ['research', ['gemini', 'codex'], [], 'gemini:gemini-*', 'codex'],
+  ]) {
+    const usageNow = Object.fromEntries(used.map((value, i) => [players[i].id ?? players[i], { used: value }]));
+    const got = plan.assign([piece('Do it', type)], players, usageNow, { directives: [avoidOf(avoid)] })[0].player;
+    if (got !== expected) wrong.push(`${avoid}: ${got}, not ${expected}`);
+  }
+  assert.deepEqual(wrong, []);
+  assert.equal(plan.assign([piece('Write', 'writing')], ['claude'], {},
+    { directives: [{ type: 'writing', player: 'claude:opus', from: 'SPAR.md' }] })[0].source, 'table');
   // A Gemini API model in a pattern names the key seat, not the subscription seat with that model.
   const lite = 'agy:gemini-2.5-flash-lite';
   const keyOnly = { directives: [{ type: 'avoid', player: 'gemini:gemini-2.5-flash*', from: '--prefer' }] };
@@ -958,14 +990,13 @@ module.exports = function checkPlan(ok, run) {
   ok('plan: Ctrl-C during the planner turn stops without a plan and exits 130');
 
   // The planner turn's history record is complete, like any match's.
-  let sqlite = null;
-  try { sqlite = require('node:sqlite'); } catch { /* no SQLite: the hub is not testable here */ }
-  if (sqlite) {
+  const DatabaseSync = require('../lib/hub/store').sqlite();
+  if (DatabaseSync) {
     const hub = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-plan-hub-'));
     try {
       r = run(['plan', '--players', 'claude,codex', 'build a parser'], { history: true, env: { FAKE_REPLY: reply, SPAR_HUB_DIR: hub } });
       assert.equal(r.status, 0, r.stderr);
-      const db = new sqlite.DatabaseSync(path.join(hub, 'spar.db'), { readOnly: true });
+      const db = new DatabaseSync(path.join(hub, 'spar.db'), { readOnly: true });
       try {
         const records = db.prepare('SELECT raw_json FROM matches').all().map(row => JSON.parse(row.raw_json));
         assert.equal(records.length, 1);

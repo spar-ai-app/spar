@@ -1,3 +1,64 @@
+## 2026-12-25 Waits before the first turn (SILENT-HANG)
+
+- Before the first turn spar never stays silent for more than 5 seconds in a wait it can report, and never waits forever, except while another code match is registering (see the last point). A wait that runs out says what blocked it and, where known, which process.
+- The first line comes about 3 seconds after the start if spar is not ready. It names the current step and goes to stderr (`lib/waiting.js`).
+- Stdin that sends no byte for 30 minutes ends the match with exit code 2, and no player gets the task. Owner decision: refuse rather than play without the input, because a slow producer's material would be lost unnoticed.
+- A lock held by a live process is never broken.
+- Surfaces: terminal chat, `--solo`, `--auto` and `--code` report input, Gemini and sign-in waits. `spar plan` reads no stdin. The connector, phone and web take no stdin material; their Gemini progress line names the match ID, and phone and web keep the 30 second limit. Only the terminal names a process or a lock file.
+- Synchronous steps (Keychain reads, finding Node for a CLI, the Windows permission check) cannot print while they run and keep their own limits.
+- Not yet covered: a held code-match registration lock is still silent for 30 seconds and then reports a locked Claude API budget. That is the next change.
+## 2026-12-25 Local edit blocks (LOCAL-EDIT-BLOCKS)
+
+### Acceptance criteria
+
+- A local writer's SEARCH and REPLACE blocks change, empty or create files. One fenced unified diff still works, and a reply with both is refused.
+- Whole old lines must occur exactly once in the original file. Blocks of one file may touch, not overlap. One bad block rejects the whole draft before the checkout changes.
+- Line endings, the final line break and the file mode stay. Mixed line endings are refused.
+- Git builds the diff in a temporary folder with fixed file names. The diff passes the same path, scope, privacy, base, trial, test, review and publish checks as before.
+- Errors give the block number and the match count, never draft text. The writer gets one repair. The raw blocks reach no screen, history or reviewer.
+
+| Surface | Result |
+| --- | --- |
+| Mac terminal | Works and shows the diff that spar built. |
+| Linux and Windows terminal | Code matches are still refused. The block functions are tested there. |
+| Local chat connector, phone, web | Still cannot start code matches. |
+| Local players | Every alias, on this computer or over the tailnet. |
+| Reviewers | Every Claude or Codex account with a passed probe. Gemini, API and OpenRouter players stay refused. |
+## 2026-12-25 A turn's programs end with it (DEADLINE-LEAVES-PROGRAMS)
+
+Acceptance criteria, on macOS and Linux (rules in decision 47, code in `lib/turn-processes.js`):
+
+- At a deadline, stop, cancel, breach or normal end, every program the turn started is ended, also one in its own session or with parent 1. No other program is signalled.
+- Error texts, `timedOut`, partial replies, exit codes and the immediate reject at the deadline stay as they were.
+- With `--write-scope`, files are put back only once the programs outside the group are gone too. An end that cannot be proven is a cleanup error.
+- When the process list cannot be read, the process group is still killed and stderr says so once.
+
+| Surface | Result |
+|---|---|
+| Terminal chat, code, `--solo`, `spar plan` | Covered through `runCli` |
+| Local chat connector | Covered, also when the server is killed or its lease ends (`lib/connector-child.js`) |
+| Phone and web | Covered: the same runs on this computer |
+| Claude, Codex, Gemini and every named account | Covered: one launch path |
+| CT-6c players | Unchanged: the root launcher cleans up |
+| OpenRouter, API and local model players | They start no programs |
+| Windows code turns | Cannot run today |
+| Windows chat turns | Not complete: a stop reaches programs whose parents still live, a normal end and orphans are missed |
+
+Next: put Windows chat turns in the existing job. That needs a shared build of the job DLL for the tests, and an owner decision on computers where PowerShell is blocked. A terminal spar killed with SIGKILL has no supervisor, so its players keep running. A helper that holds the output open after a normal exit keeps the turn open until the deadline, and is then ended.
+## 2026-12-25 A reviewed draft committed aside (LOCAL-DRAFT-PIECE-0)
+
+- `publishAside` in `lib/local-code.js`: its own index in a temp folder, the same tree check as `publish` (`checkTree`), then a new branch. No match calls it until piece 2.
+- `emptyHooks` in `lib/run.js`: the checked, empty `~/.spar/empty-hooks` for every call of spar's git. `GIT_OPTIONAL_LOCKS=0` keeps status checks from rewriting the index. The one exception is the check at the start of `publish`, which saves the refreshed file times, because `apply --index` refuses a file that was only touched.
+- `test/draft-aside.js`: programs that git could start (hooks, fsmonitor, filters) must run with plain git and must not run with spar's git, on macOS, Linux and Windows.
+
+| Surface | After this change |
+|---|---|
+| Mac terminal | Same matches and output, with the new hooks folder. |
+| Linux and Windows terminal | Code matches still refused. CI proves the new path there. |
+| Local chat connector, phone, web | Code matches still refused. |
+| Claude, Codex, Gemini and API writers, every account | Same commit path, with the new hooks folder and a read-only status. |
+| Every local player | Still `publish` on macOS. `publishAside` does not depend on the player or reviewer. |
+
 ## 2026-12-23 Searches run apart
 
 History and memory searches, and the recall brief before a match or run, run in a child process of spar with its own read-only connection (`lib/hub/search-process.js`), on every server and in the terminal.
@@ -59,7 +120,7 @@ A match or run whose recall is too slow starts without it and says so. A thread 
 - After the first printed text nothing is retried, because a second try would repeat it. A lost check then ends with an error, and stderr says the text is not complete.
 - Stored history still masks credentials, as for every match, so a masked secret is the one place where the record differs from stdout.
 - lib/solo-result.js names why an answer is not complete, from error codes and flags only. The terminal turns the cause into an exit code (README), the connector returns it as `cause` on a run and on a refusal. Connector runs are always recorded, so the cause `history` exists in the terminal only.
-- `--no-history` passes `--no-session-persistence` to Claude and `--ephemeral` to Codex. The CLI's help is read first, and a player without such an option, such as Gemini, is refused before anything is sent. Cursor writes its copy in the private home of the turn, which spar deletes when the turn ends, so Grok plays. What Cursor and xAI keep on their side is not covered.
+- `--no-history` passes `--no-session-persistence` to Claude and `--ephemeral` to Codex. The CLI's help is read first, and a player without such an option is refused before anything is sent. Gemini alone takes the connector route instead: its turn and model check run in a private home that spar removes. That needs a current probe pass; without one the exit code is 44. Cursor writes its copy in the private home of the turn, which spar deletes when the turn ends, so Grok plays. What Cursor and xAI keep on their side is not covered.
 - lib/output-watch.js notices a closed pipe while the player is silent. Every 200 ms it writes nothing to stdout, which fails on a closed socket and on a closed macOS pipe. On Linux a pipe accepts that empty write, so a few lines of Python poll the pipe and report POLLERR (no reader left) on a pipe of their own. This needs `python3` (`/usr/bin` or `/bin`). Time, a failed helper or an unclear exit never stop a turn. Without a working helper, spar says so in one line and the next write notices the closed pipe, as it always does on Windows. A named pipe that spar's own shell opened for reading and writing is never seen as closed, because spar itself is a reader of it. Next change: a Windows watch, which needs a native call.
 
 ### Review checks
@@ -86,6 +147,17 @@ Acceptance criteria for desktop chat over stdio and phone and web over the remot
 - Show the exact commands in the preview and result. Save them with the normal connector_runs plan. Bind approval to the checkout, players, task and commands. On spar_start_run accept only a matching command. Recheck the grant before launch and on resume. Keep the saved selection even if project files change.
 - Use the terminal code match checks and player sandbox. Pass only exact test rules to Claude. No host test process. Refuse unsupported hosts, unavailable sandboxes and conflicting runs on the same checkout.
 - Test named and discovered commands, changes after approval, revocation, resume and sandbox arguments through both transports in test/code-worktrees.js. Keep the legacy denial test intact. Use stand-ins for Linux and Windows. Removing the separate grant must disable code access.
+
+## 2026-12-25 Several test commands (TEST-COMMAND-SEVERAL)
+
+- `--test-command` may be repeated. `parseTestCommands` in lib/test-command.js puts every value through `parseTestCommand`. One bad value refuses the start with exit code 2, before any player starts. With two or more values the refusal gives the position, such as `number 2`, and never the whole value, because it could hold a secret. Lines that are equal after whitespace is normalized count once, in the order typed.
+- Rules stay exact, never a prefix or a star, so an added flag is refused unless its line is named too. All commands share the 48,000 bytes for file rules. Whole lines are added first and never dropped.
+- Owner decision: named lines replace the discovered ones instead of adding to them. To keep `npm test`, name it too.
+- Owner decision: there is no limit on how often the flag may be given.
+- Limit: the refusal Claude sees during a turn is Claude Code's own text, and spar cannot reword it. That is why the start line and both players' prompts give the exact lines. The prompts also show file examples where there are new ones, except for an npm line that already names a test file. When the 48,000 bytes run out, the prompts say that only some committed test files are allowed.
+- Surfaces: terminal code matches on macOS, fresh and resumed turns, every Claude account (default and `claude@<profile>`). Linux and Windows still refuse code matches, but the flag is read before that check, so help and refusals are the same. Codex and Gemini get the same note, and their own sandbox rules do not change. A match without a Claude player that edits the folder still says once that `--test-command` is not used. `spar plan --code` has no such flag. The local chat connector, phone and web start no code matches and refuse `test_command`, also as a list.
+- Next, DAYWALKER-CODE-CONNECTOR: `test_command` must be a list there, use `parseTestCommands`, show every exact line in the plan and result, and be covered by the owner's grant.
+- Tests: rules, notes, refusals and real launches with the fake CLIs in test/test-command.js, connector refusals (local and remote) in test/code-worktrees.js. No storage change. Revert to roll back.
 
 ## 2026-12-23 Test files a turn creates
 
@@ -783,6 +855,7 @@ Paths below are under `lib/hub/` unless indicated.
 - Terminal on macOS, Linux and Windows, all players and accounts. Use one dispatch table in bin/spar.js for exact commands, help and suggestions. Keep existing aliases and doctor flag handling. Only `--` before the first word makes the rest a literal question. Flags may come first, as in `spar --web -- player list`. An exact command keeps its arguments unchanged. In `spar plan -- today`, `plan` rejects `--` as an unknown option.
 - After flags, before reading pipes, files or images or starting code mode, check one to three arguments of 1 to 32 ASCII letters, digits or dashes each. Use the nearest command within one edit for up to five typed characters, two otherwise. Count adjacent swaps as one. Also catch websync, connector and daywalker. `play music` is close to plan. Quoted phrases, punctuation and longer questions pass through.
 - With stdin and stderr terminals, ask unless auto or quiet. Only q sends the question. Press y to run a suggestion that only shows information. Like the command itself, it can create or update spar's own local data. It uses fixed arguments, changes no project files and starts no player. Print other commands for manual use. Empty input, EOF and unattended calls stop with exit 2. Show only the first word and public command text, including a safe example of the question override.
+- A lone `help`, `help` plus an exact command, and a lone `version` act like the options. Lone command words of other programs (login, update and the rest of `foreignCommands`) stop with a hint and exit 2. Neither goes in the command table: that would capture longer questions, and `pension` and `session` would be taken for typos of `version`.
 - PC chat connector, phone and remote pass a task field through lib/hub/runs.js:1052,1131. The remote bridge forwards tool parameters at lib/remote/bridge.js:478. These calls never parse terminal words. No storage change. Revert the CLI change to roll back.
 - Test command-typos with fake player logs, flag order, input sources, distance boundaries, normal questions, literal tasks, privacy and terminal choices.
 
@@ -857,9 +930,9 @@ Set SPAR_TEST_NAMES to a file to save sorted names, one per line, after success.
 
 Registration follows origin/main for all platforms and Node versions.
 
-- The store SQLite probe gates hub-sync and all hub-sync-* parts, hub, autocapture, chat-capture, recall, quarantine and all quarantine-orders-* parts, recall-hardening, history, ledger, connector-leases, runs, one-call, mcp-reload, mcp-errors, run-engine, run-result-paging, deadline-partial, run-access, remote-private, remote-oauth, remote-reload, remote-unavailable, hub-gemini and anthropic-connector. Only hub-redact within redaction requires SQLite.
+- The store SQLite probe gates hub-sync and all hub-sync-* parts, hub, autocapture, chat-capture, recall, quarantine and all quarantine-orders-* parts, recall-hardening, history, ledger, connector-leases, runs, one-call, mcp-reload, mcp-errors, run-engine, run-result-paging, deadline-partial, run-access, remote-private, remote-oauth, remote-reload, remote-unavailable, hub-gemini and anthropic-connector. Only hub-redact within redaction requires SQLite. The ledger is gated on plain SQLite, without FTS5.
 - Gemini runs off Windows. Worktrees and code require CODE_OK (platform in CODE_PLATFORMS). Gemini-code also requires macOS.
-- All other parts register everywhere. Remote checks its own Node 22.5 minimum and SQLite availability. Anthropic-reservation runs inside anthropic and returns without getuid. Gemini-reprobe returns on Windows but gemini-windows still runs.
+- All other parts register everywhere. Remote checks SQLite with FTS5 through the store. Anthropic-reservation runs inside anthropic and returns without getuid. Gemini-reprobe returns on Windows but gemini-windows still runs.
 - Keep checks inside parts conditional as on main, including Linux with script and explicit SPAR_REAL_CLI=1 outside CI in terminal.
 
 Test failed children and missing or duplicate completions. Compare one serial and three parallel runs. One worker is the rollback for contention.
@@ -1056,7 +1129,7 @@ The harness runs `git init` and `git commit --allow-empty` once per group (`test
 
 Acceptance covers all profiles on terminal and PC, connector relay and rounds, phone and remote wherever files are allowed. Pass file presence from the current turn, never infer it from prompt text. Check actual prompts in `test/chat-lockdown.js`. Keep permissions and file delivery unchanged.
 
-Append the following sentence only when the message carries the attachment. Gemini connector runs refuse requests with web off before sending any prompt.
+Append the following sentence only when the message carries the attachment. Gemini connector turns always run with search on; a plan with web off is accepted with a warning.
 
 | Delivery | Final attachment sentence |
 | --- | --- |
@@ -1231,6 +1304,7 @@ Keep subscription work below the owner's weekly limit. Use only applicable(id) i
 - Isolated Codex homes still link auth.json. Only when Windows refuses the link with EPERM does spar copy it, after closing the folder to other users. Hard links are out: Codex 0.180 refuses to save through them.
 - After the turn, save the copy back only if it is a refresh of the same account and the original is unchanged. Delete the copy also after errors. Remove copies older than a day whose spar no longer runs.
 - While a copy exists, SIGINT, SIGTERM, SIGHUP and on Windows Ctrl-Break stop Codex, give the copy back and end spar, through the same handlers as match records (`releaseOnExit`). Where another part of spar handles the signal, its turn gives the copy back.
+- The handlers stay for two event-loop turns after the last release, for match records and sign-in copies alike. `lib/active.js` owns that delay.
 - Two turns that refresh at the same moment can still cost one of them its refresh, as with two Codex programs.
 - Codex 0.166 and 0.180 offer gpt-5.6 and later only the code-mode exec tool, so recipe 6's rule leaves no way to search. Keep that rule. In terminal chat, when Codex reports the host as off and no search, discard the reply, play the turn again with web off and warn on each such turn. A resumed conversation starts a new thread for it. Each match looks for search again. This replaces "direct terminal chat still requires search evidence" for that case only. Connector runs still refuse web for such a Codex.
 - Test with a stubbed EPERM on every system. Reverting needs no data change.
@@ -3607,6 +3681,9 @@ Keep launcher locks in agy's state folder. Unsandboxed launches publish one shar
   - Ctrl-C exits with its signal status and prints no plan. A planner that couldn't run (not installed, signed out, refused, failed) is reported and exits non-zero. Only a reply that ran but can't be used falls back to one piece.
   - `parsePieces` looks inside `<answer>` first. It then takes the first array of objects anywhere in the reply, so "[1]" or "[]" in prose is skipped.
   - Piece 1 may not depend on anything. Titles reject C0, DEL and C1 controls. The fallback title strips them.
+  - An avoid fails closed: a seat whose default model spar does not know gets no piece while a model of its account is avoided. Naming a model lifts this. An unnamed Claude planner plays `haiku`, so it may still plan.
+  - The Claude usage limits are read again after each model check, before anyone is chosen or started. An automatic planner that is then blocked gives way to the next one; a `--planner` is refused with its limit.
+  - Usage windows with unknown names are told apart by a hash, never by a saved name.
   - API players need a key. Add a Claude API key with `spar keys add anthropic <alias>`. API players are never the default planner (`eligible(id, 'plan')`).
   - Two vendors rule: a review that depends on code or writing pieces goes to a different player kind from their writer when another eligible reviewer exists. The reason then says "different player from the writer".
   - Reasons name usage windows as weekly (10080 min, `seven_day`) and 5-hour (300 min, `five_hour`).
@@ -3619,7 +3696,7 @@ Keep launcher locks in agy's state folder. Unsandboxed launches publish one shar
     5. **The strengths table** (`STRENGTHS` and `WEIGHTS`, both injectable into `assign`), as the fallback and tie-break.
   - A lock, directive or proposal that breaks the filter is refused with a visible reason. The reason goes in the piece's `refused` list and its `reason`, and the CLI prints it on stderr. The piece then goes to the next layer, never silently.
   - Soft rules for proposals and the table:
-    - Paid players are used only when the person lists them in `--players` (opt-in) or when no subscription player can take the piece. API players (openrouter, anthropic) are always paid. A CLI is paid in a run with `--use-api-keys` (Gemini never uses keys). The CLI builds a descriptor `{ id, kind, api, billing, optIn }` from each player object.
+    - Paid players are used only when the person lists them in `--players` (opt-in) or when no subscription player can take the piece. API players (openrouter, anthropic, Gemini API, OpenAI API) are always paid. An OpenAI API player takes research, writing and review only, never code, images, planning or work that sees code, and counts as the same vendor as Codex. A CLI is paid in a run with `--use-api-keys` (Gemini never uses keys). The CLI builds a descriptor `{ id, kind, api, billing, optIn }` from each player object.
     - Two vendors: a review goes to a different vendor from its writer when one can. When none can, the reason says "same player as the writer, no other reviewer available".
     - A large piece does not go to a player over 85% used when another eligible player has room. Unknown usage counts as `USED_UNKNOWN` (50).
   - Schema `version: 1`. Each piece has these fields:
@@ -4317,5 +4394,55 @@ Each PR is independently shippable and passes `node scripts/lint.js` and `npm te
 
 ## 2026-12-22 Lock trace and staged conflict checks
 
-- The SQLite suite part must propagate a failed assertion and finish under 30 seconds on this Mac. Keep the real 15 second recovery window. Test writer refusal with controlled descriptor reports and replay when detection is unavailable.
+- The SQLite suite part must propagate a failed assertion. Its 180 s limit only guards against a hang. Keep the real 15 second recovery window. Test writer refusal with controlled descriptor reports and replay when detection is unavailable.
 - Terminal and PC commits must reject either conflict boundary in staged files and ignore unstaged edits. Preserve both BUGS lists. Chat connector, phone and remote have no separate hook or trace entry point. No provider or account differences.
+
+## 2026-12-25 Automatic Codex and Claude checks
+
+**Acceptance criteria**
+
+- The request that starts a check is refused. Only a pass for this system, recipe and exact version allows a turn.
+- The check is marked as started on disk before its first turn. If that write fails, no turn starts.
+- Starts follow the limits and conditions of decision 47.
+- A background check without a pass or a breach leaves saved passes alone. A breach revokes at once, for every version of the recipe. A pass keeps the passes of other installed Codex versions.
+- Claude starts a check only when its recipe has no pass. A new Claude version keeps its pass.
+- A starting connector or bridge worker, also the one that takes over after a spar update, looks at every provider with a probe in a separate process.
+- A breach is recorded as a failed check even when a later turn times out.
+- Web support, the manual `spar runs probe`, recipe IDs and the pass format are unchanged.
+
+**Surfaces**
+
+- Local chat connector: it checks when it starts. `spar_list_players`, plan, run and consult start the check and show the text.
+- Phone and web: the same through the remote bridge. The check runs on the computer that runs spar.
+- Terminal: a local-code match with a Codex reviewer starts it. Ordinary matches need no pass, and `--no-tools` starts nothing.
+- macOS also checks on the history capture tick. Windows and Linux use the same code, at connector start or request.
+- A provider and its named accounts share the pass. The check uses the default sign-in, as the manual one does.
+- API and local players: unchanged.
+
+**Rollback:** remove the call in `connectorRefusal`, the `startProbeChecks` calls, and Codex and Claude from the capture tick. Saved passes stay valid.
+## 2026-12-25 Lock trace names the ACL step
+
+- A `SPAR_PRIVATE_ACL` error from the Windows check carries `aclReason`, built only from fixed words: `<tool> error <code>`, `<tool> exit <status or signal>`, `<tool> stderr` (tools: `whoami.exe`, `icacls.exe`, `powershell.exe`), `whoami.exe output`, `icacls.exe output`, `storage <code>`, `no SystemRoot`, `other account has access`, `current user has no access`, `changed during the check`, `file replaced`. A code is an errno name, `UNKNOWN` or `other`. No path, account name or message goes in.
+- The owner script exits 3 for an untrusted owner, so `powershell.exe exit 3` is a refusal and `powershell.exe exit 1` a script that failed. Both are refused, as before.
+- The lock trace prints the reason after the code, and drops any other text. It also names a worker's signal and the place of a main-process error without a code. Its test times each child it waits for, the limit run included, and ends with a `slowest:` line, which the suite prints beside the PASS line.
+- Surfaces: the lock trace is terminal only (macOS, Linux, Windows). The ACL check serves the terminal, the local chat connector, the PC side of phone and web, sync and capture, for every account and provider. All get the field, none shows new text. Product behaviour on macOS and Linux is unchanged.
+- No change to what is refused: same decisions, messages, cache and rounds, and no new retry.
+- Tests: `test/api-keys.js` (each reason from `lib/players.js`, and that the trace keeps it), `test/hub-sidecars.js` (`file replaced`), `test/lock-trace.js` (output, signal, timings), `test/test.js` (`slowest:` line).
+- Rollback: revert.
+## 2026-12-25 Effort for local players
+
+1. A local code writer gets `medium` without a flag. The flag of its own seat wins.
+2. The second try goes one step up (`low`, `medium`, `high`, `xhigh`; `xhigh` and `max` stay), only if a reply arrived and its diff was rejected.
+3. Terminal chat, `--solo` included, sends a level only when the flag is given. Connector runs never send the field.
+4. On HTTP 400, 422 or 500 with the field, the request is repeated once without it in the same slot. If that reply starts, spar warns once and stops sending the field for that player object.
+5. An unknown level for a local player that plays is refused before any branch or model request.
+6. History records the level sent for each attempt, or `null` after a refusal.
+
+| Surface | Behaviour |
+|---|---|
+| Mac terminal, code | Rules 1, 2 and 4 to 6, for every local player, on this machine or over the tailnet |
+| Mac, Linux, Windows terminal, chat and `--solo` | The flag reaches local players; without it, the request is unchanged |
+| Linux, Windows, code | Still refused; the rules apply when that gate opens |
+| Claude Desktop, web, phone | Cannot start code. Chat requests to local players are unchanged |
+| `spar plan` | Unchanged; a local player cannot be the planner |
+| Claude, Codex, Gemini, OpenRouter, API players, named accounts | Unchanged, also as reviewer |

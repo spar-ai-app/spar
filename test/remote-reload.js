@@ -17,6 +17,9 @@ const { setTimeout: delay } = require('node:timers/promises');
 
 const { workerCommand } = require('../lib/remote/front');
 
+// A file of the stand-in install that nothing reads before the fixture tool below does.
+const lateFile = text => `module.exports = '${text}'; if (require.main === module) console.log(module.exports);\n`;
+
 const fixtureTools = extra => `'use strict';
 ${extra.broken ? "throw new Error('broken remote fixture');" : ''}
 const fs = require('node:fs');
@@ -70,6 +73,12 @@ module.exports = (tools, stops, db, account) => {
     run: args => new Promise(resolve => setTimeout(() => resolve({ pid: process.pid, slept: args.ms ?? 0 }), args.ms ?? 0)) });
   tools.set('spar_fixture_pid', { description: 'Worker pid.', inputSchema: schema,
     run: () => ({ pid: process.pid, version, marker: ${JSON.stringify(extra.marker ?? 'initial')} }) });
+  // A file loaded only now, and a process started only now by its path.
+  tools.set('spar_fixture_late', { description: 'Load late.', inputSchema: schema, run: () => ({
+    loaded: require('./fixture-late'),
+    child: require('node:child_process').spawnSync(process.execPath, [require('node:path').join(__dirname, 'fixture-late.js')],
+      { encoding: 'utf8', windowsHide: true }).stdout.trim()
+  }) });
   tools.set('spar_fixture_env', { description: 'Worker env flag.', inputSchema: schema,
     run: () => ({ worker: process.env.SPAR_REMOTE_WORKER ?? null }) });
   tools.set('spar_fixture_hold', { description: 'Hold an active run.', inputSchema: schema, run: () => {
@@ -265,6 +274,7 @@ async function runScenario() {
   const { openHub, addProject } = require(path.join(install, 'lib', 'hub', 'store'));
   const pkgFile = path.join(install, 'package.json');
   const fixtureFile = path.join(install, 'lib', 'remote', 'fixture-tools.js');
+  const late = path.join(install, 'lib', 'remote', 'fixture-late.js');
   const oauthFile = path.join(install, 'lib', 'remote', 'oauth.js');
   const oauthSource = fs.readFileSync(oauthFile, 'utf8');
   if (schemaUpgrade) {
@@ -1028,11 +1038,14 @@ async function runScenario() {
     ];
     for (const [index, failure] of failures.entries()) {
       fs.writeFileSync(oauthFile, failure.oauth);
+      fs.writeFileSync(late, lateFile('second'));
       update({ newTool: true, broken: failure.brokenTools }, failure.version);
       for (let i = 0; i < 4; i++) {
         assert.equal((await callTool(alpha.access_token, 'spar_fixture_pid')).data.pid, thirdPid);
         await delay(30);
       }
+      // Loaded and started for the first time after the install: still the files the worker began with.
+      assert.deepEqual((await callTool(alpha.access_token, 'spar_fixture_late')).data, { loaded: 'first', child: 'first' });
       assert.equal(sse.events.length, 2);
       assert.equal(stderrText().match(/updated server did not start, so the running one stays in use/g)?.length, index + 1);
       assert.equal(stderrText().match(failure.log)?.length, 1);
@@ -1046,6 +1059,7 @@ async function runScenario() {
 
     // Fixing the broken code lets the next update load and swap cleanly.
     fs.writeFileSync(oauthFile, oauthSource);
+    fs.writeFileSync(late, lateFile('first'));
     update({ newTool: true, marker: 'fixed' }, '9.9.5');
     let fixed = { pid: thirdPid };
     for (let i = 0; i < 80 && fixed.pid === thirdPid; i++) {
@@ -1275,6 +1289,7 @@ async function testRemoteReload(ok = console.log) {
       "const fixtureTools = require('./fixture-tools');\n" +
       bridgeSrc.replace(hook, hook + '\n    }\n    fixtureTools(tools, stops, db, account);\n    if (false) {'));
     fs.writeFileSync(path.join(install, 'lib', 'remote', 'fixture-tools.js'), fixtureTools({}));
+    fs.writeFileSync(path.join(install, 'lib', 'remote', 'fixture-late.js'), lateFile('first'));
     fs.writeFileSync(preload, preloadSource());
     const flags = process.execArgv.filter(flag => flag === '--experimental-sqlite');
     const env = {

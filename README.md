@@ -47,7 +47,7 @@ Works for anything you'd ask an AI: questions, decisions, plans, emails, essays,
 
 ## Install
 
-You need [Node.js](https://nodejs.org) 18+ and at least one player set up with your own sign-in or API key:
+You need [Node.js](https://nodejs.org) 18+ and at least one player set up with your own sign-in or API key. Saved history and chat connections need Node 22.24 or later in the 22 line, or Node 24 or later.
 
 - [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) (Claude Pro, Max, Team): `npm i -g @anthropic-ai/claude-code`
 - [Codex](https://github.com/openai/codex) (ChatGPT Plus, Pro, Team): `npm i -g @openai/codex`
@@ -72,6 +72,8 @@ If you type `spar player list`, spar suggests `spar players list` before startin
 
 This check covers up to three short words, even with files, piped input or `--code`. For example, `spar play music` looks like `plan` with one letter changed. With `--auto`, `--quiet` or no interactive terminal, spar stops with exit code 2. `--quiet` only skips the typo prompt. Match output stays visible. To ask on purpose, use `spar -- player list` or `spar "player list"`.
 
+`spar help` and `spar version` work like the options. A lone word such as `login` or `update` stops with a hint.
+
 Put `--` before the first word, after any flags. For example, `spar --web -- player list` asks about “player list” and `spar -- plan today` asks about “plan today”. An exact command handles everything after it. In `spar plan -- today`, `plan` rejects `--` as an unknown option.
 
 ```bash
@@ -91,12 +93,14 @@ spar plan "add a parser, docs and an icon"         # split a task and pick a pla
 spar plan --prefer review=codex "..."              # steer one plan: reviews go to Codex
 ```
 
-A program can start `spar --solo`, write material to stdin, read the answer from stdout and act on the exit code. Everything else goes to stderr. With `--no-history` the player keeps no copy of the conversation on this computer either. Where that cannot be done, as with Gemini, spar refuses before it sends anything.
+A program can start `spar --solo`, write material to stdin, read the answer from stdout and act on the exit code. Everything else goes to stderr. With `--no-history` the player keeps no copy of the conversation on this computer either. Gemini then runs in a private home that spar removes after the turn. This route takes effort low, medium or high only. That needs a pass from `spar runs probe gemini` and the sign-in it asks for, and with `--stream` its answer comes in one piece. Where a player cannot keep the promise, spar refuses before it sends anything.
+
+When stdin is not a terminal, spar reads it to its end before the match starts. If that takes more than about 3 seconds it says so, and after 30 minutes without new data it stops with exit code 2 and sends nothing. When you have nothing to pipe in, give it an empty input: `< /dev/null`, `< NUL` in cmd, or `$null | spar ...` in PowerShell.
 
 | `--solo` exit code | meaning |
 |---|---|
 | `0` | the answer is complete, as far as the player reports it |
-| `2` | the command was wrong, or a file could not be read; nothing was sent |
+| `2` | the command was wrong, a file could not be read, or piped input never ended; nothing was sent |
 | `40` | a limit was reached |
 | `41` | a sign-in or a key is needed |
 | `42` | the player or model is unknown or not available |
@@ -143,6 +147,8 @@ research: gemini
 avoid: openrouter:*
 ```
 ````
+
+An avoid with a model, such as `avoid: claude:opus`, also leaves out a player whose default model spar does not know. Name a model to use it.
 
 Code pieces only ever go to Claude Code or Codex, and images only to Codex. A line that asks for something else is refused, and the plan says why. Paid API players are used only if you list them in `--players` or nobody else can do a piece. `spar plan` exits 3 when a piece has no player or the split fell back to one piece.
 
@@ -226,7 +232,7 @@ For a provider-wide spending ceiling, set a limit with Anthropic too.
 
 ### Players
 
-Use `spar --right gemini "your question"` or `spar --left gemini "your question"` to play Gemini through Antigravity. Check the installation and sign-in with `spar doctor` or `spar players list`. If Gemini is busy, automatic picks skip it and named runs wait unless you pass `--no-wait-for-busy` or set `wait_for_busy` to `false` in chat. Gemini uses your Google AI sign-in even if the other side uses `--use-api-keys`.
+Use `spar --right gemini "your question"` or `spar --left gemini "your question"` to play Gemini through Antigravity. Check the installation and sign-in with `spar doctor` or `spar players list`. If Gemini is busy, automatic picks skip it and named runs wait unless you pass `--no-wait-for-busy` or set `wait_for_busy` to `false` in chat. The terminal names the process that holds Gemini, when it is known. Gemini uses your Google AI sign-in even if the other side uses `--use-api-keys`. Gemini has two sign-ins: agy's own for terminal matches, and spar's private one for connector runs, `--no-tools`, and `--solo` with `--no-history`. Both commands show each.
 
 Gemini plays chat matches in plan mode with an empty command allowlist. Give it local material with `--file`. If Antigravity denies an action in chat, spar reports it and retries once in the same conversation. On macOS, Gemini can also write code in `--code` matches after you run `spar runs probe gemini-code` for your installed `agy` version. Windows and Linux still refuse Gemini code matches.
 
@@ -257,7 +263,7 @@ spar --code "the date parser fails on leap years. fix it and add a test"
 
 They take turns in your repo: one edits, the other reads the diff, runs the tests and fixes what's wrong. spar switches your checkout to a new `spar/…` branch and the agents edit it in place. Each turn that changes tracked or new files becomes a commit on that branch, so your original branch is untouched until you merge.
 
-Claude can run the project's own test command, whole or for one test file. spar finds it in `package.json` or the usual Python, Rust, Go and Make files without running any project code. Name another one with `--test-command "python3 -m unittest"`. It runs in Claude's sandbox without network. If spar finds none, the match says so at the start.
+Claude can run the project's own test command, whole or for one test file. spar finds it in `package.json` or the usual Python, Rust, Go and Make files without running any project code. Name your own with `--test-command "python3 -m unittest"`, and repeat the flag for more, such as `--test-command "npm test" --test-command "npm test -- --grep lake"`. Each line is allowed exactly as written, flags included, and your lines replace what spar found. Both players are told which lines are allowed. It runs in Claude's sandbox without network. If spar finds none, the match says so at the start.
 
 Code matches run on macOS only for now; spar refuses them on other platforms until each one passes its release check. Claude's commands run in Claude Code's sandbox and Codex runs in its own, with no network and no writes inside `.git` or elsewhere outside the repo, except the system temp folders both sandboxes allow. Gemini can also join macOS code matches after `spar runs probe gemini-code` passes for the exact installed `agy` version. spar wraps `agy` in a deny-by-default macOS `sandbox-exec` profile with a restricted command allowlist. Turns write only to the repo (never inside any `.git`), the files and folders `agy` itself writes during a turn under `~/.gemini/antigravity-cli` (not its settings, `bin`, `builtin` or `mcp`), and a temp folder spar makes for the turn. A turn cannot write or run `agy`'s real launcher (`~/.gemini/antigravity-cli/bin/agentapi`). It writes its launcher in a private home folder that spar removes after the turn. That folder holds links to the `agy` state files and folders that already exist and to your login Keychain. A link leads to the real file, so it lets `agy` read more but never write more. spar checks and repairs the real launcher for the `agy` launches it makes, at startup after a crash, and in `spar doctor`. Turns can't start `open`, `osascript`, `launchctl`, `security`, Git or Docker credential helpers or `gh`, or anything copied into a folder they can write, and can't reach ssh-agent or other local sockets. Sign-in, SSH, cloud, browser and credential folders (both players' config folders included) are unreadable, and spar refuses a repo inside one of them. This is not parity with Claude's sandbox: `agy` itself reaches four Google hosts (Gemini's model service, Google sign-in and the account check) through a proxy spar runs for the turn, and nothing else on the internet, your local network or this Mac. spar allows `www.googleapis.com` because `agy` checks your account there at every start. That host also serves Google Drive and other upload services, so `agy` itself could send readable data to storage controlled by someone else if it has suitable authorization. spar checks the listed CONNECT host, its public address and the matching clear outer TLS name, not the encrypted requests or any hidden TLS name. Under decision 42 an allowed tunnel already reached the Google API discovery service using a different HTTP host name; we did not establish whether uploads were possible that way. Allowing this fourth host directly, including with ECH, may expose additional services. Commands run by `agy` still have no network. For Gemini, only the clear outer TLS name is checked: `agy` sends an Encrypted Client Hello (ECH) extension, which can carry a second, hidden server name. spar accepts it for Gemini code turns alone and cannot tell a filler value from a real one. Claude and Codex connections with ECH are refused. The macOS certificate services can contact certificate hosts for `agy`. An `agy` that is a script is refused, so put the folder of the real program first on your PATH. The commands and tests it runs have no network, no DNS and no listening port. `agy` must listen to start, and the macOS sandbox can't hold it to localhost, so `agy` itself could open a port other devices on your network can reach. Most of your home folder is readable, apart from the denied folders. A turn can read `agy`'s Google sign-in token (`antigravity-oauth-token`), which `agy` needs. What `agy` reads goes to Google with the turn. The Keychain services stay reachable because `agy` signs in with the Keychain. spar prints these limits at the start of every Gemini code match. Claude loads none of your Claude settings files for the match. If your organisation manages Claude Code on the computer, its policy can override spar's sandbox settings, so spar refuses code matches when it sees a managed policy (pass `--allow-managed-claude` if you know it keeps the sandbox on). spar can't see every kind of managed policy. Both CLIs are found once at the start and refused if they're inside the repo. Web search is off unless you pass `--web`. spar's own git runs no repo hooks, never looks inside submodules and refuses repo config it doesn't allow. Before the first turn spar says so plainly: the players edit this folder, and undo covers what Git recorded. Ignored files (like `.env` or local data) are not backed up, so a bad turn can change them. The branch records file changes only, not ignored files, temp folders or submodules moved to another commit: it doesn't undo side effects or keep secrets apart, so don't run code matches on untrusted checkouts from a machine that holds credentials.
 
@@ -342,7 +348,7 @@ Connect spar over local stdio in Claude Desktop, Claude Code or Codex, or run `s
 
 A local chat connection picks up spar updates on its own. You don't need to restart the app after you update spar.
 
-Ask the chat to consult one player or have up to four answer in parallel or take turns. The app receives a run ID and polls for the answer. Runs started from a chat use Claude Code, with your default sign-in or a named Claude profile, supported Claude API players with a local budget, and any capped OpenRouter player you enable. CLI players need a local lockdown probe pass. For Codex and Gemini, the pass must match the exact installed CLI version. Gemini is unavailable on Windows and requires web search on. Its model-written search queries go to Google and may include prompt text. Claude is also unavailable for connector runs on Windows because spar cannot yet stop every process Claude starts there. Matches you start in the terminal still support all three players. In these runs the player has no file, shell or MCP tools, and web research is search only. Use `spar runs approval on` to require local approval, `spar runs pause` to stop active work and prevent new runs, or `spar runs audit` to inspect what spar sent and to whom.
+Ask the chat to consult one player or have up to four answer in parallel or take turns. The app receives a run ID and polls for the answer. Runs started from a chat use Claude Code, with your default sign-in or a named Claude profile, supported Claude API players with a local budget, and any capped OpenRouter player you enable. CLI players need a local lockdown probe pass. For Codex and Gemini, the pass must match the exact installed CLI version. Gemini needs that pass on Windows too, and it may search the web even when web is off. Its model-written search queries go to Google and may include prompt text. Claude is unavailable for connector runs on Windows because spar cannot yet stop every process Claude starts there. Matches you start in the terminal still support all three players. In these runs the player has no file, shell or MCP tools, and web research is search only. Use `spar runs approval on` to require local approval, `spar runs pause` to stop active work and prevent new runs, or `spar runs audit` to inspect what spar sent and to whom.
 
 Once a chat app on your computer is connected with `spar mcp --as <account>`, every chat in it can use spar: chats in any project, projects you create later, and chats with no project. You do not start a new chat, write code or turn anything on per project. Runs from a chat with no project are saved under a built-in project called Chats. To limit a local connection to the projects you grant, run `spar runs everywhere <account> off`. Then a chat can call `spar_request_run_access` and you answer Allow or Don't Allow in a prompt on your computer (macOS and Windows), or you run `spar runs everywhere <account> on`.
 
@@ -387,7 +393,7 @@ Use `spar remote setup` for a named Cloudflare Tunnel or `spar remote setup --ta
 
 ## Want more?
 
-The [local continuity hub](docs/HUB.md) requires Node 22.13 or later. Use the current Node LTS. The core CLI still supports Node 18 for now, although Node 18 has reached end of life. The desktop app uses Electron’s bundled Node, so Electron must ship Node 22.13 or later for the hub.
+The [local continuity hub](docs/HUB.md) requires Node 22.24 or later in the 22 line, or Node 24 or later, because it needs SQLite with full-text search (FTS5), which Node 22.13.0 lacks. spar checks for FTS5 itself, so an older release that has it also works. Use the current Node LTS. The core CLI still supports Node 18 for now, although Node 18 has reached end of life. The desktop app uses Electron’s bundled Node, so Electron must ship Node 22.24 or later in the 22 line, or Node 24 or later, for the hub, for the same reason.
 
 **spar for desktop** adds a projects view, your imported Claude and ChatGPT export history (each side gets its own), a UI for adding attachments, and pay-as-you-go spar credits for hundreds of other models. → [Join the desktop beta](https://spar-ai-app.github.io/spar/)
 

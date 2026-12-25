@@ -1,4 +1,5 @@
 'use strict';
+require('./in-copy');
 const { ANSWER_GUIDANCE } = require('../../lib/prompts');
 
 const fs = require('node:fs');

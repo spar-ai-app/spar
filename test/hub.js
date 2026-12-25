@@ -164,6 +164,7 @@ module.exports = function testHub(ok) {
     assert.equal(status.schema_version, 12);
     assert.equal(status.node_version, process.version);
     assert.equal(status.sqlite_available, true);
+    assert.equal(status.problem, undefined);
     assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');
     assert.equal(db.prepare('PRAGMA synchronous').get().synchronous, 1);
     assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);

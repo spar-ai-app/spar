@@ -72,6 +72,17 @@ function withEnv(overrides, fn) {
 // runner. The stand-in hangs for good once it has streamed, so a longer deadline only adds waiting time.
 const cliDeadlineMs = process.platform === 'win32' ? 3000 : 700;
 
+// A helper in a session of its own (FAKE_APART) ends with the turn on macOS and Linux.
+async function apartGone(file) {
+  if (process.platform === 'win32') return;
+  const pid = Number(fs.readFileSync(file, 'utf8'));
+  const alive = () => { try { process.kill(pid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; } };
+  try {
+    for (let i = 0; i < 125 && alive(); i++) await delay(40);
+    assert.equal(alive(), false, 'a helper in its own session outlived the deadline');
+  } finally { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+}
+
 module.exports = async function testDeadlinePartial(ok) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-deadline-partial-'));
   const home = path.join(root, 'home');
@@ -400,7 +411,9 @@ module.exports = async function testDeadlinePartial(ok) {
       } else console.log('  API player deadline checks skipped on Windows: spar refuses API budget storage without POSIX file permissions.');
 
       // 4. Relay MCP run keeps and marks partial text when a player hits the turn deadline.
-      await withEnv({ FAKE_STREAM_THEN_HANG: 'claude', FAKE_STREAM_PARTIAL: 'Partial relay answer' }, async () => {
+      const apart = path.join(state, 'apart.pid');
+      const withApart = process.platform === 'win32' ? {} : { FAKE_APART: apart };
+      await withEnv({ ...withApart, FAKE_STREAM_THEN_HANG: 'claude', FAKE_STREAM_PARTIAL: 'Partial relay answer' }, async () => {
         const relayTools = new Map();
         addRunTools(db, { id: account }, relayTools, { stops: new Set(), turnDeadlineMs: cliDeadlineMs });
         const started = await relayTools.get('spar_consult').run({
@@ -417,6 +430,7 @@ module.exports = async function testDeadlinePartial(ok) {
         assert.equal(res.truncated, 'deadline');
         assert.ok(res.reply?.includes('Partial relay answer'), `relay partial dropped: ${res.reply}`);
         assert.match(res.reply, /\[Cut off at the \d+s deadline\.\]/);
+        await apartGone(apart);
       });
       ok('relay MCP runs keep and mark partial streamed text at the turn deadline');
 
@@ -610,7 +624,7 @@ module.exports = async function testDeadlinePartial(ok) {
       assert.equal(abortedSearched.error.partialText, 'Checked aborted text');
 
       // The same turn at a terminal match deadline saves no reply and returns no text.
-      await withEnv({ FAKE_STREAM_THEN_HANG: 'codex', FAKE_STREAM_PARTIAL: 'Unchecked saved text' }, async () => {
+      await withEnv({ ...withApart, FAKE_STREAM_THEN_HANG: 'codex', FAKE_STREAM_PARTIAL: 'Unchecked saved text' }, async () => {
         const history = startMatch({ left: 'codex', right: 'codex', files: [], models: {}, efforts: {}, web: true }, 'Unsearched deadline', false);
         const res = await play({
           task: 'Unsearched deadline', left: 'codex', right: 'codex', leftAgent: AGENTS.codex, rightAgent: AGENTS.codex,
@@ -625,6 +639,7 @@ module.exports = async function testDeadlinePartial(ok) {
         assert.equal(res.answer, '', 'a deadline before any search returned text');
         assert.deepEqual(res.log, []);
         assert.ok(!JSON.stringify(history).includes('Unchecked saved text'), 'unchecked text reached the saved record');
+        await apartGone(apart);
       });
       ok('an aborted terminal web Codex turn that never searched keeps no text and saves no reply, one that searched keeps its text');
 

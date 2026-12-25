@@ -712,7 +712,7 @@ module.exports = async function testRuns(ok) {
       const doctorState = fs.mkdtempSync(path.join(root, 'doctor-'));
       const doctor = spawnSync(process.execPath, [cli, 'doctor'], { env: { ...env, FAKE_STATE: doctorState }, encoding: 'utf8' });
       assert.match(doctor.stderr, /Claude version changed since its lockdown probe/);
-      const geminiNotice = 'Gemini (agy 1.5.23) has no lockdown pass for this version, so phone runs refuse it. Run spar runs probe gemini on this Mac.';
+      const geminiNotice = `Gemini (agy 1.5.23) has no lockdown pass for this version, so phone runs refuse it. Run spar runs probe gemini on this ${process.platform === 'win32' ? 'PC' : process.platform === 'darwin' ? 'Mac' : 'computer'}.`;
       assert.ok(doctor.stderr.includes(geminiNotice));
       const staleGemini = { ...pass, provider: 'gemini',
         recipe: require('../lib/connector-recipes').recipes.gemini.id, version: '1.5.22' };
@@ -762,9 +762,7 @@ module.exports = async function testRuns(ok) {
     assert.match(paid.usage, /seven_day 100% used, resets .+, on paid overage/);
     fs.unlinkSync(path.join(root, '.spar', 'usage.json'));
     ok('hub player discovery reports usage for unavailable players and unknown when no usage was observed');
-    const geminiReason = process.platform === 'win32'
-      ? 'Gemini has no lockdown pass for this version, so phone runs refuse it. Run spar runs probe gemini on this PC.'
-      : 'Gemini has no lockdown pass for this version, so phone runs refuse it. Run spar runs probe gemini on this Mac.';
+    const geminiReason = `Gemini has no lockdown pass for this version, so phone runs refuse it. Run spar runs probe gemini on this ${process.platform === 'win32' ? 'PC' : process.platform === 'darwin' ? 'Mac' : 'computer'}.`;
     assert.equal(pausedPlayers.find(item => item.id === 'gemini').reason, geminiReason);
     await delay(300);
     assert.ok(!fs.existsSync(path.join(root, 'status.log')), 'No sign-in check starts while runs are paused.');
@@ -1162,6 +1160,10 @@ module.exports = async function testRuns(ok) {
       assert.equal(unset.web, false, JSON.stringify(unset));
       assert.equal(unset.disclosures[0].web, true);
       assert.deepEqual(unset.notices, [offlineNotice, notice, recallWeb, standardNotice]);
+      for (const file of ['docs/HUB.md', 'docs/REMOTE.md', 'README.md']) {
+        assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'),
+          /explicit `web: false` is refused|Gemini plans require `web: true`|requires web search on|Gemini connector runs are unavailable on Windows|Gemini is unavailable on Windows/, file);
+      }
       const recalled = await tool('plan_run', { ...geminiArgs, recall: true });
       assert.match(recalled.notices.join(' '), /Any recalled text in Gemini's prompt/);
       assert.match(recalled.disclosures[0].history_scope, /only the run's project/);
@@ -1858,9 +1860,17 @@ module.exports = async function testRuns(ok) {
           assert.equal((await tool('start_run', { plan_id: planned.plan_id, wait_seconds: 0 })).status, 'running');
           return planned.plan_id;
         };
-        const waitForHold = async () => {
-          for (let tries = 0; tries < 200 && !Number(fs.readFileSync(hold, 'utf8')); tries++) await delay(20);
-          assert.ok(Number(fs.readFileSync(hold, 'utf8')), 'A fast player started before the stop.');
+        const waitForHold = async (id) => {
+          const start = performance.now();
+          while (!Number(fs.readFileSync(hold, 'utf8')) && performance.now() - start < 30000) await delay(20);
+          if (!Number(fs.readFileSync(hold, 'utf8'))) {
+            const record = readRecord(id);
+            assert.fail('No player started within 30 s. ' + JSON.stringify({
+              status: record.status,
+              error_code: record.outcome?.error_code,
+              turns: (record.turns ?? []).map((turn) => (turn.attempts ?? []).map((attempt) => [attempt.launched, attempt.error_code])),
+            }));
+          }
         };
         fs.writeFileSync(breach, JSON.stringify({ text: ['<invoke name="one"> <invoke name="two"> <function name="three">'] }));
         const guardedId = await fastRun();
@@ -1876,7 +1886,7 @@ module.exports = async function testRuns(ok) {
         fs.rmSync(path.join(root, 'breach-survived'), { force: true });
         fs.writeFileSync(hold, '');
         const heldId = await fastRun();
-        await waitForHold();
+        await waitForHold(heldId);
         const stoppedAt = Date.now();
         db.prepare('UPDATE connector_runs SET cancel = ? WHERE id = ?').run(stoppedAt, heldId);
         const cancelled = await settle(heldId);
@@ -1888,7 +1898,7 @@ module.exports = async function testRuns(ok) {
         assert.equal((await tool('get_run_result', { run_id: heldId })).elapsed_s, frozen);
         fs.writeFileSync(hold, '');
         const stoppedId = await fastRun();
-        await waitForHold();
+        await waitForHold(stoppedId);
         const stopFile = path.join(root, '.spar', 'STOP');
         const started = Date.now();
         fs.writeFileSync(stopFile, JSON.stringify({ when: new Date().toISOString(), reason: 'maintenance' }));
@@ -1904,7 +1914,7 @@ module.exports = async function testRuns(ok) {
         fs.writeFileSync(hold, '');
         const consult = await tool('consult', { project, player: 'claude', question: 'Stop during this turn', wait_seconds: 0 });
         assert.equal(consult.status, 'running', JSON.stringify(consult));
-        await waitForHold();
+        await waitForHold(consult.run_id);
         const consultStarted = Date.now();
         fs.writeFileSync(stopFile, JSON.stringify({ when: new Date().toISOString(), reason: 'maintenance' }));
         try {
@@ -1916,7 +1926,7 @@ module.exports = async function testRuns(ok) {
         // A run check that cannot read the hub ends the run as an error, not as a cancel.
         fs.writeFileSync(hold, '');
         const brokenId = await fastRun();
-        await waitForHold();
+        await waitForHold(brokenId);
         db.exec('ALTER TABLE connector_run_settings RENAME TO connector_run_settings_moved');
         try { await delay(500); }
         finally { db.exec('ALTER TABLE connector_run_settings_moved RENAME TO connector_run_settings'); }
