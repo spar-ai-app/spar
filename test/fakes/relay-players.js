@@ -15,13 +15,18 @@ Object.assign(process.env, { HOME: root, USERPROFILE: root, FAKE_STATE: root, SP
 // The run start notification on macOS is recorded, not shown.
 require('./connector-notification');
 
-const state = { budget: true, refused: false, signedOut: new Set(), spendAfterBudget: false };
+const state = { fableUsed: 100, budget: true, refused: false, signedOut: new Set(), spendAfterBudget: false };
 const { recipes } = require('../../lib/connector-recipes');
 const output = id => ('1234567890😀'.repeat(1400)) + ' final character for ' + id;
 let replies = 0;
 const stand = id => ({
   id,
-  signedIn: async (_a, _b, _c, report) => { report('subscription'); return !state.signedOut.has(id); },
+  signedIn: async (_a, _b, _c, report) => {
+    report('subscription');
+    // state.signIns: how many more sign-in checks an account passes before it is signed out.
+    if (state.signIns?.[id] !== undefined && state.signIns[id]-- <= 0) return false;
+    return !state.signedOut.has(id);
+  },
   play: async ({ web, onToolError }) => {
     if (state.longReplies) {
       const provider = id === 'gemini' ? 'gemini' : id;
@@ -60,10 +65,10 @@ const stand = id => ({
   }
 });
 const players = require('../../lib/players');
-players.listedPlayerIds = players.playerIds = () => ['codex', 'codex@two', 'codex@three', 'codex@four', 'gemini', 'claude'];
+players.listedPlayerIds = players.playerIds = () => ['codex', 'codex@two', 'codex@three', 'codex@four', 'gemini', 'claude', ...(state.second ? ['claude@two'] : [])];
 players.validPlayer = () => true;
 players.player = id => id.startsWith('openrouter:') ? require('../../lib/openrouter').makePlayer(id.slice('openrouter:'.length)) :
-  { ...stand(id), bin: id === 'gemini' ? 'agy' : id === 'claude' ? 'claude' : 'codex', configDir: path.join(process.env.SPAR_HUB_DIR, id) };
+  { ...stand(id), bin: id === 'gemini' ? 'agy' : id.startsWith('claude') ? 'claude' : 'codex', configDir: path.join(process.env.SPAR_HUB_DIR, id) };
 require('../../lib/agents').connectorRefusal = () => null;
 const run = require('../../lib/run');
 run.pinCli = () => '/fake/cli';
@@ -71,11 +76,28 @@ run.cliVersion = () => 'fake 1.0';
 run.managedClaudeSources = () => [];
 require('../../lib/usage').createUsage = () => ({
   rank: list => (state.rankReverse ? [...list].reverse() : list).filter(id => id !== state.limited),
-  refusal: () => undefined, describe: id => { state.described?.push(id); return 'unknown'; },
-  overage: id => state.overage === id
+  // state.stopped: the limit an account has met. state.recheck: spar asks again who is signed in.
+  refusal: id => state.stopped?.[id], hasPaidBlock: () => Boolean(state.recheck),
+  describe: id => { state.described?.push(id); return 'unknown'; },
+  overage: id => state.overage === id,
+  // No subscription room for Fable, except where one check below gives it room.
+  // null: never read. state.fableOf: the reading of one account.
+  applicable: id => {
+    const used = state.fableOf?.[id] ?? state.fableUsed;
+    return used === null ? undefined : { windows: [{ name: 'seven_day_overage_included', used }] };
+  }
 });
 const active = require('../../lib/active');
-active.registerMatch = () => ({ release() {} });
+// The accounts each run is registered with. state.atRegister: what happens between the first checks of a start
+// and its transaction. state.overlap: another match runs, so every registration carries a warning.
+const registered = [];
+const overlap = ids => state.overlap && `1 other match is running and also uses ${ids.join(', ')}.`;
+active.registerMatch = ids => {
+  const entry = { ids, warning: overlap(ids), release() {}, update(next) { Object.assign(entry, { ids: next, warning: overlap(next) }); } };
+  registered.push(entry);
+  state.atRegister?.();
+  return entry;
+};
 active.activeMatches = () => [];
 const runPlayers = require('../../lib/hub/run-players');
 const keys = require('../../lib/api-keys');
@@ -228,14 +250,14 @@ const fable = 'anthropic:claude-fable-5-2';
     state.budget = true;
     const refusal = 'Claude Fable 5.2 on the Claude API budget is unavailable: The Claude API budget is spent. Nothing else was started in its place. Ask the user what to do.';
     state.refused = true;
-    const refused = await call('plan_run', { project, task: 'Relay task', players: ['codex', 'FABLE'], turns: 3 });
+    const refused = await call('plan_run', { project, task: 'Relay task', players: ['codex', fable], turns: 3 });
     assert.ok(refused.error.startsWith(refusal + ' '), refused.error);
     assert.match(refused.error, /(?:Players that work|No player works) right now/);
     state.refused = false;
     state.spendAfterBudget = true;
     for (const turns of [4, undefined]) {
       // Put Fable first so it also closes the fast run.
-      const named = await plan(['FaBlE', 'codex'], turns);
+      const named = await plan([fable, 'codex'], turns);
       assert.deepEqual(storedPlan(named.plan_id).players, [fable, 'codex']);
       const namedStatus = await finish(named.plan_id, 'error');
       assert.equal(namedStatus.error_code, 'api_budget_unavailable');
@@ -247,7 +269,222 @@ const fable = 'anthropic:claude-fable-5-2';
       state.budget = true;
     }
     state.spendAfterBudget = false;
-    console.log('a named Fable alias refuses at plan time and stops a relay or fast run when a later budget check fails');
+    // A person who names "fable" and whose model check fails gets a refusal. No other model plays.
+    const connector = require('../../lib/connector-recipes');
+    const realCheck = connector.checkModel;
+    connector.checkModel = async (_agent, model) => {
+      await delay(50);
+      const message = `The CLI could not verify model ${model}.`;
+      throw Object.assign(new Error(message), { modelRefusal: message });
+    };
+    state.fableUsed = 0;
+    let answered = replies;
+    const wanted = await plan(['fable', 'codex'], 2);
+    const unchecked = await finish(wanted.plan_id, 'error');
+    assert.equal(unchecked.error_code, 'model_unavailable');
+    assert.match(JSON.stringify(unchecked), /could not verify model claude-fable-5-2/);
+    assert.equal(replies, answered, 'no player may answer in place of the refused Fable');
+    assert.match(unchecked.notices.join('\n'), /The paid player anthropic:claude-fable-5-2 .* plays only when you name it in full/);
+
+    // Two accounts never read: when the check of the first fails, the second plays, in a relay and in a fast
+    // run. A name that fixes its account stays there.
+    state.second = true;
+    state.fableUsed = null;
+    const checkedAccounts = [];
+    connector.checkModel = async (agent, model) => {
+      checkedAccounts.push(agent.id);
+      if (agent.id !== 'claude') return model;
+      const message = "Claude's plan limit is used up.";
+      throw Object.assign(new Error(message), { modelRefusal: message, runFailure: 'usage_limit' });
+    };
+    for (const turns of [2, undefined]) {
+      checkedAccounts.length = 0;
+      const spare = await plan(['Claude Fable', 'codex'], turns);
+      assert.deepEqual(storedPlan(spare.plan_id).fable, [{ index: 0, others: ['claude@two'] }]);
+      const moved = await finish(spare.plan_id);
+      assert.deepEqual(checkedAccounts, ['claude', 'claude@two']);
+      assert.deepEqual(shown(spare.plan_id).players.map(entry => [entry.id, entry.requested_model]), [['claude@two', 'claude-fable-5-2'], ['codex', null]]);
+      assert.deepEqual([...new Set(moved.turns.map(turn => turn.player))].sort(), ['claude@two', 'codex']);
+      assert.ok(moved.notices.includes("claude could not play Fable: Claude's plan limit is used up. claude@two plays it instead, on your Claude subscription."),
+        JSON.stringify(moved.notices));
+      assert.deepEqual(db.prepare(`SELECT a.label FROM conversation_segments s JOIN provider_accounts a ON a.id = s.provider_account_id
+        WHERE s.conversation_id = ? ORDER BY a.label`).all(spare.plan_id).map(row => row.label), ['claude@two', 'codex']);
+      assert.equal(db.prepare('SELECT count(*) AS n FROM connector_run_leases WHERE run_id = ?').get(spare.plan_id).n, 0);
+    }
+    // The next account already has a seat with another model: both seats then carry their model.
+    const twoModels = await plan(['fable', 'claude@two:claude-opus-5-5'], 2);
+    assert.deepEqual((await finish(twoModels.plan_id)).turns.map(turn => turn.player), ['claude@two:claude-fable-5-2', 'claude@two:claude-opus-5-5']);
+    connector.checkModel = async agent => {
+      checkedAccounts.push(agent.id);
+      const message = `${agent.id} is rate limited.`;
+      throw Object.assign(new Error(message), { modelRefusal: message, runFailure: 'usage_limit' });
+    };
+    answered = replies;
+    for (const [name, accounts, said] of [
+      ['claude@two:fable', ['claude@two'], /claude@two cannot play Fable now\. claude@two: claude@two is rate limited\. The paid player anthropic:claude-fable-5-2/],
+      ['fable', ['claude', 'claude@two'], /No Claude subscription can play Fable now\. claude: claude is rate limited; claude@two: claude@two is rate limited\. The paid/],
+    ]) {
+      checkedAccounts.length = 0;
+      const refusedRun = await finish((await plan([name, 'codex'], 2)).plan_id, 'error');
+      assert.equal(refusedRun.error_code, 'usage_limit');
+      assert.deepEqual(checkedAccounts, accounts, name);
+      assert.match(refusedRun.notices.join('\n'), said);
+    }
+    assert.equal(replies, answered);
+    console.log('a named paid Fable player refuses at plan time and stops a relay or fast run when a later budget check fails');
+
+    console.log('a "fable" that names no account moves to the next Claude account when a check fails, and nothing else ever takes its place');
+
+    // Every other check between choosing and playing moves an open seat on too: the second sign-in check of the
+    // plan, the limit and the lease at the start, and the sign-in check after the model check.
+    connector.checkModel = async (_agent, model) => model;
+    const movesOn = async (planned, why) => {
+      assert.deepEqual(storedPlan(planned.plan_id).players, ['claude', 'codex'], why);
+      const done = await finish(planned.plan_id);
+      assert.deepEqual(shown(planned.plan_id).players.map(entry => [entry.id, entry.requested_model]), [['claude@two', 'claude-fable-5-2'], ['codex', null]], why);
+      assert.deepEqual([...new Set(done.turns.map(turn => turn.player))].sort(), ['claude@two', 'codex'], why);
+      assert.match(done.notices.join('\n'), /claude could not play Fable: .* claude@two plays it instead, on your Claude subscription\./, why);
+      // The list of active matches and the overlap warning name the account that plays.
+      assert.deepEqual(registered.at(-1).ids, ['claude@two', 'codex'], why);
+      assert.deepEqual(done.notices.filter(line => line.startsWith('1 other match')), [overlap(['claude@two', 'codex'])], why);
+      assert.equal(db.prepare('SELECT count(*) AS n FROM connector_run_leases WHERE run_id = ?').get(planned.plan_id).n, 0, why);
+    };
+    state.recheck = true;
+    state.signIns = { claude: 1 };
+    assert.deepEqual(storedPlan((await plan(['fable', 'codex'], 2)).plan_id).players, ['claude@two', 'codex']);
+    state.signIns = { 'claude@two': 1 };
+    assert.match((await call('plan_run', { project, task: 'Relay task', players: ['claude@two:fable', 'codex'], turns: 2 })).error,
+      /^claude@two has no room for Fable\. claude@two: not signed in .*The paid player anthropic:claude-fable-5-2/);
+    state.recheck = false;
+    state.signIns = undefined;
+    const { playerKey } = require('../../lib/hub/run-leases');
+    const { startMatch } = require('../../lib/hub/matches');
+    state.overlap = true;
+    for (const turns of [2, undefined]) {
+      let open = await plan(['fable', 'codex'], turns);
+      state.stopped = { claude: "Claude's plan limit is used up until 14:05 (resets in 55 min)." };
+      await movesOn(open, 'a limit at the start, turns ' + turns);
+      state.stopped = undefined;
+      open = await plan(['fable', 'codex'], turns);
+      db.prepare("INSERT INTO connector_run_leases VALUES ('held-pond', ?, ?, ?, NULL)").run(playerKey(players.player('claude')),
+        JSON.stringify({ ...startMatch({ players: ['claude'], files: [], models: {}, efforts: {} }, 'Held pond', false), label: 'Phone' }), Date.now());
+      await movesOn(open, 'busy at the start, turns ' + turns);
+      db.exec("DELETE FROM connector_run_leases WHERE run_id = 'held-pond'");
+      open = await plan(['fable', 'codex'], turns);
+      state.atRegister = () => { state.stopped = { claude: 'Claude met its limit.' }; };
+      await movesOn(open, 'a limit after the registration, turns ' + turns);
+      state.atRegister = state.stopped = undefined;
+      open = await plan(['fable', 'codex'], turns);
+      state.signIns = { claude: 1 };
+      await movesOn(open, 'signed out after the model check, turns ' + turns);
+      state.signIns = undefined;
+      open = await plan(['fable', 'codex'], turns);
+      state.signIns = { claude: 2 };
+      const doneFast = await finish(open.plan_id);
+      state.signIns = undefined;
+      assert.ok(doneFast.turns.some(turn => turn.player === 'claude'), 'no third sign-in check, turns ' + turns);
+      assert.equal(shown(open.plan_id).players[0].id, 'claude', 'no third sign-in check, turns ' + turns);
+      assert.doesNotMatch(doneFast.notices.join('\n'), /sign-in/, 'no third sign-in check, turns ' + turns);
+      // The model check is the first reading of an account, and shows that it is at its weekly stop.
+      open = await plan(['fable', 'codex'], turns);
+      connector.checkModel = async (agent, model) => {
+        if (agent.id === 'claude') state.stopped = { claude: 'Claude is at 85% of its weekly limit.' };
+        return model;
+      };
+      await movesOn(open, 'a limit read by the model check, turns ' + turns);
+      state.stopped = undefined;
+      connector.checkModel = async (_agent, model) => model;
+    }
+    state.overlap = false;
+    const stays = await plan(['claude@two:fable', 'codex'], 2);
+    state.stopped = { 'claude@two': 'claude@two is at its limit.' };
+    assert.match((await call('start_run', { plan_id: stays.plan_id, wait_seconds: 0 })).error, /^claude@two is at its limit\./);
+    state.stopped = undefined;
+    console.log('an open Fable seat moves on at every check before the first turn, and a named account is refused');
+
+    // A closer given as a plain name is always a Fable seat of players.
+    state.fableUsed = 0;
+    state.fableOf = { 'claude@two': 50 };
+    const close = (seats, closer) => call('plan_run', { project, task: 'Relay task', players: seats, closer });
+    const closes = async (seats, closer, id) => {
+      const planned = await close(seats, closer);
+      assert.ok(planned.plan_id, seats + ' ' + closer + JSON.stringify(planned));
+      assert.deepEqual([planned.closer, planned.turn_order], [id, ['codex', id]], seats + ' ' + closer);
+      return planned;
+    };
+    const spellings = ['fable', 'claude fable', 'Fable 5.2', 'claude-fable-5-2', 'claude:fable'];
+    for (const closer of spellings) {
+      await closes(['fable', 'codex'], closer, 'claude');
+      await closes(['claude@two:claude-fable-5-2', 'codex'], closer, 'claude@two');
+      await closes(['claude@two:fable', 'codex'], closer, 'claude@two');
+    }
+    // A closer that names its account takes the open seat there, and that seat never moves.
+    await closes(['claude@two:claude-fable-5-2', 'codex'], 'claude@two:fable', 'claude@two');
+    const stayed = await close(['claude@two:claude-fable-5-2', 'fable'], 'claude@two:claude-fable-5-2');
+    assert.ok(stayed.plan_id, JSON.stringify(stayed));
+    assert.deepEqual([stayed.closer, stayed.turn_order], ['claude@two', ['claude', 'claude@two']]);
+    const pinned = await closes(['fable', 'codex'], 'claude@two:fable', 'claude@two');
+    assert.deepEqual(storedPlan(pinned.plan_id).fable, [{ index: 0, account: 'claude@two', others: [] }]);
+    checkedAccounts.length = 0;
+    connector.checkModel = async agent => {
+      checkedAccounts.push(agent.id);
+      const message = `${agent.id} is rate limited.`;
+      throw Object.assign(new Error(message), { modelRefusal: message, runFailure: 'usage_limit' });
+    };
+    const pinnedRun = await finish(pinned.plan_id, 'error');
+    assert.deepEqual(checkedAccounts, ['claude@two']);
+    assert.match(pinnedRun.notices.join('\n'), /claude@two cannot play Fable now\. .*The paid player anthropic:claude-fable-5-2/);
+    const pinnedFull = await closes(['fable', 'codex'], 'claude@two:claude-fable-5-2', 'claude@two');
+    assert.deepEqual(storedPlan(pinnedFull.plan_id).fable, [{ index: 0, account: 'claude@two', others: [] }]);
+    checkedAccounts.length = 0;
+    const pinnedFullRun = await finish(pinnedFull.plan_id, 'error');
+    assert.deepEqual(checkedAccounts, ['claude@two']);
+    assert.match(pinnedFullRun.notices.join('\n'), /claude@two cannot play Fable now\. .*The paid player anthropic:claude-fable-5-2/);
+    // No room is the refusal of a plain name, also when another account has room.
+    const planCount = () => db.prepare('SELECT count(*) AS n FROM connector_runs').get().n;
+    const kept = planCount();
+    state.fableOf = { 'claude@two': 100 };
+    for (const [seat, closer] of [['claude@two:claude-fable-5-2', 'fable'], ['claude@two:claude-fable-5-2', 'claude@two:fable'], ['fable', 'claude@two:fable'], ['fable', 'claude@two:claude-fable-5-2']]) {
+      assert.match((await close([seat, 'codex'], closer)).error,
+        /^claude@two has no room for Fable\. claude@two: Fable week 100% used, reset.*The paid player anthropic:claude-fable-5-2 /, seat + ' ' + closer);
+    }
+    state.fableOf = undefined;
+    // No Fable seat, or none of the account named: nothing is chosen for the closer.
+    for (const seats of [['claude', 'codex'], ['codex', 'codex@two'], ['claude:claude-opus-5-5', 'codex'], [fable, 'codex']]) {
+      for (const closer of [...spellings, 'claude@two:fable']) assert.match((await close(seats, closer)).error, /^Put fable into players/, seats + ' ' + closer);
+    }
+    assert.match((await close(['claude:claude-fable-5-2', 'codex'], 'claude@two:fable')).error, /^Put claude@two:fable into players/);
+    for (const seats of [['claude:claude-fable-5-2', 'claude@two:claude-fable-5-2'], ['fable', 'claude@two:fable']]) {
+      assert.match((await close(seats, 'fable')).error, /has more than one seat\. Name one of claude, claude@two as the closer/);
+    }
+    // The seat in players decides the account, also when that account has no room.
+    state.second = false;
+    state.fableUsed = 100;
+    assert.match((await close(['claude:claude-fable-5-2', 'codex'], 'fable')).error,
+      /^claude has no room for Fable\. claude: Fable week 100% used, reset.*The paid player anthropic:claude-fable-5-2 /);
+    assert.equal(planCount(), kept, 'a refused closer plans nothing');
+    db.exec('DELETE FROM connector_runs WHERE started IS NULL');
+    connector.checkModel = realCheck;
+    console.log('a closer named fable is a Fable seat of players with room, on the account it names, or a refusal');
+
+    // Listing runs reads the record of the listed ones only.
+    const prepare = db.prepare.bind(db), checked = [];
+    db.prepare = sql => {
+      const statement = prepare(sql);
+      if (sql.includes('FROM connector_runs r')) {
+        const all = statement.all.bind(statement);
+        statement.all = (...values) => { const rows = all(...values); checked.push(...rows); return rows; };
+      }
+      return statement;
+    };
+    try {
+      const one = await call('list_runs', { limit: 1 });
+      assert.equal(one.items.length, 1, JSON.stringify(one));
+      assert.ok(one.items[0].task);
+    } finally { db.prepare = prepare; }
+    assert.ok(checked.length > 1);
+    assert.ok(checked.every(row => !('raw_json' in row)), 'no record is read before the limit');
+    console.log('listing runs does not load every run record');
 
     const remote = new Map();
     addRunTools(db, { id: account }, remote, { remote: true });

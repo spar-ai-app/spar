@@ -567,7 +567,8 @@ module.exports = async function testRuns(ok) {
       const stops = new Set();
       addRunTools(db, { id: account }, tools, { stops });
       const call = (name, args) => callTool(tools, { name: 'spar_' + name, arguments: args }, 'masked');
-      const listed = JSON.parse(call('list_players', { project }).content[0].text);
+      (async () => {
+      const listed = JSON.parse((await call('list_players', { project })).content[0].text);
       for (const player of ['claude', 'claude@second']) {
         const item = listed.items.find(item => item.id === player);
         assert.ok(item, player + ' must be listed');
@@ -611,7 +612,6 @@ module.exports = async function testRuns(ok) {
       for (const [id] of existingPlans) db.prepare('DELETE FROM connector_runs WHERE id = ?').run(id);
       db.prepare('DELETE FROM connector_api_players WHERE player = ?').run(api);
       db.close();
-      (async () => {
         for (const result of await Promise.all(consults)) refused(result);
         await assert.rejects(AGENTS.claude.play({ prompt: 'Question', connector: true }), { message: reason });
         await assert.rejects(AGENTS.claude.play({ prompt: 'Question', resume: 'session-1', connector: true }), { message: reason });
@@ -648,14 +648,16 @@ module.exports = async function testRuns(ok) {
       addRunTools(db, { id: account }, tools, { stops: new Set() });
       // Pause so listing schedules no sign-in checks, then restore the shared fixture.
       db.prepare("INSERT OR IGNORE INTO connector_run_settings VALUES ('paused')").run();
+      (async () => {
       let result;
-      try { result = callTool(tools, { name: 'spar_list_players', arguments: { project } }, 'masked'); }
+      try { result = await callTool(tools, { name: 'spar_list_players', arguments: { project } }, 'masked'); }
       finally { db.prepare("DELETE FROM connector_run_settings WHERE key = 'paused'").run(); }
       assert.notEqual(result.isError, true, result.content[0].text);
       const listed = JSON.parse(result.content[0].text);
       assert.deepEqual(listed.items.slice(0, 3).map(item => item.id), ['claude', 'codex', 'gemini']);
       assert.equal('active_matches' in listed, false);
       db.close();
+      })().catch(error => { console.error(error); process.exitCode = 1; });
     `, project, account], { cwd: path.dirname(path.dirname(cli)), env, encoding: 'utf8' });
     assert.equal(brokenRegistry.status, 0, brokenRegistry.stderr);
     ok('list_players still lists players and omits active_matches when the active-match registry throws');

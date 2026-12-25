@@ -60,7 +60,8 @@ async function check(db) {
   const run = { run_id: started.run_id };
   const saved = JSON.parse(db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(run.run_id).raw_json);
   const update = db.prepare('UPDATE matches SET raw_json = ? WHERE id = ?');
-  assert.deepEqual((await first('list_runs', {})).items, []);
+  // A connection lists the runs it started itself, and another connection does not (below).
+  assert.deepEqual((await first('list_runs', {})).items.map(item => item.run_id), [run.run_id]);
   const legacy = { ...saved };
   delete legacy.connector_account;
   const q = require('../../lib/hub/quarantine');
@@ -79,7 +80,7 @@ async function check(db) {
   assert.equal(result.turns[0].model, 'fixture-qwen');
   assert.equal(result.elapsed_s, status.elapsed_s);
   assert.equal(Object.hasOwn(events.items[0], 'model'), false);
-  assert.deepEqual((await first('list_runs', {})).items, []);
+  assert.deepEqual((await first('list_runs', {})).items.map(item => item.run_id), [run.run_id]);
   for (const tool of ['get_run', 'get_run_events', 'get_run_result', 'cancel_run']) {
     const denied = await other(tool, run);
     assert.match(denied.error, /Run access denied/);

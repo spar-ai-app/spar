@@ -13,6 +13,11 @@ const { setTimeout: delay } = require('node:timers/promises');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-names-turns-'));
 process.env.HOME = process.env.USERPROFILE = root;
+process.env.SPAR_TEST_DISABLE_API_KEYCHAIN = '1';
+for (const name of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME']) delete process.env[name];
+// The run start notification on macOS is recorded, not shown.
+process.env.FAKE_STATE = root;
+require('./connector-notification');
 
 // Lockdown passes and CLIs are stood in for, so the alias checks start no real CLI.
 let lockdown = true;
@@ -52,11 +57,11 @@ const store = {
   saveConfig() {}, audit(entry) { audit.push(entry); }, checkSynthetic() {}
 };
 
-function bridge(db, mode = 'RUNS') {
+function bridge(db, mode = 'RUNS', clock = Date.now) {
   const server = new EventEmitter();
   const active = { ...activation, mode };
   const activeStore = { ...store, state: () => ({ ...active }) };
-  attachBridge(server, { activation: active, db, identity: null, store: activeStore, issuer: 'https://bridge.test', local: 'http://127.0.0.1:1',
+  attachBridge(server, { clock, activation: active, db, identity: null, store: activeStore, issuer: 'https://bridge.test', local: 'http://127.0.0.1:1',
     print() {}, checkRuns() {}, checkPrivate() {}, stops: new Set() });
   return (body, accept, protocol) => new Promise(resolve => {
     const req = Readable.from([Buffer.from(JSON.stringify(body))]);
@@ -97,6 +102,258 @@ const text = reply => {
   return result.isError ? { error: result.content[0].text } : JSON.parse(result.content[0].text);
 };
 
+// The path of the report: a remote chat client asks for "fable" through the bridge. The usage store and the
+// API budget ledger are the real ones. The Claude CLI is a stand-in and the paid API refuses every request.
+// claude is the work account, claude@second the personal one.
+async function fableChecks(db, account, project) {
+  const paid = 'anthropic:claude-fable-5-2';
+  const { claudeAccount, createUsage, withAccounts } = require('../../lib/usage');
+  const { configure, legacyPaths } = require('../../lib/anthropic-budget');
+  const anthropic = require('../../lib/anthropic');
+  const profile = path.join(root, '.spar', 'profiles', 'claude-second');
+  for (const folder of [path.dirname(path.dirname(profile)), path.dirname(profile), profile]) {
+    if (!fs.existsSync(folder)) require('../private-folder')(folder);
+  }
+  const signIn = id => ({ loggedIn: true, authMethod: 'claude.ai', subscriptionType: 'max', orgId: id === 'claude' ? 'work-lake' : 'home-lake' });
+  // What spar last read of each account's Fable week, in percent. An account left out was never read.
+  const readings = (used, general = 30) => {
+    fs.rmSync(path.join(root, '.spar', 'usage.json'), { force: true });
+    const resetsAt = Math.floor(Date.now() / 1000) + 2 * 86400;
+    for (const [id, percent] of Object.entries(used)) withAccounts(() => {
+      claudeAccount(id, signIn(id));
+      createUsage({ home: root }).observe(id, { type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'seven_day', resetsAt,
+        unifiedWindows: { seven_day: { utilization: general / 100, resetsAt }, seven_day_overage_included: { utilization: percent / 100, resetsAt } } } });
+    });
+  };
+  const stubs = { signedIn: agents.AGENTS.claude.signedIn, play: agents.AGENTS.claude.play, checkModel: recipes.checkModel,
+    hasKey: anthropic.hasKey, makePlayer: anthropic.makePlayer };
+  const plays = [], signedOut = new Set();
+  let requests = 0;
+  agents.AGENTS.claude.signedIn = async function (...args) {
+    claudeAccount(this.id, signedOut.has(this.id) ? { loggedIn: false } : signIn(this.id));
+    args[3]?.('subscription');
+    return !signedOut.has(this.id);
+  };
+  agents.AGENTS.claude.play = async function ({ model }) {
+    plays.push([this.id, model]);
+    return { text: `Answer from ${this.id}` };
+  };
+  recipes.checkModel = async (_agent, model) => model;
+  anthropic.hasKey = () => true;
+  anthropic.makePlayer = (model, options) => stubs.makePlayer(model, { ...options, keyReader: () => 'fixture-key-never-print',
+    fetch: async () => { requests++; throw new Error('No API call in this test.'); } });
+  try {
+    // Windows has no Claude API budget: lib refuses to store one there. Any other error is a fault.
+    let budgeted = true;
+    try {
+      configure(['--cap', '5.0786898', '--until', new Date(Date.now() + 86400000).toISOString()], () => {});
+    } catch (error) {
+      if (error.message !== 'Claude API storage requires POSIX file permissions.' ||
+          (process.platform !== 'win32' && process.env.SPAR_TEST_NO_API_BUDGET !== '1')) throw error;
+      budgeted = false;
+      console.log('left out here: the too small $5.0786898 Claude API budget and its unchanged ledger, because this system has no Claude API budget');
+    }
+    const ledger = budgeted ? fs.readFileSync(legacyPaths().file, 'utf8') : null;
+    const nothingBooked = () => {
+      assert.equal(requests, 0, 'the paid API was asked');
+      if (budgeted) assert.equal(fs.readFileSync(legacyPaths().file, 'utf8'), ledger, 'the API ledger changed');
+      else assert.ok(!fs.existsSync(legacyPaths().file), 'an API ledger was written');
+      assert.ok(!fs.existsSync(legacyPaths().log), 'the API spend log was written');
+    };
+    let time = Date.now();
+    const remote = bridge(db, 'RUNS', () => time += 2000); // the bridge takes 60 requests a minute
+    const call = async (name, args) => text(await rpc(remote, name, args));
+    const played = async started => {
+      assert.ok(started.run_id, JSON.stringify(started));
+      let status = started;
+      for (let tries = 0; tries < 300 && status.status === 'running'; tries++) {
+        await delay(20);
+        status = await call('get_run', { run_id: started.run_id, progress: false });
+      }
+      assert.equal(status.status, 'completed', JSON.stringify(status));
+      const seats = JSON.parse(db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(started.run_id).raw_json).players;
+      const { attempts } = JSON.parse(db.prepare(`SELECT m.raw_json FROM messages m JOIN conversation_segments s ON s.id = m.segment_id
+        WHERE s.conversation_id = ? AND m.raw_json IS NOT NULL`).get(started.run_id).raw_json);
+      assert.deepEqual(seats.map(seat => [seat.id, seat.requested_model]), [plays.at(-1)]);
+      return [...plays.at(-1), attempts.at(-1).billing];
+    };
+    const personal = ['claude@second', 'claude-fable-5-2', 'subscription'];
+    const runs = () => [plays.length, db.prepare('SELECT count(*) AS n FROM connector_runs').get().n];
+    const options = { project, recall: false };
+    const started = { ...options, wait_seconds: 0 };
+
+    readings({ claude: 100, 'claude@second': 77 });
+    const report = await call('run', { ...started, task: 'Name a pond', players: ['fable'] });
+    assert.deepEqual(await played(report), personal);
+    const answer = await call('get_run_result', { run_id: report.run_id });
+    assert.equal(answer.reply, 'Answer from claude@second', JSON.stringify(answer));
+    nothingBooked();
+    console.log('a remote spar_run with "fable" is answered by the personal subscription when the work account is used up' +
+      (budgeted ? ' and the API budget is too small' : ''));
+
+    readings({ claude: 100, 'claude@second': 100 });
+    let before = runs();
+    for (const reply of [await call('run', { ...started, task: 'Name a lake', players: ['fable'] }),
+      await call('consult', { ...started, player: 'Claude Fable', question: 'Which lake?' }),
+      await call('plan_run', { ...options, task: 'Plan a lake', players: ['fable 5.2'] })]) {
+      assert.match(reply.error, /^No Claude subscription has room for Fable\. claude: Fable week 100% used, resets .*; claude@second: Fable week 100% used, resets /, JSON.stringify(reply));
+      assert.ok(reply.error.includes(`The paid player ${paid} (Claude API budget) plays only when you name it in full.`), reply.error);
+    }
+    assert.deepEqual(runs(), before, 'nothing may be started or planned');
+    const empty = await call('list_players', { project, limit: 100 });
+    assert.equal(empty.fable.means, null);
+    assert.match(empty.fable.note, /^No Claude subscription has room for Fable\./);
+    assert.ok(empty.items.every(item => !item.aliases?.includes('fable')), 'no player may carry a name that cannot run');
+    nothingBooked();
+    console.log('with both subscriptions used up every tool refuses "fable" with each reset and the full paid name, and nothing is started or booked');
+
+    // Every spelling, in every tool that takes a player.
+    readings({ claude: 100, 'claude@second': 77 });
+    const listed = await call('list_players', { project, limit: 100 });
+    assert.equal(listed.fable.means, 'claude@second:claude-fable-5-2');
+    assert.deepEqual(listed.items.filter(item => item.aliases?.includes('fable')).map(item => item.id), ['claude@second']);
+    assert.ok(!listed.suggested_players.includes(paid));
+    for (const name of ['Fable', 'claude fable', 'Claude Fable 5.2', 'fable 5.2', 'claude-fable-5-2', 'claude:fable', 'Claude@Second:Fable']) {
+      const preview = await call('plan_run', { ...options, task: `Plan with ${name}`, players: [name] });
+      assert.deepEqual(preview.disclosures?.map(item => [item.player, item.model, item.billing]), [personal], name + JSON.stringify(preview));
+      db.prepare('DELETE FROM connector_runs WHERE id = ?').run(preview.plan_id);
+    }
+    const plan = await call('plan_run', { ...options, task: 'Start a planned pond', players: ['claude fable'] });
+    assert.deepEqual(await played(await call('start_run', { plan_id: plan.plan_id, wait_seconds: 0 })), personal);
+    const consult = await call('consult', { ...started, player: 'claude-fable-5-2', question: 'Which one?' });
+    assert.deepEqual(await played(consult), personal);
+    for (const player of ['fable', 'claude fable', 'claude@second:fable']) {
+      assert.equal((await call('get_run_result', { run_id: consult.run_id, player })).error, undefined, player);
+    }
+    // Another version is another model, and the paid player is reached only by its full name.
+    before = runs();
+    assert.match((await call('plan_run', { ...options, task: 'Old pond', players: ['fable 5.1'] })).error, /is not a player name spar knows/);
+    assert.match((await call('run', { ...started, task: 'Paid pond', players: [paid] })).error,
+      budgeted ? /budget has \$5\.0786898 left, less than the \$5\.12 .*name claude@second:claude-fable-5-2 \(or fable\)/
+        : /has no budget set\. .*name claude@second:claude-fable-5-2 \(or fable\)/);
+    if (!budgeted) console.log('left out here: the paid player\'s refusal naming the balance left, because this system has no Claude API budget');
+    // A name that fixes its account never moves to another one.
+    readings({ claude: 20, 'claude@second': 100 });
+    const fixed = await call('run', { ...started, task: 'Fixed pond', players: ['claude@second:fable'] });
+    assert.match(fixed.error, /^claude@second has no room for Fable\. claude@second: Fable week 100% used, resets .*anthropic:claude-fable-5-2/);
+    assert.match((await call('run', { ...started, task: 'Gone pond', players: ['claude@gone:fable'] })).error, /^claude@gone is not set up on this computer/);
+    assert.deepEqual(runs(), before);
+    // Another run holds the account with the most room: the free one plays, and the listing names it.
+    readings({ claude: 50, 'claude@second': 10 });
+    const { playerKey } = require('../../lib/hub/run-leases');
+    const { player } = require('../../lib/players');
+    const hold = id => db.prepare("INSERT INTO connector_run_leases VALUES ('held-pond', ?, ?, ?, NULL)").run(playerKey(player(id)),
+      JSON.stringify({ ...startMatch({ players: [id], files: [], models: {}, efforts: {} }, 'Held pond', false), label: 'Phone' }), Date.now());
+    const means = async () => (await call('list_players', { project, limit: 100 })).fable.means;
+    assert.equal(await means(), 'claude@second:claude-fable-5-2');
+    hold('claude@second');
+    assert.equal(await means(), 'claude:claude-fable-5-2');
+    assert.deepEqual(await played(await call('run', { ...started, task: 'Free pond', players: ['fable'] })), ['claude', 'claude-fable-5-2', 'subscription']);
+    hold('claude');
+    // Every account with room is busy: no name to run now, and the reason, for a phone and on this computer.
+    const desk = require('../../lib/hub/mcp-tools').createTools(db, { id: account, provider: 'local' }, { local: true, connector: { authorize: () => true } });
+    for (const list of [await call('list_players', { project, limit: 100 }), await desk.get('spar_list_players').run({ project, limit: 100 })]) {
+      assert.equal(list.fable.means, null);
+      assert.equal(list.fable.note, 'Every Claude subscription with room for Fable is busy with another run and will be free again when that run ends.');
+      assert.ok(list.items.every(item => !item.aliases?.includes('fable')), 'a busy account carries no name to run now');
+    }
+    db.exec("DELETE FROM connector_run_leases WHERE run_id = 'held-pond'");
+    // A pause lets nothing start, so no name is offered.
+    db.exec("INSERT INTO connector_run_settings VALUES ('paused')");
+    const pausedList = await call('list_players', { project, limit: 100 });
+    db.exec("DELETE FROM connector_run_settings WHERE key = 'paused'");
+    assert.equal(pausedList.fable.means, null);
+    assert.ok(pausedList.items.every(item => !item.aliases?.includes('fable')));
+    // A seat that moves at the model check is listed as an active match with the account that plays.
+    const { activeMatches } = require('../../lib/active');
+    const answers = agents.AGENTS.claude.play, checks = recipes.checkModel;
+    const seen = [];
+    agents.AGENTS.claude.play = function (...args) { seen.push(activeMatches().map(match => match.players)); return answers.apply(this, args); };
+    recipes.checkModel = async (agent, model) => {
+      if (agent.id !== 'claude') return model;
+      seen.push(activeMatches().map(match => match.players));
+      throw Object.assign(new Error('Claude is rate limited.'), { modelRefusal: 'Claude is rate limited.', runFailure: 'usage_limit' });
+    };
+    readings({ claude: 10, 'claude@second': 50 });
+    assert.deepEqual(await played(await call('run', { ...started, task: 'Moved pond', players: ['fable'] })), personal);
+    assert.deepEqual(seen, [[['claude']], [['claude@second']]]);
+    agents.AGENTS.claude.play = answers;
+    recipes.checkModel = checks;
+    readings({ claude: 50, 'claude@second': 10 });
+    // The stop switch lets nothing start either.
+    const stop = path.join(root, '.spar', 'STOP');
+    fs.writeFileSync(stop, JSON.stringify({ when: new Date().toISOString(), reason: 'fixture' }), { mode: 0o600 });
+    for (const list of [await call('list_players', { project, limit: 100 }), await desk.get('spar_list_players').run({ project, limit: 100 })]) {
+      assert.deepEqual([list.stopped, list.fable.means], [true, null]);
+      assert.equal(list.fable.note, 'spar is stopped, so nothing can start. The owner can resume it with spar stop --clear.');
+      assert.ok(list.items.every(item => !item.aliases?.includes('fable')), 'a stopped spar offers no name to run now');
+    }
+    fs.rmSync(stop);
+    assert.equal(await means(), 'claude@second:claude-fable-5-2');
+    // Managed settings in the folder of the account with the most room: no run may play there, so the next one does.
+    const policy = path.join(root, '.claude', 'remote-settings.json');
+    fs.mkdirSync(path.dirname(policy), { recursive: true });
+    fs.writeFileSync(policy, '{"sandbox":false}');
+    readings({ claude: 10, 'claude@second': 50 });
+    const ruled = await call('list_players', { project, limit: 100 });
+    assert.equal(ruled.fable.means, 'claude@second:claude-fable-5-2');
+    assert.deepEqual(ruled.items.filter(item => item.aliases?.includes('fable')).map(item => item.id), ['claude@second']);
+    assert.match(ruled.items.find(item => item.id === 'claude').fable.reason, /organisation manages Claude Code/);
+    const besides = await call('run', { ...started, task: 'Ruled pond', players: ['fable'] });
+    assert.deepEqual(JSON.parse(db.prepare('SELECT plan FROM connector_runs WHERE id = ?').get(besides.run_id).plan).players, ['claude@second']);
+    assert.deepEqual(await played(besides), personal);
+    readings({ claude: 10, 'claude@second': 100 });
+    assert.match((await call('run', { ...started, task: 'Only ruled pond', players: ['fable'] })).error,
+      /^No Claude subscription has room for Fable\. claude: your organisation manages Claude Code for it; claude@second: Fable week 100% used/);
+    fs.rmSync(policy);
+    // A stored five-hour limit is no room, whether or not Claude would bill the next turn.
+    const soon = Math.floor(Date.now() / 1000) + 3600;
+    for (const overageStatus of ['allowed', 'rejected']) {
+      readings({ claude: 50, 'claude@second': 10 });
+      withAccounts(() => {
+        claudeAccount('claude@second', signIn('claude@second'));
+        createUsage({ home: root }).observe('claude@second', { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', overageStatus,
+          rateLimitType: 'five_hour', resetsAt: soon, unifiedWindows: { five_hour: { utilization: 1, resetsAt: soon, status: 'rejected' } } } });
+      });
+      assert.equal(await means(), 'claude:claude-fable-5-2', overageStatus);
+      assert.deepEqual(await played(await call('run', { ...started, task: 'Short pond', players: ['fable'] })), ['claude', 'claude-fable-5-2', 'subscription']);
+      assert.match((await call('run', { ...started, task: 'Shorter pond', players: ['claude@second:fable'] })).error, /^claude@second has no room for Fable\. .*resets /);
+    }
+    // One account whose record of paid extra usage is damaged is left out alone. The list still answers.
+    const usageFile = path.join(root, '.spar', 'usage.json'), overageFile = path.join(root, '.spar', 'overage.json');
+    readings({ claude: 50, 'claude@second': 10 });
+    const saved = JSON.parse(fs.readFileSync(usageFile, 'utf8'));
+    const { read_at, account: plan_, accountId } = saved['claude@second'].latest;
+    Object.assign(saved['claude@second'], { allow_overage: true, overage_account: accountId,
+      blocks: { five_hour: { reset: soon, read_at, account: plan_, accountId } } });
+    fs.writeFileSync(usageFile, JSON.stringify(saved), { mode: 0o600 });
+    fs.writeFileSync(overageFile, JSON.stringify({ [accountId]: { limit: 'much' } }), { mode: 0o600 });
+    const partly = await call('list_players', { project, limit: 100 });
+    assert.equal(partly.fable?.means, 'claude:claude-fable-5-2', JSON.stringify(partly));
+    assert.equal(partly.items.find(item => item.id === 'claude@second').available, false);
+    assert.deepEqual(await played(await call('run', { ...started, task: 'Whole pond', players: ['fable'] })), ['claude', 'claude-fable-5-2', 'subscription']);
+    fs.rmSync(overageFile);
+    // The owner's weekly stop is about the general week. Fable's own week has room until it is used up.
+    readings({ claude: 95 });
+    signedOut.add('claude@second');
+    assert.deepEqual(await played(await call('run', { ...started, task: 'Late pond', players: ['fable'] })), ['claude', 'claude-fable-5-2', 'subscription']);
+    signedOut.clear();
+    readings({ claude: 10, 'claude@second': 10 }, 85);
+    assert.match((await call('run', { ...started, task: 'Full pond', players: ['fable'] })).error, /claude: week 85% used \(spar stops at 80%\), resets /);
+    nothingBooked();
+    const tools = (await remote({ jsonrpc: '2.0', id: ++next, method: 'tools/list' })).body.result.tools;
+    assert.doesNotMatch(JSON.stringify(tools), /Fable on the Claude API budget/);
+    console.log('every spelling of fable means the subscription in spar_run, spar_plan_run, spar_start_run and spar_consult, and a named account stays the only one');
+  } finally {
+    Object.assign(agents.AGENTS.claude, { signedIn: stubs.signedIn, play: stubs.play });
+    recipes.checkModel = stubs.checkModel;
+    Object.assign(anthropic, { hasKey: stubs.hasKey, makePlayer: stubs.makePlayer });
+    fs.rmSync(path.join(root, '.spar', 'usage.json'), { force: true });
+    fs.rmSync(legacyPaths().file, { force: true });
+    fs.rmSync(path.join(root, '.spar', 'profiles'), { recursive: true, force: true });
+  }
+}
+
 (async () => {
   const db = openHub(path.join(root, 'hub'));
   try {
@@ -134,7 +391,8 @@ const text = reply => {
 
     // (a) Plain names, in any case, become real ids. Profiles are kept.
     assert.deepEqual(['ChatGPT', ' ChatGPT ', 'gpt', 'OPENAI', 'Google', 'anthropic', 'Fable', 'chatgpt@work', 'Claude', 'claude@second', 'mystery']
-      .map(runPlayers.realPlayer), ['codex', 'codex', 'codex', 'codex', 'gemini', 'claude', 'anthropic:claude-fable-5-2', 'codex@work', 'claude', 'claude@second', 'mystery']);
+      // "fable" stays as given here: it depends on sign-in and room, and never stands for the paid player.
+      .map(runPlayers.realPlayer), ['codex', 'codex', 'codex', 'codex', 'gemini', 'claude', 'Fable', 'codex@work', 'claude', 'claude@second', 'mystery']);
     let refused = text(await rpc(call, 'consult', { player: 'ChatGPT', question: 'One question' }));
     assert.match(refused.error, /^ChatGPT \(Codex\) is unavailable for connector runs\. /);
     assert.match(refused.error, new RegExp(`Players that work right now: [^.]*${api.replace(/[/.]/g, '\\$&')}`));
@@ -144,7 +402,7 @@ const text = reply => {
     refused = text(await rpc(call, 'consult', { player: 'openrouter:other/model', question: 'One question' }));
     assert.match(refused.error, /^openrouter:other\/model is not allowed in connector runs\. The owner can allow it with: spar runs enable-api /);
     refused = text(await rpc(call, 'consult', { player: 'fable', question: 'One question' }));
-    assert.match(refused.error, /^Claude Fable 5\.2 on the Claude API budget is unavailable: No Claude API key is set up\. Run spar keys add anthropic <alias>.*Players that work right now: /);
+    assert.match(refused.error, /^No Claude subscription has room for Fable\. claude: .*The paid player anthropic:claude-fable-5-2 \(Claude API budget\) plays only when you name it in full\./s);
     lockdown = false;
     const cold = text(await rpc(call, 'consult', { player: 'Google', question: 'One question', recall: false }, { accept: 'application/json' }));
     assert.equal(cold.status, 'error', JSON.stringify(cold));
@@ -158,12 +416,42 @@ const text = reply => {
     // Not signed in, from the last sign-in check: the listing checks Gemini, which says no.
     const listed = text(await rpc(call, 'list_players', {}));
     assert.deepEqual(listed.items.find(item => item.id === 'codex').aliases, ['chatgpt', 'gpt', 'openai']);
-    assert.deepEqual(listed.items.find(item => item.id === 'anthropic:claude-fable-5-2').aliases, ['fable']);
+    assert.equal(listed.items.find(item => item.id === 'anthropic:claude-fable-5-2').aliases, undefined);
+    assert.equal(listed.items.find(item => item.id === 'claude').fable.model, 'claude-fable-5-2');
+    assert.equal(listed.fable.means, 'claude:claude-fable-5-2');
     assert.match(listed.player_names, /chatgpt, gpt or openai for codex, google for gemini/);
     for (let tries = 0; tries < 100; tries++) {
       if (text(await rpc(call, 'list_players', {})).items.find(item => item.id === 'gemini').signed_in === false) break;
       await delay(20);
     }
+    // A fresh saved reading makes spar check Claude on every listing. A check that hangs does not hold the
+    // answer, and one that gives no result or fails keeps the last known state, in the note only.
+    const signedInStub = agents.AGENTS.claude.signedIn;
+    const reading = structuredClone(require('../fixtures/player-usage.json').claude);
+    const later = Math.floor(Date.now() / 1000) + 3600;
+    Object.assign(reading.rate_limit_info, { status: 'allowed', isUsingOverage: false, resetsAt: later });
+    reading.rate_limit_info.unifiedWindows.seven_day = { utilization: 0.1, resetsAt: later, status: 'allowed' };
+    await signedInStub();
+    require('../../lib/usage').createUsage({ home: root }).observe('claude', reading);
+    const claudeNow = async () => text(await rpc(call, 'list_players', {})).items.find(item => item.id === 'claude');
+    assert.equal((await claudeNow()).signed_in, true);
+    agents.AGENTS.claude.signedIn = () => new Promise(() => {});
+    const limit = new AbortController();
+    const hung = await Promise.race([claudeNow(), delay(8000, null, { signal: limit.signal })]);
+    limit.abort();
+    assert.ok(hung, 'a hanging sign-in check must not hold the listing');
+    assert.equal(hung.signed_in, true);
+    assert.equal(hung.signed_in_note, 'Sign-in check still running. This is the last known result.');
+    for (const check of [async () => null, async () => { throw new Error('Check failed in this test.'); }]) {
+      agents.AGENTS.claude.signedIn = check;
+      const unsure = await claudeNow();
+      assert.equal(unsure.signed_in, null);
+      assert.equal(unsure.signed_in_note, 'Sign-in check ended without a result. The last result was: signed in.');
+    }
+    agents.AGENTS.claude.signedIn = signedInStub;
+    const checked = await claudeNow();
+    assert.deepEqual([checked.signed_in, checked.signed_in_note], [true, undefined]);
+    fs.unlinkSync(path.join(root, '.spar', 'usage.json'));
     // At the usage limit: Claude is refused with its usage reason and left out of the working names.
     const usageEvent = structuredClone(require('../fixtures/player-usage.json').claude);
     const reset = Math.floor(Date.now() / 1000) + 3600;
@@ -188,8 +476,9 @@ const text = reply => {
     assert.equal(planned.closer, 'codex');
     assert.ok(planned.notices.includes('Player names: ChatGPT means codex.'), JSON.stringify(planned.notices));
     assert.deepEqual(JSON.parse(db.prepare('SELECT plan FROM connector_runs WHERE id = ?').get(planned.plan_id).plan).players, ['codex', 'claude']);
-    lockdown = true;
     console.log('connector run tools accept plain player names in any case, store the real id, and every player refusal says why and lists the names that work');
+    await fableChecks(db, account, chats);
+    lockdown = true;
 
     // (b) A player that spoke twice keeps both turns in the result, in order, each paged on its own.
     const stamp = new Date().toISOString();

@@ -211,6 +211,14 @@ function desktop(args, env) {
     selected.close();
     ok('the remote server keeps the owner selection, local-only and held rules apart');
 
+    // A connection that may read no project gets the reason with its empty list, through the bridge and the child.
+    const stranger = addAccount(db, 'remote', 'New phone');
+    const bare = await phoneServer(db, stranger).tool('search_history', query);
+    assert.deepEqual([bare.items, bare.hint], [[], require('../lib/hub/search').noProjectHint], JSON.stringify(bare));
+    const reading = await phoneServer(db, phone).tool('search_history', { query: 'nothingatall' });
+    assert.deepEqual([reading.items, reading.hint], [[], undefined], JSON.stringify(reading));
+    ok('a remote search of a connection that may read no project says so');
+
     // The remote server answers everything else while a search is stuck in one SQLite statement.
     const phoneView = phoneServer(db, phone);
     process.env.SPAR_TEST_GATE = gate;

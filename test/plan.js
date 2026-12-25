@@ -655,7 +655,9 @@ module.exports = function checkPlan(ok, run) {
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-fable-'));
   try {
     const preload = path.join(fixture, 'budget.cjs');
-    fs.writeFileSync(preload, `require(${JSON.stringify(require.resolve('../lib/hub/run-players'))}).budgetStatus = () => ({ ok: true });`);
+    // A subscription with room changes no automatic pick: the paid player is still quoted.
+    fs.writeFileSync(preload, `require(${JSON.stringify(require.resolve('../lib/hub/run-players'))}).budgetStatus = () => ({ ok: true });` +
+      `require(${JSON.stringify(require.resolve('../lib/hub/subscription-fable'))}).choose = () => 'claude';`);
     const env = { NODE_OPTIONS: '--require ' + JSON.stringify(preload), FAKE_REPLY: JSON.stringify([piece('Review', 'review')]) };
     const line = 'skipped: anthropic:claude-fable-5-2, paid API player; name it to use it (about $5.12 per turn)';
     const match = run(['--auto', '--no-web', '--turns', '2', 'Review this'], { pass: 2, env });
@@ -665,6 +667,7 @@ module.exports = function checkPlan(ok, run) {
     const data = JSON.parse(json.stdout);
     assert.deepEqual([match.stderr, preview.stdout, data.notices.join('\n')].map(text => text.split(line).length - 1), [1, 1, 1]);
     assert.ok(!data.players.includes('anthropic:claude-fable-5-2'));
+    assert.equal(data.models?.claude, undefined);
   } finally { fs.rmSync(fixture, { recursive: true, force: true }); }
   ok('automatic matches and plans quote a paid Fable turn without seating it');
   const offlinePlan = run(['plan', '--json', '--no-web', '--prefer', 'writing=gemini', 'write'],

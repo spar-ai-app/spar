@@ -284,6 +284,70 @@ test('managed Claude settings are refused, also with --allow-managed-claude', ()
   }
 });
 
+// Two Claude accounts, neither read yet, so the default one comes first. ruled: the one whose folder has a policy.
+async function twoAccounts(ruled, use) {
+  const profiles = path.join(home, '.spar', 'profiles');
+  const folders = { claude: process.env.CLAUDE_CONFIG_DIR, 'claude@second': path.join(profiles, 'claude-second') };
+  for (const folder of [profiles, folders['claude@second']]) require('./private-folder')(folder);
+  fs.mkdirSync(folders.claude, { recursive: true });
+  const policy = ruled && path.join(folders[ruled], 'remote-settings.json');
+  if (policy) fs.writeFileSync(policy, '{"sandbox":false}');
+  try { await use({ FAKE_CLAUDE_ORG: 'work-lake', FAKE_SECOND_ORG: 'home-lake' }); }
+  finally {
+    if (policy) fs.rmSync(policy, { force: true });
+    fs.rmSync(profiles, { recursive: true, force: true });
+    fs.rmSync(path.join(home, '.spar', 'usage.json'), { force: true });
+  }
+}
+
+test('the terminal: "fable" with no tools passes over an account with managed settings', async () => {
+  await twoAccounts('claude', env => {
+    for (const args of [['--solo', 'fable'], ...(windows ? [] : [['--auto', '--turns', '2', '--left', 'fable', '--right', 'codex']])]) {
+      const result = run([...args, '--no-tools', 'Name a tree'], { env });
+      assert.equal(result.status, 0, args.join(' ') + result.out);
+      assert.match(result.stderr, /claude@second model claude-fable-5-2\./, args.join(' '));
+      assert.doesNotMatch(result.stderr, /  claude model claude-fable-5-2\./, args.join(' '));
+    }
+  });
+  await twoAccounts('claude@second', env => {
+    const named = run(['--solo', 'claude@second:fable', '--no-tools', 'Name a tree'], { env });
+    assert.equal(named.status, 42, named.out);
+    assert.match(named.stderr, /claude@second has no room for Fable\. claude@second: .*managed Claude settings.*anthropic:claude-fable-5-2/);
+    assert.equal(turns(named.dir).length, 0);
+  });
+});
+
+test('the terminal: a lock refused after the choice moves "fable" on, and refuses a named account', async () => {
+  // Stands in for a policy that arrives between the choice of the account and the checks of the seats.
+  const late = path.join(root, 'late-policy.cjs');
+  fs.writeFileSync(late, `const recipes = require(${JSON.stringify(require.resolve('../lib/connector-recipes'))}), { noToolsRefusal } = recipes; let seen = 0;
+    recipes.noToolsRefusal = (agent, top) => agent.id === process.env.LATE_POLICY && ++seen > 1
+      ? 'Claude cannot be held to no tools under managed Claude settings.' : noToolsRefusal(agent, top);`);
+  await twoAccounts(null, env => {
+    const hooked = { ...env, NODE_OPTIONS: '--require ' + JSON.stringify(late) };
+    const moved = run(['--solo', 'fable', '--no-tools', 'Name a tree'], { env: { ...hooked, LATE_POLICY: 'claude' } });
+    assert.equal(moved.status, 0, moved.out);
+    assert.match(moved.stderr, /claude could not play Fable\. claude@second plays it instead, on your Claude subscription\./);
+    const named = run(['--solo', 'claude@second:fable', '--no-tools', 'Name a tree'], { env: { ...hooked, LATE_POLICY: 'claude@second' } });
+    assert.equal(named.status, 42, named.out);
+    assert.match(named.stderr, /claude@second cannot play Fable now\. claude@second: Claude cannot be held to no tools/);
+    assert.equal(turns(named.dir).length, 0);
+  });
+});
+
+test('the connector: "fable" with tools: false passes over an account with managed settings', needsHub, () =>
+  twoAccounts('claude', env => connector(env, async ({ tool, project, record: read }) => {
+    for (const [name, args] of [['consult', { player: 'fable', question: 'Name a tree' }], ['run', { players: ['fable'], task: 'Name a bush' }]]) {
+      const started = await tool(name, { project, ...args, tools: false, wait_seconds: 30, progress: false });
+      assert.ok(started.run_id, name + JSON.stringify(started));
+      const record = read(started.run_id);
+      assert.deepEqual([record.no_tools, record.players.map(entry => [entry.id, entry.requested_model])],
+        [true, [['claude@second', 'claude-fable-5-2']]], name);
+    }
+    assert.match((await tool('consult', { project, player: 'claude:claude-fable-5-2', question: 'Name a tree', tools: false })).error,
+      /managed Claude settings/, 'a full name means exactly that player');
+  })));
+
 test('a player spar has no locked launch for is refused', () => {
   const { noToolsRefusal } = require('../lib/connector-recipes');
   for (const id of ['grok', 'grok:grok-demo']) {
