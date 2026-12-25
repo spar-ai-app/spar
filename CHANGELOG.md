@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New: `spar mailbox` lets the chats of different projects leave each other small messages in the hub. A chat proves its role with a key file or its connected account, a message stays until its receiver confirms it, and it never starts anything.
 - `fable` now means Claude Fable 5.2 on your Claude subscription, in chat apps and in the terminal, on the account with more room. With no room spar says so, with each reset time, and never switches to the paid API player on its own. Name `anthropic:claude-fable-5-2` in full to pay for it. Automatic picks are unchanged. `spar runs always-player` now refuses the plain name and takes the paid player only by its full name. `spar_list_players` shows each Claude account's Fable week.
 - An empty history search or run list now says when the connection may read no project, and `spar_list_runs` shows the runs the connection started.
 - `spar hub sync join` and `pair` now wait up to 30 minutes for each Dropbox file instead of 5, say which file they wait for, and `pair` refuses an expired request at once. Keys pressed before the fingerprint prompt no longer answer it, and an empty answer asks again. Update spar on both devices.

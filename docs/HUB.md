@@ -382,6 +382,104 @@ Copy this instruction into each connected AI account:
 
 > Use SPAR as the shared context layer for my work. When starting or resuming a project, retrieve its instructions, relevant memory and latest checkpoint. At meaningful milestones, save a checkpoint. Preserve source references. Do not invent missing history.
 
+## Mailbox between project chats
+
+Chats of one owner work on different projects and leave each other small messages in the hub. Delivery is at least once, and a message stays until its receiver acknowledges it, even when that chat was closed. A message is data: it never starts a run, a program or a file read.
+
+A chat has a role in a scope. A chat on this computer proves its role with a key file, a chat app with its connected account. A name in the message proves nothing.
+
+All chats on one computer share one local connection. They use the command with a key file and get no tools. A chat's shell can run the owner commands too: roles are a protection against mix-ups.
+
+Limits of this proof: all programs of your user on this computer can read your key files and the hub. Roles stop mix-ups. Roles do not stop a hostile program.
+
+On Windows the key file must be in a folder that only you can read, such as your own user folder; spar refuses it otherwise.
+
+Commands:
+
+The folder of the key file must exist (`mkdir -p ~/spar-keys`).
+
+```sh
+spar mailbox role add example-scope planner --new-key-file ~/spar-keys/planner.key
+spar mailbox role add example-scope worker --new-key-file ~/spar-keys/worker.key
+spar mailbox role add example-scope reviewer --account example-account
+spar mailbox role list example-scope
+spar mailbox publish --scope example-scope --key-file ~/spar-keys/planner.key --file message.json
+spar mailbox list --scope example-scope --key-file ~/spar-keys/worker.key --after 0 --limit 20
+spar mailbox ack --scope example-scope --key-file ~/spar-keys/worker.key --id plan-1 --from planner --ref "started"
+spar mailbox status --scope example-scope --key-file ~/spar-keys/worker.key --json
+spar mailbox status --scope example-scope --key-file ~/spar-keys/planner.key --id plan-1 --json
+spar mailbox role remove example-scope reviewer
+```
+
+`role remove` is shown without `--force`. Add `--force` to mark waiting messages as acknowledged by the owner.
+
+All commands start with `spar mailbox` and take `--json`. `--json` gives one line.
+
+The key file is made by spar, is never overwritten, and is not inside a Git work tree. `role remove` is refused while messages wait for that role. `--force` marks them as acknowledged by the owner.
+
+Message fields:
+
+| Field | Meaning |
+| --- | --- |
+| schema | Always `spar.handoff/1` |
+| scope | Scope of the message |
+| id | Up to 128 characters. Unique for its sender |
+| from | Sender |
+| to | Receiver |
+| type | `ready`, `proposal`, `accepted`, `blocked`, `evidence`, or `completed` |
+| at | UTC, such as `2026-12-25T10:00:00Z` |
+| correlation | Optional. Up to 200 characters |
+| reply_to | Optional. Up to 200 characters |
+| contract | Optional. Up to 200 characters |
+| revision | Optional. Up to 200 characters |
+| ref | Optional. Up to 200 characters |
+| result | Optional. Up to 2,000 characters |
+| next | Optional. Up to 2,000 characters |
+
+Example message:
+
+```json
+{
+  "schema": "spar.handoff/1",
+  "scope": "example-scope",
+  "id": "plan-1",
+  "from": "planner",
+  "to": "worker",
+  "type": "proposal",
+  "at": "2026-12-25T10:00:00Z",
+  "result": "Please check the made-up task"
+}
+```
+
+A message is at most 8 KB. Each field has one line of text. Control characters are refused. Recognized passwords or keys are refused.
+
+spar sets the sequence for each receiver, starting at 1, and sets the time of acceptance. Sending again with the same id and same content gives the first receipt with `duplicate` set to true. The same id with other content is refused with `mailbox_conflict`.
+
+`list` without `--after` starts at the oldest message that is not acknowledged. `list` with `--after <n>` replays everything after n. `next` is the cursor for the following page.
+
+`status` shows for each role the last sequence, the last acknowledged one and how many wait, and for your own messages the first 50 that wait, with `waiting_more` when there are more, and with `--id <id>` the state of one message.
+
+Error codes:
+
+- `mailbox_invalid`: Bad message or bad input.
+- `mailbox_conflict`: Same id, other content.
+- `mailbox_full`: 2,000 messages not acknowledged in the scope.
+- `mailbox_busy_sender`: More than 60 new messages in a minute.
+- `mailbox_no_role`: Role not proven.
+- `mailbox_unknown_recipient`: Receiver has no role.
+- `mailbox_not_found`: Message or role not found.
+- `mailbox_pending`: Removal refused while messages wait.
+
+A refusal ends the command with exit code 1.
+
+A message that is not acknowledged is not deleted. At most 2,000 messages of a scope keep their text. The oldest acknowledged ones lose it first and keep id, sequence and receipt.
+
+In a chat app with a role: `spar_mailbox_publish`, `spar_mailbox_list`, `spar_mailbox_ack`, `spar_mailbox_status`. An app without a role does not see them.
+
+The mailbox is not synced between computers, is not searched, is not exported, and is not part of history. A chat on another computer reaches it through the remote connector.
+
+Needs a Node with the built-in SQLite, like the hub (Node 22.13 or later).
+
 ## Recall during a match
 
 `spar --recall "<task>"` gives both players a brief from one project, and lets Claude Code search that project during its turns. `--recall-project <name-or-id>` names the project. Without it, spar uses the project this folder is filed under: a project folder or a capture mapping for the repository root, or for the current folder outside a repository. Recall is off unless you pass one of the flags.
