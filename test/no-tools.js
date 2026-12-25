@@ -141,14 +141,19 @@ test('a second turn and swapped players stay locked and never resume', launches,
 });
 
 test('a later turn of one player is a fresh locked turn with its question in the text', () => {
-  const result = run(['--no-tools', '--auto', '--turns', '3', 'Name a tree']);
+  // Codex cannot start on Windows, so two Claude models play there.
+  const options = ['--no-tools', '--auto', '--turns', '3',
+    ...(windows ? ['--left', 'claude:opus', '--right', 'claude:haiku'] : []), 'Name a tree'];
+  const result = run(options);
   assert.equal(result.status, 0, result.out);
   for (const args of turns(result.dir)) {
     assert.ok(!args.includes?.('--resume') && !args.includes?.('resume'), JSON.stringify(args));
   }
-  assert.equal(argsOf(result.dir, 'claude').length, 2);
+  // A named model is checked before the match. Only a turn has a persona.
+  const claude = argsOf(result.dir, 'claude').filter(args => args.includes('--system-prompt'));
+  assert.equal(claude.length, windows ? 3 : 2);
   // History goes in as text: the third prompt holds the words of turns 1 and 2.
-  const asked = run(['--no-tools', '--auto', '--turns', '3', 'Name a tree'], { env: { FAKE_WORDS: '1' } });
+  const asked = run(options, { env: { FAKE_WORDS: '1' } });
   assert.equal(asked.status, 0, asked.out);
   const third = fs.readFileSync(path.join(asked.dir, 'prompt-3.md'), 'utf8');
   assert.match(third, /words-of-turn-1/);
