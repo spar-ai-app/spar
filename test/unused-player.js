@@ -30,6 +30,7 @@ module.exports = async function testUnusedPlayer(ok, run, { sqlite, code, claude
   const start = (args, extra = {}, options = {}) => run(args, { ...options, env: { ...env, ...extra } });
   try {
     fs.mkdirSync(env.CODEX_HOME, { recursive: true });
+    require('./private-folder')(path.join(home, '.spar'));
     unused(ok, start, home);
     if (code) unusedCode(ok, start, work);
     planner(ok, start);
@@ -39,7 +40,7 @@ module.exports = async function testUnusedPlayer(ok, run, { sqlite, code, claude
     caller(ok, start);
     await require('./output-watch')(ok, work);
     await closed(ok, start, { env, claudeConfig, work });
-    if (process.platform !== 'win32') await ended(ok, { env, claudeConfig, work, sqlite });
+    await ended(ok, { env, claudeConfig, work, sqlite });
   } finally {
     for (const dir of [home, work]) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   }
@@ -319,8 +320,8 @@ function alone(ok, start, { home, work, sqlite }) {
   const model = start(['--solo', 'claude:blue-model', 'Name a boat'], reply);
   assert.equal(model.status, 0, model.stderr);
   assert.match(model.log, /blue-model/);
-  if (process.platform === 'darwin') {
-    fs.mkdirSync(path.join(home, '.spar', 'profiles', 'claude-work'), { recursive: true, mode: 0o700 });
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    for (const name of ['profiles', 'profiles/claude-work']) require('./private-folder')(path.join(home, '.spar', name));
     const account = start(['--solo', 'claude@work', 'Name a boat'], reply);
     assert.equal(account.status, 0, account.stderr);
     assert.equal(account.stdout, 'Blue lake\n');
@@ -552,10 +553,18 @@ function streaming(ok, start, sqlite, dir) {
     assert.equal(router.status, reason === 'stop' ? 0 : 43, reason);
     if (router.status) assert.match(router.stderr, /not complete/);
   }
-  // Linux by a stand-in: the same turn with another platform name.
-  const linux = start(args, { ...live(events), SOLO_PLATFORM: 'linux', NODE_OPTIONS: preload });
-  assert.equal(linux.status, 0, linux.stderr);
-  assert.equal(linux.stdout, good.stdout);
+  // Linux by a stand-in: the same turn with another platform name. Not on Windows: under that name spar looks
+  // for claude without PATHEXT, so it cannot find the .cmd shim that it starts on a real Windows PC.
+  if (process.platform !== 'win32') {
+    const linux = start(args, { ...live(events), SOLO_PLATFORM: 'linux', NODE_OPTIONS: preload });
+    assert.equal(linux.status, 0, linux.stderr);
+    assert.equal(linux.stdout, good.stdout);
+    // Without Python on Linux, the CLI says once on stderr that it cannot watch, and stdout holds the answer only.
+    const blind = start(args, { ...live(events), SOLO_NO_PYTHON: '1', NODE_OPTIONS: preload });
+    assert.equal(blind.status, 0, blind.stderr);
+    assert.equal(blind.stdout, good.stdout);
+    assert.equal(blind.stderr.match(/spar cannot watch stdout here/g)?.length, 1, blind.stderr);
+  }
   ok('--stream appends the answer to stdout, keeps notices on stderr and says when the text is not complete');
 }
 
@@ -665,7 +674,10 @@ async function ended(ok, { env, claudeConfig, work, sqlite }) {
   const events = live([init, says('Half an answer')], { wait: 60_000 });
   const preload = path.join(work, 'marks.js');
   fs.writeFileSync(preload, marks);
-  for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130]]) {
+  // Not on Windows: it has no process groups to signal, and a kill from another process ends spar at once,
+  // so this test cannot deliver the interrupt that a console sends there.
+  const signals = process.platform === 'win32' ? [] : [['SIGTERM', 143], ['SIGINT', 130]];
+  for (const [signal, code] of signals) {
     for (const flags of [[], ['--stream']]) {
       const state = path.join(work, signal + flags.length);
       fs.mkdirSync(state);
@@ -703,7 +715,7 @@ async function ended(ok, { env, claudeConfig, work, sqlite }) {
       } finally { db.close(); }
     }
   }
-  ok('a signal to the whole process group ends the solo player, and nothing is saved as complete');
+  if (signals.length) ok('a signal to the whole process group ends the solo player, and nothing is saved as complete');
 
   // The stop switch, without --stream: nothing was printed yet, and the text comes out once.
   const state = path.join(work, 'stop-switch'), hub = path.join(state, 'hub'), stop = path.join(env.HOME, '.spar', 'STOP');
@@ -732,6 +744,9 @@ async function ended(ok, { env, claudeConfig, work, sqlite }) {
     } finally { db.close(); }
   }
   ok('the stop switch ends a solo player without --stream, and its text is printed once');
+
+  // The rest sends SIGINT from here, which Windows cannot do, as said above.
+  if (process.platform === 'win32') return;
 
   // An interrupt right after an error result, before the player has ended, does not print the error.
   // A long answer on a full pipe is printed whole. The pipe is made non-blocking, as it is on Linux.
@@ -778,31 +793,31 @@ async function closed(ok, start, { env, claudeConfig, work }) {
     assert.match(result.stderr, /output was closed/);
     assert.match(result.stderr, /not complete/);
   }
-  if (process.platform !== 'win32') {
-    const spar = path.join(__dirname, '..', 'bin', 'spar.js');
-    // quiet: one word, then a minute of silence, so no later write can show that the pipe is closed.
-    const quiet = live([init, says('word')], { wait: 60_000 });
-    // A shell gives a real pipe. Node gives its children a socket, which behaves differently.
-    const piped = '{ "$NODE" "$SPAR" --no-history --solo claude --stream "Name a boat"; echo $? > status; } | head -c 1';
-    for (const [name, events, shell] of [['talking', long], ['quiet', quiet], ['quiet-pipe', quiet, true]]) {
-      const state = path.join(work, name);
-      fs.mkdirSync(state);
-      const [file, argv] = shell ? ['/bin/sh', ['-c', piped]] : [process.execPath, [spar, '--no-history', ...args]];
-      const child = spawn(file, argv, { cwd: state, stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000,
-        env: { ...process.env, ...env, ...events, FAKE_STATE: state, NO_COLOR: '1', SPAR_MANAGED_PATHS: '', CLAUDE_CONFIG_DIR: claudeConfig,
-          NODE: process.execPath, SPAR: spar, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH } });
-      child.stderr.resume();
-      if (shell) child.stdout.resume();
-      else child.stdout.once('data', () => child.stdout.destroy());
-      const status = await new Promise(resolve => child.on('exit', resolve));
-      if (shell) assert.ok(fs.existsSync(path.join(state, 'status')),
-        name + ': spar did not end after the reader of the pipe was gone, so the shell was killed and wrote no status');
-      assert.equal(shell ? Number(fs.readFileSync(path.join(state, 'status'), 'utf8')) : status, 1, name);
-      const pid = Number(fs.readFileSync(path.join(state, 'live-pid'), 'utf8'));
-      const running = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
-      for (let tries = 0; tries < 100 && running(); tries++) await new Promise(resolve => setTimeout(resolve, 50));
-      assert.ok(!running(), name + ': the player is stopped with the pipe');
-    }
+  const spar = path.join(__dirname, '..', 'bin', 'spar.js');
+  // quiet: one word, then a minute of silence, so no later write can show that the pipe is closed.
+  const quiet = live([init, says('word')], { wait: 60_000 });
+  // A shell gives a real pipe. Node gives its children a socket, which behaves differently.
+  const piped = '{ "$NODE" "$SPAR" --no-history --solo claude --stream "Name a boat"; echo $? > status; } | head -c 1';
+  for (const [name, events, shell] of [['talking', long], ['quiet', quiet], ['quiet-pipe', quiet, true]]) {
+    // Windows stops a player only at its next write (README), which a silent player never makes.
+    if (process.platform === 'win32' && events === quiet) continue;
+    const state = path.join(work, name);
+    fs.mkdirSync(state);
+    const [file, argv] = shell ? ['/bin/sh', ['-c', piped]] : [process.execPath, [spar, '--no-history', ...args]];
+    const child = spawn(file, argv, { cwd: state, stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000,
+      env: { ...process.env, ...env, ...events, FAKE_STATE: state, NO_COLOR: '1', SPAR_MANAGED_PATHS: '', CLAUDE_CONFIG_DIR: claudeConfig,
+        NODE: process.execPath, SPAR: spar, PATH: path.join(__dirname, 'fakes', 'bin') + path.delimiter + process.env.PATH } });
+    child.stderr.resume();
+    if (shell) child.stdout.resume();
+    else child.stdout.once('data', () => child.stdout.destroy());
+    const status = await new Promise(resolve => child.on('exit', resolve));
+    if (shell) assert.ok(fs.existsSync(path.join(state, 'status')),
+      name + ': spar did not end after the reader of the pipe was gone, so the shell was killed and wrote no status');
+    assert.equal(shell ? Number(fs.readFileSync(path.join(state, 'status'), 'utf8')) : status, 1, name);
+    const pid = Number(fs.readFileSync(path.join(state, 'live-pid'), 'utf8'));
+    const running = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    for (let tries = 0; tries < 100 && running(); tries++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.ok(!running(), name + ': the player is stopped with the pipe');
   }
   ok('a closed pipe stops the solo player, also a silent one on macOS and Linux, and at the next write on Windows');
 }
