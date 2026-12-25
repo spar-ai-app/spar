@@ -47,6 +47,7 @@ const commands = new Map(Object.entries({
   status: { run: () => runs(['status']), alone: true, plain: true, read: [] },
   runs: { run: runs, plain: true, read: ['status'] },
   mcp: { run: args => require('../lib/hub/mcp-front').runFront(args), plain: true },
+  mailbox: { run: args => require('../lib/hub/mailbox-cli').runMailbox(args), plain: true },
   hub: { run: hubCommand, read: ['status'] },
   account: { run: hubCommand, read: ['list'] },
   project: { run: hubCommand },
@@ -121,6 +122,9 @@ const HELP = `
     spar history status                    show held messages and attachments
     spar history release <id> | --source <source> | --account=<account> [--yes]
     spar hub init                           create the local continuity store
+    spar mailbox role add <scope> <role> --new-key-file <path>|--account <label>
+                                            give a project chat a mailbox role
+    spar mailbox publish|list|ack|status    pass small messages between project chats, see docs/HUB.md
     spar account attachments-missing <label> [--limit N] [--after ID] --json
     spar account remove <label>             remove an unused hub account
     spar account list                       list hub account metadata as JSON
