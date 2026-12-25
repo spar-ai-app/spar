@@ -10,7 +10,9 @@ const path = require('node:path');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-pick-'));
 Object.assign(process.env, { HOME: root, USERPROFILE: root, SPAR_TEST_DISABLE_API_KEYCHAIN: '1' });
-const state = { ids: [], noPass: new Set(), signedOut: new Set(), paid: new Set(), budget: false, webBudget: true, checked: [] };
+// fableUsed: each Claude account's Fable week, in percent. Full by default, so the older checks see the
+// paid player and the plain CLI roster.
+const state = { ids: [], noPass: new Set(), signedOut: new Set(), paid: new Set(), budget: false, webBudget: true, checked: [], fableUsed: {} };
 
 const players = require('../../lib/players');
 players.listedPlayerIds = players.playerIds = () => state.ids;
@@ -29,7 +31,8 @@ require('../../lib/agents').connectorRefusal = (name, web) => {
 };
 require('../../lib/run').pinCli = () => '/fake/cli';
 require('../../lib/usage').createUsage = () => ({
-  rank: list => list.filter(id => !state.capped?.includes(id)), refusal: () => undefined, describe: () => 'unknown', overage: id => state.paid.has(id)
+  rank: list => list.filter(id => !state.capped?.includes(id)), refusal: () => undefined, describe: () => 'unknown', overage: id => state.paid.has(id),
+  applicable: id => ({ windows: [{ name: 'seven_day_overage_included', used: state.fableUsed[id] ?? 100 }] })
 });
 const runPlayers = require('../../lib/hub/run-players');
 runPlayers.budgetStatus = () => (state.budget ? { ok: true } : { ok: false, reason: 'No budget.' });
@@ -106,7 +109,7 @@ const { callTool } = require('../../lib/hub/mcp');
     const webReview = await run({ task, web: true });
     assert.deepEqual(webReview.players, ['claude', 'codex']);
     assert.deepEqual(webReview.notices, [gemini, ...apiSkips('API budget unavailable')]);
-    assert.match((await run({ task, web: true, players: ['FaBlE', 'codex'] })).error, /No web budget/);
+    assert.match((await run({ task, web: true, players: [fable, 'codex'] })).error, /No web budget/);
     state.budget = false;
     const noBudget = await run({ task });
     assert.deepEqual(noBudget.players, ['claude', 'codex']);
@@ -124,10 +127,34 @@ const { callTool } = require('../../lib/hub/mcp');
     console.log('spar_run quotes Fable for a review without seating it and uses CLI players for plain tasks or unavailable budgets');
 
     state.budget = true;
-    const alias = await run({ players: ['FaBlE', 'codex'] });
-    assert.deepEqual(alias.players, [fable, 'codex']);
-    assert.ok(alias.notices.includes(`This run is billed to API key anthropic@default on ${os.hostname()}.`));
-    assert.match((await run({ players: ['FABLE', fable] })).error, /distinct players/);
+    // With no subscription room the plain name is refused, with a budget for the paid player too.
+    const full100 = (await run({ players: ['FaBlE', 'codex'] })).error;
+    assert.match(full100, /^No Claude subscription has room for Fable\. claude: Fable week 100% used/);
+    assert.ok(full100.includes(`The paid player ${fable} (Claude API budget) plays only when you name it in full.`), full100);
+    const paidNamed = await run({ players: [fable, 'codex'] });
+    assert.deepEqual(paidNamed.players, [fable, 'codex']);
+    assert.ok(paidNamed.notices.includes(`This run is billed to API key anthropic@default on ${os.hostname()}.`));
+
+    // With room, "fable" is the subscription: the account with more room, and the default one on a tie.
+    state.ids = ['claude', 'claude@work', 'codex', 'gemini'];
+    state.fableUsed = { claude: 50, 'claude@work': 10 };
+    const roomy = await run({ players: ['FaBlE', 'codex'] });
+    assert.deepEqual(roomy.players, ['claude@work', 'codex']);
+    assert.ok(roomy.notices.includes('fable means claude@work:claude-fable-5-2, on your Claude subscription.'), JSON.stringify(roomy));
+    state.fableUsed = { claude: 10, 'claude@work': 10 };
+    assert.deepEqual((await run({ players: ['fable', 'codex'] })).players, ['claude', 'codex']);
+    // An automatic review takes no subscription Fable: the same seats as without room, and the paid quote.
+    state.fableUsed = { claude: 50, 'claude@work': 10 };
+    const reviewed = await run({ task });
+    assert.deepEqual(reviewed.players, ['claude', 'codex']);
+    assert.ok(reviewed.notices.includes(paidSkip), JSON.stringify(reviewed));
+    assert.equal(JSON.parse(db.prepare('SELECT plan FROM connector_runs').get().plan).models, undefined);
+    // The paid player without budget names the subscription that can play.
+    state.budget = false;
+    assert.match((await run({ players: [fable, 'codex'] })).error, /name claude@work:claude-fable-5-2 \(or fable\)/);
+    state.budget = true;
+    state.fableUsed = {};
+    state.ids = ['claude', 'codex', 'gemini'];
     db.prepare('INSERT INTO connector_run_settings VALUES (?)').run('always-player:' + fable);
     assert.deepEqual((await run({})).players, [fable, 'codex', 'gemini']);
     const explicit = await run({ players: ['codex', 'gemini'] });

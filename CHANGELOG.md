@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `fable` now means Claude Fable 5.2 on your Claude subscription, in chat apps and in the terminal, on the account with more room. With no room spar says so, with each reset time, and never switches to the paid API player on its own. Name `anthropic:claude-fable-5-2` in full to pay for it. Automatic picks are unchanged. `spar runs always-player` now refuses the plain name and takes the paid player only by its full name. `spar_list_players` shows each Claude account's Fable week.
+- An empty history search or run list now says when the connection may read no project, and `spar_list_runs` shows the runs the connection started.
 - A match with web on no longer stops at ChatGPT's turn with "Codex reported no web_search items". Current ChatGPT models can search only through a Codex part that spar keeps off for safety, on every system. ChatGPT now plays that turn without web search and says so. Other players still search.
 - On Windows, `spar runs probe codex` and ChatGPT in runs started from a chat no longer need Developer Mode or admin rights. When Windows refuses the link to your Codex sign-in, spar uses a private copy for that turn, saves a refreshed sign-in and deletes the copy.
 - Ctrl+C during such a turn, also in `spar runs probe codex`, now stops Codex, saves a refreshed sign-in and deletes the private copy.

@@ -193,6 +193,12 @@ players use the default when its auto-pick setting is on. Pass
 `--key anthropic=studio` to choose a key for every unqualified Claude API slot
 in a match. See [Claude API keys](docs/API-KEYS.md) for storage and commands.
 
+The plain name `fable`, in the terminal and in chat apps, means Claude Fable 5.2
+on your Claude subscription, on the account with more room (an account not read
+yet comes after those with a reading). With no room spar refuses and names each
+reset time. It never switches to the paid API player;
+name `anthropic:claude-fable-5-2` in full for that.
+
 The Claude API budget models are Claude Fable 5.2, Claude Opus 5.5, Claude Sonnet 5.5
 (`anthropic:claude-sonnet-5-5`) and Claude Haiku 5.5. Run `spar players list`
 for all model IDs. These players work in terminal chat matches and connector runs.

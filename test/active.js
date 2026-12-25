@@ -216,6 +216,27 @@ module.exports = function checkActive(ok, run) {
   }
   ok('chat continues after an overlap warning, and doctor and players list show active matches');
 
+  const other = registerMatch(['codex']);
+  const moving = registerMatch(['claude', 'codex@work']);
+  try {
+    assert.equal(moving.warning, '1 other match is running.');
+    const mine = () => activeMatches().filter(match => match.players.includes('codex@work'));
+    const [before] = mine();
+    moving.update(['codex', 'codex@work']);
+    assert.deepEqual(mine(), [{ ...before, players: ['codex', 'codex@work'] }]);
+    assert.equal(moving.warning, '1 other match is running and also uses Codex. They share Codex usage limits.');
+    const files = fs.readdirSync(dir);
+    assert.equal(files.length, 2, 'one file for each match and nothing left over');
+    if (process.platform !== 'win32') for (const file of files) assert.equal(fs.statSync(path.join(dir, file)).mode & 0o777, 0o600);
+    moving.release();
+    moving.update(['claude', 'codex@work']);
+    assert.equal(mine().length, 0, 'a match that ended is not listed again');
+  } finally {
+    moving.release();
+    other.release();
+  }
+  ok('a match whose player changes at its start is listed, and warned about, with the player that plays');
+
   const freshHome = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-active-home-'));
   const home = os.homedir;
   let holder;

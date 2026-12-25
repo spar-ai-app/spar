@@ -949,7 +949,10 @@ function db_repair() {
       assert.equal(await session.text(session.tool('spar_save_conversation')), upgradingText);
       session.send('notifications/initialized', {}, null);
       open('pass');
-      await delay(1500);
+      const noticeFrom = performance.now();
+      while (performance.now() - noticeFrom < 1500 || (session.changes() === 0 && performance.now() - noticeFrom < 30000)) await delay(50);
+      assert.notEqual(session.changes(), 0, `no notice arrived within 30 s; stderr: ${session.stderr}`);
+      await delay(500);
       // This account was told two tools it does not get: it is told once, and a call is refused.
       assert.equal(session.changes(), 1, `${prepare === silent ? 'silent' : 'unreadable'}: ${session.stderr}`);
       for (const name of granted) assert.match(await session.text(session.tool(name)), /^Unknown tool\./);

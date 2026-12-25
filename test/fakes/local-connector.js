@@ -305,7 +305,8 @@ async function main() {
       } finally { delete options.hang; }
       note('fast and relay use the local key deadline and show timeout sizes', surface);
       options.reasoning = ['private thought'];
-      options.thinkDelay = 200;
+      // No answer follows the thought, so a limit timer that fires late still ends the attempt.
+      options.hangAfterThought = true;
       try {
         for (const mode of ['fast', 'relay']) {
           const timed = await finish({ task: 'Time the thinking', players: ['qwen', cloud], mode,
@@ -318,7 +319,7 @@ async function main() {
         }
       } finally {
         delete options.reasoning;
-        delete options.thinkDelay;
+        delete options.hangAfterThought;
       }
       note('fast and relay stop thinking without saving reasoning', surface);
       options.length = true;

@@ -618,7 +618,8 @@ check('no-tools', () => {
 
 check('usage', () => {
   require('./usage-now')(ok);
-  return require('./usage')(ok);
+  require('./subscription-fable')(ok);
+  return require('./subscription-fable').terminal(ok, run).then(() => require('./usage')(ok));
 });
 
 check('overage', () => require('./overage')(ok));

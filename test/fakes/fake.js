@@ -55,7 +55,12 @@ const config = who === 'claude' ? process.env.CLAUDE_CONFIG_DIR : process.env.CO
 const statusArgs = who === 'codex' && args[0] === '-c' && args[1].startsWith('cli_auth_credentials_store=') ? args.slice(2) : args;
 const checkingStatus = (statusArgs[0] === 'auth' || statusArgs[0] === 'login') && statusArgs[1] === 'status';
 fs.appendFileSync(path.join(state, 'configs.log'), JSON.stringify([who, checkingStatus ? 'status' : 'play', config]) + '\n');
-const out_ = process.env.FAKE_SIGNED_OUT === who || (config && process.env.FAKE_SIGNED_OUT_CONFIG === config);
+// FAKE_SIGN_OUT_AFTER: a config folder (by name) and how many sign-in checks it passes before it is signed out.
+const [leaving, passes] = process.env.FAKE_SIGN_OUT_AFTER?.split(':') ?? [];
+const left = Boolean(leaving) && path.basename(config || '') === leaving &&
+  fs.readFileSync(path.join(state, 'configs.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    .filter(([name, kind, folder]) => name === who && kind === 'status' && folder === config).length > Number(passes);
+const out_ = left || process.env.FAKE_SIGNED_OUT === who || (config && process.env.FAKE_SIGNED_OUT_CONFIG === config);
 if (checkingStatus) {
   fs.appendFileSync(path.join(state, 'status.log'), `${who} ${process.cwd()}\n`);
   // Arm after preflight checks have read the CLI version.
@@ -108,6 +113,14 @@ process.stdin.on('end', async () => {
   // FAKE_UNPASS: a pass file that is emptied while a model check or a turn runs.
   if (process.env.FAKE_UNPASS) fs.writeFileSync(process.env.FAKE_UNPASS, '[]');
   if (prompt.trim() === 'Reply only with OK.') {
+    // FAKE_FULL_CHECK: the config folders (by name, or "default") whose Fable week turns out to be used up.
+    if (who === 'claude' && process.env.FAKE_FULL_CHECK?.split(',').includes(path.basename(config || 'default'))) {
+      const resetsAt = Math.floor(Date.now() / 1000) + 86400;
+      console.log(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day_overage_included',
+        resetsAt, unifiedWindows: { seven_day_overage_included: { utilization: 1, resetsAt } } } }));
+      process.exitCode = 1;
+      return;
+    }
     if (selectedModel === 'finch-out') {
       console.error('Not logged in private-marker');
       process.exitCode = 1;
@@ -137,7 +150,26 @@ process.stdin.on('end', async () => {
     }
     return;
   }
-  const cf = path.join(state, 'count'); const n = (fs.existsSync(cf) ? +fs.readFileSync(cf, 'utf8') : 0) + 1; fs.writeFileSync(cf, String(n));
+  const cf = path.join(state, 'count');
+  // Use a directory lock so concurrent copies cannot read the same counter value.
+  const lock = cf + '.lock';
+  let n;
+  for (let attempt = 0; attempt < 1000; attempt++) {
+    try {
+      fs.mkdirSync(lock);
+      break;
+    } catch (e) {
+      if (e.code !== 'EEXIST' && e.code !== 'EPERM') throw e;
+      if (attempt === 999) throw new Error('launch counter is locked');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    }
+  }
+  try {
+    n = (fs.existsSync(cf) ? +fs.readFileSync(cf, 'utf8') : 0) + 1;
+    fs.writeFileSync(cf, String(n));
+  } finally {
+    fs.rmdirSync(lock);
+  }
   const mcpAt = args.indexOf('--mcp-config');
   const mcpArg = mcpAt >= 0 ? args[mcpAt + 1] : '';
   if (process.platform === 'win32' && who === 'claude' && mcpArg && !mcpArg.startsWith('{')) {

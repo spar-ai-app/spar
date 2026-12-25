@@ -117,7 +117,8 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     return result.isError ? { error: text } : JSON.parse(text);
   };
   const fable = 'anthropic:claude-fable-5-2';
-  const listed = () => call('list_players', { project, limit: 100 }).items.filter(item => item.id.startsWith('anthropic:'));
+  // The listing waits for the Claude sign-in check, so it is answered when ready.
+  const listed = async () => (await callAsync('list_players', { project, limit: 100 })).items.filter(item => item.id.startsWith('anthropic:'));
 
   if (aclFixture) {
     anthropic.hasKey = hasKey;
@@ -140,7 +141,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
       if (provider === 'gemini') continue;
       require('../../lib/players').clearWindowsAclCacheForTest();
       aclChecks.length = 0;
-      const list = call('list_players', { project, limit: 100 });
+      const list = await callAsync('list_players', { project, limit: 100 });
       assert.equal(list.key_inventory[provider][0].alias, 'sample');
       const plan = await callAsync('plan_run', { project, task: 'Check the plan', players: [fable] });
       assert.ok(plan.plan_id, plan.error);
@@ -186,7 +187,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     const stored = id => JSON.parse(db.prepare('SELECT plan FROM connector_runs WHERE id = ?').get(id).plan);
     const preview = (player = fable) => callAsync('plan_run', { project, task: 'Check the plan', players: [player] });
     const start = plan => callAsync('start_run', { plan_id: plan.plan_id, wait_seconds: 0 });
-    const list = call('list_players', { project }).key_inventory;
+    const list = (await callAsync('list_players', { project })).key_inventory;
     assert.deepEqual(list.anthropic, [
       { alias: 'cedar', default: true, auto: true, cap_usd: 100, spent_usd: 0, left_usd: 100, until },
       { alias: 'birch', default: false, auto: false, cap_usd: 100, spent_usd: 0, left_usd: 100, until },
@@ -471,9 +472,9 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     const remoteAccount = addAccount(db, 'test', 'Remote fixture');
     const remote = createTools(db, { id: remoteAccount }, { remote: true, connector: {} });
     const remoteList = () => callTool(remote, { name: 'spar_list_players', arguments: { project } }, 'masked');
-    assert.equal(remoteList().isError, true);
+    assert.equal((await remoteList()).isError, true);
     db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(remoteAccount, project, runScope);
-    const remoteResult = remoteList().content[0].text;
+    const remoteResult = (await remoteList()).content[0].text;
     assert.ok(safe(remoteResult));
     assert.deepEqual(JSON.parse(remoteResult).key_inventory, list);
     if (process.platform !== 'win32') {
@@ -693,22 +694,22 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   }
 
   const setUp = 'Claude API has no budget set. Run spar keys budget anthropic --amount <usd> --expires <date>.';
-  assert.deepEqual(listed().map(item => [item.id, item.available, item.reason]),
+  assert.deepEqual((await listed()).map(item => [item.id, item.available, item.reason]),
     anthropic.models.map(model => ['anthropic:' + model, false, setUp]));
-  const noBudget = (await callAsync('consult', { project, player: 'FaBlE', question: 'Question' })).error;
+  const noBudget = (await callAsync('consult', { project, player: fable, question: 'Question' })).error;
   assert.ok(noBudget.startsWith(`Claude Fable 5.2 on the Claude API budget is unavailable: ${setUp} Nothing else was started in its place. Ask the user what to do. `), noBudget);
   assert.match(noBudget, /(?:Players that work|No player works) right now/);
   assert.doesNotMatch(noBudget, /right now: [^.]*(?:anthropic:|\bfable\b)/);
   const until = new Date(Date.now() + 2 * 3600000).toISOString();
   configure(['--cap', '100', '--until', until], () => {});
   keyPresent = false;
-  const noKey = listed().find(item => item.id === fable);
+  const noKey = (await listed()).find(item => item.id === fable);
   assert.equal(noKey.available, false);
   assert.equal(noKey.reason, 'No Claude API key is set up. Run spar keys add anthropic <alias>, then spar keys budget anthropic@<alias> --amount <usd> --expires <date>.');
   keyPresent = true;
-  const ready = listed().find(item => item.id === fable);
+  const ready = (await listed()).find(item => item.id === fable);
   assert.deepEqual(ready, { id: fable, provider: 'anthropic', billing: 'api_budget', signed_in: null, signed_in_note: 'API key access is checked when the player runs.', usage: 'unknown',
-    available: true, busy: false, key_alias: 'default', budget_left_usd: 100, budget_until: until, aliases: ['fable'] });
+    available: true, busy: false, key_alias: 'default', budget_left_usd: 100, budget_until: until });
   console.log('connector listing shows Claude API players unavailable with the fix command, then available with the budget left');
 
   // The managed legacy entry is present when the connector needs to pin it.
@@ -775,7 +776,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   assert.equal(Math.round(failedAttempt.cost_usd * 1e9), spentAfter - spentBefore);
   console.log('a failed Claude API budget attempt records the reservation it left in the budget as its cost');
   unauthorized = true;
-  const lostKey = await callAsync('consult', { project, player: 'fable', question: 'Check the key' });
+  const lostKey = await callAsync('consult', { project, player: fable, question: 'Check the key' });
   assert.equal(lostKey.status, 'error');
   assert.equal(lostKey.error_code, 'api_budget_unavailable');
   assert.equal(lostKey.notices.length, 3);
@@ -819,15 +820,15 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   const birchLedger = ledger('birch');
   const cap = paths => configure(['--cap', '20', '--until', until], () => {}, paths);
   const budgetState = paths => JSON.parse(fs.readFileSync(paths.file, 'utf8'));
-  const current = () => listed().find(item => item.id === fable);
-  assert.match(current().reason, /no budget set.*budget anthropic@cedar/);
+  const current = async () => (await listed()).find(item => item.id === fable);
+  assert.match((await current()).reason, /no budget set.*budget anthropic@cedar/);
   cap(cedarLedger);
   cap(birchLedger);
   fs.writeFileSync(cedarLedger.file, JSON.stringify({ ...budgetState(cedarLedger), until: '2000-01-01T00:00:00.000Z' }));
-  assert.match(current().reason, /expired.*budget anthropic@cedar/);
+  assert.match((await current()).reason, /expired.*budget anthropic@cedar/);
   cap(cedarLedger);
-  assert.equal(current().key_alias, 'cedar');
-  assert.equal(current().budget_left_usd, 20);
+  assert.equal((await current()).key_alias, 'cedar');
+  assert.equal((await current()).budget_left_usd, 20);
   const missing = await callAsync('consult', { project, player: fable + '@missing', question: 'Unknown pin' });
   assert.match(missing.error, /spar players keys list anthropic/);
 
