@@ -96,6 +96,24 @@ module.exports = ok => {
   caught({ 'test/a.js': `'use strict';\nit${ONLY}'x', () => {});\n` }, 'test/a.js:2 only');
   passes({ 'lib/a.js': `'use strict';\nconst x = 'not a ${DEBUGGER} statement';\nset${ONLY}1);\n` },
     'debugger and only are checked in test only');
+  for (const code of [
+    `if (x) ${DEBUGGER};`,
+    `if (a) b(); else ${DEBUGGER};`,
+    `if (a) { ${DEBUGGER} }`,
+    `/* c */ ${DEBUGGER};`,
+    `s.replace(/"/g, ''); ${DEBUGGER}; log("x");`,
+    `/\\/\\//.test(u); ${DEBUGGER};`,
+  ]) {
+    caught({ 'test/a.js': `'use strict';\n${code}\n` }, 'test/a.js:2 debugger');
+  }
+  for (const code of [
+    `session.${DEBUGGER}.attach();`,
+    `const o = { ${DEBUGGER}: 1 };`,
+    `// call f() ${DEBUGGER}`,
+    `const m = 'x) ${DEBUGGER}';`,
+  ]) {
+    passes({ 'test/a.js': `'use strict';\n${code}\n` }, code);
+  }
   ok('lint: debugger statements and focused tests are caught in test');
 
   caught({ 'lib/a.js': 'const x = 1;\n' }, 'lib/a.js:1 use-strict');

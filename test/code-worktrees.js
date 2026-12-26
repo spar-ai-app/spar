@@ -2217,7 +2217,21 @@ const writerPolls = windows ? 1200 : 200;
 // The writer must be gone as soon as spar has exited. On Windows a probe that holds the writer says so: a
 // bare PID check there can answer for another process that got the number (test/writer-probe.js).
 function assertWriterEnded(pid, probe) {
-  if (!windows) return assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  if (!windows) {
+    // A killed process is a zombie until the system clears it.
+    try {
+      process.kill(pid, 0);
+    } catch (err) {
+      if (err.code === 'ESRCH') return;
+      throw err;
+    }
+    const ps = spawnSync('/bin/ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
+    // A state that ps saw decides at once: only a zombie has ended.
+    const state = (ps.stdout || '').trim();
+    if (state) return assert.match(state, /^Z/, 'the writer still runs: ' + state);
+    // ps saw no process: it was cleared since the first look, or ps failed. Only a PID that is gone passes.
+    return assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'the writer still runs: ' + (ps.stderr || ps.error || '').toString().trim());
+  }
   return probe.assertEnded(pid);
 }
 // A writer that lived on would make the file again, so look once more after a second.

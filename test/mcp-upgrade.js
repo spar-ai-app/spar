@@ -1032,7 +1032,8 @@ async function firstStartExactlyOnce(ok) {
       const ping = session.send('ping');
       const call = session.tool('spar_fixture_write');
       session.send('notifications/cancelled', { requestId: call }, null);
-      await session.reply(ping, 3000);
+      // The upgrade waits for the gate below, so a slow computer may take its time here.
+      await session.reply(ping);
       await session.reply(started, 9000);
       assert.equal(await session.text(call), upgradingText);
       session.send('notifications/initialized', {}, null);

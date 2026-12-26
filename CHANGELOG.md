@@ -3,6 +3,35 @@
 ## Unreleased
 
 - New: `spar mailbox` lets the chats of different projects leave each other small messages in the hub. A chat proves its role with a key file or its connected account, a message stays until its receiver confirms it, and it never starts anything.
+- spar now finds the Gemini sign-in under the new file name of agy 1.6. On Windows it also keeps working after agy ran a command in its sandbox, which leaves a pass-through entry on spar's folder.
+- Players that spar starts no longer inherit tokens, secrets and passwords from your environment (names ending in `_TOKEN`, `_SECRET`, `_PASSWORD` and similar), nor SSH, editor, pager and diff commands set there for Git. A player keeps only the variables of its own sign-in, and in a code match refresh, gateway and cloud tokens are left out as well.
+- `spar runs` and `spar remote` now refuse changes when run with the mark that spar gives to every player it starts (`SPAR_PLAYER`). `spar runs status` and `audit`, `spar remote status` and `clients`, and showing a setting still work. This prevents mistakes. It does not stop a player that removes the mark.
+- Saved text now also hides chat bot tokens, keys set in PowerShell (`$env:NAME = ...`), values named `bearer`, keys made of parts with slashes, and a private key that was cut off after its first line.
+- A usage reading without a reset time now ends after seven days instead of counting for ever.
+- An OpenRouter address that redirects from https to an address without it is refused.
+- When a new sign-in for the phone and web connector cannot be saved, its account is no longer left behind, and a refused one is recorded with the method it asked for.
+- Changing the computer's clock no longer makes a running match look ended.
+- When `spar stop --clear` cannot remove the stop, the record says so, or spar tells you when even that cannot be written.
+- Codex in a code match now refuses a working folder that is a link or lies outside the repository.
+- Safety check messages now tell a first check from one after an update, and a check that is still running from one that stopped.
+- With web search on, `spar plan` now tells the planner that local players cannot search the web.
+- The private copy that a connector worker runs from now includes linked files and folders inside the install. When a link leads outside, the worker runs from the install itself, as when no copy can be made.
+- The setup command for confined Mac players is only shown when spar runs from a clone of its own repository.
+- A Git `safe.directory` whose path has an `@` now reaches the players too.
+- Chat sync notices no longer appear twice, and accounts with the same text each keep their own.
+- After an ordinary Claude error in a continued chat, spar no longer takes it for a lost session.
+- The phone and web connector now also records "service unavailable" answers without a known reason, and marks those whose connection had already closed.
+- An OpenRouter base address with a query or a fragment is refused with a clear message.
+- On a Mac, confined Codex from the ChatGPT app is now copied together with its whole app, so macOS no longer kills the copy at launch.
+- `spar players list` and suggestions of other working players now check all local players at the same time, so waits for unreachable ones no longer add up.
+- spar no longer clears away a lock takeover by its age when the takeover names a process that is still running.
+- The OpenRouter cost after a match now says how many turns reported no cost, and includes reported costs from turns that broke off or returned an empty reply.
+- `spar stop` now also ends a model check that `spar plan` is running.
+- `spar players weekly-cap` now refuses a change when it is run with the mark that spar gives to every player it starts (`SPAR_PLAYER`). This prevents mistakes. It does not stop a player that removes the mark.
+- spar now also removes the temporary Codex folders, with their sign-in copies, that stopped safety checks leave behind, once everything in them is over a day old.
+- Waiting for another spar to finish saving a file now ends after the set time, even when a busy computer makes each retry slow.
+- An OpenRouter reply that ends without saying it finished now comes with a warning that it may be incomplete.
+- A "locked" error now names the budget or lock that is held, instead of always naming the Claude API budget.
 - `fable` now means Claude Fable 5.2 on your Claude subscription, in chat apps and in the terminal, on the account with more room. With no room spar says so, with each reset time, and never switches to the paid API player on its own. Name `anthropic:claude-fable-5-2` in full to pay for it. Automatic picks are unchanged. `spar runs always-player` now refuses the plain name and takes the paid player only by its full name. `spar_list_players` shows each Claude account's Fable week.
 - An empty history search or run list now says when the connection may read no project, and `spar_list_runs` shows the runs the connection started.
 - `spar hub sync join` and `pair` now wait up to 30 minutes for each Dropbox file instead of 5, say which file they wait for, and `pair` refuses an expired request at once. Keys pressed before the fingerprint prompt no longer answer it, and an empty answer asks again. Update spar on both devices.

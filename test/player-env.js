@@ -306,7 +306,7 @@ function inventory(transform = source => source) {
   other('reset-time', "run:'/bin/date'", 'the clock of the computer, with an environment of two time settings');
   other('players', 'spawnSync:file', 'System32 ACL utilities with an explicit minimal environment');
   other('ct6c/owner', 'spawnSync:command', 'CT-6c launcher through sudo; env is a fixed PATH and the root launcher builds the player env from nothing');
-  other('ct6c/owner', "spawnSync:'git' spawnSync:'git' spawnSync:'git'", "git on spar's own checkout for the setup command");
+  other('ct6c/owner', "spawnSync:'git' spawnSync:'git' spawnSync:'git' spawnSync:'git'", "git on spar's own checkout for the setup command");
   other('remote/front', 'spawn:file', 'remote worker');
   other('remote/funnel', 'exec:file exec:file', 'Tailscale');
   other('remote/tunnel', "exec:'cloudflared' spawn:'cloudflared' spawn:file", 'Cloudflare tunnel');

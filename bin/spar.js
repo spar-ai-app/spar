@@ -963,7 +963,12 @@ async function runPlan(typed, tried) {
     }
     ui.say(c.dim(`  ${base} model ${model}. The model check uses your plan and may cost more.`));
     checked.add(id);
-    reported.set(id, await require('../lib/connector-recipes').checkModel(player(base), model, { usage: store, top }) ?? model);
+    const controller = new AbortController();
+    const unwatch = stopSwitch.watch(error => controller.abort(error));
+    try { reported.set(id, await require('../lib/connector-recipes').checkModel(player(base), model, { usage: store, top, signal: controller.signal }) ?? model); }
+    catch (error) { stopSwitch.check(); throw error; }
+    finally { unwatch(); }
+    stopSwitch.check();
   };
   // Only the planner plays now, so only its model is checked. A match checks the models of its own players
   // when it starts. Claude reads from the environment which model a short name such as opus stands for, so
@@ -1076,7 +1081,7 @@ async function runPlan(typed, tried) {
       capture: res => { reply = res.log[0]?.text ?? null; },
     };
     try {
-      status = await matchWithHistory(m, plan.plannerTask(task, { code: o.code, roster: plan.rosterLines(pool, { code: o.code }), context: spar.context, byPiece: plan.hasGrok(pool) }), false);
+      status = await matchWithHistory(m, plan.plannerTask(task, { code: o.code, roster: plan.rosterLines(pool, { code: o.code, web: !o.noWeb }), context: spar.context, byPiece: plan.hasGrok(pool) }), false);
     } catch (e) { ui.say(c.red(`  ${e.message}`)); status = 1; }
     finally { stopPlan?.(); }
     // Stopped (Ctrl-C and the like): no plan, same exit status.

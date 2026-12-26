@@ -412,10 +412,13 @@ async function testBusy(root, ok) {
     await delay(100);
     assert.equal(runs.filter(id => present(db, id)).length, 12, 'a clean-up waits while the hub is locked');
     other.exec('COMMIT');
+    const answer = Promise.race([once(saver, 'message'),
+      once(saver, 'exit').then(([code, signal]) => { throw new Error(`the saving helper ended without a message (exit ${code}, signal ${signal})`); })]);
+    answer.catch(() => {}); // reported where it is awaited below
     saver.send('go');
     assert.deepEqual(await cleaning, { removed: 12, done: true });
-    saver.send('stop');
-    const [result] = await once(saver, 'message');
+    saver.send('stop', () => {});
+    const [result] = await answer;
     assert.equal(result.error, undefined);
     assert.ok(result.saved > 0);
     assert.equal(count(db, 'matches'), result.saved);
@@ -642,7 +645,8 @@ function testCommand(root, ok) {
   for (const marker of markers) {
     const refused = spar(['keep', '30', '--yes'], { [marker]: '1' });
     assert.notEqual(refused.status, 0, marker);
-    assert.match(refused.stderr, /not inside an AI session/);
+    // A player is refused before the question about the session, with its own words.
+    assert.match(refused.stderr, marker === 'SPAR_PLAYER' ? /Only the owner can change run settings/ : /not inside an AI session/);
   }
   const no = terminal('n', 'keep', '30');
   assert.match(no.stdout, /1 connector run that ended more than 30 days ago will be removed/);
@@ -720,7 +724,17 @@ async function save(dir) {
   await go;
   try {
     while (!stopped || saved < 20) {
-      saveMatch(db, terminalMatch(1));
+      const match = terminalMatch(1);
+      const deadline = Date.now() + 10000;
+      for (;;) {
+        try {
+          saveMatch(db, match);
+          break;
+        } catch (err) {
+          if (!err || (err.errcode & 255) !== 5 || Date.now() >= deadline) throw err;
+          await delay(25);
+        }
+      }
       saved++;
       await delay(2);
     }

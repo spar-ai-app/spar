@@ -161,7 +161,9 @@ function write() {
     if (['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) return;
     throw error;
   }
-  if (!ready) fs.writeFileSync(pidFile + '.ready', 'ready');
+  // This is outside the try above (its catch does not retry this), so it needs its own. Returning leaves ready false.
+  if (!ready) try { fs.writeFileSync(pidFile + '.ready.new', 'ready'); fs.renameSync(pidFile + '.ready.new', pidFile + '.ready'); }
+  catch (error) { if (['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) return; throw error; }
   ready = true;
 }
 write();
