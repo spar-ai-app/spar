@@ -104,7 +104,11 @@ function checkCode(rel, text, add) {
     if (/[ \t]+$/.test(line)) add(rel, at, 'trailing-space', 'trailing whitespace');
     if (/^[ \t]*\t/.test(line)) add(rel, at, 'tab-indent', 'tab indentation; indent with spaces');
     if (top === 'test') {
-      if (/(?:^|[;{}])\s*debugger\s*(?:;|$|\/\/)/.test(line)) add(rel, at, 'debugger', 'debugger statement');
+      const code = line
+        .replace(/^\s*\*(?:.*?\*\/|.*)/, ' ')
+        .replace(/(['"`])(?:\\.|(?!\1)[^\\])*\1|\/\*.*?(?:\*\/|$)|\/\/.*|(?<=(?:^|[(,=:\[!&|?{};]|\breturn)\s*)\/(?![*\/])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^\/\\\[])+\//g,
+          m => (/^\/[*\/]/.test(m) ? ' ' : "''"));
+      if (/(?:^|[;{}):]|\b(?:else|do)\b)\s*debugger\b\s*(?=[;}]|$|else\b)/.test(code)) add(rel, at, 'debugger', 'debugger statement');
       if (line.includes('.only(')) add(rel, at, 'only', 'a focused test (.only) would skip the rest of the suite');
     }
   });

@@ -195,7 +195,7 @@ async function test() {
     for (let seq = 1; seq <= settings.seq; seq++) {
       const bytes = sync.readBatch(path.join(journal, seq + '.bin'));
       const { changes } = sync.unseal(key, { ...settings, head }, seq, bytes);
-      assert.ok(changes.length <= 200, 'Snapshot exceeded the writer row budget.');
+      assert.ok(changes.length <= sync.chunkRows, 'Snapshot exceeded the writer row budget.');
       for (const { entity, row } of changes) {
         if (entity !== 'messages' || !/^m[0-9]+$/.test(row?.native_id)) continue;
         assert.ok(!published.has(row.native_id), 'Restart published an earlier snapshot row again.');

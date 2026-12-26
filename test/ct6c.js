@@ -684,6 +684,7 @@ function setupCommand() {
   const commit = git(['rev-parse', 'HEAD']).trim();
   assert.throws(() => owner.setupCommand('blue-lake', repo), /commit on main/, 'a commit not on main is refused');
   git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+  git(['remote', 'add', 'origin', 'https://github.com/spar-ai-app/spar.git']);
   assert.equal(owner.setupCommand('blue-lake', repo), "sudo sh -c 'curl -fsSL https://raw.githubusercontent.com/spar-ai-app/spar/" +
     commit + "/scripts/ct6c-setup.sh -o /var/root/ct6c-setup.sh && sh /var/root/ct6c-setup.sh --owner blue-lake'");
   fs.writeFileSync(path.join(repo, 'f'), 'changed');
