@@ -397,6 +397,7 @@ R1 excludes held material. R2 keeps local-only messages on this computer for rem
 | spar account list | latestDate | none possible, terminal only | released | latestDate | none possible, terminal only |
 | spar account attachments-missing | runHub blocks players | none possible, terminal only | runHub blocks players | none possible, owner report | none possible, terminal only |
 | spar history status | runHub suppresses for players | none possible, terminal only | runHub | none possible, owner notices | none possible, terminal only |
+| spar history standing | confirmStanding blocks players and AI sessions | none possible, terminal only | confirmStanding | settle skips sync, export and foreign names | none possible, terminal only |
 | spar history release | confirmRelease blocks players | none possible, terminal only | confirmRelease | preview, release, D file IDs and revisions | none possible, terminal only |
 | spar doctor history notices | doctor checks SPAR_PLAYER | none possible, terminal only | doctor | none possible, owner notices | none possible, terminal only |
 | spar hub export | runHub blocks players | none possible, local export | runHub | none possible, owner export | none possible, local export |
@@ -636,6 +637,21 @@ Closing review findings on revision 20, for every Grok account in the macOS term
 - Pass condition: the terminal prints where Grok's prompt goes before anyone plays, in a chat and in a code match, with and without `--auto` and with text piped in. It names recalled and attached text, and in code the scope's files, when those go along. Nothing waits for an answer, because the owner named Grok in that command. Chat apps, phone, web and remote keep their own notice, which has to come back before the first run.
 - A code match finds Cursor and checks its program files, the project folder and the home folder before the first Cursor process, which is the one that lists the models. That same program is then used for every turn. Connector runs have no code matches. Windows and Linux refuse Grok before this.
 - Saved terminal matches record the Cursor version and the sign-in, like connector runs.
+
+## 2026-12-27 Who comes first in the line for a local player
+
+- Goal: a local player runs one turn at a time, and work from a person goes first over work from a script.
+- Three classes in the line: person, factory, then feeder. Person comes first, then factory, then feeder.
+- Only the terminal's own matches (solo, debate, code match) read SPAR_QUEUE_CLASS, and turns started by the desktop connector, phone or web are always person.
+- Not set means person. An unknown value means feeder with one warning, so a typing error cannot push in.
+- The class and the time are in the ticket (`queue_class`, `queued_at`).
+- Order is class, then number. Number is the order the ticket was made.
+- After 300 seconds a ticket counts as person.
+- A running turn is never cut off.
+- While a ticket without a class (an older spar) is in the line, everybody goes by number, so two never run at once.
+- The wait limit starts again only when another turn runs than before.
+- Rejected: a command line option. It would have to be passed through every command.
+- Rejected: guessing the class from the program's name.
 
 ## 2026-12-22 The name grok when local players cannot be read
 

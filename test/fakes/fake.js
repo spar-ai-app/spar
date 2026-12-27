@@ -3,6 +3,7 @@
 require('../player-env').launched(process.argv.slice(2));
 // Stand-in for the claude and codex CLIs.
 const fs = require('fs'), path = require('path');
+const streamed = line => { if (process.env.FAKE_STREAMED) fs.appendFileSync(process.env.FAKE_STREAMED, line + '\n'); };
 const who = process.argv[2], args = process.argv.slice(3);
 const state = process.env.FAKE_STATE;
 if (process.env.FAKE_CHECK_IMAGE && who === 'codex' && args.includes('--image')) {
@@ -193,6 +194,7 @@ process.stdin.on('end', async () => {
     const write = async events => {
       for (const event of events) { fs.writeSync(1, (typeof event === 'string' ? event : JSON.stringify(event)) + '\n'); await pause(30); }
     };
+    streamed(JSON.stringify(live.events.at(-1)));
     await write(live.events);
     if (live.stderr) fs.writeSync(2, live.stderr + '\n');
     const message = live.events.find(e => e.type === 'item.completed' && e.item?.type === 'agent_message');
@@ -388,6 +390,7 @@ process.stdin.on('end', async () => {
       if (event && !gate && hold) {
         holdOutput(hold);
       }
+      streamed(JSON.stringify(streamEvents.at(-1)));
       process.stdout.write(lines(streamEvents));
       let sent = false;
       setInterval(() => {
@@ -560,6 +563,7 @@ process.stdin.on('end', async () => {
         { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }, session_id: sid },
         { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: partial } }, session_id: sid },
       ];
+      streamed(JSON.stringify(partialEvents.at(-1)));
       process.stdout.write(lines(partialEvents));
       setInterval(() => {}, 1000);
       return;

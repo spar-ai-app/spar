@@ -1563,7 +1563,8 @@ module.exports = function testRedact(ok) {
       source = source.replaceAll(from, () => to);
     }
     const made = {};
-    new Function('module', 'hide', 'isMark', 'dropMarks', source)(made, hide, isMark, dropMarks);
+    const localRequire = require('node:module').createRequire(require('node:path').join(__dirname, file));
+    new Function('module', 'require', 'hide', 'isMark', 'dropMarks', source)(made, localRequire, hide, isMark, dropMarks);
     return { source, redactor: made.exports.redactor };
   };
 
