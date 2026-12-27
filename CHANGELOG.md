@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- A run on a very large history starts with its recall again. Before, the brief copied all released messages first and could run out of time, so the players started without it.
+- Sync between computers now reads which chats, notes and checkpoints it already knows from indexes instead of from the full rows.
+- Searching a history with more than 100,000 released messages no longer copies all of them first. A search by words goes through the matches from the best one down until the page is full.
+- On a private or runs-only phone and web connection, the run tools now say when the hub is busy or has an internal error, instead of answering that access is missing. An access refusal is answered as before.
+- A chat app or terminal request that spar refuses because it seems to hold a secret now names the line and the kind, never the value.
+- When spar replaces a possible secret in a run with `[redacted]`, the run now says in which turn and on which lines.
+- Cancelled plans no longer count toward the limit of waiting plans and cannot be started. A preview names the players that are busy.
+- Up to eight chat app requests can ask for memory at the same moment: one search runs and the others wait their turn. A phone or web plan now waits up to five seconds while another program writes to the hub.
+- OpenRouter prices are read again after ten minutes, and an empty or broken price list no longer replaces the last known prices. Terminal matches record which stored API key paid for a turn.
+- The weekly Claude stop now holds when spar cannot save a usage reading: the same match or run remembers it. A `weekly-cap` file that cannot be read now stops Claude with a message that says so, instead of using 80%. A player that must be stopped is now stopped before spar waits to save its usage.
+- `spar sync signin`, `spar grant`, `spar history import` and `spar history match` no longer fail when another spar process, such as a history capture, locks the hub for some seconds. They say which lock they wait for, and each wait lasts up to two minutes. `spar sync signin` does this before it starts spar-app. A lock that begins after that is retried, but spar-app does not show it.
+- Busy or slow local players are no longer called unreachable: health checks get one more try, and a server that takes the connection without answering in time counts as slow instead of unavailable.
+- A local player whose turns get no answer is shown as maybe stuck and skipped when spar chooses, and turns wait in line longer while the line in front moves.
+- Local players always get a token limit, and spar stops a local answer or thought that only repeats the same short piece.
+- `spar players list` and `--json` now show busy, waiting, largest input, when a usage limit ends (`limited_until`), and Gemini's separate sign-in for chat app and phone runs.
 - `astra` now means the model `gpt-6.3-astra` on your ChatGPT subscription, in chat apps and in the terminal, also with a profile (`astra@work`) and as `codex:astra`. A local player you already named `astra` keeps the name, also after a rename, so its text stays on your computer.
 - When spar cannot give a budget lock back, it tries again, and the next call of the same program removes the lock. Before, one short disk error could block every paid call until the program ended.
 - New: `spar players list --json` gives the player list as one JSON object for other programs. It holds no paths, addresses, keys or raw error text, and a player that cannot be checked is one row with a reason.

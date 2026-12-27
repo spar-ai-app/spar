@@ -367,7 +367,7 @@ if (store.sqlite()) {
     };
   }
 
-  for (const scenario of ['recover', 'fast', 'stop', 'weekly']) {
+  for (const scenario of ['recover', 'fast', 'stop', 'weekly', 'weekly unsaved']) {
     test('MCP lockdown retry ' + scenario, async t => {
       const dir = state();
       const db = store.openHub(path.join(dir, 'hub'));
@@ -379,7 +379,7 @@ if (store.sqlite()) {
       const tools = createTools(db, { id, provider: 'local' }, { local: true, connector: {} });
       const call = async (name, args) => JSON.parse((await callTool(tools, { name, arguments: args })).content[0].text);
       const fast = scenario === 'fast';
-      const weekly = scenario === 'weekly';
+      const weekly = scenario.startsWith('weekly');
       const stop = scenario === 'stop';
       const env = { FAKE_STATE: dir, FAKE_CODEX_FIRST_ITEM: 'command_execution' };
       if (stop) env.FAKE_HOLD_RETRY = '1';
@@ -387,13 +387,19 @@ if (store.sqlite()) {
         env.FAKE_CONNECTOR_BREACH_FILE = path.join(dir, 'breach');
         const usage = weeklyEvent();
         fs.writeFileSync(env.FAKE_CONNECTOR_BREACH_FILE, JSON.stringify({ tool: 'Bash', once: true, usage }));
+        // An own home, so neither the saved reading nor one kept in memory reaches a later test.
+        const spar = path.join(dir, 'home', '.spar');
+        fs.mkdirSync(spar, { recursive: true, mode: 0o700 });
+        fs.copyFileSync(probeFile(), path.join(spar, 'lockdown-probes.json'));
+        if (scenario === 'weekly unsaved') fs.mkdirSync(path.join(spar, 'usage.json.lock'), { mode: 0o700 });
+        process.env.HOME = process.env.USERPROFILE = path.join(dir, 'home');
       }
       Object.assign(process.env, env);
       t.after(() => {
         db.close();
         for (const key of Object.keys(env)) delete process.env[key];
         process.env.FAKE_STATE = home;
-        if (weekly) fs.rmSync(path.join(home, '.spar', 'usage.json'), { force: true });
+        process.env.HOME = process.env.USERPROFILE = home;
       });
       fs.writeFileSync(path.join(dir, 'first-reply-prefix'), marker);
       let result = await call('spar_run', { project, task: 'Inspect', players: fast ? ['codex'] : weekly ? ['claude', 'codex'] : ['codex', 'claude'],
@@ -411,7 +417,7 @@ if (store.sqlite()) {
         assert.equal(result.status, 'cancelled');
         assert.equal(read(dir, 'count'), '2');
       } else if (weekly) {
-        assert.equal(result.error_code, 'weekly_cap');
+        assert.equal(result.error_code, 'weekly_cap', JSON.stringify(result));
         assert.equal(read(dir, 'count'), '1');
       } else {
         assert.equal(result.status, 'completed', JSON.stringify(result));

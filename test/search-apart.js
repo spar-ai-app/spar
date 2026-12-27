@@ -269,14 +269,13 @@ function desktop(args, env) {
     const appPid = await blocked();
     await soon(app.send('ping', {}), 'desktop ping');
     assert.ok((await soon(app.tool('list_projects', {}), 'desktop list_projects')).items.length);
-    const second = app.tool('search_memory', query);
-    const third = app.tool('search_history', query);
-    assert.equal((await soon(app.tool('search_memory', query), 'desktop fourth search')).error, searchProcess.busy);
+    const waiters = Array.from({ length: 7 }, (_, i) => app.tool(i % 2 === 0 ? 'search_memory' : 'search_history', query));
+    assert.equal((await soon(app.tool('search_memory', query), 'desktop ninth search')).error, searchProcess.busy);
     await soon(app.tool('cancel_run', { run_id: '00000000-0000-0000-0000-000000000000' }), 'desktop cancel');
     assert.equal((await stuck).error, searchProcess.timedOut);
     assert.equal(alive(appPid), false);
     // A waiting one that never ran inside its own limit is told that the server was busy.
-    for (const waiter of [second, third]) assert.ok([searchProcess.busy, searchProcess.timedOut].includes((await waiter).error));
+    for (const waiter of waiters) assert.ok([searchProcess.busy, searchProcess.timedOut].includes((await waiter).error));
     open();
     assert.ok((await app.tool('search_memory', query)).items.length);
     // Input that ends while a search runs still gets its answer.
@@ -605,18 +604,18 @@ function desktop(args, env) {
     const run = () => searchProcess.apart(db, job);
     const ends = promise => promise.then(() => 'answered', error => error.message);
     const busyFor = ms => { const end = Date.now() + ms; while (Date.now() < end); };
-    await point('two searches wait, a fourth is busy at once without reading anything', async () => {
+    await point('seven searches wait, a ninth is busy at once without reading anything', async () => {
       closed();
       const first = run();
       await blocked();
-      const waiting = [run(), run()].map(ends);
+      const waiting = Array.from({ length: 7 }, () => ends(run()));
       let read = 0;
       const spy = { prepare: sql => { read++; return db.prepare(sql); } };
-      assert.equal(await soon(ends(searchProcess.apart(spy, job)), 'the fourth search'), searchProcess.busy);
+      assert.equal(await soon(ends(searchProcess.apart(spy, job)), 'the ninth search'), searchProcess.busy);
       assert.equal(read, 0, 'a refused search read the connection');
       open();
       assert.equal((await first).rows.length > 0, true);
-      assert.deepEqual(await Promise.all(waiting), ['answered', 'answered']);
+      assert.deepEqual(await Promise.all(waiting), Array(7).fill('answered'));
     });
     await point('preparation counts into the limit and a late answer is refused', async () => {
       searchProcess.settings.ms = 400;
@@ -699,8 +698,8 @@ function desktop(args, env) {
       assert.notEqual(await failing, 'answered');
       await blocked();
       await delay(100);
-      const others = [run(), run()].map(ends);
-      assert.equal(await soon(ends(run()), 'a fourth search'), searchProcess.busy);
+      const others = Array.from({ length: 7 }, () => run()).map(ends);
+      assert.equal(await soon(ends(run()), 'a ninth search'), searchProcess.busy);
       open();
       await next;
       await Promise.all(others);

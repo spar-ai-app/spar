@@ -14,7 +14,7 @@ if ! git diff --cached --name-only --diff-filter=ACMRT -z > "$staged"; then
 fi
 xargs -0 sh -c '
   [ "$#" -gt 0 ] || exit 0
-  git --literal-pathspecs grep --cached -aqE "^(<<<<<<<|>>>>>>>) " -- "$@"
+  git --literal-pathspecs grep --cached -aqE "^(<{7,}|>{7,}|[|]{7,})([[:blank:]]|[[:space:]]?$)" -- "$@"
   [ "$?" -eq 1 ]
 ' sh < "$staged" || {
   echo "Commit stopped. Check staged files for merge markers." >&2

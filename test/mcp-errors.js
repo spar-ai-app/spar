@@ -222,10 +222,8 @@ module.exports = async function testMcpErrors(ok, run) {
     assert.ok(finished.run_id, JSON.stringify(finished));
     assert.equal((await runs.call('spar_fixture_calls'))['insert-busy'], 2);
     assert.equal(runRows(), before + 1, 'one plan and one run');
-    const retried = entries().filter(entry => entry.tool === 'spar_run');
-    assert.equal(retried.length, 1);
-    assert.equal(retried[0].sqlite, 'SQLITE_BUSY');
-    assert.match(retried[0].outcome, /^waited \d+ s, answered$/);
+    // Internal retry absorbs the busy hub.
+    assert.equal(entries().filter(entry => entry.tool === 'spar_run').length, 0, 'short wait is over before the log is needed');
     assert.doesNotMatch(fs.readFileSync(logFile, 'utf8'), /Bramblecote/);
     ok('spar_run whose plan insert finds the hub busy twice is tried again, leaves one connector run and answers with the finished run');
 
@@ -285,12 +283,12 @@ module.exports = async function testMcpErrors(ok, run) {
     assert.ok(stopped.error, JSON.stringify(stopped));
     assert.equal(await hungStart.exited, 0, hungStart.stderr());
     assert.equal(fs.readFileSync(attempts, 'utf8'), fs.readFileSync(attempts + '-at-end', 'utf8'));
-    assert.equal(runRows(), plansBeforeHangup + 1);
+    assert.equal(runRows(), plansBeforeHangup, 'the unseen plan is gone');
     const reader = openHubReadOnly(hub);
     try {
-      assert.equal(reader.prepare('SELECT started FROM connector_runs ORDER BY rowid DESC LIMIT 1').get().started, null);
+      assert.equal(reader.prepare("SELECT count(*) AS total FROM connector_runs WHERE instr(plan, 'Alderwick') > 0").get().total, 0);
     } finally { reader.close(); }
-    ok('hanging up during a busy start leaves the plan unstarted and stops further write attempts');
+    ok('hanging up during a busy start leaves no plan and no run, and stops further write attempts');
 
     const hungLaunch = client({ FAKE_PLAYERS: '1', FAKE_STATE: root, FAKE_SIGN_IN_HANGUP: '1' });
     await hungLaunch.start();

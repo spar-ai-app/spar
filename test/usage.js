@@ -57,6 +57,117 @@ module.exports = function testUsage(ok) {
     assert.equal(balances.status, 0, balances.stderr);
     assert.equal(balances.stdout.match(/left until 23 Dec 19:55.*expires in 55 min/g)?.length, 2, balances.stdout);
     assert.match(balances.stdout, /left until never$/m);
+    // A reading that could not be saved still counts for the weekly stop of this match.
+    const { withAccounts } = require('../lib/usage');
+    for (const [name, signIn] of [['signed-in', fixture.signIn], ['unknown-sign-in', undefined]]) withAccounts(() => {
+      const held = path.join(home, name);
+      fs.mkdirSync(path.join(held, '.spar', 'usage.json.lock'), { recursive: true, mode: 0o700 });
+      claudeAccount('claude', signIn);
+      const full = structuredClone(claude);
+      full.rate_limit_info.unifiedWindows.seven_day.utilization = 0.91;
+      const usage = createUsage({ home: held });
+      assert.throws(() => usage.observe('claude', full), /still held/);
+      assert.equal(usage.limit('claude')?.code, 'weekly_cap', name);
+    });
+    // The same when the file could not even be read for a moment, and an older, emptier reading is in it.
+    withAccounts(() => {
+      const held = path.join(home, 'unreadable-once');
+      claudeAccount('claude', fixture.signIn);
+      const usage = createUsage({ home: held });
+      const reading = used => ({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed',
+        unifiedWindows: { seven_day: { utilization: used, resetsAt: reset } } } });
+      usage.observe('claude', reading(0.10));
+      const original = fs.openSync;
+      fs.openSync = (target, ...rest) => {
+        if (String(target).endsWith('usage.json')) throw Object.assign(new Error('input/output error'), { code: 'EIO' });
+        return original(target, ...rest);
+      };
+      try { assert.throws(() => usage.observe('claude', reading(0.91))); }
+      finally { fs.openSync = original; }
+      assert.equal(usage.limit('claude')?.code, 'weekly_cap');
+    });
+    const week = (utilization, resetsAt = reset) => ({ type: 'rate_limit_event',
+      rate_limit_info: { status: 'allowed', unifiedWindows: { seven_day: { utilization, resetsAt } } } });
+    const finch = { ...fixture.signIn, orgId: 'finch' };
+    const holding = (held, write) => {
+      const lock = path.join(held, '.spar', 'usage.json.lock');
+      fs.mkdirSync(lock, { recursive: true, mode: 0o700 });
+      try { assert.throws(write, /still held/); } finally { fs.rmSync(lock, { recursive: true, force: true }); }
+    };
+    // Another profile's lost reading neither lifts nor causes the stop of a player with an unknown sign-in.
+    for (const [name, pondSignIn, pondUsed, lakeSignIn, lakeUsed, code] of [
+      ['other-account', fixture.signIn, 0.95, finch, 0.10, 'weekly_cap'],
+      ['no-account', undefined, 0.10, undefined, 0.91, undefined],
+    ]) withAccounts(() => {
+      const held = path.join(home, name);
+      const usage = createUsage({ home: held });
+      claudeAccount('claude@pond', pondSignIn);
+      usage.observe('claude@pond', week(pondUsed));
+      claudeAccount('claude@lake', lakeSignIn);
+      holding(held, () => usage.observe('claude@lake', week(lakeUsed)));
+      claudeAccount('claude@pond');
+      assert.equal(usage.limit('claude@pond')?.code, code, name);
+    });
+    // A lost reading hints at a cap only until its reset, and a newer good reading wins over it.
+    for (const [name, signIn] of [['hint-signed-in', fixture.signIn], ['hint-unknown', undefined]]) withAccounts(() => {
+      const held = path.join(home, name);
+      let clock = Date.now();
+      const usage = createUsage({ home: held, now: () => clock });
+      claudeAccount('claude', signIn);
+      holding(held, () => usage.observe('claude', week(0.91)));
+      assert.equal(usage.hasWeeklyCap(), true, name);
+      clock += 60000;
+      usage.observe('claude', week(0.10));
+      assert.equal(usage.hasWeeklyCap(), false, name + ': newer');
+      holding(held, () => usage.observe('claude', week(0.91)));
+      clock = reset * 1000 + 1000;
+      assert.equal(usage.hasWeeklyCap(), false, name + ': reset');
+    });
+    // A weekly-cap file that is busy for a moment, as on Windows, never turns the owner's lower cap into 80.
+    const { weeklyCap, setWeeklyCap } = require('../lib/weekly-cap');
+    const capHome = path.join(home, 'busy-cap');
+    setWeeklyCap(capHome, 50);
+    const readFile = fs.readFileSync;
+    let busy = 1;
+    fs.readFileSync = (target, ...rest) => {
+      if (String(target).endsWith('weekly-cap') && busy-- > 0) throw Object.assign(new Error('resource busy'), { code: 'EBUSY' });
+      return readFile(target, ...rest);
+    };
+    try {
+      assert.equal(weeklyCap(capHome), 50);
+      busy = Infinity;
+      assert.throws(() => weeklyCap(capHome), { code: 'EBUSY' });
+    } finally { fs.readFileSync = readFile; }
+    try {
+      const linkedHome = path.join(home, 'linked-cap');
+      fs.mkdirSync(path.join(linkedHome, '.spar'), { recursive: true, mode: 0o700 });
+      const link = path.join(linkedHome, '.spar', 'weekly-cap');
+      fs.symlinkSync(path.join(linkedHome, '.spar', 'missing-target'), link);
+      assert.throws(() => weeklyCap(linkedHome), { code: 'ENOENT', weeklyCap: true });
+      fs.unlinkSync(link);
+      assert.equal(weeklyCap(linkedHome), 80);
+    } catch (error) { if (error.code !== 'EPERM') throw error; }
+    // Any other read error stops Claude too, with a plain refusal and no raw error.
+    withAccounts(() => {
+      claudeAccount('claude', fixture.signIn);
+      const usage = createUsage({ home: capHome });
+      usage.observe('claude', { type: 'rate_limit_event',
+        rate_limit_info: { status: 'allowed', unifiedWindows: { seven_day: { utilization: 0.10, resetsAt: reset } } } });
+      for (const code of ['EACCES', 'EIO']) {
+        fs.readFileSync = (target, ...rest) => {
+          if (String(target).endsWith('weekly-cap')) throw Object.assign(new Error('refused'), { code });
+          return readFile(target, ...rest);
+        };
+        try {
+          assert.throws(() => weeklyCap(capHome), { code });
+          assert.equal(usage.limit('claude')?.code, 'weekly_cap', code);
+          assert.match(usage.refusal('claude'), /cannot read ~\/\.spar\/weekly-cap/);
+          assert.match(createUsage({ home: path.join(home, 'never-read') }).refusal('claude'), /cannot read ~\/\.spar\/weekly-cap/, 'no reading yet');
+          assert.equal(usage.hasWeeklyCap(), true, code);
+          assert.equal(usage.limit('codex'), undefined);
+        } finally { fs.readFileSync = readFile; }
+      }
+    });
     const fixed = createUsage({ home, memoryOnly: true, now: () => now });
     fixed.observe('codex', { type: 'token_count', rate_limits: { primary: { used_percent: 95, window_minutes: 300, resets_at: later / 1000 } } });
     assert.match(fixed.describe('codex'), /95% used, resets in 55 min, at /);

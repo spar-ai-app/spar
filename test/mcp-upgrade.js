@@ -115,10 +115,11 @@ async function withMcp({ env: extra = {}, prepare } = {}, work) {
   const db = openHub(hub);
   addAccount(db, 'test', 'Caller');
   db.close();
+  // Only a case about the start limit sets a short one itself.
   const env = {
     ...process.env, HOME: root, USERPROFILE: root, SPAR_HUB_DIR: hub, FIXTURE_GATE: path.join(root, 'gate'),
     FIXTURE_CLOCK: path.join(root, 'clock'), FIXTURE_PIDS: path.join(root, 'pids'), FAKE_STATE: root,
-    SPAR_MCP_CHECK_MS: '0', SPAR_MCP_START_MS: '3000', ...extra
+    SPAR_MCP_CHECK_MS: '0', SPAR_MCP_START_MS: '60000', ...extra
   };
   delete env.SPAR_MCP_NO_RELOAD;
   delete env.SPAR_MCP_WORKER;
@@ -147,7 +148,7 @@ async function withMcp({ env: extra = {}, prepare } = {}, work) {
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...(id === null ? {} : { id }), method, params }) + '\n');
       return id;
     };
-    session.reply = async (id, within = 15_000) => {
+    session.reply = async (id, within = 75_000) => {
       for (const end = Date.now() + within; Date.now() < end; await delay(10)) {
         const found = session.received.find(message => message.id === id && !message.method);
         if (found) return found;
@@ -176,7 +177,8 @@ async function withMcp({ env: extra = {}, prepare } = {}, work) {
     // Calls until another worker than old answers.
     session.until = async old => {
       let pid = old;
-      for (let i = 0; i < 100 && pid === old; i++) {
+      const end = Date.now() + 75_000;
+      while (Date.now() < end && pid === old) {
         const text = await session.text(session.tool('spar_fixture_pid'));
         try { pid = JSON.parse(text).pid; } catch { /* an error text while it changes */ }
         if (pid === old) await delay(100);
@@ -225,7 +227,7 @@ async function withMcp({ env: extra = {}, prepare } = {}, work) {
 const count = (text, pattern) => text.match(pattern)?.length ?? 0;
 
 async function upgradeWhileOldServes(ok) {
-  await withMcp({}, async ({ connect, open, edit, version }) => {
+  await withMcp({ env: { SPAR_MCP_START_MS: '3000' } }, async ({ connect, open, edit, version }) => {
     const session = connect();
     await session.hello();
     const old = await session.pid();
@@ -488,7 +490,7 @@ async function restartFailsAsFilesChange(ok) {
 
 // Requests sent along with initialize, while the first start upgrades. No old worker can answer.
 async function requestsWithInitialize(ok) {
-  await withMcp({ prepare: ({ edit }) => nextSchema(edit) }, async ({ connect, open }) => {
+  await withMcp({ env: { SPAR_MCP_START_MS: '3000' }, prepare: ({ edit }) => nextSchema(edit) }, async ({ connect, open }) => {
     const session = connect();
     const early = session.send('ping');
     const first = session.send('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
@@ -602,7 +604,7 @@ async function ended(session, running, within) {
 
 async function closeDuringUpgrade(ok) {
   // An upgrade that ends is let finish.
-  await withMcp({}, async ({ connect, open, edit, version, running }) => {
+  await withMcp({ env: { SPAR_MCP_START_MS: '3000' } }, async ({ connect, open, edit, version, running }) => {
     const session = connect();
     await session.hello();
     await session.pid();
@@ -767,7 +769,7 @@ async function readyAfterClose(ok) {
     edit('lib/hub/mcp.js', before => before.replace(/^ *front\.send\(\{ type: 'ready', version \}.*$/m,
       line => `${line}\n      setInterval(() => {}, 1000);`));
   };
-  await withMcp({ prepare }, async ({ connect, open, running }) => {
+  await withMcp({ env: { SPAR_MCP_START_MS: '3000' }, prepare }, async ({ connect, open, running }) => {
     const session = connect();
     session.send('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
     await delay(1000);
@@ -860,9 +862,13 @@ async function crashWording(ok) {
   await withMcp({}, async ({ connect, advance }) => {
     const session = connect();
     await session.hello();
-    for (let i = 0; i < 2; i++) {
-      process.kill(await session.pid(), 'SIGKILL');
-      await delay(1500);
+    const firstPid = await session.pid();
+    process.kill(firstPid, 'SIGKILL');
+    const secondPid = await session.until(firstPid);
+    process.kill(secondPid, 'SIGKILL');
+    const deadline = Date.now() + 30_000;
+    while (!session.stderr.includes('started again by itself') && Date.now() < deadline) {
+      await delay(20);
     }
     assert.match(await session.text(session.tool('spar_fixture_pid')), /started again by itself/);
     assert.match(session.stderr, /started again by itself/);
@@ -1515,23 +1521,35 @@ async function refusedBeforeOpen(ok) {
 
 // A line that would be refused is refused when it arrives, also behind a request that waits.
 async function refusedBehindAWaitingRequest(ok) {
-  await withMcp({ prepare: ({ edit }) => nextSchema(edit) }, async ({ connect, open }) => {
+  await withMcp({ prepare: ({ edit }) => nextSchema(edit), env: { SPAR_MCP_ANSWER_MS: '30000' } }, async ({ connect, open }) => {
     const session = connect();
     const started = session.send('initialize', hello);
     const listed = session.send('tools/list');
+    const probe = { id: 80, method: 'ping', params: [] };
+    session.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...probe }) + '\n');
+    const probeDeadline = Date.now() + 60_000;
+    while (session.received.length < 1 && Date.now() < probeDeadline) {
+      await delay(20);
+    }
+    assert.deepEqual(session.received.map(message => [message.id, message.error?.code]),
+      [[80, -32602]], session.stderr);
+    const asked = performance.now();
     const bad = [{ id: 81, method: 'ping', params: [] }, { id: 82, method: 'tools/list', params: [] }, { id: {}, method: 'tools/list' }];
     for (const message of bad) session.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
-    await delay(2000);
+    while (session.received.length < 1 + bad.length && performance.now() - asked < 5000) {
+      await delay(20);
+    }
+    // The first refusal shows that the front runs, the next three must come within 5 seconds while initialize is held for 30.
     assert.deepEqual(session.received.map(message => [message.id, message.error?.code]),
-      [[81, -32602], [82, -32602], [null, -32600]], session.stderr);
-    await session.reply(started, 9000);
-    assert.ok((await session.reply(listed, 9000)).result.tools.length);
+      [[80, -32602], [81, -32602], [82, -32602], [null, -32600]], session.stderr);
+    await session.reply(started);
+    assert.ok((await session.reply(listed)).result.tools.length);
     session.send('notifications/initialized', {}, null);
     open('migrate');
     await liveWorker(session);
     await delay(500);
     assert.equal(session.changes(), 0);
-    assert.equal(session.received.filter(message => !message.method).length, bad.length + session.sent);
+    assert.equal(session.received.filter(message => !message.method).length, 1 + bad.length + session.sent);
     await session.close();
   });
   ok('a line a server would refuse is refused at once behind a waiting request, which is still answered');

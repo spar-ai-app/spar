@@ -735,8 +735,8 @@ async function queueTests({ agent, run, options, state, root, url, ok }) {
   await fastTests(agent, pond, state, ok);
 }
 
-// Chat apps list a local player as reachable or not from GET /health: three seconds at most, one check
-// per endpoint every 30 seconds. A code match is still refused plainly.
+// Chat apps list a local player as reachable or not from GET /health: a quick try with one more try,
+// one check per endpoint every 30 seconds. A code match is still refused plainly.
 async function reachability(agent, state, run, ok) {
   // A connector path that cannot seat a local player says so and what to do.
   assert.equal(require('../lib/hub/run-players').localRefusal, 'This step cannot use a local player. Name one when you start a chat run, or pick codex, claude or gemini here.');
@@ -757,38 +757,53 @@ async function reachability(agent, state, run, ok) {
     const http = require('node:http');
     const { request } = http;
     const { setTimeout } = global;
-    let expire, signal;
+    const expires = [];
+    const signals = [];
     try {
-      // Hold the deadline until the server has received the request, even on a busy host.
+      // Hold both deadlines until the server has received each request, even on a busy host.
       global.setTimeout = (callback, ms, ...args) => {
-        if (ms !== 3000) return setTimeout(callback, ms, ...args);
-        expire = callback;
-        return callback;
+        if (expires.length === 0 && ms === 3000) {
+          expires.push(callback);
+          return 0;
+        }
+        if (expires.length === 1 && ms > 5000 && ms <= 10000) {
+          expires.push(callback);
+          return 0;
+        }
+        return setTimeout(callback, ms, ...args);
       };
       http.request = (url, options, done) => {
-        signal = options.signal;
+        signals.push(options.signal);
         return request(url, options, done);
       };
-      const received = once(stalled.server, 'request');
+      const first = once(stalled.server, 'request');
       const check = local.makePlayer('slow').reachable();
-      await Promise.race([received, check.done]);
-      assert.equal(typeof expire, 'function', 'expected a 3000 ms health deadline');
-      assert.equal(signal.aborted, false);
-      expire();
-      assert.equal(signal.aborted, true);
-      assert.equal(await check.done, false);
+      await Promise.race([first, check.done]);
+      assert.equal(typeof expires[0], 'function', 'expected a 3000 ms health deadline');
+      assert.equal(signals[0].aborted, false);
+      const second = once(stalled.server, 'request');
+      expires[0]();
+      assert.equal(signals[0].aborted, true);
+      await Promise.race([second, check.done]);
+      assert.equal(typeof expires[1], 'function', 'expected a retry health deadline between 5000 and 10000 ms');
+      assert.equal(signals[1].aborted, false);
+      expires[1]();
+      assert.equal(signals[1].aborted, true);
+      assert.equal(await check.done, true);
+      assert.equal(check.slow, true);
     } finally {
       global.setTimeout = setTimeout;
       http.request = request;
     }
-    assert.equal(stalled.state.requests, 1);
-    assert.equal(local.makePlayer('slow').reachable(false).ok, false);
+    assert.equal(stalled.state.requests, 2);
+    assert.equal(local.makePlayer('slow').reachable(false).ok, true);
+    assert.equal(local.makePlayer('slow').reachable(false).slow, true);
   } finally {
     stalled.server.closeAllConnections();
     stalled.server.close();
     keys.edit('remove', 'local', 'slow', undefined, keys.removalTarget('local', 'slow'));
   }
-  ok('local reachability is a 3 second health check shared for 30 seconds, and code matches are refused');
+  ok('local reachability is a health check with one more try, shared for 30 seconds, and code matches are refused');
   // Two players at one address with different keys: the server takes only the key of "near".
   for (const order of [['near', 'far'], ['far', 'near']]) {
     const shared = fixture({ secret: 'fixture-near-pond-key' });
@@ -917,7 +932,7 @@ module.exports = async function localTests(ok, sqlite) {
       assert.deepEqual(progress, ['Qwen is thinking (about 5 tokens, 0 s)']);
       assert.deepEqual(output, []);
       assert(!JSON.stringify(provenance).includes('private thought'));
-      assert(!('max_tokens' in state.chats.at(-1)));
+      assert.equal(state.chats.at(-1).max_tokens, 65536);
       await state.closed;
       assert.equal(state.inFlight, 0);
     } finally { delete options.hangAfterThought; }
@@ -1258,7 +1273,6 @@ module.exports = async function localTests(ok, sqlite) {
     ok('local speed from timings and usage, private shared estimates, named warning and automatic skip');
     // An old or damaged speed file is cleaned on read: bad rates are unknown, odd ones are clamped.
     const good = fs.readFileSync(sample, 'utf8');
-    const ceiling = 15 * 60 * 5000 * 1.25;
     for (const text of ['{"output":1e300}', '{"output":1e999}', '{"output":-1}', '{"prompt":"x"}', '{"prompt":"x","output":"y"}',
       '{"prompt":-5}', '[1,2]', 'null', 'not json {']) {
       fs.writeFileSync(sample, text);
@@ -1267,11 +1281,11 @@ module.exports = async function localTests(ok, sqlite) {
       assert.equal(agent.estimate(3000), null, text);
       await agent.play({ prompt: 'Bad speed', autoPicked: true });
       const cap = state.chats.at(-1).max_tokens;
-      assert(cap === undefined || Number.isInteger(cap) && cap >= 512 && cap <= ceiling, text + ' gave ' + cap);
+      assert(Number.isInteger(cap) && cap >= 512 && cap <= 65536, text + ' gave ' + cap);
     }
     fs.writeFileSync(sample, '{"output":1e300}');
     await agent.play({ prompt: 'Huge rate' });
-    assert.equal(state.chats.at(-1).max_tokens, ceiling);
+    assert.equal(state.chats.at(-1).max_tokens, 65536);
     // A rate below the floor is raised to it, so its forecast matches the floor's.
     fs.writeFileSync(sample, '{"prompt":0.0001}');
     const floored = agent.estimate(3000);

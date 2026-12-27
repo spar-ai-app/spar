@@ -87,6 +87,12 @@ function startsStrict(text) {
   return /^(['"])use strict\1/.test(rest);
 }
 
+// Lines Git leaves behind in an unfinished merge. A row of equal signs alone is also a heading in Markdown.
+const CONFLICT = /^(?:<{7,}|>{7,}|\|{7,})(?: |$)/;
+const conflict = (rel, at, line, add) => {
+  if (CONFLICT.test(line)) add(rel, at, 'merge-marker', 'left over from a merge; finish the merge');
+};
+
 function checkCode(rel, text, add) {
   const top = rel.split('/')[0];
   const shipped = top === 'bin' || top === 'lib';
@@ -101,6 +107,7 @@ function checkCode(rel, text, add) {
       if (marker) add(rel, at, 'marker', `${marker[1]} marker; write a plain comment that states the limitation`);
     }
     if (line.includes(EM_DASH)) add(rel, at, 'em-dash', 'em dash found; use a comma, colon or full stop');
+    conflict(rel, at, line, add);
     if (/[ \t]+$/.test(line)) add(rel, at, 'trailing-space', 'trailing whitespace');
     if (/^[ \t]*\t/.test(line)) add(rel, at, 'tab-indent', 'tab indentation; indent with spaces');
     if (top === 'test') {
@@ -123,6 +130,7 @@ function checkCode(rel, text, add) {
 
 function checkDoc(rel, text, add) {
   text.split(/\r?\n/).forEach((line, index) => {
+    conflict(rel, index + 1, line, add);
     if (line.includes(EM_DASH)) add(rel, index + 1, 'em-dash', 'em dash found; use a comma, colon or full stop');
   });
 }

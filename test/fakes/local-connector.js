@@ -794,11 +794,11 @@ async function main() {
       signed_in_note: 'A local player needs no sign-in.', model_class: 'local_chat', inputs: { text: true, images: false },
       session: { kind: 'stateless_http', max_slots: 1 }, auto_pick: false };
     assert.deepEqual(item('local:qwen'), { id: 'local:qwen', name: 'Qwen', ...shown, max_minutes: 22, max_think_minutes: 9, context_tokens: 262144, runs_on: 'this machine (local)',
-      available: true, reachable: true, aliases: ['qwen'] });
+      available: true, reachable: true, aliases: ['qwen'], status: 'ready' });
     assert.deepEqual(item('local:pond'), { id: 'local:pond', name: 'Pond', ...shown, context_tokens: 8192, runs_on: 'this machine (local)',
-      available: false, reachable: false, reason: 'PC is off, asleep, or Pond is not reachable right now.', aliases: ['pond'] });
+      available: false, reachable: false, reason: 'PC is off, asleep, or Pond is not reachable right now.', aliases: ['pond'], status: 'PC is off, asleep, or Pond is not reachable right now.' });
     assert.deepEqual(item('local:lake'), { id: 'local:lake', name: 'Lake', ...shown, context_tokens: 8192, runs_on: 'your PC (tailnet-only)',
-      available: false, reachable: false, reason: 'PC is off, asleep, or Lake is not reachable right now.', aliases: ['lake'] });
+      available: false, reachable: false, status: 'PC is off, asleep, or Lake is not reachable right now.', reason: 'PC is off, asleep, or Lake is not reachable right now.', aliases: ['lake'] });
     assert.equal(item('local:reef').available, true);
     // Never in a recommendation or the key inventory.
     assert.ok(!listed.suggested_players.some(id => id.startsWith('local:')), JSON.stringify(listed.suggested_players));

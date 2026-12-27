@@ -425,9 +425,9 @@ module.exports = async function testConnectorLeases(ok) {
     assert.equal((await a.tool('cancel_run', { run_id: left })).status, 'completed');
     assert.equal((await peer.tool('cancel_run', { run_id: left })).status, 'completed');
     const unstarted = await a.plan('unstarted', [ids[0]]);
-    assert.equal((await peer.tool('cancel_run', { run_id: unstarted })).status, 'planned');
+    assert.equal((await peer.tool('cancel_run', { run_id: unstarted })).status, 'cancelled');
     assert.match(persisted(left), /"status":"finished"/);
-    ok('cancel_run on a completed or never-started run reports its status, not interrupted');
+    ok('cancel_run on a completed run reports its status and closes a never-started plan, not interrupted');
 
     // Finished records are visible before the separate lease release commits.
     await Promise.all([released(left), released(right)]);

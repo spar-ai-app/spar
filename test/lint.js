@@ -70,6 +70,11 @@ module.exports = ok => {
   caught({ 'lib/a.js': `'use strict';\n// a ${DASH} b\n` }, 'lib/a.js:2 em-dash');
   caught({ 'README.md': `# Title\n\nA ${DASH} B\n` }, 'README.md:3 em-dash');
   caught({ 'CHANGELOG.md': `${DASH}\n` }, 'CHANGELOG.md:1 em-dash');
+  for (const sign of ['<', '>', '|']) {
+    caught({ 'docs/GUIDE.md': `ok\n${sign.repeat(7)}\n` }, 'docs/GUIDE.md:2 merge-marker');
+    caught({ 'test/a.js': `'use strict';\n/*\n${sign.repeat(9)} branch\n*/\n` }, 'test/a.js:3 merge-marker');
+  }
+  passes({ 'docs/GUIDE.md': 'Title\n=======\n\n >>>>>>> quoted\n>>>>>> six\n' }, 'headings and quotes are no merge markers');
   caught({ 'docs/GUIDE.md': `ok\n${DASH}\n` }, 'docs/GUIDE.md:2 em-dash');
   caught({ 'scripts/a.js': `'use strict';\n// a ${DASH} b\n` }, 'scripts/a.js:2 em-dash');
   caught({ 'test/a.js': `'use strict';\n// a ${DASH} b\n` }, 'test/a.js:2 em-dash');
