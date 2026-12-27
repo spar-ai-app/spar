@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Searching a history with more than 100,000 released messages no longer times out because all of them were copied first.
 - `astra` now means the model `gpt-6.3-astra` on your ChatGPT subscription, in chat apps and in the terminal, also with a profile (`astra@work`) and as `codex:astra`. A local player you already named `astra` keeps the name, also after a rename, so its text stays on your computer.
 - When spar cannot give a budget lock back, it tries again, and the next call of the same program removes the lock. Before, one short disk error could block every paid call until the program ended.
 - New: `spar players list --json` gives the player list as one JSON object for other programs. It holds no paths, addresses, keys or raw error text, and a player that cannot be checked is one row with a reason.
