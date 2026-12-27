@@ -67,7 +67,7 @@ async function main() {
     await runPlayers(['list'], text => lines.push(text));
     const expected = [
       "Active matches: 0",
-      "grok | Grok (via Cursor) | Mac only, after spar players signin grok and spar runs probe grok (chat, chat app and phone runs, code by proposed diff with --write-scope) | usage unknown",
+      process.platform === 'darwin' ? "grok | Grok (via Cursor) | Mac only, after spar players signin grok and spar runs probe grok (chat, chat app and phone runs, code by proposed diff with --write-scope) | usage unknown" : "grok | Grok (via Cursor) | Grok (via Cursor) runs only on a Mac. spar cannot contain it on this computer, so it does not start it here. Choose another player, or use Grok through spar on your Mac. | usage unknown",
       "claude | claude | subscription sign-in | sign-in unknown | usage unknown",
       "gemini | gemini | subscription sign-in | not installed | sign-in unknown | usage unknown",
       "codex | codex | subscription sign-in | sign-in unknown | usage unknown",
