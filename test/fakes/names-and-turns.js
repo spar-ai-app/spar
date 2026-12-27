@@ -415,11 +415,11 @@ async function fableChecks(db, account, project) {
     assert.ok(offline.notices.includes('Gemini may still search the web even when web is off.'));
     // Not signed in, from the last sign-in check: the listing checks Gemini, which says no.
     const listed = text(await rpc(call, 'list_players', {}));
-    assert.deepEqual(listed.items.find(item => item.id === 'codex').aliases, ['chatgpt', 'gpt', 'openai']);
+    assert.deepEqual(listed.items.find(item => item.id === 'codex').aliases, ['chatgpt', 'gpt', 'openai', 'astra']);
     assert.equal(listed.items.find(item => item.id === 'anthropic:claude-fable-5-2').aliases, undefined);
     assert.equal(listed.items.find(item => item.id === 'claude').fable.model, 'claude-fable-5-2');
     assert.equal(listed.fable.means, 'claude:claude-fable-5-2');
-    assert.match(listed.player_names, /chatgpt, gpt or openai for codex, google for gemini/);
+    assert.match(listed.player_names, /chatgpt, gpt or openai for codex, astra for the model gpt-6\.3-astra on your ChatGPT subscription, google for gemini/);
     for (let tries = 0; tries < 100; tries++) {
       if (text(await rpc(call, 'list_players', {})).items.find(item => item.id === 'gemini').signed_in === false) break;
       await delay(20);

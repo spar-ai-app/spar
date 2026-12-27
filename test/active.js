@@ -289,12 +289,40 @@ module.exports = function checkActive(ok, run, { sqlite }) {
       assert.equal(listing.status, 0, listing.stderr);
       assert.match(listing.stderr, /Active matches: 2 \(Codex, Gemini\)/);
     }
+    const asJson = run(['players', 'list', '--json']);
+    assert.equal(asJson.status, 0);
+    assert.ok(asJson.stdout.endsWith('\n'));
+    assert.deepEqual(asJson.stdout.split('\n').slice(1), ['']);
+    const list = JSON.parse(asJson.stdout);
+    assert.equal(list.version, 1);
+    assert.equal(list.stopped, false);
+    assert.ok(Array.isArray(list.notices));
+    assert.ok(!Number.isNaN(Date.parse(list.generated_at)));
+    for (const player of list.players) {
+      assert.deepEqual(Object.keys(player), ['id', 'provider', 'kind', 'machine', 'state', 'reason', 'signed_in', 'limits', 'read_at', 'stale', 'running']);
+      assert.ok(['ready', 'signed_out', 'unavailable', 'unknown'].includes(player.state));
+      assert.ok(player.reason === null || !/[\r\n]/.test(player.reason));
+    }
+    assert.equal(new Set(list.players.map(player => player.id)).size, list.players.length);
+    const byId = Object.fromEntries(list.players.map(player => [player.id, player]));
+    assert.equal(byId.codex.running, 2);
+    assert.equal(byId.gemini.running, 1);
+    assert.equal(byId.claude.running, 0);
+    const asText = run(['players', 'list']);
+    assert.equal(asText.stdout, '');
+    for (const player of list.players) {
+      assert.ok(asText.stderr.split('\n').some(line => line.startsWith(player.id + ' | ')), player.id);
+    }
+    if (os.homedir() !== undefined) assert.ok(!asJson.stdout.includes(JSON.stringify(os.homedir()).slice(1, -1)));
+    if (process.env.HOME !== undefined) assert.ok(!asJson.stdout.includes(JSON.stringify(process.env.HOME).slice(1, -1)));
+    assert.notEqual(run(['players', 'list', '--json', 'x']).status, 0);
     assert.equal(activeMatches().length, 2);
   } finally {
     two.release();
     one.release();
   }
   ok('chat continues after an overlap warning, and doctor and players list show active matches');
+  ok('players list --json prints one JSON object with every player and counts its running matches');
 
   const other = registerMatch(['codex']);
   const moving = registerMatch(['claude', 'codex@work']);

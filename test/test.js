@@ -832,6 +832,7 @@ check('connector-probe', () => require('./connector-probe')(ok));
 check('active', () => require('./active')(ok, run, { sqlite: hasSqlite }));
 
 check('plan', () => require('./plan')(ok, run));
+check('player-profiles', () => require('./player-profiles')(ok));
 
 check('same-account', () => require('./same-account')(ok, run, hasSqlite));
 

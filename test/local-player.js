@@ -1030,6 +1030,11 @@ module.exports = async function localTests(ok, sqlite) {
     assert.equal(keys.resolve('local', 'qwen').auto, false);
     assert.match((await run(['keys', 'list', 'local'])).err, /local@qwen .*auto off.*\$0[\s\S]*local@pond .*auto on/);
     assert.match((await run(['players', 'list', 'local'])).err, /local:pond .*Pond.*ready/);
+    const listed = (await run(['players', 'list', '--json'])).out;
+    const pond = JSON.parse(listed).players.find(player => player.id === 'local:pond');
+    assert.deepEqual([pond.kind, pond.state, pond.reason, pond.machine], ['local', 'ready', null, pond.machine]);
+    assert.match(pond.machine, /^(?:this machine \(local\)|your PC \(tailnet-only\))$/);
+    for (const hidden of [secret, url, new URL(url).host]) assert.ok(!listed.includes(hidden), 'the JSON list names an address or a key');
     for (const name of ['local', 'local@qwen']) {
       assert.match((await run(['keys', 'budget', name], '', false)).err, /Local players cost \$0 and do not use a budget/);
     }

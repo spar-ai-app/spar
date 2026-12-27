@@ -274,6 +274,7 @@ function inventory(transform = source => source) {
   // spar's own code in its own process, which keeps the whole environment. Its options are pinned.
   const own = (file, calls, reason, options) => classify(file, calls, 'own', reason, options);
   other('active', 'spawnSync:shell', 'PowerShell registry checks');
+  other('active', "spawnSync:'/usr/sbin/sysctl'", 'Mac boot session id, with fixed arguments');
   other('agents', "spawnSync:'/bin/ps'", 'process inspection');
   other('api-key-store', "spawnSync:'/usr/bin/security'", 'Keychain');
   player('connector-child', 'spawn:file', 'supervised CLI',
@@ -310,7 +311,7 @@ function inventory(transform = source => source) {
   other('remote/front', 'spawn:file', 'remote worker');
   other('remote/funnel', 'exec:file exec:file', 'Tailscale');
   other('remote/tunnel', "exec:'cloudflared' spawn:'cloudflared' spawn:file", 'Cloudflare tunnel');
-  other('run', "spawn:'taskkill' spawnSync:'taskkill'", 'Windows process cleanup');
+  other('run', "spawn:taskkill spawnSync:taskkill", 'Windows process cleanup');
   other('run', "spawnSync:'/bin/ps'", 'group and state of running processes, with fixed arguments');
   player('run', 'spawnSync:nodeOnPath', 'Node launcher check',
     "nodeOnPath, ['-p', 'process.execPath'], { cwd: '/', env: Object.assign(stripLoaders(playerEnv()), top && { PATH: codePath(top) }), encoding: 'utf8', timeout: 20000 })");
