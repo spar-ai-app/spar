@@ -53,7 +53,7 @@ module.exports = function testOverage(ok) {
       const children = require('node:child_process');
       const spawn = children.spawn;
       children.spawn = (command, args, options) => {
-        if (command === 'taskkill' && args.includes('/T') && args.includes('/F')) killed = true;
+        if (/taskkill\.exe$/i.test(command) && args.includes('/T') && args.includes('/F')) killed = true;
         return spawn(command, args, options);
       };
       const { runCli } = require('./lib/run');

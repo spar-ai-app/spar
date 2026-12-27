@@ -22,6 +22,7 @@ const { c } = ui;
 const pkg = require('../package.json');
 
 function listPlayers(args) {
+  if (args.length === 2 && args[0] === 'list' && args[1] === '--json') return runPlayers(args, text => process.stdout.write(text + '\n'));
   if (!args[0] || args[0] === 'list') ui.say(stopSwitch.message(stopSwitch.state()));
   return runPlayers(args, ui.say);
 }
@@ -98,6 +99,7 @@ const HELP = `
     spar players overage <claude player> clear   forget a used-up plan limit that Claude has reset early
     spar usage                             show player usage and reading ages
     spar players list                       show player IDs, sign-in status and usage
+    spar players list --json                the same as one JSON object, for other programs
     spar players add <claude|codex> <profile>   set up a separate sign-in
     spar players confine-setup              print the one admin command for confined player users (macOS)
     spar players confine-signin <claude|codex>[@account]  store a sign-in for confined players
@@ -217,6 +219,8 @@ const HELP = `
 
 // A local player's name, bare or from before a rename, becomes its current id here too.
 const codexAlias = id => {
+  const astra = /astra/i.test(id) && require('../lib/hub/run-players').astraPlayer(id);
+  if (astra) return astra;
   const mapped = ['openai', 'chatgpt', 'gpt'].includes(id) ? 'codex' : id;
   return mapped === null || Object.hasOwn(AGENTS, mapped) ? mapped : apiKeys.currentLocal(mapped);
 };
@@ -1438,6 +1442,7 @@ async function main() {
   }
   o.right ??= /^claude(?:@|$)/.test(o.left) ? 'codex' : 'claude';
   if (o.keyOverrides) {
+    for (const [provider, alias] of o.keyOverrides) if (![o.left, o.right].some(id => apiKeys.parseSelector(id)?.provider === provider)) { ui.say(c.red(`  --key ${provider}=${alias} is not used: no ${provider}:<model> player is in this match.`)); return 2; }
     for (const side of ['left', 'right']) o[side] = apiKeys.applyKeyOverride(o[side], o.keyOverrides);
     if (o.solo) o.players = [o.left];
   }
@@ -1507,7 +1512,7 @@ async function main() {
         let agent;
         try { agent = player(id, sender); } catch (error) { throw Object.assign(error, { unknownPlayer: true, keyProblem: false }); }
         // A code match outside a repository is refused before anything is asked, the local player too.
-        if (!o.code || findRepoTop(process.cwd())) await agent.probe();
+        if (!o.code || (CODE_PLATFORMS.includes(process.platform) && findRepoTop(process.cwd()))) await agent.probe();
         o.localAgents[id] = agent;
       }
       if (seated.every(id => o.localAgents[id]?.kind === 'local')) {

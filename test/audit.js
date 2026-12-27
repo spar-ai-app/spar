@@ -369,7 +369,7 @@ module.exports = function testAudit(ok, { sqlite }) {
       assert.equal(result.status, 0, 'a taskkill that could not start ended spar: ' + result.stderr.trim().split('\n')[0]);
       const calls = JSON.parse(result.stdout);
       assert.ok(calls.includes('first kill SIGKILL'), 'nothing stopped the child when taskkill could not start');
-      assert.ok(calls.includes('spawnSync taskkill /T /F /PID 4242'), 'the exit path did not wait for taskkill: ' + result.stdout);
+      assert.ok(calls.some(call => call.startsWith('spawnSync ') && call.endsWith('taskkill.exe /T /F /PID 4242')), 'the exit path did not wait for taskkill: ' + result.stdout);
     });
 
     if (posix) {

@@ -2229,8 +2229,17 @@ function assertWriterEnded(pid, probe) {
     // A state that ps saw decides at once: only a zombie has ended.
     const state = (ps.stdout || '').trim();
     if (state) return assert.match(state, /^Z/, 'the writer still runs: ' + state);
-    // ps saw no process: it was cleared since the first look, or ps failed. Only a PID that is gone passes.
-    return assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'the writer still runs: ' + (ps.stderr || ps.error || '').toString().trim());
+    // ps saw no process: it is being cleared, or ps failed. Only a PID that is gone passes, and clearing it can take a moment.
+    for (let i = 0; i < 50; i++) {
+      try {
+        process.kill(pid, 0);
+      } catch (err) {
+        if (err.code === 'ESRCH') return;
+        throw err;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+    return assert.fail('the writer still runs: ' + (ps.stderr || ps.error || '').toString().trim());
   }
   return probe.assertEnded(pid);
 }

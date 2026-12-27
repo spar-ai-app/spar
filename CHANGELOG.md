@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `astra` now means the model `gpt-6.3-astra` on your ChatGPT subscription, in chat apps and in the terminal, also with a profile (`astra@work`) and as `codex:astra`. A local player you already named `astra` keeps the name, also after a rename, so its text stays on your computer.
+- When spar cannot give a budget lock back, it tries again, and the next call of the same program removes the lock. Before, one short disk error could block every paid call until the program ended.
+- New: `spar players list --json` gives the player list as one JSON object for other programs. It holds no paths, addresses, keys or raw error text, and a player that cannot be checked is one row with a reason.
+- A second `spar stop` while a `spar stop --clear` waits for its answer is no longer lost. When spar cannot be sure of that, it says so and asks you to run it again.
+- A failed player turn in a chat app run now keeps its reason, and a failed run of a confined Mac player keeps it even when stopping the player fails too.
+- Confined Mac players: words of a player whose turn ended well are no longer taken for a refusal of the launcher, and an address without a public IP is named.
+- On a Mac, spar now recognises a restart by the system's own mark, so an ended match no longer looks active and a running one does not look ended.
+- Players in code matches no longer get the session token of Claude Code from your environment.
+- When a paid Claude API call could not be sent, its reservation goes back into the budget.
+- Codex usage is found when another session file comes first or holds no events of the turn.
+- A `--key` that no player uses is refused instead of ignored, a negative OpenRouter cost counts as unknown, and a damaged usage file is named with the way to repair it.
+- A computer that cannot run code matches says so before a local player is asked.
+- `spar remote stop` waits up to ten seconds for the listener to end.
+- Windows: spar stops programs with the system's own `taskkill`, tries again when a file or lock is held for a moment, and says plainly when Windows refuses access to the budget folder.
 - New: `spar mailbox` lets the chats of different projects leave each other small messages in the hub. A chat proves its role with a key file or its connected account, a message stays until its receiver confirms it, and it never starts anything.
 - spar now finds the Gemini sign-in under the new file name of agy 1.6. On Windows it also keeps working after agy ran a command in its sandbox, which leaves a pass-through entry on spar's folder.
 - Players that spar starts no longer inherit tokens, secrets and passwords from your environment (names ending in `_TOKEN`, `_SECRET`, `_PASSWORD` and similar), nor SSH, editor, pager and diff commands set there for Git. A player keeps only the variables of its own sign-in, and in a code match refresh, gateway and cloud tokens are left out as well.
