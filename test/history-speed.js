@@ -577,7 +577,7 @@ exports.waiting = async ok => {
     await Promise.race([told, closed]);
     holder.exec('ROLLBACK');
     assert.equal(await closed, 0, err);
-    assert.match(err, /spar is waiting for another spar process to finish updating its data\./);
+    assert.match(err, /^Warning: spar is waiting for another spar process to finish updating its data\./m);
     assert.equal(out, 'true');
     ok('A second spar waits for the upgrade with a clear message, then opens the hub');
   } finally {

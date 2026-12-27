@@ -80,7 +80,9 @@ Before the answer starts, spar shows estimated thinking tokens and elapsed time.
 
 In the terminal, `--left-effort` and `--right-effort` work for a local player (`low`, `medium`, `high`, `xhigh` or `max`). Without the flag, chat sends no level. Chat apps use the server's own level. A server may ignore the field without saying so.
 
-The timer starts after the local slot opens. Waiting for the slot or a busy server has a separate 10 minute limit. The first response bytes must arrive within five minutes or the total limit, whichever is shorter. After that, a gap of two minutes stops the reply. A timeout names the limit and estimates the prompt and reply sizes.
+The timer starts after the local slot opens. Waiting for the slot or a busy server has a separate limit: the turn limit plus one minute, at least 10 minutes, and it starts again when the line in front moves. The first response bytes must arrive within five minutes or the total limit, whichever is shorter. After that, a gap of two minutes stops the reply. A timeout names the limit and estimates the prompt and reply sizes.
+
+`spar players list` shows each local player's state (ready, busy with who is writing or waiting, answers slowly, may be stuck, or unavailable) and its largest input. Two turns in a row without any answer mark a local player as maybe stuck. Spar then leaves it out of its own choice for 10 minutes, longer each time up to an hour. A player you name is still asked, and the first answered turn clears it.
 
 Before sending, spar divides the UTF-8 bytes of the messages by three and rounds up to estimate tokens. It adds time for a 256 token reply. Successful turns smooth output speeds and prompt speeds (server timings for at least 256 prompt tokens) in a private file per endpoint under `~/.spar/api-keys/local-slots`. Until measured, spar assumes 20 prompt tokens and 8 output tokens per second and labels the time “estimated”.
 

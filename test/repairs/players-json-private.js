@@ -12,6 +12,10 @@ async function main() {
   try {
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'spar-json-'));
     process.env.HOME = process.env.USERPROFILE = home;
+    // Isolate spar's running-matches folder so real matches on this machine do not leak into the test.
+    const tmp = path.join(home, 'tmp');
+    fs.mkdirSync(tmp, { mode: 0o700 });
+    process.env.TMPDIR = tmp;
     process.env.PATH = path.join(home, 'nothing');
     delete process.env.CODEX_HOME;
     fs.mkdirSync(path.join(home, '.spar'), { mode: 0o700 });

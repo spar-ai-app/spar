@@ -249,19 +249,29 @@ module.exports = function testGemini(ok) {
         process.env.FAKE_ACP_HANG = 'load';
         process.env.FAKE_ACP_IGNORE_TERM = '1';
         fs.rmSync(pidFile, { force: true });
-        result = captureGemini(db, account, { callMs: 300, overallMs: 5000 });
+        fs.rmSync(acpLog, { force: true });
+        // The limit counts for every request, also the first one, which waits for the start of agy.
+        // One try only, so that no started program is forgotten.
+        result = captureGemini(db, account, { callMs: 15000, overallMs: 60000 });
         assert.equal(result.status, 'failed');
-        assert.ok(await gone(Number(fs.readFileSync(pidFile, 'utf8'))), 'a hung agy acp outlived the capture');
+        assert.ok(calls().some(call => call.method === 'session/load'), 'agy never reached session/load');
+        const pid = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8')) : 0;
+        assert.ok(pid > 0, 'agy did not write its pid file');
+        assert.ok(await gone(pid), 'a hung agy acp outlived the capture');
         // SIGTERM to the helper (what capture-gemini.js sends at its backstop timeout) kills agy too.
         fs.rmSync(pidFile, { force: true });
+        fs.rmSync(acpLog, { force: true });
         const { spawn } = require('node:child_process');
         const { cliLaunch, geminiEnv } = require('../lib/run');
         const helper = spawn(process.execPath, [path.join(__dirname, '..', 'lib', 'hub', 'acp-gemini.js')],
           { env: geminiEnv(), stdio: ['pipe', 'pipe', 'ignore'] });
         const helperExit = new Promise(resolve => helper.on('close', resolve));
         helper.stdin.end(JSON.stringify({ launch: cliLaunch('agy'), known: {}, callMs: 60000, overallMs: 60000 }));
-        for (let i = 0; i < 100 && !fs.existsSync(pidFile); i++) await new Promise(resolve => setTimeout(resolve, 50));
-        await new Promise(resolve => setTimeout(resolve, 200));
+        const hasSessionLoad = () => fs.existsSync(acpLog) && fs.readFileSync(acpLog, 'utf8').includes('"session/load"');
+        for (const end = Date.now() + 30000; !hasSessionLoad() && Date.now() < end;) {
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        assert.ok(hasSessionLoad(), 'helper never reached session/load');
         helper.kill('SIGTERM');
         await helperExit;
         assert.ok(await gone(Number(fs.readFileSync(pidFile, 'utf8'))), 'agy acp outlived a SIGTERMed helper');

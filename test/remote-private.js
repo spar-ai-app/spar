@@ -387,14 +387,15 @@ async function privateSession(write, runsOnly) {
       runOwner(['grant', client, 'chosen', 'continuity:run']);
       assert.deepEqual(await projectAccess(), [{ id: 'chosen', history: false, runs: true }]);
       assert.match((await tool('plan_run', direct)).content[0].text, /plan_id/);
-      // An internal failure reaches the app as the generic refusal, never as the local error text.
+      // An internal failure reaches the app as one fixed sentence, never as the local error text.
       const broken = JSON.parse((await tool('plan_run', direct)).content[0].text).plan_id;
       const ledger = openHub(store.realLocation());
       try { ledger.prepare('UPDATE connector_runs SET plan = ? WHERE id = ?').run('{"players":', broken); }
       finally { ledger.close(); }
       const failure = await tool('start_run', { plan_id: broken });
       assert.equal(failure.isError, true);
-      assert.equal(failure.content[0].text, 'Tool request invalid, unavailable or access denied.');
+      assert.equal(failure.content[0].text, 'spar on the computer had an internal error. This is not a missing permission. ' +
+        'Before you try again, look with spar_list_runs whether the run started.');
       // Refusals written for the calling app still arrive in full.
       assert.match((await tool('start_run', { plan_id: 'missing' })).content[0].text, /^Run access denied\. 0 held conversations\.$/);
       assert.match((await tool('plan_run', { ...direct, players: ['codex'] })).content[0].text, /Codex\) is unavailable for connector runs\. Run spar runs probe codex to verify this machine\./);
@@ -917,8 +918,9 @@ function testPrivate(ok = console.log) {
   const env = { ...process.env, HOME: home, USERPROFILE: home, SPAR_HUB_DIR: hub,
     SPAR_REMOTE_SYNTHETIC_DIR: path.join(home, 'synthetic'), SPAR_REMOTE_PUBLIC_URL: 'https://ignored.invalid',
     TUNNEL_TOKEN: 'unused-fake', SPAR_CONNECTOR_OPENROUTER_API_KEY: '', SPAR_TEST_DISABLE_AUTO_PROBE: '1' };
+  // Generous upper limit, only against a child that hangs for ever.
   const command = (input, ...args) => spawnSync(process.execPath, [...flags, '--require', fake, ...args],
-    { env, input, encoding: 'utf8', timeout: 60_000 });
+    { env, input, encoding: 'utf8', timeout: 240_000 });
   const run = (input, ...args) => command(input, bin, 'remote', ...args);
   const pass = result => {
     assert.equal(result.status, 0, result.error?.message ?? result.stderr + result.stdout);

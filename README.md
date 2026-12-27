@@ -64,6 +64,8 @@ No account with us. With your plans, your prompts go to the selected providers t
 
 ### Windows
 
+If PowerShell blocks `spar.ps1`, run `spar.cmd` instead. This works without changing your execution policy. In Command Prompt, use `spar`.
+
 Terminal matches work on Windows. Code matches are macOS only for now, and some players are not yet available for runs started from a chat on Windows (see [Ask spar from a chat](#ask-spar-from-a-chat)).
 
 ## Play

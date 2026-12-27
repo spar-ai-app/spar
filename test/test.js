@@ -354,13 +354,16 @@ check('merge-markers', () => {
     const empty = hook();
     assert.equal(empty.status, 0, empty.stderr);
     assert.match(empty.stdout, /continued/);
-    for (const sign of ['<', '>']) {
-      fs.writeFileSync(file, 'before\n' + sign.repeat(7) + ' branch\n');
-      git('add', '--', file);
-      fs.writeFileSync(file, 'clean');
-      const result = hook();
-      assert.equal(result.status, 1, result.stderr);
-      assert.match(result.stderr, /merge marker/i);
+    git('config', 'core.autocrlf', 'false');
+    for (const sign of ['<', '>', '|']) {
+      for (const line of [sign.repeat(7) + ' branch', sign.repeat(7), sign.repeat(7) + '\r', sign.repeat(9) + ' branch']) {
+        fs.writeFileSync(file, 'before\n' + line + '\n');
+        git('add', '--', file);
+        fs.writeFileSync(file, 'clean');
+        const result = hook();
+        assert.equal(result.status, 1, result.stderr);
+        assert.match(result.stderr, /merge marker/i);
+      }
     }
     fs.writeFileSync(file, ' <<<<<<< branch\n>>>>>>>no-space\n=======\n');
     git('add', '--', file);
@@ -424,6 +427,7 @@ if (hasSqlite) {
   for (const line of pair.stdout.trim().split('\n')) ok(line);
   });
   check('hub', () => require('./hub')(ok));
+  check('hub-busy', () => require('./hub-busy')(ok));
   check('search-apart', () => {
   // Servers answering while a child process searches need an event loop, so this runs by itself.
   const apart = spawnSync(process.execPath, [...process.execArgv.filter(arg => arg === '--experimental-sqlite'),

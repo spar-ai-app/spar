@@ -2255,6 +2255,8 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     if (process.stdout.isTTY) ui.say(`  ${c.bold('FINAL ANSWER')}\n`);
     process.stdout.write(forTerminal(res.answer.trim()) + '\n');
   }
+  const { matchEntries } = require('../lib/redaction-note');
+  sayRedactions(matchEntries(res.log, o.code ? undefined : res.answer));
   if (ui.TTY) ui.say(c.dim('\n  Want projects, your chat history and a proper app? https://spar-ai-app.github.io/spar/'));
   // A match spar stopped for safety (disallowed config, a branch switch, .git/hooks changed), or one
   // where no turn finished, exits with an error.
@@ -2278,13 +2280,22 @@ function writeWhole(text) {
 // A terminal gets the filtered answer, tabs kept. A file or a pipe gets it exactly.
 const forTerminal = text => (process.stdout.isTTY ? require('../lib/clean').controls(text) : text);
 
+// Warn on stderr when a shown answer contains the redaction marker.
+function sayRedactions(entries) {
+  const { redactions, redactionLine } = require('../lib/redaction-note');
+  for (const entry of redactions(entries)) ui.say(c.dim(`  ${redactionLine(entry)}`));
+}
+
 // The end of a spar --solo turn. Exit code 0 needs a complete answer. Notices go to stderr only.
 function finishSolo(o, agent, res, history) {
   // The newline that ends a stream is part of the saved answer too.
   const attempt = history?.turns.at(-1)?.attempts.at(-1);
   if (o.stream && res.answer && attempt) attempt.reply = res.answer + '\n';
   const text = o.answer.text();
-  if (res.answer || (text && !o.stream)) process.stdout.write((o.stream ? '' : forTerminal(text)) + '\n');
+  if (res.answer || (text && !o.stream)) {
+    process.stdout.write((o.stream ? '' : forTerminal(text)) + '\n');
+    sayRedactions([{ turn: 1, player: agent.name, text }]);
+  }
   if (res.turns && res.answer && !res.incomplete) return 0;
   if (text) {
     if (!res.answer && process.stdout.isTTY) ui.say();

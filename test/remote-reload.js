@@ -705,8 +705,14 @@ async function runScenario() {
         }
         return last;
       };
+      let installing = true;
       const person = async ([who, client]) => {
-        while (since() < 20_000) {
+        while (since() < 20_000 || installing) {
+          if (since() >= 20_000) {
+            await post(who, client.access_token, 'tools/call', { name: 'spar_fixture_pid', arguments: {} });
+            await delay(4000);
+            continue;
+          }
           await post(who, client.access_token, 'initialize', {
             protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'Soak ' + who, version: '1' }
           });
@@ -721,24 +727,40 @@ async function runScenario() {
         }
       };
       const longCalls = async () => {
-        while (since() < 20_000) {
+        while (since() < 20_000 || installing) {
           await post('echo', echo.access_token, 'tools/call', { name: 'spar_fixture_sleep', arguments: { ms: 2500 } });
+          if (since() >= 20_000) await delay(4000);
+        }
+      };
+      const tookOver = async index => {
+        const version = '9.9.' + (20 + index);
+        const marker = 'switched to updated server (version ' + version + ')';
+        const deadline = since() + 45_000;
+        while (!stderrText().includes(marker)) {
+          if (since() >= deadline) assert.fail(`update ${index} (${version}) did not take over: ` + stderrText());
+          await delay(50);
         }
       };
       const installs = [];
       const installer = async () => {
-        const times = [between(2000, 5000), between(5500, 6800), between(7200, 8200), between(12_000, 15_000), between(16_000, 19_000)];
-        const wait = async at => { while (since() < at) await delay(10); };
-        for (const [index, at] of times.entries()) {
-          if (index === 2) {
-            // A held call is in progress, so this update waits for it.
-            fs.rmSync(gate + '.release', { force: true });
-            await post('alpha', alpha.access_token, 'tools/call', { name: 'spar_fixture_hold', arguments: {} });
-            setTimeout(() => fs.writeFileSync(gate + '.release', ''), 3500).unref();
+        try {
+          const times = [between(2000, 5000), between(5500, 6800), between(7200, 8200), between(12_000, 15_000), between(16_000, 19_000)];
+          const wait = async at => { while (since() < at) await delay(10); };
+          for (const [index, at] of times.entries()) {
+            if (index >= 3) await tookOver(index - 1);
+            if (index === 2) {
+              // A held call is in progress, so this update waits for it.
+              fs.rmSync(gate + '.release', { force: true });
+              await post('alpha', alpha.access_token, 'tools/call', { name: 'spar_fixture_hold', arguments: {} });
+              setTimeout(() => fs.writeFileSync(gate + '.release', ''), 3500).unref();
+            }
+            await wait(at);
+            update({ marker: 'soak-' + index, newTool: index % 2 === 0 }, '9.9.' + (20 + index));
+            installs.push(since());
           }
-          await wait(at);
-          update({ marker: 'soak-' + index, newTool: index % 2 === 0 }, '9.9.' + (20 + index));
-          installs.push(since());
+          await tookOver(4);
+        } finally {
+          installing = false;
         }
       };
       await Promise.all([...people.map(person), longCalls(), installer()]);
@@ -1311,7 +1333,7 @@ async function testRemoteReload(ok = console.log) {
     delete env.SPAR_REMOTE_WORKER;
     try {
       const result = spawnSync(process.execPath, [...flags, '--require', preload, __filename, '--run-scenario'],
-        { env, encoding: 'utf8', timeout: 60_000 });
+        { env, encoding: 'utf8', timeout: scenario === 'soak' ? 300_000 : 120_000 }); // timeout is only an upper limit
       assert.equal(result.status, 0, result.error?.message ?? (result.stderr + '\n' + result.stdout));
       return result;
     } finally {

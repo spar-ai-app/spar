@@ -551,6 +551,8 @@ module.exports = async function testRuns(ok) {
       const db = new DatabaseSync(path.join(process.env.SPAR_HUB_DIR, 'spar.db'));
       db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
       Object.defineProperty(process, 'platform', { value: 'win32' });
+      // Without it the permission check gives up before it starts a program, and this test sees nothing on macOS and Linux.
+      process.env.SystemRoot ??= 'C:\\\\Windows';
       const { AGENTS } = require('./lib/agents');
       // Supply the registry result without launching Windows ACL helpers.
       const registry = require('./lib/players');
@@ -991,7 +993,8 @@ module.exports = async function testRuns(ok) {
       ok('a finished relay record with CLI players matches its snapshot');
       const result = await tool('get_run_result', { run_id: plan.plan_id });
       assert.equal(result.status, 'completed');
-      assert.deepEqual(result.notices, [accountNotice, standardNotice, overlap]);
+      assert.deepEqual(result.notices, [accountNotice, standardNotice, overlap, require('../lib/redaction-note').redactionLine(result.redactions[0])]);
+      assert.deepEqual(result.redactions, [{ turn: 1, player: 'claude', count: 1, lines: [1] }]);
       assert.match(result.label, /Untrusted quoted/);
       assert.deepEqual(result.billing, ['subscription']);
       const history = db.prepare('SELECT raw_json FROM matches WHERE id = ?').get(plan.plan_id);

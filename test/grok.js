@@ -60,7 +60,7 @@ for (const setup of [['--right', 'grok', '--turns', '1'], ['--players', 'claude,
   const said = part => secretRefusal('Grok', [{ name: 'a.txt', ...part }], 'choose another player', text => text.replace('made-up-stored-key', '[redacted]'));
   // A folder's name goes to the chat too, so it is redacted like a file's name.
   assert.match(said({ places: ['/work/secrets-made-up-stored-key/notes.txt'] }), /by where it is kept \(secrets-\[redacted\]\), a\.txt/);
-  assert.equal(said({ text: 'password: "hunter2x"' }), 'This was not sent to Grok: a.txt holds something that looks like a password or key. Take it out, or choose another player.');
+  assert.equal(said({ text: 'password: "hunter2x"' }), 'This was not sent to Grok: a.txt holds something that looks like a password or key. Take it out, or choose another player. Where: a.txt line 1 (value of a secret field).');
   assert.match(said({ text: 'the made-up-stored-key here', recall: true }), /Take it out, turn recall off, or/);
   assert.match(said({ text: ' {\n-  password: "hunter2x"\n', diff: true }), /a\.txt holds/);
   assert.match(said({ name: '.env', text: 'A=1', file: true }), /by its name, \.env can hold secrets/);
