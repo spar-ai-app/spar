@@ -31,7 +31,7 @@ module.exports = async function (ok) {
   const key = process.env.OPENROUTER_API_KEY;
   const connector = process.env.SPAR_CONNECTOR_OPENROUTER_API_KEY;
   const base = process.env.OPENROUTER_BASE_URL;
-  const calls = [], urls = [];
+  const calls = [], urls = [], sent = [];
   let broken = ''; // an error that comes after the text
   let data = { limit: null, limit_remaining: 2 };
   let keyStatus = 200;
@@ -60,7 +60,7 @@ module.exports = async function (ok) {
     }
     assert.equal(endpoint, 'completions');
     assert.equal(options.redirect, 'error');
-    assert.equal(JSON.parse(options.body).max_tokens, 32000);
+    sent.push(JSON.parse(options.body).max_tokens);
     return new Response('data: {"choices":[{"delta":{"content":"A spruce grows."}}],"usage":{"cost":0.02}}\n' + broken);
   };
   try {
@@ -118,10 +118,12 @@ module.exports = async function (ok) {
     data = { limit: 2, limit_remaining: 0.34 };
     const first = await player.play(turn);
     assert.equal(first.text, 'A spruce grows.');
-    data.limit_remaining = 0.1;
-    await assert.rejects(player.play({ ...turn, resume: first.session }), /has \$0\.10 left.*cost \$0\.32/);
-    data.limit_remaining = 0.34;
+    assert.equal(first.warnings.some(warning => /limited to/.test(warning)), false);
+    data.limit_remaining = 0.04;
+    await assert.rejects(player.play({ ...turn, resume: first.session }), /has \$0\.04 left.*cost \$0\.04 even with a short answer/);
+    data.limit_remaining = 0.08;
     await assert.rejects(player.play({ prompt: 'spruce '.repeat(3000), resume: first.session }), /next turn could cost/i);
+    assert.deepEqual(sent, [32000]);
     await assert.rejects(makePlayer('fixture/sedge').play(turn), /could not estimate the maximum/i);
     assert.deepEqual(calls, ['models', 'key', 'completions', 'key', 'key', 'key']);
     assert.equal((await estimateTurn('fixture/alder')).maxOutput, 64000);
@@ -159,6 +161,7 @@ module.exports = async function (ok) {
       assert.equal(await require('../lib/openrouter').checkConnectorKey(2, undefined, undefined, problem), false);
       assert.equal(require('../lib/solo-result').soloCause(problem), cause);
     }
+    assert.ok(sent.length > 1 && sent.every(tokens => tokens === 32000));
     ok('OpenRouter checks fresh key credit against full-output estimates before sending terminal turns');
   } finally {
     global.fetch = fetch;

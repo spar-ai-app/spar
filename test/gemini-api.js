@@ -180,8 +180,9 @@ async function fixture() {
   console.log('Gemini API golden request, streamed usage, key isolation, expiry, ambiguous debit and output overrun');
   if (process.argv.includes('--connector')) await connector(keys, paths, id, actual);
   const previous = ledger();
-  // Keep the current ledger's spend and give it room for exactly one further reservation.
-  budget.configure(['--cap', (previous.spent_usd + reservation).toFixed(9), '--until', expiry], () => {}, paths);
+  // Keep the current ledger's spend and give it room for exactly one further turn, the shortest there is.
+  const shortest = gemini.reservationFor(model, 0, false, budget.minimumOutput) / budget.scale;
+  budget.configure(['--cap', (previous.spent_usd + shortest).toFixed(9), '--until', expiry], () => {}, paths);
   const race = () => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['--require', require.resolve('./fakes/api-keys-cli'), __filename, '--race'],
       { stdio: ['ignore', 'pipe', 'pipe'] });

@@ -16,6 +16,7 @@
 - A computer that cannot run code matches says so before a local player is asked.
 - `spar remote stop` waits up to ten seconds for the listener to end.
 - Windows: spar stops programs with the system's own `taskkill`, tries again when a file or lock is held for a moment, and says plainly when Windows refuses access to the budget folder.
+- API players no longer need the price of their longest possible answer in the budget ($5.12 for Fable). When less is left, the answer may be as long as what is left pays for, spar says how many tokens that was, and only a turn with less than 4,000 output tokens is refused. This covers Claude, OpenAI and Gemini API budgets and the OpenRouter key limit, in the terminal and in connector, phone and web runs. No budget or limit is raised.
 - New: `spar mailbox` lets the chats of different projects leave each other small messages in the hub. A chat proves its role with a key file or its connected account, a message stays until its receiver confirms it, and it never starts anything.
 - spar now finds the Gemini sign-in under the new file name of agy 1.6. On Windows it also keeps working after agy ran a command in its sandbox, which leaves a pass-through entry on spar's folder.
 - Players that spar starts no longer inherit tokens, secrets and passwords from your environment (names ending in `_TOKEN`, `_SECRET`, `_PASSWORD` and similar), nor SSH, editor, pager and diff commands set there for Git. A player keeps only the variables of its own sign-in, and in a code match refresh, gateway and cloud tokens are left out as well.

@@ -2618,7 +2618,7 @@ module.exports = async function testRuns(ok) {
       limit = 1;
       assert.equal(await checkConnectorKey(2), true);
       const turn = { prompt: 'Question', connectorRoute: 'test-provider', connectorCap: 2 };
-      credit = 0.1;
+      credit = 0.04; // Less than 4,000 output tokens and the prompt cost.
       await assert.rejects(makePlayer('test/model').play(turn), /next turn could cost/i);
       credit = 1;
       await assert.rejects(makePlayer('test/missing').play(turn), /could not estimate/i);

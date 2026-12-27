@@ -215,12 +215,16 @@ request reaches that limit after producing visible text, spar asks the model to
 continue and joins the replies. If a continuation fails, spar returns the text
 received so far with a warning. Opus and Sonnet use adaptive thinking.
 
-Each request, including a continuation, needs enough remaining budget for
-estimated input and the full output allowance. Before input, the minimums are
-$5.12 for Fable, $2.56 for Opus, $1.28 for Sonnet and $0.064 for Haiku.
-With web enabled, those minimums rise to $6.35, $3.19, $1.61 and $0.425
-respectively, plus estimated prompt cost. Long Haiku prompts can use a higher
-price tier.
+Each request, including a continuation, reserves its estimated input and its full
+output allowance: before input, $5.12 for Fable, $2.56 for Opus, $1.28 for
+Sonnet and $0.064 for Haiku, or $6.35, $3.19, $1.61 and $0.425 with web enabled.
+When less than that is left, spar still plays: it asks for the longest answer
+that what is left pays for, never reserves more, and tells you how many tokens
+that was. Only below 4,000 output tokens is the request refused, which is at
+$0.16 for Fable, $0.08 for Opus, $0.04 for Sonnet and $0.002 for Haiku, or
+$1.39, $0.71, $0.37 and $0.115 with web enabled, plus estimated prompt cost.
+Long Haiku prompts can use a higher price tier. OpenAI and Gemini API players and
+the credit limit of your OpenRouter key follow the same rule.
 
 The budget must have at least 90 minutes left when a request starts, matching the
 total request timeout. Two minutes without data ends the request. Connector
