@@ -66,15 +66,32 @@ try {
   test('a process that lost its recovery folder does not remove the lock', () => {
     killed();
     const kill = process.kill;
-    process.kill = (...args) => {
-      // Another process takes over between the owner check and the removal.
-      fs.renameSync(recovery, recovery + '-moved');
-      fs.mkdirSync(recovery, { mode: 0o700 });
-      return kill.apply(process, args);
+    let moved = false, failure;
+    process.kill = () => {
+      process.kill = kill;
+      try {
+        // Another process takes over between the owner check and the removal.
+        fs.renameSync(recovery, recovery + '-moved');
+        fs.mkdirSync(recovery, { mode: 0o700 });
+        moved = true;
+      } catch (err) {
+        failure = err;
+      }
+      // The owner counts as dead even if its number is in use again.
+      throw Object.assign(new Error('No such process'), { code: 'ESRCH' });
     };
-    try { busy(recovery); } finally { process.kill = kill; }
-    assert.ok(fs.existsSync(lock) && fs.existsSync(recovery));
-    fs.rmSync(recovery + '-moved', { recursive: true });
+    try {
+      try {
+        busy(recovery);
+      } finally {
+        process.kill = kill;
+        if (failure) throw failure;
+      }
+      assert.ok(moved, 'the other process took over');
+      assert.ok(fs.existsSync(lock) && fs.existsSync(recovery));
+    } finally {
+      fs.rmSync(recovery + '-moved', { recursive: true, force: true });
+    }
   });
   test('a creator that was suspended never holds the lock together with another process', () => {
     const write = fs.writeFileSync;

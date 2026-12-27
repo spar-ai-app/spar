@@ -413,7 +413,12 @@ async function doctor() {
         ui.say(`  ${c.yellow('!')} ${a.name}: npm shim would use ${sibling}. spar uses ${process.execPath} instead.`);
       }
     }
-    const [v, signed] = await Promise.all([runCli(a.bin, ['--version'], { env: a.id === 'gemini' ? geminiEnv() : agentEnv(), timeoutMs: 30000, info: true }).catch(() => null), a.signedIn()]);
+    const renewing = a.bin === 'claude' ? require('../lib/claude-renewing') : null;
+    let renewal = renewing?.state(a);
+    const [v, signed] = renewal?.waiting
+      ? [null, true]
+      : await Promise.all([runCli(a.bin, ['--version'], { env: a.id === 'gemini' ? geminiEnv() : agentEnv(), timeoutMs: 30000, info: true }).catch(() => null), a.signedIn()]);
+    renewal = renewing?.state(a);
     const ver = (v && v.stdout.trim().split('\n')[0]) || 'installed';
     const probeVersion = v?.code === 0 ? v.stdout.trim().split(/\r?\n/)[0] : null;
     const lockdown = ['claude', 'gemini'].includes(a.id) ? probeStatus(a.id, probeVersion) : null;
@@ -427,7 +432,7 @@ async function doctor() {
       ui.say('  · ' + geminiCodeRefusal(probeVersion));
     }
     if (signed === false) { if (!a.optional) ok = false; ui.say(`  ${a.optional ? c.dim('·') : c.red('✗')} ${a.name}: ${ver}, but not signed in. ${c.dim(`Run: ${a.login}`)}`); }
-    else ui.say(`  ${c.green('✓')} ${a.name}: ${ver}${signed ? c.dim(' · signed in') : c.dim(` · sign-in unknown (sign in: ${a.login})`)}`);
+    else ui.say(`  ${c.green('✓')} ${a.name}: ${ver}${signed ? c.dim(` · ${renewal?.renewing || renewal?.waiting ? renewing.listText : 'signed in'}`) : c.dim(` · sign-in unknown (sign in: ${a.login})`)}`);
     if (a.id === 'gemini') ui.say(`  · Gemini ${require('../lib/connector-gemini').geminiConnectorSignIn()}`);
   }
   const usage = require('../lib/usage').createUsage();
@@ -967,7 +972,7 @@ async function runPlan(typed, tried) {
     checked.add(id);
     const controller = new AbortController();
     const unwatch = stopSwitch.watch(error => controller.abort(error));
-    try { reported.set(id, await require('../lib/connector-recipes').checkModel(player(base), model, { usage: store, top, signal: controller.signal }) ?? model); }
+    try { reported.set(id, await require('../lib/connector-recipes').checkModel(player(base), model, { usage: store, top, signal: controller.signal, say: text => ui.say(c.dim(`  ${text}`)) }) ?? model); }
     catch (error) { stopSwitch.check(); throw error; }
     finally { unwatch(); }
     stopSwitch.check();
@@ -1953,6 +1958,8 @@ async function matchWithHistory(o, task, piped) {
     if (!o.codeTurn?.active) return interrupt(1, error);
     // Let play await the player's close and finish guarded Git cleanup before exiting.
     o.codeTurn.stopped = error;
+    // While Claude renews its sign-in no program runs, so the wait itself is ended.
+    o.codeTurn.renewalStop?.abort(error);
     require('../lib/run').killRunning();
   };
   if (o.writeScope) o.codeTurn.requestStop = error => requestStop(1, error);
@@ -2532,15 +2539,36 @@ async function checkSeats(o, list, checks) {
     const readings = o.keepKeys && require('../lib/usage').createUsage();
     const checkBilling = readings && (readings.hasWeeklyCap() || readings.hasPaidBlock());
     const cli = list.filter((a, i, all) => a.signedIn && (!o.keepKeys || a.id === 'gemini' || (checkBilling && a.bin === 'claude')) && all.findIndex(b => b.id === a.id) === i);
-    const signed = await Promise.all(cli.map(async a => {
-      let used;
-      const result = await a.signedIn(o.keepKeys, top ? '/' : undefined, top, method => {
-        used = method;
-        for (const seat of history?.players || []) if (o[seat.side] === a.id) seat.sign_in = method;
-      }, o.noTools || privateGemini);
-      // As when the account was chosen: a plain "fable" never bills an API key.
-      return used === 'api_key' && fableSeat(o.fable, a.id, o.models[sideOf(a)]) ? false : result;
-    }));
+    const controller = new AbortController();
+    const unwatch = stopSwitch.watch(error => controller.abort(error));
+    let looked;
+    try {
+      looked = await Promise.all(cli.map(async a => {
+        try {
+          let used;
+          const result = await a.signedIn(o.keepKeys, top ? '/' : undefined, top, method => {
+            used = method;
+            for (const seat of history?.players || []) if (o[seat.side] === a.id) seat.sign_in = method;
+          }, o.noTools || privateGemini, ...(a.bin === 'claude' ? [controller.signal, { renewal: { say: text => ui.say(c.dim(`  ${text}`)), signal: controller.signal } }] : []));
+          // As when the account was chosen: a plain "fable" never bills an API key.
+          return { a, result: used === 'api_key' && fableSeat(o.fable, a.id, o.models[sideOf(a)]) ? false : result };
+        } catch (error) {
+          return { a, error };
+        }
+      }));
+    } finally {
+      unwatch();
+    }
+    stopSwitch.check();
+    const renewingCheck = looked.find(item => item.error?.runFailure === 'sign_in_renewing');
+    if (renewingCheck) {
+      ui.say(c.red(`  ${renewingCheck.error.message}`));
+      const refusal = refuse('sign_in_renewing', 1, soloCause('sign_in_renewing'));
+      return fableSeat(o.fable, renewingCheck.a.id, o.models[sideOf(renewingCheck.a)]) ? refuseSeat(renewingCheck.a, renewingCheck.error.message, refusal) : refusal;
+    }
+    const failedCheck = looked.find(item => item.error);
+    if (failedCheck) throw failedCheck.error;
+    const signed = looked.map(item => item.result);
     const out = cli.filter((a, i) => signed[i] === false && (!o.keepKeys || a.id === 'gemini'));
     if (out.length) { for (const a of out) ui.say(c.red(`  ${a.name} isn't signed in.`) + c.dim(` Run: ${(o.noTools || privateGemini) && a.id === 'gemini' ? require('../lib/connector-gemini').geminiSignIn(path.join(os.homedir(), '.spar', 'gemini-home')) : a.login}  (uses your ${a.bin === 'claude' ? 'Claude' : a.id === 'gemini' ? 'Google AI' : 'ChatGPT'} plan)`)); }
     const signedOut = refuse(`signed_out:${out.map(agent => agent.id).join(',')}`);
@@ -2585,13 +2613,35 @@ async function checkSeats(o, list, checks) {
     const model = o.models[sideOf(agent)];
     if (!model || agent.id === 'grok' || agent.api || agent.kind === 'local' || o.kind === 'plan') continue;
     ui.say(c.dim(`  ${agent.id} model ${model}. The check and match use your ${o.keepKeys && agent.bin !== 'agy' ? 'API key' : 'plan'} and may cost more.`));
-    try { used[both.indexOf(agent)].model = await require('../lib/connector-recipes').checkModel(agent, model, { connector: Boolean(o.noTools || privateGemini), top: o.code ? top : null, keepKeys: o.keepKeys, usage: meters, noHistory: (o.alone || o.noTools) && o.noHistory, noTools: o.noTools }) ?? model; }
-    catch (error) {
+    const controller = new AbortController();
+    const unwatch = stopSwitch.watch(error => controller.abort(error));
+    try {
+      used[both.indexOf(agent)].model = await require('../lib/connector-recipes').checkModel(agent, model, {
+        connector: Boolean(o.noTools || privateGemini), top: o.code ? top : null, keepKeys: o.keepKeys, usage: meters,
+        noHistory: (o.alone || o.noTools) && o.noHistory, noTools: o.noTools,
+        signal: controller.signal,
+        say: text => ui.say(c.dim(`  ${text}`)),
+        beforeAgain: () => {
+          stopSwitch.check();
+          if (meters.stopped) throw Object.assign(new Error(meters.stopped), { overage: true, code: 'paid_overage' });
+          const limit = meters.limit(agent.id);
+          if (limit) throw Object.assign(new Error(limit.message), { runFailure: limit.code, overLimit: true });
+        },
+      }) ?? model;
+    } catch (error) {
+      stopSwitch.check();
+      if (error.overLimit) {
+        const over = await overLimit(agent, openSeats(agent));
+        if (over) return over.end;
+      }
       ui.say(c.red(`  ${error.message}`));
       // A used up limit, a missing sign-in or a busy hub says nothing about the model.
       const refusal = refuse('model_unavailable', 1, error.modelRefusal && !error.runFailure ? 'unavailable' : soloCause(error.runFailure ?? error));
       return fableFailed(o.fable, agent.id, model, error) ? refuseSeat(agent, error.message, refusal, openSeats(agent)) : refusal;
+    } finally {
+      unwatch();
     }
+    stopSwitch.check();
     // The check can be the first reading of this account, and the match stops at its limit before the first turn.
     const over = fableSeat(o.fable, agent.id, model) && await overLimit(agent, openSeats(agent));
     if (over) return over.end;
