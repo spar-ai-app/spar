@@ -270,6 +270,37 @@ module.exports = async function testRunEngine(ok) {
     ok('cancelling a fast run stops both players');
 
     {
+      const ctx = context([
+        async () => { throw Object.assign(new Error('Claude is still renewing its sign-in, so this turn did not start.'), { runFailure: 'sign_in_renewing' }); },
+        answers(5, 'second')
+      ]);
+      await runFast(ctx);
+      assert.equal(ctx.record.turns[0].attempts.length, 1);
+      assert.equal(ctx.record.turns[0].attempts[0].error_code, 'sign_in_renewing');
+      assert.ok(ctx.record.turns[1].attempts.at(-1).reply);
+      assert.ok(ctx.record.warnings.some(warning => warning.includes('Claude is still renewing its sign-in, so this turn did not start.')));
+    }
+    ok('a renewing sign-in on the first fast player is recorded and the second answer is kept');
+
+    {
+      let left = 0;
+      const ctx = context([
+        async options => {
+          left = options.deadlineAt - Date.now();
+          options.onRenewing('Claude is renewing its sign-in.');
+          await delay(400);
+          return { text: 'late' };
+        },
+        answers(5, 'second')
+      ], { deadlines: { 1: 150 } });
+      await runFast(ctx);
+      assert.equal(ctx.record.turns[0].attempts.at(-1).reply, 'late');
+      assert.ok(left > 125000 - 1000);
+      assert.ok(ctx.record.turns[1].attempts.at(-1).reply);
+    }
+    ok('the wait for a sign-in renewal does not count against the limit of a fast turn');
+
+    {
       const fail = async () => { throw new Error('player stopped'); };
       const ctx = context([fail, fail]);
       await assert.rejects(runFast(ctx), error => error.runFailure === 'no_answers');
