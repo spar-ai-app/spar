@@ -646,14 +646,14 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
     assert.equal(continuationRequests, 1);
     assert.equal(ledgerState(alternateLedger).calls, alternateBefore.calls + 1);
 
-    // Two Haiku replies cost $0.01024 each. The balance cannot reserve a third turn.
+    // Two Haiku replies cost $0.01024 each. What is left then does not pay for even a short third turn.
     db.prepare('DELETE FROM connector_run_settings WHERE key = ?').run(alwaysSetting);
     anthropic.makePlayer = make;
     global.fetch = fetch;
     keys.add(provider, 'spruce', birch);
     const beforePaid = requests.length;
     const smallLedger = keys.budgetPaths(provider, 'spruce');
-    configure(['--cap', '0.08', '--until', until], () => {}, smallLedger);
+    configure(['--cap', '0.022', '--until', until], () => {}, smallLedger);
     const paid = task => invoke('consult', other + '@spruce', task);
     for (const task of ['Review the introduction', 'Summarize the appendix']) {
       const run = await paid(task);
@@ -796,7 +796,7 @@ const cost = (900 * 8000 + 300 * 40000 + 1e7) / 1e9;
   addFolder(db, project, shared);
   scanFiles(db, project);
   const spent = JSON.parse(fs.readFileSync(budgetFile, 'utf8')).spent_usd;
-  const shortReservation = anthropic.reservationFor(fable.split(':')[1], 8192, false);
+  const shortReservation = anthropic.reservationFor(fable.split(':')[1], 8192, false, 4000);
   configure(['--cap', (spent + shortReservation / 1e9).toFixed(9), '--until', until], () => {});
   const beforeLarge = requests.length;
   const large = await callAsync('run', { project, task: 'Review Spruce', players: [fable], files: ['spruce.txt'], wait_seconds: 20, progress: false });

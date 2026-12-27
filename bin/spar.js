@@ -658,11 +658,9 @@ function fableRefusal(fable, id) {
 function suggestFable(notices, task, web, shortfall) {
   const { fable, fableFit } = require('../lib/hub/player-fit');
   if (!shortfall && !fableFit(task).score) return;
-  if (!require('../lib/hub/run-players').budgetStatus(fable, web).ok) return;
-  const { provider, model } = apiKeys.parseSelector(fable);
-  const cost = apiKeys.getProvider(provider).player.reservationFor(model, 0, web);
-  const dollars = (cost / anthropicBudget.scale).toFixed(2);
-  notices.push(skippedPlayer(fable, `paid API player; name it to use it (about $${dollars} per turn)`));
+  const roster = require('../lib/hub/run-players');
+  if (!roster.budgetStatus(fable, web).ok) return;
+  notices.push(skippedPlayer(fable, `paid API player; name it to use it (about $${roster.turnCost(fable, web)} per turn)`));
 }
 
 // spar plan: one cheap planner chat turn drafts the pieces, plain code picks a player for each. Nothing else runs.

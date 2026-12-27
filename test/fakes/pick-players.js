@@ -35,7 +35,7 @@ require('../../lib/usage').createUsage = () => ({
   applicable: id => ({ windows: [{ name: 'seven_day_overage_included', used: state.fableUsed[id] ?? 100 }] })
 });
 const runPlayers = require('../../lib/hub/run-players');
-runPlayers.budgetStatus = () => (state.budget ? { ok: true } : { ok: false, reason: 'No budget.' });
+runPlayers.budgetStatus = (id, web) => ((state.budgetWeb ??= []).push(Boolean(web)), state.budget ? { ok: true } : { ok: false, reason: 'No budget.' });
 runPlayers.budgetPlayer = id => (state.budget ? { agent: { id, api: true, billing: 'api_budget', keyAuto: !state.autoOff, keyBinding: { provider: 'anthropic', id: 'fixture', alias: 'default' }, precheck: web => web && !state.webBudget ? { ok: false, reason: 'No web budget.' } : runPlayers.budgetStatus() } } : { reason: 'No budget.' });
 
 const { openHub, addAccount, addProject } = require('../../lib/hub/store');
@@ -106,7 +106,9 @@ const { callTool } = require('../../lib/hub/mcp');
       `skipped: ${id}, ${id === fable ? reason : 'requires an explicit selection'}`);
     assert.deepEqual(plain.notices, [gemini, ...apiSkips('task did not match Fable')]);
     state.webBudget = false;
+    state.budgetWeb = [];
     const webReview = await run({ task, web: true });
+    assert.ok(state.budgetWeb.length && state.budgetWeb.every(Boolean), 'every budget check of a web run counts the searches');
     assert.deepEqual(webReview.players, ['claude', 'codex']);
     assert.deepEqual(webReview.notices, [gemini, ...apiSkips('API budget unavailable')]);
     assert.match((await run({ task, web: true, players: [fable, 'codex'] })).error, /No web budget/);

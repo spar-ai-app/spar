@@ -367,6 +367,17 @@ they finish, even if retire IPC fails. The front reaps known idle workers
 after a configurable grace period and preserves workers that may still have
 active work. Status, events and cancellation continue through the shared hub.
 
+### Play on what is left (Founder, 26 Dec 2026)
+
+There is no minimum balance for the full output allowance. When the full reservation
+does not fit, only the output allowance shrinks, to the largest whole number of tokens
+that fits. It is computed under the budget lock from the same remaining amount, and the
+request asks for exactly what was reserved. Input, web searches and fees stay reserved
+in full. Below 4,000 output tokens a turn is refused before any request. Every cap stays
+as it was. This covers every API budget provider and, against the credit left on the
+key, OpenRouter, which enforces that limit itself. It replaces the rules below that a turn
+needs its full output allowance to start.
+
 ## Public demo animations (Maintainer, 10 Dec 2026)
 
 Remove the demo animations from the README and landing page until they are redone. Keep the assets in the repository.

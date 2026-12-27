@@ -146,12 +146,12 @@ async function fableChecks(db, account, project) {
     // Windows has no Claude API budget: lib refuses to store one there. Any other error is a fault.
     let budgeted = true;
     try {
-      configure(['--cap', '5.0786898', '--until', new Date(Date.now() + 86400000).toISOString()], () => {});
+      configure(['--cap', '0.1586898', '--until', new Date(Date.now() + 86400000).toISOString()], () => {});
     } catch (error) {
       if (error.message !== 'Claude API storage requires POSIX file permissions.' ||
           (process.platform !== 'win32' && process.env.SPAR_TEST_NO_API_BUDGET !== '1')) throw error;
       budgeted = false;
-      console.log('left out here: the too small $5.0786898 Claude API budget and its unchanged ledger, because this system has no Claude API budget');
+      console.log('left out here: the too small $0.1586898 Claude API budget and its unchanged ledger, because this system has no Claude API budget');
     }
     const ledger = budgeted ? fs.readFileSync(legacyPaths().file, 'utf8') : null;
     const nothingBooked = () => {
@@ -229,7 +229,7 @@ async function fableChecks(db, account, project) {
     before = runs();
     assert.match((await call('plan_run', { ...options, task: 'Old pond', players: ['fable 5.1'] })).error, /is not a player name spar knows/);
     assert.match((await call('run', { ...started, task: 'Paid pond', players: [paid] })).error,
-      budgeted ? /budget has \$5\.0786898 left, less than the \$5\.12 .*name claude@second:claude-fable-5-2 \(or fable\)/
+      budgeted ? /budget has \$0\.1586898 left, less than the \$0\.16 .*name claude@second:claude-fable-5-2 \(or fable\)/
         : /has no budget set\. .*name claude@second:claude-fable-5-2 \(or fable\)/);
     if (!budgeted) console.log('left out here: the paid player\'s refusal naming the balance left, because this system has no Claude API budget');
     // A name that fixes its account never moves to another one.

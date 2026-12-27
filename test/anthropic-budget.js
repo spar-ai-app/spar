@@ -451,20 +451,20 @@ module.exports = async ok => {
     const beforeBudgetRefusal = readBudget();
     fs.writeFileSync(file, JSON.stringify({ ...beforeBudgetRefusal, cap_usd: beforeBudgetRefusal.spent_usd + 0.0641 }));
     const beforeBudgetCalls = requests.length;
-    respond = () => plain('Juniper.', undefined, 'max_tokens');
+    respond = () => plain('Juniper.', undefined, 'max_tokens', 128000);
     const budgetPartial = await continuation.play({ prompt: 'Question' });
     assert.equal(requests.length, beforeBudgetCalls + 1);
     assert.equal(budgetPartial.text, 'Juniper.');
     assert.match(budgetPartial.warnings[0], /could not finish/);
-    assert.equal(nano(budgetPartial.cost), 50 * 100 + 200 * 500);
+    assert.equal(nano(budgetPartial.cost), 50 * 100 + 128000 * 500);
     fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: beforeBudgetRefusal.cap_usd }));
     ok('Claude API keeps the partial reply and cost when the budget refuses a continuation');
 
     const fetches = requests.length;
     fs.writeFileSync(file, JSON.stringify({ ...readBudget(), until: '2000-01-01T00:00:00.000Z' }));
     await assert.rejects(make('claude-fable-5-2').play({ prompt: 'Question' }), /budget has expired/);
-    fs.writeFileSync(file, JSON.stringify({ ...readBudget(), until: until(), cap_usd: readBudget().spent_usd + 2 }));
-    // Without web the Fable reservation is $5.12 plus the prompt, so $2 left is not enough.
+    fs.writeFileSync(file, JSON.stringify({ ...readBudget(), until: until(), cap_usd: readBudget().spent_usd + 0.16 }));
+    // Without web the shortest Fable turn is $0.16 plus the prompt, so $0.16 left is not enough.
     await assert.rejects(make('claude-fable-5-2').play({ prompt: 'Question' }), /exceed the remaining budget/);
     assert.equal(requests.length, fetches);
     ok('an expired or exceeded Claude API budget makes no request');
@@ -847,26 +847,26 @@ module.exports = async ok => {
       const fable = 'anthropic:claude-fable-5-2', haiku = 'anthropic:claude-haiku-5-5';
       const sonnet = 'anthropic:claude-sonnet-5-5';
       configure(['--cap', '100', '--until', until()], () => {});
-      fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 6 }));
-      assert.equal(runPlayers.budgetStatus(fable).ok, true); // $6 covers $5.12 without web.
+      fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 1.3 }));
+      assert.equal(runPlayers.budgetStatus(fable).ok, true); // $1.30 covers $0.16 without web.
       const webStatus = runPlayers.budgetStatus(fable, true);
       assert.equal(webStatus.ok, false);
-      assert.match(webStatus.reason, /^Claude API budget has \$[\d.]+ left, less than the \$6\.35 one turn of this player needs\. Run spar keys budget anthropic --amount <usd> --expires <date>\./);
-      fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 2 }));
+      assert.match(webStatus.reason, /^Claude API budget has \$[\d.]+ left, less than the \$1\.39 one turn of this player needs\. Run spar keys budget anthropic --amount <usd> --expires <date>\./);
+      fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 0.15 }));
       assert.equal(runPlayers.budgetStatus(fable).ok, false);
       assert.equal(runPlayers.budgetStatus(haiku).ok, true);
       const listing = runPlayers.budgetListing(sonnet, null);
-      assert.equal(listing.available, true); // Sonnet needs $1.28 before the prompt without web.
+      assert.equal(listing.available, true); // Sonnet needs $0.04 before the prompt without web.
       assert.equal(listing.billing, 'api_budget');
-      assert.equal(runPlayers.budgetStatus(sonnet, true).ok, true); // $1.61 with web.
-      fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 0.15 }));
+      assert.equal(runPlayers.budgetStatus(sonnet, true).ok, false); // $0.37 with web.
+      fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 0.03 }));
       assert.equal(runPlayers.budgetListing(sonnet, null).available, false);
       assert.equal(runPlayers.budgetPlayer(fable).reason, runPlayers.budgetStatus(fable).reason);
       const player = runPlayers.budgetPlayer(haiku).agent;
       assert.equal(player.precheck(false).ok, true);
       fs.writeFileSync(file, JSON.stringify({ ...readBudget(), cap_usd: readBudget().spent_usd + 0.1 }));
-      assert.equal(player.precheck(false).ok, true); // Haiku needs $0.064 without web.
-      assert.equal(player.precheck(true).ok, false); // and $0.425 with it.
+      assert.equal(player.precheck(false).ok, true); // Haiku needs $0.002 without web.
+      assert.equal(player.precheck(true).ok, false); // and $0.115 with it.
       assert.equal(player.precheck(1).ok, false); // A web value of 1 (as SQLite would store it) counts as web.
       assert.equal(player.precheck(0).ok, true);
       ok('a Claude API budget player is available only when the budget covers its smallest reservation, with or without web');
