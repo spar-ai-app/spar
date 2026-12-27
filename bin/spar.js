@@ -1763,6 +1763,8 @@ function skippedAlwaysPlayer() {
 // A match with its history record and signal handling. spar plan runs its one planner turn through here too.
 async function matchWithHistory(o, task, piped) {
   stopSwitch.check();
+  // Only the terminal's own matches read it; chat apps, phone and web are always a person.
+  const slot = require('../lib/local-slot'); slot.setQueueClass(slot.classFrom(process.env.SPAR_QUEUE_CLASS, text => { ui.say(c.yellow('  ! ' + text)); }));
   const ledger = o.noHistory ? null : require('../lib/hub/matches');
   const history = ledger?.startMatch(o, task, piped);
   // The first save creates the segments, even for a pair about to be refused.
@@ -1856,6 +1858,16 @@ async function matchWithHistory(o, task, piped) {
       if (history && stopped.brief) history.outcome.error = stopped.brief;
       console.error(ui.clean(stopped.message));
     } else if (!o.quiet) ui.say(`  Interrupted after ${Math.round((endedAt - startedAt) / 1000)}s`);
+    try {
+      for (const text of require('../lib/local-player').lineWaits()) {
+        const lastTurn = history?.turns?.at(-1);
+        if (lastTurn) {
+          lastTurn.warnings ??= [];
+          lastTurn.warnings.push(text);
+        }
+        if (!o.quiet) ui.say(c.yellow(`  ⚠ ${ui.clean(text)}`));
+      }
+    } catch { /* The record comes first. */ }
     // A stopped player alone keeps its newest text. Without --stream none of it is printed yet.
     const newest = o.answer?.held();
     if (newest) o.answer.finish(newest, true);

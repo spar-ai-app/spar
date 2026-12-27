@@ -46,7 +46,7 @@ module.exports = function checkGuard(ok) {
       for (const name of ['anthropic-budget.js', 'reset-time.js']) {
         fs.copyFileSync(path.join(checkout, 'lib', name), path.join(root, 'lib', name));
       }
-      for (const name of ['mcp-errors.js', 'redact.js']) {
+      for (const name of ['mcp-errors.js', 'redact.js', 'template-header.js']) {
         fs.copyFileSync(path.join(checkout, 'lib/hub', name), path.join(root, 'lib/hub', name));
       }
     }

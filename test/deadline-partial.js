@@ -7,6 +7,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
+const { Socket } = require('node:net');
+const { promisify } = require('node:util');
 
 function hangingSseResponse(chunks, signal) {
   const encoder = new TextEncoder();
@@ -67,10 +69,85 @@ function withEnv(overrides, fn) {
   return Promise.resolve().then(fn).finally(restore);
 }
 
-// Deadline for the stand-in CLI cases. The deadline only has to fall after the stand-in has streamed its
-// text, and a Windows process start (node behind a .cmd shim) can take longer than 700 ms on a busy
-// runner. The stand-in hangs for good once it has streamed, so a longer deadline only adds waiting time.
-const cliDeadlineMs = process.platform === 'win32' ? 3000 : 700;
+// The deadline the cases ask for. No other timer has this length. cut fires it, nobody waits for it.
+const cliDeadlineMs = 1_337_911;
+// The program's normal limit of a child process.
+const childLimitMs = 1_800_000;
+// A real wait, for the one case that blocks the thread until its deadline is due.
+const clockDeadlineMs = 10_000;
+let cuts = 0;
+// Runs one turn whose deadline comes after the made-up player's last line was read, however slow the
+// computer is, and checks every deadline the program asked for. Deadlines are known by the text of their
+// callback, so a wrong delay is seen too.
+async function cut(env, kind, fn) {
+  const file = path.join(process.env.FAKE_STATE, 'streamed-' + ++cuts);
+  const role = kind === 'child' ? 'child' : 'turn';
+  const asked = { turn: [], child: [] };
+  const held = new Set();
+  // What each pipe delivered. The players write their line to stdout only.
+  const received = new Map();
+  let fired = 0;
+  let late = false;
+  const started = performance.now();
+  const own = Object.getOwnPropertyDescriptor(Socket.prototype, 'push');
+  const realPush = Socket.prototype.push;
+  Socket.prototype.push = function (chunk, ...rest) {
+    const result = realPush.call(this, chunk, ...rest);
+    if (chunk !== null && chunk !== undefined) received.set(this, (received.get(this) ?? '\n') + Buffer.from(chunk).toString('latin1'));
+    return result;
+  };
+  const realTimeout = globalThis.setTimeout;
+  const replacement = (callback, ms, ...args) => {
+    const text = String(callback);
+    const which = text.includes('eadline.abort()') ? 'turn' : text.includes('timedOut: true') ? 'child' : undefined;
+    if (!which) return realTimeout(callback, ms, ...args);
+    asked[which].push(which === 'turn' && ms <= cliDeadlineMs && ms >= cliDeadlineMs - (performance.now() - started) - 1 ? cliDeadlineMs : ms);
+    if (which !== role) return realTimeout(callback, ms, ...args);
+    const handle = setInterval(() => {
+      let lines = [];
+      try { lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean); } catch {}
+      const ready = lines.length > 0 && lines.every(line => [...received.values()].some(text => text.includes(Buffer.from('\n' + line + '\n').toString('latin1'))));
+      if (ready || performance.now() - started >= 60_000) {
+        clearInterval(handle);
+        if (performance.now() - started >= 60_000) late = true;
+        fired++;
+        callback(...args);
+      }
+    }, 20);
+    held.add(handle);
+    return handle;
+  };
+  replacement[promisify.custom] = realTimeout[promisify.custom];
+  globalThis.setTimeout = replacement;
+  let stuck;
+  try {
+    let value;
+    try {
+      value = await withEnv({ ...env, FAKE_STREAMED: file }, () => Promise.race([
+        fn(),
+        new Promise((_, reject) => { stuck = realTimeout(() => reject(new Error('cut: the turn did not end within 90 s')), 90_000); }),
+      ]));
+    } catch (error) {
+      if (late) throw new Error('cut: no line within 60 s', { cause: error });
+      throw error;
+    }
+    assert.equal(late, false, 'cut: no line within 60 s');
+    const expectedTurn = kind === 'fast' ? [cliDeadlineMs, cliDeadlineMs] : kind === 'turn' ? [cliDeadlineMs] : [];
+    const expectedChild = kind === 'child' ? [cliDeadlineMs] : [childLimitMs];
+    assert.deepEqual(asked.turn, expectedTurn, 'cut: wrong turn delays ' + JSON.stringify(asked.turn));
+    assert.deepEqual(asked.child.filter(ms => ms !== 5000 && ms !== 20000), expectedChild, 'cut: wrong child delays ' + JSON.stringify(asked.child));
+    assert.equal(fired, 1, 'cut: expected exactly one held timer to fire');
+    const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+    assert.equal(lines.length, 1, 'cut: expected exactly one streamed line');
+    return value;
+  } finally {
+    clearTimeout(stuck);
+    for (const handle of held) clearInterval(handle);
+    globalThis.setTimeout = realTimeout;
+    if (own) Object.defineProperty(Socket.prototype, 'push', own);
+    else delete Socket.prototype.push;
+  }
+}
 
 // A helper in a session of its own (FAKE_APART) ends with the turn on macOS and Linux.
 async function apartGone(file) {
@@ -214,8 +291,9 @@ module.exports = async function testDeadlinePartial(ok) {
       for (const [who, agent] of [['claude', AGENTS.claude], ['codex', AGENTS.codex], ['gemini', AGENTS.gemini]]) {
         const partial = `Partial ${who} web answer before stall sk-ant-api03-secretvalue1234567890123456`;
         // A Codex web turn that stalls before any search is refused, so this stand-in searches first.
-        await withEnv({ FAKE_STREAM_THEN_HANG: who === 'gemini' ? 'agy' : who, FAKE_STREAM_PARTIAL: partial, FAKE_STREAM_SEARCHED: '1' }, async () => {
-          if (process.platform === 'win32' && who !== 'claude') {
+        const env = { FAKE_STREAM_THEN_HANG: who === 'gemini' ? 'agy' : who, FAKE_STREAM_PARTIAL: partial, FAKE_STREAM_SEARCHED: '1' };
+        if (process.platform === 'win32' && who !== 'claude') {
+          await withEnv(env, async () => {
             // On Windows a Codex or Gemini connector turn must start a native .exe: runCli refuses a launch
             // through node or a .cmd shim, because spar cannot prove it stopped everything the turn started.
             // The stand-ins here are .cmd shims, so the turn is refused before the deadline can matter. Check
@@ -223,8 +301,10 @@ module.exports = async function testDeadlinePartial(ok) {
             const { runCli } = require('../lib/run');
             await assert.rejects(runCli(agent.bin, [], { nativeWindows: true }),
               /requires a native executable for connector runs on Windows/, `${who}: expected the native executable refusal`);
-            return;
-          }
+          });
+          continue;
+        }
+        await cut(env, 'fast', async () => {
           const record = startMatch({ players: [who, 'claude@second'], files: [], models: {}, efforts: {}, web: true }, 'Web question', false);
           record.run_mode = 'fast';
           record.closer = false;
@@ -304,7 +384,7 @@ module.exports = async function testDeadlinePartial(ok) {
       // Security check: a Claude CLI player that streams text without startup init (unverified) must NOT keep partial text.
       const breachFile = path.join(state, 'unverified-stream.json');
       fs.writeFileSync(breachFile, JSON.stringify({ drop: 'init' }));
-      await withEnv({ FAKE_STREAM_THEN_HANG: 'claude', FAKE_STREAM_PARTIAL: 'Unchecked text', FAKE_CONNECTOR_BREACH_FILE: breachFile }, async () => {
+      await cut({ FAKE_STREAM_THEN_HANG: 'claude', FAKE_STREAM_PARTIAL: 'Unchecked text', FAKE_CONNECTOR_BREACH_FILE: breachFile }, 'fast', async () => {
         const record = startMatch({ players: ['claude', 'claude@second'], files: [], models: {}, efforts: {}, web: true }, 'Unverified check', false);
         record.run_mode = 'fast';
         record.closer = false;
@@ -413,7 +493,7 @@ module.exports = async function testDeadlinePartial(ok) {
       // 4. Relay MCP run keeps and marks partial text when a player hits the turn deadline.
       const apart = path.join(state, 'apart.pid');
       const withApart = process.platform === 'win32' ? {} : { FAKE_APART: apart };
-      await withEnv({ ...withApart, FAKE_STREAM_THEN_HANG: 'claude', FAKE_STREAM_PARTIAL: 'Partial relay answer' }, async () => {
+      await cut({ ...withApart, FAKE_STREAM_THEN_HANG: 'claude', FAKE_STREAM_PARTIAL: 'Partial relay answer' }, 'turn', async () => {
         const relayTools = new Map();
         addRunTools(db, { id: account }, relayTools, { stops: new Set(), turnDeadlineMs: cliDeadlineMs });
         const started = await relayTools.get('spar_consult').run({
@@ -438,7 +518,7 @@ module.exports = async function testDeadlinePartial(ok) {
       for (const [who, agent] of [['claude', AGENTS.claude], ['codex', AGENTS.codex], ['gemini', AGENTS.gemini]]) {
         const partial = `Terminal partial ${who} reply`;
         // A web Codex turn that is stopped before any search keeps no text, so this stand-in searches first.
-        await withEnv({ FAKE_STREAM_THEN_HANG: who === 'gemini' ? 'agy' : who, FAKE_STREAM_PARTIAL: partial, FAKE_STREAM_SEARCHED: '1' }, async () => {
+        await cut({ FAKE_STREAM_THEN_HANG: who === 'gemini' ? 'agy' : who, FAKE_STREAM_PARTIAL: partial, FAKE_STREAM_SEARCHED: '1' }, 'turn', async () => {
           const res = await play({
             task: 'Terminal deadline check', left: who, right: who, leftAgent: agent, rightAgent: agent,
             web: true, webExplicit: true, code: false, interactive: false, auto: true, solo: true, turns: 1,
@@ -587,7 +667,7 @@ module.exports = async function testDeadlinePartial(ok) {
       // own timeout once the stand-in has streamed its text. Without a completed search the turn keeps
       // nothing. With one, the stopped turn keeps the text it streamed. (An abort signal alone does not reach
       // this code: runCli resolves after killing the child, so that path is not what is tested here.)
-      const timedOutTerminalTurn = env => withEnv(env, async () => {
+      const timedOutTerminalTurn = env => cut(env, 'child', async () => {
         try {
           await AGENTS.codex.play({ prompt: 'Compare maple and birch', cwd: root, web: true, usage: createUsage(),
             signal: new AbortController().signal, timeoutMs: cliDeadlineMs });
@@ -624,7 +704,7 @@ module.exports = async function testDeadlinePartial(ok) {
       assert.equal(abortedSearched.error.partialText, 'Checked aborted text');
 
       // The same turn at a terminal match deadline saves no reply and returns no text.
-      await withEnv({ ...withApart, FAKE_STREAM_THEN_HANG: 'codex', FAKE_STREAM_PARTIAL: 'Unchecked saved text' }, async () => {
+      await cut({ ...withApart, FAKE_STREAM_THEN_HANG: 'codex', FAKE_STREAM_PARTIAL: 'Unchecked saved text' }, 'turn', async () => {
         const history = startMatch({ left: 'codex', right: 'codex', files: [], models: {}, efforts: {}, web: true }, 'Unsearched deadline', false);
         const res = await play({
           task: 'Unsearched deadline', left: 'codex', right: 'codex', leftAgent: AGENTS.codex, rightAgent: AGENTS.codex,
@@ -648,7 +728,7 @@ module.exports = async function testDeadlinePartial(ok) {
       const failure = [says('Overloaded'), { type: 'result', subtype: 'success', is_error: true, result: 'Overloaded' }];
       for (const [events, expected] of [[failure, undefined], [[says('Half'), ...failure], 'Half']]) {
         const live = { events: [{ type: 'system', subtype: 'init', tools: [], mcp_servers: [] }, ...events], wait: 60_000 };
-        await withEnv({ FAKE_LIVE: JSON.stringify(live) }, async () => {
+        await cut({ FAKE_LIVE: JSON.stringify(live) }, 'turn', async () => {
           const history = startMatch({ left: 'claude', right: 'claude', files: [], models: {}, efforts: {}, web: false }, 'Error at the deadline', false);
           const answer = require('../lib/solo-stream').soloAnswer();
           const res = await play({
@@ -668,7 +748,7 @@ module.exports = async function testDeadlinePartial(ok) {
       const look = { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'look', name: 'Read', input: {} }] } };
       for (const stream of [false, true]) {
         const live = { events: [{ type: 'system', subtype: 'init', tools: [], mcp_servers: [] }, says('Found the cause'), look], wait: 60_000 };
-        await withEnv({ FAKE_LIVE: JSON.stringify(live) }, async () => {
+        await cut({ FAKE_LIVE: JSON.stringify(live) }, 'turn', async () => {
           const history = startMatch({ left: 'claude', right: 'claude', files: [], models: {}, efforts: {}, web: false }, 'Timeout after a tool', false);
           let printed = '';
           const answer = require('../lib/solo-stream').soloAnswer(stream ? text => { printed += text; } : undefined);
@@ -690,7 +770,7 @@ module.exports = async function testDeadlinePartial(ok) {
       const failed = { type: 'turn.failed', error: { code: 'usage_limit', message: 'Stopped' } };
       for (const [who, events] of [['claude', [{ type: 'system', subtype: 'init', tools: [], mcp_servers: [] }, reject, says('Half')]],
         ['codex', [{ type: 'thread.started', thread_id: 'thread-late' }, failed]]]) {
-        await withEnv({ FAKE_LIVE: JSON.stringify({ events, wait: 60_000 }) }, async () => {
+        await cut({ FAKE_LIVE: JSON.stringify({ events, wait: 60_000 }) }, 'child', async () => {
           const error = await AGENTS[who].play({ prompt: 'Name a boat', cwd: root, web: false, solo: true, timeoutMs: cliDeadlineMs })
             .then(assert.fail, error => error);
           assert.deepEqual([error.timedOut, error.usageLimit], [true, true], who + ': ' + error.message);
@@ -722,16 +802,20 @@ module.exports = async function testDeadlinePartial(ok) {
           blockSync(5);
         }
       };
-      const breachedTurn = (env, stop, beforeStop) => withEnv({ ...breachEnv, ...env }, async () => {
-        const streamed = [];
-        const signal = stop ? stop.signal : new AbortController().signal;
-        try {
-          await AGENTS.codex.play({ prompt: 'Compare maple and birch', cwd: root, web: true, usage: createUsage(), signal,
-            timeoutMs: stop ? 60_000 : cliDeadlineMs,
-            onText: text => { streamed.push(text); beforeStop?.(); stop?.abort(new Error('deadline')); } });
-        } catch (error) { return { error, streamed }; }
-        return assert.fail('a breached turn must throw');
-      });
+      const breachedTurn = (env, stop, beforeStop) => {
+        const all = { ...breachEnv, ...env };
+        const turn = async () => {
+          const streamed = [];
+          const signal = stop ? stop.signal : new AbortController().signal;
+          try {
+            await AGENTS.codex.play({ prompt: 'Compare maple and birch', cwd: root, web: true, usage: createUsage(), signal,
+              timeoutMs: stop ? 60_000 : cliDeadlineMs,
+              onText: text => { streamed.push(text); beforeStop?.(); stop?.abort(new Error('deadline')); } });
+          } catch (error) { return { error, streamed }; }
+          return assert.fail('a breached turn must throw');
+        };
+        return stop ? withEnv(all, turn) : cut(all, 'child', turn);
+      };
       const checkBreach = ({ error, streamed }, name) => {
         assert.ok(streamed.length, `${name}: the stand-in never streamed text, so the breach was not tested`);
         assert.match(error.message, /Codex reported .*The reply was discarded\./, `${name}: ${error.message}`);
@@ -740,7 +824,7 @@ module.exports = async function testDeadlinePartial(ok) {
         assert.equal(error.partialText, undefined, `${name}: a breach kept partial text`);
       };
       // The breach is seen, but the output stays open until the turn's own timeout fires.
-      checkBreach(await breachedTurn({ FAKE_STREAM_HOLD: String(cliDeadlineMs * 3) }), 'breach before the timeout');
+      checkBreach(await breachedTurn({ FAKE_STREAM_HOLD: '10000' }), 'breach before the timeout');
       // The turn is stopped as soon as text arrives. The breach is already in the pipe by then, so it is read
       // in a later chunk, after the stop.
       const stopGate = breachGate('stop');
@@ -756,12 +840,12 @@ module.exports = async function testDeadlinePartial(ok) {
           task: 'Breach at deadline', left: 'codex', right: 'codex', leftAgent: AGENTS.codex, rightAgent: AGENTS.codex,
           web: true, webExplicit: true, code: false, interactive: false, auto: true, solo: true, turns: 1,
           models: {}, efforts: {}, history, persistHistory: () => {}, quiet: true, noAnim: true, cwd: root,
-          turnDeadlineMs: cliDeadlineMs,
+          turnDeadlineMs: clockDeadlineMs,
           onTurnStart: () => { turnStarted ||= Date.now(); },
           onText: () => {
             if (released) return;
             released = true;
-            releaseBreach(deadlineGate, turnStarted + cliDeadlineMs + 50);
+            releaseBreach(deadlineGate, turnStarted + clockDeadlineMs + 50);
           }
         });
         assert.ok(released, 'the stand-in never streamed text, so the breach at the deadline was not tested');

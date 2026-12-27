@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A copy that another computer masked by other rules no longer replaces the fuller title, project instructions, checkpoint or memory note here, and a key that is hidden here is not brought back by a computer that still has it. A text that was really changed or shortened still arrives.
+- New: `spar history standing on <source>` releases new and edited messages of that source when they arrive, so every player and app with access to the chat can read them. It is off for every source, and only you can switch it on, at a terminal. Files, older messages, exports and messages from another computer stay held. After a sync from another computer, your next message in that chat may still wait for your release, even if nothing changed.
+- When a turn is given up or stopped while it waits in spar's line for a local player, spar says that another order on this computer is using that player and how long it waited, and the match record keeps the sentence.
+- The line for a local player now has an order: requests of people and chats first, then a factory, then feeder jobs. A script sets SPAR_QUEUE_CLASS to factory or feeder for its own terminal matches. A running turn is never cut off, and an order that waited five minutes counts like a person's.
+- `spar players list --json` has `paid_overage` for each Claude account: whether paid overage is on, its amount and what was spent, or null when unknown.
 - A run on a very large history starts with its recall again. Before, the brief copied all released messages first and could run out of time, so the players started without it.
 - Sync between computers now reads which chats, notes and checkpoints it already knows from indexes instead of from the full rows.
 - Searching a history with more than 100,000 released messages no longer copies all of them first. A search by words goes through the matches from the best one down until the page is full.

@@ -398,13 +398,15 @@ async function terminalRoster(run, ok, home, sqlite) {
 }
 
 function cli(home, args, input = '', success = true, extra = {}) {
+  const { onChild, ...envExtra } = extra;
   const env = { ...process.env, HOME: home, USERPROFILE: home, SPAR_HUB_DIR: path.join(home, 'hub'),
     FAKE_STATE: home, NO_COLOR: '1', SPAR_TEST_DISABLE_API_KEYCHAIN: '1',
-    PATH: path.resolve(__dirname, 'fakes/bin') + path.delimiter + process.env.PATH, ...extra };
+    PATH: path.resolve(__dirname, 'fakes/bin') + path.delimiter + process.env.PATH, ...envExtra };
   const argv = ['-r', require.resolve('./fakes/local-cli'), require.resolve('../bin/spar'), ...args];
   assert(!JSON.stringify(argv).includes(secret));
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, argv, { env, cwd: extra.CWD || home, timeout: 60000 });
+    extra.onChild?.(child);
     let out = '', err = '';
     child.stdout.on('data', chunk => { out += chunk; });
     child.stderr.on('data', chunk => { err += chunk; });
@@ -581,7 +583,7 @@ async function fastTests(agent, pond, state, ok) {
   ok('fast local openings queue, no local closer runs and cloud limits stay unchanged');
 }
 
-async function queueTests({ agent, run, options, state, root, url, ok }) {
+async function queueTests({ agent, run, options, state, root, url, ok, home }) {
   const { setTimeout: delay } = require('node:timers/promises');
   const { playWatched, timings, watchAttempt } = require('../lib/hub/run-leases');
   const { summarize, waitForRun, readSince } = require('../lib/hub/run-status');
@@ -607,6 +609,8 @@ async function queueTests({ agent, run, options, state, root, url, ok }) {
   try {
     await until(() => fs.existsSync(dir) && tickets().length === 2 || state.posts > before);
     assert.equal(state.posts, before, 'queued turn must not reach the busy server');
+    const personTicket = JSON.parse(fs.readFileSync(path.join(dir, tickets().sort((a, b) => parseInt(a) - parseInt(b))[1]), 'utf8'));
+    assert.equal(personTicket.queue_class, 'person');
     const controller = new AbortController();
     const queued = agent.play({ prompt: 'Cancel', signal: controller.signal });
     await until(() => tickets().length === 3);
@@ -614,8 +618,51 @@ async function queueTests({ agent, run, options, state, root, url, ok }) {
     await assert.rejects(queued, { name: 'AbortError' });
     assert.equal(tickets().length, 2);
     await assert.rejects(agent.play({ prompt: 'Expire', localLimits: { queue: 40 } }),
-      { code: 'local_slot_timeout', message: 'Qwen stayed busy too long (0.04 s queue limit reached; prompt about 1k tokens, 0.0k tokens written). Try a shorter prompt or pick another player.' });
+      { code: 'local_slot_timeout', message: 'Qwen stayed busy too long: another order on this computer is using Qwen, waited less than 1 s. Try again later or pick another player.' });
     assert.equal(tickets().length, 2);
+    if (process.platform !== 'win32') {
+      for (const [kind, args] of [['factory', ['--no-history', '--solo', id, 'Solo class']], [' Feeder ', ['--no-history', '--auto', '--left', id, '--right', 'local:pond', '--turns', '2', 'Debate class']]]) {
+        let classChild;
+        const classRun = cli(home, args, '', false, { onChild: c => { classChild = c; }, SPAR_QUEUE_CLASS: kind });
+        await until(() => tickets().length === 3);
+        const classTicket = JSON.parse(fs.readFileSync(path.join(dir, tickets().sort((a, b) => parseInt(a) - parseInt(b)).at(-1)), 'utf8'));
+        assert.equal(classTicket.queue_class, kind.trim().toLowerCase());
+        classChild.kill('SIGTERM');
+        const classResult = await classRun;
+        assert.doesNotMatch(classResult.err, /SPAR_QUEUE_CLASS must be/);
+        await until(() => tickets().length === 2);
+      }
+      let child;
+      const hubDir = path.join(home, 'hub-stopped');
+      const stopped = cli(home, ['--left', id, '--turns', '1', 'Stopped'], '', false, { onChild: c => { child = c; }, SPAR_HUB_DIR: hubDir, SPAR_QUEUE_CLASS: 'feedr' });
+      await until(() => tickets().length === 3);
+      const feederTicket = JSON.parse(fs.readFileSync(path.join(dir, tickets().sort((a, b) => parseInt(a) - parseInt(b)).at(-1)), 'utf8'));
+      assert.equal(feederTicket.queue_class, 'feeder');
+      await delay(300);
+      child.kill('SIGTERM');
+      const { err, status } = await stopped;
+      assert.equal(status, 143);
+      assert.equal(err.split('SPAR_QUEUE_CLASS must be person, factory or feeder.').length - 1, 1);
+      assert.equal(err.split('The turn was stopped while waiting').length - 1, 1);
+      assert.match(err, /The turn was stopped while waiting: another order on this computer is using Qwen, waited (?:less than 1 s|\d+ s)\./);
+      assert.equal(tickets().length, 2);
+      let sqlite; try { sqlite = require('node:sqlite'); } catch { sqlite = null; }
+      if (!sqlite) {
+        console.log('skipped: the hub row of the stopped turn, this Node has no node:sqlite');
+      } else {
+        const store = require('../lib/hub/store');
+        const db = store.openHub(hubDir);
+        try {
+          const row = db.prepare("SELECT * FROM matches WHERE json_extract(raw_json, '$.task') = 'Stopped' ORDER BY rowid DESC LIMIT 1").get();
+          assert(row);
+          const details = require('../lib/hub/matches').matchDetails(db, row, -1, 0, false);
+          const warnings = details.turns.flatMap(turn => turn.warnings || []);
+          assert(warnings.some(warning => /The turn was stopped while waiting: another order on this computer is using Qwen, waited (?:less than 1 s|\d+ s)\./.test(warning)));
+        } finally {
+          db.close();
+        }
+      }
+    }
   } catch (error) {
     blocker.abort();
     await Promise.allSettled([held, cliTurn]);
@@ -1175,6 +1222,33 @@ module.exports = async function localTests(ok, sqlite) {
         if (here) {
           assert.match(seated.err, /local players can only code in npm repos/);
           assert.deepEqual([state.headers.at(-1).path, state.headers.at(-1).agent], ['/v1/models', sentBy('code')]);
+          fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'lake', version: '1.0.0', scripts: { test: 'node -e 0' } }, null, 2) + '\n');
+          git('add', '-A');
+          git('commit', '-qm', 'tests');
+          const { createHash } = require('node:crypto');
+          const sha = value => createHash('sha256').update(value).digest('hex');
+          const line = path.join(own, '.spar', 'api-keys', 'local-slots', sha(url));
+          fs.rmSync(line, { recursive: true, force: true });
+          fs.mkdirSync(line, { recursive: true, mode: 0o700 });
+          fs.writeFileSync(path.join(line, '1-lake.json'), JSON.stringify({ pid: process.pid, boot: Date.now() - os.uptime() * 1000, host_hash: sha(os.hostname()), token: 'lake', acquired_at: Date.now(), heartbeat_at: Date.now(), queue_class: 'person', queued_at: Date.now() }, null, 2) + '\n');
+          let child;
+          let ended;
+          const coded = cli(own, draft, '', false, { onChild: c => { child = c; }, CWD: repo, FAKE_FAIL: '', FAKE_SIGNED_OUT: '', SPAR_MANAGED_PATHS: '', SPAR_QUEUE_CLASS: 'factory' });
+          coded.then(result => { ended = result; });
+          const deadline = Date.now() + 60000;
+          while (Date.now() < deadline) {
+            if (ended) break;
+            let names = [];
+            try { names = fs.readdirSync(line).filter(name => /^\d+-.*\.json$/.test(name)); } catch {}
+            if (names.length >= 2) break;
+            await require('node:timers/promises').setTimeout(10);
+          }
+          assert(!ended, ended?.err);
+          const names = fs.readdirSync(line).filter(name => /^\d+-.*\.json$/.test(name) && name !== '1-lake.json');
+          assert.equal(names.length, 1);
+          assert.equal(JSON.parse(fs.readFileSync(path.join(line, names[0]), 'utf8')).queue_class, 'factory');
+          child.kill('SIGTERM');
+          await coded;
         }
       } finally {
         fs.rmSync(repo, { recursive: true, force: true });
@@ -1348,7 +1422,7 @@ module.exports = async function localTests(ok, sqlite) {
     assert.match(waited.answer, /Blue Lake Supply/);
     assert.equal(waited.log[0].truncated, undefined);
     ok('a local turn that waits longer than the terminal deadline still succeeds');
-    await queueTests({ agent, run, options, state, root, url, ok });
+    await queueTests({ agent, run, options, state, root, url, ok, home });
     await reachability(agent, state, run, ok);
     for (const route of ['/v1/models', '/health']) {
       const checks = state.headers.filter(entry => entry.path === route);

@@ -299,7 +299,7 @@ module.exports = function checkActive(ok, run, { sqlite }) {
     assert.ok(Array.isArray(list.notices));
     assert.ok(!Number.isNaN(Date.parse(list.generated_at)));
     for (const player of list.players) {
-      assert.deepEqual(Object.keys(player), ['id', 'provider', 'kind', 'machine', 'state', 'reason', 'signed_in', 'limits', 'read_at', 'stale', 'reachable', 'input_limit_tokens', 'limited_until', 'connector_signed_in', 'waiting', 'running']);
+      assert.deepEqual(Object.keys(player), ['id', 'provider', 'kind', 'machine', 'state', 'reason', 'signed_in', 'limits', 'read_at', 'stale', 'reachable', 'input_limit_tokens', 'limited_until', 'paid_overage', 'connector_signed_in', 'waiting', 'running']);
       assert.ok(['ready', 'signed_out', 'unavailable', 'unknown', 'limited'].includes(player.state));
       assert.ok(player.reason === null || !/[\r\n]/.test(player.reason));
     }

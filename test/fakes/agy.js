@@ -6,6 +6,7 @@ const args = process.argv.slice(2);
 // FAKE_AGY_STATE: where a sandboxed code turn can write its log (inside the repo, git-ignored).
 const state = process.env.FAKE_AGY_STATE || process.env.FAKE_STATE;
 const value = flag => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
+const streamed = line => { if (process.env.FAKE_STREAMED) fs.appendFileSync(process.env.FAKE_STREAMED, line + '\n'); };
 const emit = event => console.log(JSON.stringify(event));
 function below(dir, prefix = '') {
   let entries = [];
@@ -399,7 +400,9 @@ if (args[0] === '-p' || args.includes('--sandbox') || process.env.FAKE_AGY_WINDO
   }
   if ((process.env.FAKE_STREAM_THEN_HANG || '').split(',').some(name => name === 'agy' || name === 'gemini')) {
     const partial = process.env.FAKE_STREAM_PARTIAL || 'Partial streamed reply from gemini';
-    emit({ event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'agent_response', text_delta: partial } });
+    const event = { event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'agent_response', text_delta: partial } };
+    streamed(JSON.stringify(event));
+    emit(event);
     setInterval(() => {}, 1000);
     return;
   }
@@ -421,7 +424,9 @@ emit({ event: 'init', conversation_id: id, init: { permission_mode: 'request-rev
 const step = fields => emit({ event: 'step_update', step_update: { conversation_id: id, ...fields } });
 if ((process.env.FAKE_STREAM_THEN_HANG || '').split(',').some(name => name === 'agy' || name === 'gemini')) {
   const partial = process.env.FAKE_STREAM_PARTIAL || 'Partial streamed reply from gemini';
-  step({ step_index: 1, state: 'ACTIVE', step_type: 'agent_response', text_delta: partial });
+  const event = { event: 'step_update', step_update: { conversation_id: id, step_index: 1, state: 'ACTIVE', step_type: 'agent_response', text_delta: partial } };
+  streamed(JSON.stringify(event));
+  emit(event);
   setInterval(() => {}, 1000);
   return;
 }
