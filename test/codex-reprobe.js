@@ -146,6 +146,21 @@ module.exports = async function testCodexReprobe(ok) {
   const savedPasses = () => JSON.parse(fs.readFileSync(passes, 'utf8'));
   const pass = (value, recipe = recipes.codex.id) =>
     ({ provider: 'codex', platform: process.platform, recipe, version: value, passed: true, web_off: true, web_on: true });
+  // Windows can hold a folder a moment after its process ended, and Node 22 does not retry EBUSY here.
+  const remove = async folder => {
+    const start = Date.now();
+    for (;;) {
+      try {
+        fs.rmSync(folder, { recursive: true, force: true });
+        return;
+      } catch (error) {
+        if (!['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(error.code) || Date.now() - start >= 20000) {
+          throw error;
+        }
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+    }
+  };
   const ended = async () => {
     await waitFor(() => lines('pids').filter(Boolean).every(line => {
       try {
@@ -163,7 +178,7 @@ module.exports = async function testCodexReprobe(ok) {
     await ended();
     for (const name of ['workers', 'starts', 'worker-env', 'release', 'refuse', 'nohit', 'breach', 'slow', 'fake-listen', 'manual',
       'manual-claude', 'die', 'hit-locked', 'nosearch']) fs.rmSync(file(name), { force: true });
-    fs.rmSync(probes, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await remove(probes);
     fs.rmSync(path.join(base, 'STOP'), { force: true });
     fs.mkdirSync(base, { recursive: true, mode: 0o700 });
     fs.writeFileSync(passes, JSON.stringify(entries));
@@ -486,7 +501,7 @@ module.exports = async function testCodexReprobe(ok) {
     };
     await step(() => fs.writeFileSync(file('release'), ''));
     await step(ended);
-    await step(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+    await step(() => remove(home));
     if (first && !failed) throw first;
   }
 };
