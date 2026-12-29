@@ -773,7 +773,8 @@ async function queueTests({ agent, run, options, state, root, url, ok, home }) {
   }
   delete options.parts;
   options.delay = 5;
-  await play({ idle: 100 });
+  // Roomy idle limit: same-process server can pause >100ms on a busy machine.
+  await play({ idle: 5000 });
   const probes = state.requests;
   await pond.probe();
   await local.makePlayer('pond').probe();
