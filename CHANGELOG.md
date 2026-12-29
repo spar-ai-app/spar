@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ChatGPT images work again with Codex 0.180, in the terminal, in chat apps and on the phone. Codex now names the image step differently, and spar was throwing the finished image away. Commands, file changes, web searches and other tools in an image turn are still refused, and on your own computer the message names which kind Codex reported.
 - When Claude is renewing a subscription sign-in, spar waits once, for one to two minutes, and then asks once more, in the terminal and in chat app and phone runs. Before, it said that the model could not be checked. The waiting is shown, player lists say that the sign-in is being renewed, and in a fast run, where all players answer at the same time, the other players start without waiting. An API-key sign-in is not waited for, and nothing is asked again if the turn had already begun.
 - A copy that another computer masked by other rules no longer replaces the fuller title, project instructions, checkpoint or memory note here, and a key that is hidden here is not brought back by a computer that still has it. Other edits, including shorter text, still arrive.
 - New: `spar history standing on <source>` releases new and edited messages of that source when they arrive, so every player and app with access to the chat can read them. It is off for every source, and only you can switch it on, at a terminal. Files, older messages, exports and messages from another computer stay held. After a sync from another computer, your next message in that chat may still wait for your release, even if nothing changed.
