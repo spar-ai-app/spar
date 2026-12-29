@@ -270,10 +270,6 @@ async function privateSession(write, runsOnly) {
         }
         assert.equal(fs.existsSync(path.join(fakeState, 'args.log')), false);
 
-        const started = await start();
-        assert.equal(started.isError, undefined, JSON.stringify(started));
-        const { image_id, next_tool } = JSON.parse(started.content[0].text);
-        assert.equal(next_tool, 'spar_get_image');
         const waitForImage = async id => {
           for (let i = 0; i < 80; i++) {
             const result = await imageRpc('spar_get_image', { image_id: id });
@@ -282,8 +278,28 @@ async function privateSession(write, runsOnly) {
           }
           assert.fail('Image request did not finish');
         };
-        const result = await waitForImage(image_id);
-        assert.equal(result.content[0].type, 'image', JSON.stringify(result));
+        process.env.FAKE_IMAGE_EVENTS = JSON.stringify([
+          { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: 'Drawing a circle.', phase: 'commentary' } },
+          { type: 'item.started', item: { id: 'item_1', type: 'tool_call', tool: 'exec' } },
+          { type: 'item.started', item: { id: 'item_2', type: 'tool_call', tool: 'image_generation' } },
+          { type: 'item.completed', item: { id: 'item_2', type: 'tool_call', tool: 'image_generation' } },
+          { type: 'item.completed', item: { id: 'item_1', type: 'tool_call', tool: 'exec' } },
+          { type: 'item.completed', item: { id: 'item_3', type: 'agent_message', text: 'Here is the circle.', phase: 'final_answer' } },
+        ]);
+        let started;
+        let image_id;
+        let next_tool;
+        let result;
+        try {
+          started = await start();
+          assert.equal(started.isError, undefined, JSON.stringify(started));
+          ({ image_id, next_tool } = JSON.parse(started.content[0].text));
+          assert.equal(next_tool, 'spar_get_image');
+          result = await waitForImage(image_id);
+          assert.equal(result.content[0].type, 'image', JSON.stringify(result));
+        } finally {
+          delete process.env.FAKE_IMAGE_EVENTS;
+        }
         const launches = envChecks.verified(fakeState);
         assert.ok(launches.some(([bin, ...args]) => bin === 'codex' && args.includes('exec') &&
           args.some((arg, i) => arg === 'image_generation' && args[i - 1] === '--enable')), 'checked Codex image launch');
@@ -334,9 +350,45 @@ async function privateSession(write, runsOnly) {
         assert.equal(fs.readFileSync(path.join(fakeState, 'features.log'), 'utf8'), 'list\nlist\n');
         assert.equal(fs.readFileSync(path.join(fakeState, 'image-homes.log'), 'utf8').trim().split('\n').length, 1);
 
-        const config = store.config({ mode });
-        const record = config.clients.find(item => item.id === client);
+        let config = store.config({ mode });
+        let record = config.clients.find(item => item.id === client);
         assert.equal(record.image_usage.count, 2);
+        const missingBefore = process.env.FAKE_IMAGE_MISSING_FEATURE;
+        const eventsBefore = process.env.FAKE_IMAGE_EVENTS;
+        process.env.FAKE_IMAGE_MISSING_FEATURE = '';
+        process.env.FAKE_IMAGE_EVENTS = JSON.stringify([{ type: 'item.completed', item: { type: 'command_execution' } }]);
+        const countLedger = openHub(store.realLocation());
+        let remoteBefore;
+        try {
+          remoteBefore = countLedger.prepare("SELECT count(*) AS n FROM matches WHERE json_extract(raw_json, '$.origin') = 'connector/remote'").get().n;
+        } finally { countLedger.close(); }
+        try {
+          const guardedStart = await start();
+          const guarded = await waitForImage(JSON.parse(guardedStart.content[0].text).image_id);
+          assert.equal(guarded.isError, true);
+          assert.equal(guarded.content[0].text, 'Image generation failed.');
+          assert.doesNotMatch(JSON.stringify(guarded), /unexpected activity|command_execution|discarded/);
+          const guardedLedger = openHub(store.realLocation());
+          try {
+            const remoteAfter = guardedLedger.prepare("SELECT count(*) AS n FROM matches WHERE json_extract(raw_json, '$.origin') = 'connector/remote'").get().n;
+            assert.equal(remoteAfter, remoteBefore + 1);
+            const guardedRow = guardedLedger.prepare("SELECT raw_json FROM matches WHERE json_extract(raw_json, '$.origin') = 'connector/remote' ORDER BY rowid DESC LIMIT 1").get();
+            const guardedMatch = require('../lib/hub/matches').matchDetails(guardedLedger, guardedRow, -1, 0, false);
+            assert.equal(guardedMatch.outcome.error, 'Image generation failed.');
+            assert.doesNotMatch(JSON.stringify(guardedMatch), /unexpected activity|command_execution|discarded/);
+          } finally { guardedLedger.close(); }
+        } finally {
+          if (missingBefore === undefined) delete process.env.FAKE_IMAGE_MISSING_FEATURE;
+          else process.env.FAKE_IMAGE_MISSING_FEATURE = missingBefore;
+          if (eventsBefore === undefined) delete process.env.FAKE_IMAGE_EVENTS;
+          else process.env.FAKE_IMAGE_EVENTS = eventsBefore;
+        }
+        const latestConfig = store.config({ mode });
+        const latestRecord = latestConfig.clients.find(item => item.id === client);
+        if (JSON.stringify(latestRecord) !== JSON.stringify(record)) {
+          config = latestConfig;
+          record = latestRecord;
+        }
         record.image_usage.count = 20;
         // chat-labels: the real store keeps a known app name and rejects anything else.
         record.initializedApp = 'Gemini';

@@ -351,12 +351,32 @@ process.stdin.on('end', async () => {
         emit({ type: 'turn.failed', error: { message: 'usage limit', resets_at: '2026-12-07T12:00:00Z' } });
         process.exit(1);
       }
-      emit({ type: 'item.completed', item: { type: 'image_generation', saved_path: file } });
-      emit({ type: 'item.completed', item: { type: 'agent_message', text: 'picture.png' } });
+      if (process.env.FAKE_IMAGE_EVENTS) {
+        for (const event of JSON.parse(process.env.FAKE_IMAGE_EVENTS)) emit(event);
+      } else emit({ type: 'item.completed', item: { type: 'image_generation', saved_path: file } });
+      const imageTail = process.env.FAKE_IMAGE_TAIL;
+      const imageEnd = process.env.FAKE_IMAGE_END;
+      if (imageEnd === 'limit') {
+        emit({ type: 'turn.failed', error: { message: 'usage limit', resets_at: '2026-12-07T12:00:00Z' } });
+        process.exitCode = 1;
+        return;
+      }
+      if (imageEnd === 'fail') {
+        const stop = () => { process.exitCode = 1; };
+        const writeErr = () => {
+          if (process.env.FAKE_IMAGE_STDERR) process.stderr.write(String(process.env.FAKE_IMAGE_STDERR), stop);
+          else stop();
+        };
+        if (imageTail) process.stdout.write(imageTail, writeErr);
+        else writeErr();
+        return;
+      }
+      if (!process.env.FAKE_IMAGE_EVENTS) emit({ type: 'item.completed', item: { type: 'agent_message', text: 'picture.png' } });
       emit({ type: 'turn.completed', usage: {} });
       if (process.env.FAKE_CODEX_USAGE) console.log(process.env.FAKE_CODEX_USAGE);
       // Support the starting implementation for regression checks.
       if (args.includes('-o')) fs.writeFileSync(args[args.indexOf('-o') + 1], 'picture.png');
+      if (imageTail) process.stdout.write(imageTail);
       return;
     }
     const hangAfterStream = (process.env.FAKE_STREAM_THEN_HANG || '').split(',').includes(who);

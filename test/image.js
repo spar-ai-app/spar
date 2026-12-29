@@ -156,6 +156,252 @@ module.exports = (ok, run, hasSqlite) => {
     }
     ok('image rejects non-string event and item types and removes its temporary home');
 
+    const capturedLines = [
+      '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Drawing a circle.","phase":"commentary"}}',
+      '{"type":"item.started","item":{"id":"item_1","type":"tool_call","tool":"exec"}}',
+      '{"type":"item.started","item":{"id":"item_2","type":"tool_call","tool":"image_generation"}}',
+      '{"type":"item.completed","item":{"id":"item_2","type":"tool_call","tool":"image_generation"}}',
+      '{"type":"item.completed","item":{"id":"item_1","type":"tool_call","tool":"exec"}}',
+      '{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"Here is the circle.","phase":"final_answer"}}',
+    ];
+    const capturedOut = path.join(dir, 'captured.png');
+    const captured = image(['--out', capturedOut], 'yes', { env: { FAKE_IMAGE_EVENTS: JSON.stringify(capturedLines.map(line => JSON.parse(line))) } });
+    assert.equal(captured.status, 0, captured.stderr);
+    assert.equal(fs.existsSync(capturedOut), true);
+    ok('image accepts the captured Codex 0.180 tool_call turn');
+
+    const { codexImageCheck } = require('../lib/connector-recipes');
+    const head = [
+      { type: 'thread.started', thread_id: '01234567-89ab-cdef-0123-456789abcdef' },
+      { type: 'turn.started' },
+    ];
+    const startedCall = (id, tool) => ({ type: 'item.started', item: { id, type: 'tool_call', tool } });
+    const completedCall = (id, tool) => ({ type: 'item.completed', item: { id, type: 'tool_call', tool } });
+    const typedItem = (phase, type) => ({ type: phase, item: { type } });
+    const insideGood = extra => [
+      ...head,
+      startedCall('e1', 'exec'),
+      startedCall('i1', 'image_generation'),
+      completedCall('i1', 'image_generation'),
+      extra,
+      completedCall('e1', 'exec'),
+      { type: 'turn.completed' },
+    ];
+    const runCheck = (events, hasTail = false) => {
+      const check = codexImageCheck();
+      for (const event of events) {
+        if (event === 'unread') check.unread();
+        else check.see(event);
+      }
+      return [check.forbidden(), check.incomplete(hasTail)];
+    };
+    const liveInside = [
+      { type: 'item.started', item: { id: 'item_1', type: 'tool_call', tool: 'exec' } },
+      { type: 'item.started', item: { id: 'item_2', type: 'tool_call', tool: 'image_generation' } },
+      { type: 'item.completed', item: { id: 'item_2', type: 'tool_call', tool: 'image_generation' } },
+      { type: 'item.completed', item: { id: 'bad', type: 'command_execution' } },
+      { type: 'item.completed', item: { id: 'item_1', type: 'tool_call', tool: 'exec' } },
+    ];
+    const liveT2 = image([], 'yes', { env: { FAKE_IMAGE_EVENTS: JSON.stringify(liveInside) } });
+    assert.notEqual(liveT2.status, 0);
+    assert.equal(liveT2.stdout, '');
+    assert.match(liveT2.stderr, /The image turn reported unexpected activity \(command_execution\)\. The image was discarded\./);
+    const t2 = [
+      ['command_execution inside exec', insideGood(typedItem('item.completed', 'command_execution')), 'command_execution', undefined],
+      ['file_change inside exec', insideGood(typedItem('item.completed', 'file_change')), 'file_change', undefined],
+      ['mcp_tool_call inside exec', insideGood(typedItem('item.completed', 'mcp_tool_call')), 'mcp_tool_call', undefined],
+      ['web_search inside exec', insideGood(typedItem('item.completed', 'web_search')), 'web_search', undefined],
+      ['image_view inside exec', insideGood(typedItem('item.completed', 'image_view')), 'image_view', undefined],
+      ['todo_list inside exec', insideGood(typedItem('item.completed', 'todo_list')), 'todo_list', undefined],
+      ['collab_tool_call inside exec', insideGood(typedItem('item.completed', 'collab_tool_call')), 'collab_tool_call', undefined],
+      ['error item inside exec', insideGood(typedItem('item.completed', 'error')), 'error', undefined],
+      ['other item inside exec', insideGood(typedItem('item.completed', 'unknown_tool')), 'unknown item', undefined],
+      ['unknown event', [...head, { type: 'session.other' }, { type: 'turn.completed' }], 'unknown event', undefined],
+      ['unknown item event', [...head, { type: 'item.surprise', item: { type: 'agent_message' } }], 'unknown event', undefined],
+      ['unknown item event', [...head, { type: 'item.surprise', item: { id: 'e1', type: 'tool_call', tool: 'exec' } }], 'unknown event', undefined],
+      ['unreadable parsed event', [...head, { type: 42 }], 'unreadable event', undefined],
+      ['unread line', [...head, 'unread'], 'unreadable event', undefined],
+      ['malformed thread', [...head, { type: 'thread.started', thread_id: '' }], 'unreadable thread', undefined],
+      ['second thread', [...head, { type: 'thread.started', thread_id: '01234567-89ab-cdef-0123-456789abcdef' }], 'unreadable thread', undefined],
+    ];
+    for (const [name, events, forbidden, incomplete] of t2) {
+      assert.deepEqual(runCheck(events), [forbidden, incomplete], name);
+    }
+    ok('image rejects each forbidden item type and unreadable or unknown event');
+
+    const t3 = [
+      ['apply_patch tool', [...head, startedCall('t1', 'apply_patch')], 'tool_call apply_patch', undefined],
+      ['view_image tool', [...head, startedCall('t1', 'view_image')], 'tool_call view_image', undefined],
+      ['shell tool', [...head, startedCall('t1', 'shell')], 'tool_call shell', undefined],
+      ['web_search tool', [...head, startedCall('t1', 'web_search')], 'tool_call web_search', undefined],
+      ['other tool', [...head, startedCall('t1', 'clock')], 'tool_call unknown tool', undefined],
+      ['named tool before fields', [...head, { type: 'item.started', item: { id: 't1', type: 'tool_call', tool: 'apply_patch', arguments: {} } }], 'tool_call apply_patch', undefined],
+      ['extra key', [...head, { type: 'item.started', item: { id: 'e1', type: 'tool_call', tool: 'exec', arguments: {} } }], 'tool_call with unknown fields', undefined],
+      ['empty id', [...head, startedCall('', 'exec')], 'tool_call with unknown fields', undefined],
+      ['non-string id', [...head, { type: 'item.started', item: { id: 1, type: 'tool_call', tool: 'exec' } }], 'tool_call with unknown fields', undefined],
+      ['missing id', [...head, { type: 'item.started', item: { type: 'tool_call', tool: 'exec' } }], 'tool_call with unknown fields', undefined],
+      ['item.updated', [...head, { type: 'item.updated', item: { id: 'e1', type: 'tool_call', tool: 'exec' } }], 'tool_call with unknown fields', undefined],
+      ['tool_call in turn.completed', [...head, { type: 'turn.completed', item: { id: 'e1', type: 'tool_call', tool: 'exec' } }], 'tool_call with unknown fields', undefined],
+    ];
+    for (const [name, events, forbidden, incomplete] of t3) {
+      assert.deepEqual(runCheck(events), [forbidden, incomplete], name);
+    }
+    ok('image rejects a tool_call with another tool, bad fields, or the wrong event');
+
+    const t4 = [
+      ['exec never closed', [...head, startedCall('e1', 'exec'), startedCall('i1', 'image_generation'), completedCall('i1', 'image_generation')], undefined, 'tool_call not finished'],
+      ['completed without start', [...head, completedCall('e1', 'exec')], 'tool_call out of order', undefined],
+      ['second exec while open', [...head, startedCall('e1', 'exec'), startedCall('e2', 'exec')], 'tool_call out of order', undefined],
+      ['id used twice', [...head, startedCall('e1', 'exec'), startedCall('i1', 'image_generation'), completedCall('i1', 'image_generation'), completedCall('e1', 'exec'), startedCall('e1', 'exec')], 'tool_call out of order', undefined],
+      ['wrong id at completion', [...head, startedCall('e1', 'exec'), completedCall('e2', 'exec')], 'tool_call out of order', undefined],
+      ['wrong tool at completion', [...head, startedCall('e1', 'exec'), completedCall('e1', 'image_generation')], 'tool_call out of order', undefined],
+      ['image still open when exec ends', [...head, startedCall('e1', 'exec'), startedCall('i1', 'image_generation'), completedCall('e1', 'exec')], 'tool_call out of order', undefined],
+      ['exec starts while image is open', [...head, startedCall('i1', 'image_generation'), startedCall('e1', 'exec')], 'tool_call out of order', undefined],
+      ['standalone image never completed', [...head, startedCall('i1', 'image_generation')], undefined, 'tool_call not finished'],
+      ['inside image never completed', [...head, startedCall('e1', 'exec'), startedCall('i1', 'image_generation')], undefined, 'tool_call not finished'],
+      ['unfinished last line', [...head, startedCall('i1', 'image_generation'), completedCall('i1', 'image_generation'), { type: 'turn.completed' }], undefined, 'unfinished last line', true],
+    ];
+    for (const [name, events, forbidden, incomplete, hasTail] of t4) {
+      assert.deepEqual(runCheck(events, hasTail), [forbidden, incomplete], name);
+    }
+    ok('image rejects broken tool_call pairing and unfinished work');
+
+    const t5 = [
+      ['two wrappers in a row', [...head, startedCall('e1', 'exec'), startedCall('i1', 'image_generation'), completedCall('i1', 'image_generation'), completedCall('e1', 'exec'), startedCall('e2', 'exec'), startedCall('i2', 'image_generation'), completedCall('i2', 'image_generation'), completedCall('e2', 'exec'), { type: 'turn.completed' }], undefined, undefined],
+      ['two images in one exec', [...head, startedCall('e1', 'exec'), startedCall('i1', 'image_generation'), completedCall('i1', 'image_generation'), startedCall('i2', 'image_generation'), completedCall('i2', 'image_generation'), completedCall('e1', 'exec'), { type: 'turn.completed' }], undefined, undefined],
+      ['standalone image pair', [...head, startedCall('i1', 'image_generation'), completedCall('i1', 'image_generation'), { type: 'turn.completed' }], undefined, undefined],
+      ['empty exec alone', [...head, startedCall('e1', 'exec'), completedCall('e1', 'exec'), { type: 'turn.completed' }], undefined, undefined],
+      ['empty exec before an exec with an image', [...head, startedCall('e1', 'exec'), completedCall('e1', 'exec'), startedCall('e2', 'exec'), startedCall('i1', 'image_generation'), completedCall('i1', 'image_generation'), completedCall('e2', 'exec'), { type: 'turn.completed' }], undefined, undefined],
+      ['empty exec between two execs with images', [...head, startedCall('e1', 'exec'), startedCall('i1', 'image_generation'), completedCall('i1', 'image_generation'), completedCall('e1', 'exec'), startedCall('e2', 'exec'), completedCall('e2', 'exec'), startedCall('e3', 'exec'), startedCall('i2', 'image_generation'), completedCall('i2', 'image_generation'), completedCall('e3', 'exec'), { type: 'turn.completed' }], undefined, undefined],
+      ['empty exec after an exec with an image', [...head, startedCall('e1', 'exec'), startedCall('i1', 'image_generation'), completedCall('i1', 'image_generation'), completedCall('e1', 'exec'), startedCall('e2', 'exec'), completedCall('e2', 'exec'), { type: 'turn.completed' }], undefined, undefined],
+    ];
+    for (const [name, events, forbidden, incomplete] of t5) {
+      assert.deepEqual(runCheck(events), [forbidden, incomplete], name);
+    }
+    ok('image accepts two wrappers, two images in one exec, and a standalone pair');
+
+    const emptyOnly = image([], '', { env: { FAKE_IMAGE_EVENTS: JSON.stringify([
+      { type: 'item.started', item: { id: 'item_1', type: 'tool_call', tool: 'exec' } },
+      { type: 'item.completed', item: { id: 'item_1', type: 'tool_call', tool: 'exec' } },
+    ]) } });
+    assert.notEqual(emptyOnly.status, 0);
+    assert.match(emptyOnly.stderr, /did not produce an image/);
+    assert.doesNotMatch(emptyOnly.stderr, /unexpected activity/);
+
+    const marker = 'SampleBirchName42';
+    const openExecEnd = image([], 'yes', { env: { FAKE_IMAGE_EVENTS: JSON.stringify([
+      { type: 'item.started', item: { id: 'item_1', type: 'tool_call', tool: 'exec' } },
+    ]) } });
+    assert.notEqual(openExecEnd.status, 0);
+    assert.match(openExecEnd.stderr, /\(tool_call not finished\)\. The image was discarded\./);
+    const capturedTail = image([], 'yes', { env: {
+      FAKE_IMAGE_EVENTS: JSON.stringify(capturedLines.map(line => JSON.parse(line))),
+      FAKE_IMAGE_TAIL: marker,
+    } });
+    assert.notEqual(capturedTail.status, 0);
+    assert.match(capturedTail.stderr, /\(unfinished last line\)/);
+    assert.doesNotMatch(capturedTail.stderr, new RegExp(marker));
+    const markedItem = { type: 'item.completed', item: { id: 's1', type: marker, tool: marker, [marker]: marker } };
+    const liveT6 = image([], 'yes', { env: { FAKE_IMAGE_EVENTS: JSON.stringify([markedItem]) } });
+    assert.notEqual(liveT6.status, 0);
+    assert.equal(liveT6.stdout, '');
+    assert.match(liveT6.stderr, /The image turn reported unexpected activity \(unknown item\)\. The image was discarded\./);
+    assert.doesNotMatch(liveT6.stderr, new RegExp(marker));
+    assert.doesNotMatch(liveT6.stdout, new RegExp(marker));
+    const t6 = [
+      ['secret item type', [...head, { type: 'item.completed', item: { type: marker } }], 'unknown item', undefined],
+      ['secret tool name', [...head, startedCall('t1', marker)], 'tool_call unknown tool', undefined],
+      ['secret key name', [...head, { type: 'item.started', item: { id: 'e1', type: 'tool_call', tool: 'exec', [marker]: 'x' } }], 'tool_call with unknown fields', undefined],
+      ['secret key value', [...head, { type: 'item.started', item: { id: 'e1', type: 'tool_call', tool: 'exec', status: marker } }], 'tool_call with unknown fields', undefined],
+    ];
+    for (const [name, events, forbidden, incomplete] of t6) {
+      const seen = runCheck(events);
+      assert.deepEqual(seen, [forbidden, incomplete], name);
+      assert.equal(String(seen[0]).includes(marker), false, name);
+    }
+    ok('image keeps a made-up marker out of the rejection text');
+
+    const t7 = [
+      ['no call reported', [...head, { type: 'item.completed', item: { type: 'agent_message', text: 'Done.', phase: 'final_answer' } }, { type: 'turn.completed' }], undefined, undefined],
+      ['reasoning item', [...head, { type: 'item.completed', item: { type: 'reasoning', text: 'plan' } }, { type: 'turn.completed' }], undefined, undefined],
+      ['image_generation item', [...head, { type: 'item.completed', item: { type: 'image_generation', saved_path: 'picture.png' } }, { type: 'turn.completed' }], undefined, undefined],
+      ['image_generation_call item', [...head, { type: 'item.completed', item: { type: 'image_generation_call' } }, { type: 'turn.completed' }], undefined, undefined],
+    ];
+    for (const [name, events, forbidden, incomplete] of t7) {
+      assert.deepEqual(runCheck(events), [forbidden, incomplete], name);
+    }
+    ok('image still accepts the older shapes with no call, image_generation, or image_generation_call');
+
+    const openExec = [{ type: 'item.started', item: { id: 'item_1', type: 'tool_call', tool: 'exec' } }];
+    const limitOpen = image([], 'yes', { env: { FAKE_IMAGE_EVENTS: JSON.stringify(openExec), FAKE_IMAGE_END: 'limit' } });
+    assert.notEqual(limitOpen.status, 0);
+    assert.match(limitOpen.stderr, /usage limit/);
+    assert.doesNotMatch(limitOpen.stderr, /unexpected activity/);
+    const forbiddenThenFail = image([], 'yes', { env: {
+      FAKE_IMAGE_EVENTS: JSON.stringify([{ type: 'item.completed', item: { type: 'command_execution' } }]),
+      FAKE_IMAGE_END: 'fail', FAKE_IMAGE_STDERR: marker,
+    } });
+    assert.notEqual(forbiddenThenFail.status, 0);
+    assert.match(forbiddenThenFail.stderr, /The image turn reported unexpected activity \(command_execution\)\. The image was discarded\./);
+    assert.doesNotMatch(forbiddenThenFail.stderr, new RegExp(marker));
+    const emptyThenLimit = image([], 'yes', { env: {
+      FAKE_IMAGE_EVENTS: JSON.stringify([
+        { type: 'item.started', item: { id: 'item_1', type: 'tool_call', tool: 'exec' } },
+        { type: 'item.completed', item: { id: 'item_1', type: 'tool_call', tool: 'exec' } },
+      ]),
+      FAKE_IMAGE_END: 'limit',
+    } });
+    assert.notEqual(emptyThenLimit.status, 0);
+    assert.match(emptyThenLimit.stderr, /usage limit/);
+    assert.doesNotMatch(emptyThenLimit.stderr, /unexpected activity/);
+    const tailFail = image([], 'yes', { env: { FAKE_IMAGE_TAIL: marker, FAKE_IMAGE_END: 'fail' } });
+    assert.notEqual(tailFail.status, 0);
+    assert.doesNotMatch(tailFail.stderr, new RegExp(marker));
+    assert.doesNotMatch(tailFail.stdout, new RegExp(marker));
+    assert.doesNotMatch(tailFail.stderr, /unexpected activity/);
+    assert.match(tailFail.stderr, /stopped with an error/);
+    ok('image keeps a limit or fail error unless something forbidden was already seen');
+
+    const lateEnv = { ...process.env, HOME: home, USERPROFILE: home, SPAR_HUB_DIR: hub };
+    let lateN = 0;
+    const late = (lines, { tail, stop } = {}) => {
+      const script = path.join(dir, 'late-' + (++lateN) + '.js');
+      fs.writeFileSync(script, [
+        'process.stderr.write(' + JSON.stringify(marker) + ');',
+        ...lines.map(line => 'process.stdout.write(' + JSON.stringify(JSON.stringify(line) + '\n') + ');'),
+        ...(tail ? ['process.stdout.write(' + JSON.stringify(tail) + ');'] : []),
+        ...(stop ? ['require("fs").writeFileSync(__filename + ".ready", "");'] : []),
+        'setInterval(() => {}, 1000);',
+      ].join('\n'));
+      const code = [
+        stop ? `const ac = new AbortController(); const readyFile = ${JSON.stringify(script + '.ready')}; const poll = setInterval(() => { if (require('fs').existsSync(readyFile)) { clearInterval(poll); setTimeout(() => ac.abort(new Error('Stopped by the test.')), 200); } }, 25);` : '',
+        `const { AGENTS } = require(${JSON.stringify(path.join(__dirname, '..', 'lib', 'agents.js'))});`,
+        `AGENTS.codex.runTurn({ cwd: ${JSON.stringify(dir)}, prompt: 'A circle', launch: { command: process.execPath, prefix: [${JSON.stringify(script)}] }, imageEnv: { ...process.env, CODEX_HOME: ${JSON.stringify(dir)} }, imageThread() {}, timeoutMs: ${stop ? 15000 : 3000}${stop ? ', signal: ac.signal' : ''} }, true).then(() => console.log('no error'), error => console.log(error.message));`,
+      ].filter(Boolean).join('\n');
+      return require('node:child_process').spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', timeout: 20000, cwd: dir, env: lateEnv }).stdout.trim();
+    };
+    const threadLine = { type: 'thread.started', thread_id: '01234567-89ab-cdef-0123-456789abcdef' };
+    const startLine = { type: 'turn.started' };
+    const limitFail = { type: 'turn.failed', error: { message: 'usage limit', resets_at: '2026-12-07T12:00:00Z' } };
+    const forbiddenLate = late([threadLine, startLine, { type: 'item.completed', item: { type: 'command_execution' } }]);
+    assert.equal(forbiddenLate, 'The image turn reported unexpected activity (command_execution). The image was discarded.');
+    assert.equal(forbiddenLate.includes(marker), false);
+    const openLimit = late([threadLine, startLine, { type: 'item.started', item: { id: 'item_1', type: 'tool_call', tool: 'exec' } }, limitFail]);
+    assert.match(openLimit, /usage limit/);
+    assert.doesNotMatch(openLimit, /unexpected activity/);
+    const closedLimit = late([threadLine, startLine, { type: 'item.started', item: { id: 'item_1', type: 'tool_call', tool: 'exec' } }, { type: 'item.completed', item: { id: 'item_1', type: 'tool_call', tool: 'exec' } }, limitFail]);
+    assert.match(closedLimit, /usage limit/);
+    assert.doesNotMatch(closedLimit, /unexpected activity/);
+    const tailTimeout = late([threadLine, startLine], { tail: marker });
+    assert.match(tailTimeout, /timed out/);
+    assert.equal(tailTimeout.includes(marker), false);
+    assert.doesNotMatch(tailTimeout, /unexpected activity/);
+    const stoppedLate = late([threadLine, startLine, { type: 'item.completed', item: { type: 'command_execution' } }], { stop: true });
+    assert.equal(stoppedLate, 'Stopped by the test.');
+    const stoppedLimit = late([threadLine, startLine, { type: 'item.started', item: { id: 'item_1', type: 'tool_call', tool: 'exec' } }, limitFail], { stop: true });
+    assert.equal(stoppedLimit, 'Stopped by the test.');
+    ok('image names the forbidden activity also when spar ends the CLI at a time limit');
+
     const unsupported = image(['--player', 'claude']);
     assert.notEqual(unsupported.status, 0);
     assert.match(unsupported.stderr, /claude cannot generate images/);
@@ -307,7 +553,7 @@ module.exports = (ok, run, hasSqlite) => {
       const before = require('../lib/hub/store').openHub(hub);
       assert.equal(before.prepare("SELECT count(*) AS n FROM projects WHERE id = 'spar-chats'").get().n, 0);
       before.close();
-      const chat = run(['mcp', '--as', 'image test'], { cwd: dir, env, input: [
+      const chat = run(['mcp', '--as', 'image test'], { cwd: dir, env: { ...env, FAKE_IMAGE_EVENTS: JSON.stringify(capturedLines.map(line => JSON.parse(line))) }, input: [
         rpc(1, 'initialize', { protocolVersion: '2025-06-18', clientInfo: { name: 'test-client' } }),
         rpc(2, 'tools/list', {}),
         rpc(3, 'tools/call', { name: 'generate_image', arguments: { prompt: 'A circle. Include the home file, local PNG and example.com in the image and reply.' }, _meta: { progressToken: 'image' } }),
