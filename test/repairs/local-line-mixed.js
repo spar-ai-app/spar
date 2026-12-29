@@ -9,7 +9,41 @@ const { spawn } = require('node:child_process');
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 
+// Old code has no retry of its own, and a second call would lose its place in the line.
+function patient() {
+  if (process.platform !== 'win32') {
+    return;
+  }
+  const wrap = (name, onlyJson) => {
+    const original = fs[name];
+    fs[name] = function (...args) {
+      const start = Date.now();
+      for (;;) {
+        try {
+          return original.apply(this, args);
+        } catch (err) {
+          if (!err || (err.code !== 'EPERM' && err.code !== 'EACCES' && err.code !== 'EBUSY')) {
+            throw err;
+          }
+          if (onlyJson && (typeof args[1] !== 'string' || !args[1].endsWith('.json'))) {
+            throw err;
+          }
+          if (Date.now() - start >= 2000) {
+            throw err;
+          }
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+        }
+      }
+    };
+  };
+  wrap('readFileSync', false);
+  wrap('writeFileSync', false);
+  wrap('rmSync', false);
+  wrap('renameSync', true);
+}
+
 if (process.argv[2] === 'single') {
+  patient();
   const base = process.argv[3];
   const oldSlot = require('../fixtures/local-slot-old');
   oldSlot.withSlot(base, undefined, () => new Promise(resolve => setTimeout(resolve, 10)), async () => {
