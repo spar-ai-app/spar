@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- New: `spar --solo <player> --json` writes one line of JSON to stdout: the answer, the player, the model it reported, whether the answer is complete and, if not, the cause. The exit codes stay the same. It does not go together with `--stream`.
+- When you cancel a confined player and its user cannot be stopped either, the run still counts as cancelled, with a note about the retired user. Before, it was reported as a failed run.
+- When a test list for a code match is cut short, the note to the players now says which limit was reached.
+- When the computer's date program fails once, spar does not start it again for every reset time.
+- spar also plays on Linux systems that have no name for the current user, such as some containers.
 - ChatGPT images work again with Codex 0.180, in the terminal, in chat apps and on the phone. Codex now names the image step differently, and spar was throwing the finished image away. Commands, file changes, web searches and other tools in an image turn are still refused, and on your own computer the message names which kind Codex reported.
 - When Claude is renewing a subscription sign-in, spar waits once, for one to two minutes, and then asks once more, in the terminal and in chat app and phone runs. Before, it said that the model could not be checked. The waiting is shown, player lists say that the sign-in is being renewed, and in a fast run, where all players answer at the same time, the other players start without waiting. An API-key sign-in is not waited for, and nothing is asked again if the turn had already begun.
 - A copy that another computer masked by other rules no longer replaces the fuller title, project instructions, checkpoint or memory note here, and a key that is hidden here is not brought back by a computer that still has it. Other edits, including shorter text, still arrive.

@@ -80,6 +80,7 @@ A match or run whose recall is too slow starts without it and says so. A thread 
 - `spar plan` checks the model of the planner only.
 - `--solo <player[:model]>` and connector `solo: true`: one player, one turn, no other player checked or used. The record says nobody checked the answer.
 - `--solo --stream`: stdout gets the answer only, appended, and it equals the saved answer of a complete turn. Shown text cannot be taken back, so with any exit code but 0 it is no answer; a turn that ends with an error result is saved as failed, without the error text as its reply.
+- `--solo --json`: one record, written once, when the exit code is final. The exit code alone decides `complete` and `cause`. `model` is only what the player reported. A wrong command line and an interrupted turn write nothing.
 
 ### Who plays
 

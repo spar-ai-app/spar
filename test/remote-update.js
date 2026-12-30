@@ -160,6 +160,14 @@ async function check(front) {
   await front.checkNow();
 }
 
+async function until(done, what) {
+  const deadline = Date.now() + 15_000;
+  while (!done()) {
+    if (Date.now() >= deadline) throw new Error('not in time: ' + what);
+    await delay(20);
+  }
+}
+
 async function newFunctionUsedAtLoad(ok) {
   const { root, install } = makeInstall();
   const workers = fakeWorkers();
@@ -671,7 +679,8 @@ async function recoveryPastTheLimit(ok) {
     try {
       await front.start();
       workers.children[0].kill();
-      await delay(800);
+      await until(() => logs.length >= 2, 'the second log line after the first worker was killed');
+      await delay(800); // Another try would show by now.
       assert.equal(workers.children.length, 2);
       assert.equal(logs.length, 2, logs.join('\n'));
       assert.match(logs[1], /still updating its data.*not tried again/);
