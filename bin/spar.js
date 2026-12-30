@@ -16,6 +16,7 @@ const { play, report, matchSchedule } = require('../lib/match');
 const { registerMatch, activeSummary } = require('../lib/active');
 const { watchStart, readInput } = require('../lib/waiting');
 const { soloExit, soloCause, failureCause, historyProblem } = require('../lib/solo-result');
+const { accept, setPlayer, setModel, active, finish } = require('../lib/solo-json-turn');
 const ui = require('../lib/ui');
 const { json } = require('../lib/clean');
 const { c } = ui;
@@ -192,6 +193,7 @@ const HELP = `
         --solo <player[:model]>  one player, one turn, nobody checks the answer
                                exit code 0 only with a complete answer
         --stream               with --solo: print the answer as it comes
+        --json                 Write one JSON result for --solo (not with --stream).
     -v, --version              also: spar version
     -h, --help                 also: spar help
 
@@ -231,6 +233,8 @@ const SOLO_CONFLICTS = [['--left', '-l'], ['--right', '-r'], ['--players'], ['--
 
 // --solo: one named player answers once. used: the flags as they were typed.
 function checkSolo(o, used) {
+  if (o.json && o.solo === undefined) throw new Error('--json needs --solo <player>.');
+  if (o.json && o.stream) throw new Error('--json cannot be used with --stream.');
   if (o.stream && o.solo === undefined) throw new Error('--stream needs --solo <player>.');
   if (o.solo === undefined) return;
   for (const names of SOLO_CONFLICTS) {
@@ -241,7 +245,7 @@ function checkSolo(o, used) {
   Object.assign(o, { alone: true, left: o.solo.trim(), turns: 1, solo: true });
 }
 
-function parseArgs(argv) {
+function parseArgs(argv, onValid) {
   const o = { named: {}, files: [], left: null, right: null, web: null, webExplicit: false, code: false, auto: false, turns: 0, save: false, models: {}, efforts: {}, rest: [] };
   const used = new Set();
   for (let i = 0; i < argv.length; i++) {
@@ -281,6 +285,7 @@ function parseArgs(argv) {
         o.solo = val();
         break;
       case '--stream': o.stream = true; break;
+      case '--json': o.json = true; break;
       case '-a': case '--auto': o.auto = true; break;
       case '-t': case '--turns': { const v = val(); o.turns = parseInt(v, 10); if (!(o.turns >= 1) || String(o.turns) !== v.trim()) throw new Error(`--turns needs a whole number of 1 or more, not "${v}"`); break; }
       case '--no-web': o.web = false; break;
@@ -341,6 +346,7 @@ function parseArgs(argv) {
     if (clash) throw new Error(`--no-tools is conversation only, so it cannot be used with ${clash}.`);
   }
   if (o.web === null) o.web = !o.code;   // web is off by default in code matches
+  onValid?.(o);
   for (const side of ['left', 'right']) {
     const flag = o.alone ? 'solo' : side;
     const { id, model } = subscriptionChoice(codexAlias(o[side]));
@@ -355,6 +361,15 @@ function parseArgs(argv) {
     }
   }
   return o;
+}
+
+// The options of a valid --solo --json call as it was typed ("fable" is not replaced yet), or null.
+function typedJson(argv) {
+  let typed = null;
+  // checkSolo() has put the name in o.left and set o.solo to true. The loop after this changes o.left.
+  try { parseArgs(argv, o => { typed = { options: o, asked: o.left }; }); } catch { /* A player that is not found comes after the check. */ }
+  const o = typed?.options;
+  return o?.json && o.alone && !o.help && !o.version ? typed : null;
 }
 
 const unfinished = 'The text on stdout is not complete.';
@@ -1400,15 +1415,25 @@ async function main() {
     return runCommand(name, args);
   }
   const expanded = await expandFable(argv, { pair: true });
-  if (expanded.refusal) { ui.say(c.red(`  ${expanded.refusal}`)); return argv.includes('--solo') ? soloExit.unavailable : 2; }
+  const typed = typedJson(argv);
+  if (expanded.refusal) {
+    if (typed) accept(typed.options, typed.asked);
+    ui.say(c.red(`  ${expanded.refusal}`));
+    return argv.includes('--solo') ? soloExit.unavailable : 2;
+  }
   let o;
-  try { o = parseArgs(expanded.args); } catch (e) { ui.say(c.red(`  ${e.message}`)); return e.unknownPlayer ? soloExit.unavailable : 2; }
+  try { o = parseArgs(expanded.args); } catch (e) {
+    if (typed && e.unknownPlayer) accept(typed.options, typed.asked);
+    ui.say(c.red(`  ${e.message}`));
+    return e.unknownPlayer ? soloExit.unavailable : 2;
+  }
   o.fable = expanded.fable;
   // With -- or --solo the words are the question.
   const words = o.literal || o.alone ? [] : o.rest.map(word => word.toLowerCase());
   const only = words.length === 1 ? words[0] : null;
   if (o.help || only === 'help' || (words.length === 2 && words[0] === 'help' && commands.has(words[1]))) { ui.say(HELP); return 0; }
   if (o.version || only === 'version') { console.log(pkg.version); return 0; }
+  if (o.json) accept(o, typed.asked);
   // With --solo the whole text is the question, also when it looks like a command.
   if (!o.literal && !o.alone) {
     const parsed = commands.get(o.rest[0]);
@@ -1877,7 +1902,7 @@ async function matchWithHistory(o, task, piped) {
     const newest = o.answer?.held();
     if (newest) o.answer.finish(newest, true);
     const text = o.answer?.text();
-    if (text && !o.stream && !process.stdout.destroyed && !process.stdout.errored) writeWhole(forTerminal(text) + '\n');
+    if (text && !o.stream && !active() && !process.stdout.destroyed && !process.stdout.errored) writeWhole(forTerminal(text) + '\n');
     if (text) ui.say(`  ${unfinished}`);
     finish(endedAt);
     hangup.exit(code);
@@ -2204,6 +2229,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
   if (problem) return refuse(problem.reason, problem.code, problem.cause);
   // A plain "fable" can have moved to another account during the checks.
   [L, R] = checks.both;
+  setPlayer(L.id);
   for (const [i, side] of ['left', 'right'].entries()) choices[i].id = o[side];
   // A seat that only steps in for a lost player passes the same checks right before its first turn.
   const checkPlayer = async agent => {
@@ -2251,6 +2277,7 @@ async function runMatch(o, task, piped, history, persistHistory, recall) {
     if (o.writeScope || (o.code && process.platform === 'win32')) {
       res = await require('../lib/run').scopedTurn.run(o.codeTurn, () => play(opts));
     } else res = await play(opts);
+    setModel(res.reportedModel ?? null);
   } catch (e) {
     if (e.code === 'SPAR_STOPPED') throw e;
     if (history) Object.assign(history.outcome ||= {}, {
@@ -2312,7 +2339,7 @@ function finishSolo(o, agent, res, history) {
   if (o.stream && res.answer && attempt) attempt.reply = res.answer + '\n';
   const text = o.answer.text();
   if (res.answer || (text && !o.stream)) {
-    process.stdout.write((o.stream ? '' : forTerminal(text)) + '\n');
+    if (!active()) process.stdout.write((o.stream ? '' : forTerminal(text)) + '\n');
     sayRedactions([{ turn: 1, player: agent.name, text }]);
   }
   if (res.turns && res.answer && !res.incomplete) return 0;
@@ -2665,8 +2692,9 @@ async function checkSeats(o, list, checks) {
   }
 }
 
-main().then(code => { process.exitCode = code; }, e => {
+const settle = code => { process.exitCode = code; finish(code, line => process.stdout.write(line)); };
+main().then(settle, e => {
   const input = e.code === 'INPUT_TIMEOUT' || e.code === 'INPUT_ERROR';
   console.error(ui.clean(input || e.code === 'SPAR_STOPPED' ? e.message : require('node:util').inspect(e)));
-  process.exitCode = input ? 2 : 1;
+  settle(input ? 2 : 1);
 });

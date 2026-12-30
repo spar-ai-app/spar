@@ -88,6 +88,7 @@ spar --left-model opus --right-effort high "..."   # pick models and effort
 spar "..." > answer.md                             # only the final answer goes to stdout
 spar --solo claude "..."                           # one player, one turn, nobody checks the answer
 spar --solo claude --stream "..."                  # print that answer as it comes
+spar --solo claude --json "..."                    # one JSON result instead of the plain text
 spar --save "..."                                  # print the local match history location
 spar --no-history "..."                            # skip local recording for this match
 spar --recall "..."                                # let both players read this folder's hub project
@@ -111,6 +112,22 @@ When stdin is not a terminal, spar reads it to its end before the match starts. 
 | `1` | everything else, also a limit or sign-in problem that the player reports only as text |
 
 The text on stdout is an answer only with exit code 0. With `--stream`, shown text cannot be taken back, also when it turns out to be an error message; without it, the text of an error result never reaches stdout, and in both cases the turn is saved as failed, without that error text as its reply.
+
+With `--json`, stdout gets one line of JSON when the turn ends, and nothing else:
+
+```json
+{"answer":"...","player":"claude","model":null,"complete":true,"cause":null}
+```
+
+| field | meaning |
+|---|---|
+| `answer` | the text, also when it is not complete; empty when there is none |
+| `player` | the player that was asked, with the account that served it; when spar refuses before that is known, the name as you typed it, with its model if you gave one |
+| `model` | the model the player itself reported, or `null` when it reported none; it is never the name you asked for |
+| `complete` | `true` only with exit code 0 |
+| `cause` | `null` when complete, otherwise `limit`, `sign_in`, `unavailable`, `cut_off`, `history` or `other`, in line with the exit code |
+
+The exit codes stay the same. A mistake in the options, or a turn that is interrupted, writes no JSON, so an empty stdout is never an answer. `--json` needs `--solo` and does not go together with `--stream`.
 
 When whatever reads stdout goes away, spar stops the player. On Linux it needs `python3` to see that while the player is silent; without it, spar says so in one line and the next write notices it. A named pipe that spar's own shell opened for reading and writing is never seen as closed. Windows always stops it at the next write.
 
