@@ -74,6 +74,7 @@ const HELP = `
     spar image "<prompt>" [--out <file>] [--player codex] [--force]
     spar stop [--reason "reason"]            stop current and new matches
     spar stop --clear                       type resume in a terminal to restart
+    spar doctor --brief                     check chat coverage and sync
     spar doctor                             check which players are ready
     spar plan "<task>" [--code] [--no-web] [--planner <player>] [--players a,b,c]
               [--prefer type=player] [--use-api-keys] [--json]
@@ -1405,6 +1406,7 @@ async function runCommand(name, args) {
 async function main() {
   const argv = process.argv.slice(2);
   const [name, ...args] = argv;
+  if (name === 'doctor' && args.length === 1 && args[0] === '--brief') return require('../lib/hub/overview').brief();
   if (name === 'stop') return runCommand(name, args);
   const command = commands.get(name);
   const capture = name === 'history' && (args[0] === 'capture' ||

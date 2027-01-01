@@ -35,7 +35,7 @@ async function check(db) {
     db.prepare('INSERT INTO connector_permissions VALUES (?, ?, ?)').run(id, project, runScope);
     const client = { id, approved: true, last_used: new Date().toISOString() };
     const bridge = mode => createMcpHandler({ activation: { mode }, db, checkPrivate() {}, checkRuns() {},
-      store: { state: () => ({ mode }), config: () => ({ clients: [client] }), audit() {} } });
+      store: { lock: work => work(), state: () => ({ mode }), config: () => ({ clients: [client] }), audit() {} } });
     const runs = bridge('RUNS'), history = bridge('PRIVATE');
     return async (name, args, archive = false) => {
       const handler = archive || ['get_conversation', 'search_history'].includes(name) ? history : runs;

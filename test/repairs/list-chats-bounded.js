@@ -23,7 +23,6 @@ async function main() {
   const { openHub, addAccount } = require('../../lib/hub/store');
   const { createTools, listLimits } = require('../../lib/hub/mcp-tools');
   const quarantine = require('../../lib/hub/quarantine');
-  const searchProcess = require('../../lib/hub/search-process');
   const date = '2025-01-01T00:00:00.000Z';
   const dates = Array.from({ length: 12 }, (_, i) => new Date(Date.UTC(2025, 0, 1 + i, 12)).toISOString());
   assert.ok(listLimits, 'the list has no time limits');
@@ -180,7 +179,7 @@ async function main() {
       addMessage(db, 't-1-m', 't-1-seg', date, true, false);
       listLimits.walkMs = -1;
       try {
-        await assert.rejects(async () => tool(db, reader).run({ limit: 5, offset: 0 }), err => err.message === searchProcess.timedOut);
+        await assert.rejects(async () => tool(db, reader).run({ limit: 5, offset: 0 }), err => err.message === 'The read timed out.');
       } finally { restoreLimits(); }
     }
   } finally {

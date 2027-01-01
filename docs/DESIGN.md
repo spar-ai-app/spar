@@ -1,3 +1,41 @@
+## 2027-01-01 Remote read review
+
+- Across accounts and providers, phone, remote and PC reads must verify the same bounded rows without SQLite iteration or the optional activity index. Keep terminal and local connector access unchanged.
+- Distinguish row overflow, busy locks and expired reads in read-check, bridge, worker and search-process. Preserve search replies and reset the timer for other calls. No data changes.
+- Check scoped notes, recall, upgrades and revocation with overview, remote-reads, standing-release, search-apart, remote-limits-and-words and the hub snapshot. Roll back by reverting the edits.
+
+Review evidence for the scoped reads
+
+- 7. General notes require the NULL project grant through `historyScope` and `historyGrant` (lib/hub/overview.js:386,459, lib/hub/search.js:13,537). The private selection also filters grants (lib/remote/state.js:394) and a disallowed global grant blocks the account (lib/remote/bridge.js:329). Like search (lib/hub/search.js:570,680), the overview can show a verified note independently of its source. It returns no source text or links. Resume also selects for conversation relevance and excludes superseded notes (lib/hub/continuity.js:524).
+- 8. The only consumers of `memoryEntries()` are the metadata reservation and the final memory list. Both call `cleanRow` (lib/hub/continuity.js:590,597).
+- 9. A busy or full store can defer the index from lib/hub/quarantine.js:340 (lib/hub/store.js:514). Without it SQLite chooses the plan for the same ordered, limited query (lib/remote/read-check.js:172).
+- 10. The upgrade adds `kept_source` and discards unproven sources. A waiting kept row without a matching source stays held (lib/hub/standing.js:40,89, test/repairs/standing-release.js:365,401).
+- 11. Message writes, segment moves and changes to native title, native ID, provider account, import origin, provider or label withdraw trust. Deleting a message cascades. Holding a chat cancels queued releases (lib/hub/history-files.js:21-36, lib/hub/quarantine.js:305,330,351-366). Only a title rename records a kept release. Eligible new messages and content edits, local run records and owner approval can grant trust separately (lib/hub/standing.js:18,48,89-95, lib/hub/quarantine.js:370,376,711).
+- 12. Player recall removes tools outside its allowlist (lib/hub/recall.js:22,140). Both overview tools are absent (test/recall-redaction.js:206).
+
+## 2027-01-01 Scoped health and enterprise context
+
+- For every provider and account, terminal `spar doctor --brief` keeps peer details and held counts and dates for the owner. Local chat connectors, phone, remote and PC apps see readable dates and a separate true, false or unknown hold warning.
+- In overview.js use only readable paths for checks. Keep sync failures visible, count unknown freshness separately and report incomplete coverage on timeout. No stored data changes.
+- Pass source and date witnesses through mcp-tools.js to the remote child for delivery checks. Gap and chat totals describe the snapshot.
+- Allow 15 seconds for app health and 18 for context. Local limits are best effort because SQLite statements can overrun. The bridge stops reads at 25 seconds including queue time. Check time while grouping chats and limit note text in SQL.
+- Test mixed grants, probe limits, deadlines, web failures and owner output in overview.js. Gate replies in remote-reads.js while withdrawing only the newest message.
+
+## 2027-01-01 Remote history reads
+
+- Phone, web and PC remote connectors use a read-only child for every account and provider. Terminal, local MCP, runs and writes keep their existing paths.
+- Two reads can run alongside one history search. Give a waiting client a first slot before giving another a second. Admission, both locks, queue, child, one content retry and delivery share one limit: 10 seconds for a search, 25 for other reads, because a long chat cannot be narrowed. Lock expiry returns JSON-RPC busy with Retry-After.
+- Deny changes to approval, private selection, global access or effective grants. Tools can call `readCheck.witness(messageId, use)` in the read transaction. Date witnesses stay outside the reply. Totals describe the snapshot.
+- Limit evidence to 5,000 IDs and 256 KiB. For cached match data or overflow, stream chat revisions and trust for up to 20,000 segments and messages combined. Refuse incomplete checks or validation over 250 ms. No schema change.
+- `test/repairs/remote-reads.js` gates replies during withdrawals, narrowing, edits and lock waits. It measures delivery for a large match and note.
+
+## 2027-01-01 Release on arrival
+
+- Across terminal, chat connector, phone, remote and PC, all accounts and providers share the hub's release decision.
+- In standing.js queue only title changes and require matching provenance. Verify writer upgrades atomically and leave intentional readers alone.
+- In import.js check the open web sync file against its run entry at each transaction.
+- In standing-release.js cover withdrawal, changed and missing sources, links, replacement and rollback with retry.
+
 ## 2026-12-25 Waits before the first turn (SILENT-HANG)
 
 - Before the first turn spar never stays silent for more than 5 seconds in a wait it can report, and never waits forever, except while another code match is registering (see the last point). A wait that runs out says what blocked it and, where known, which process.
@@ -305,6 +343,8 @@ Check that file copies stay hidden without suppressing live progress or raw turn
 Acceptance covers terminal and PC, chat connectors, remote, phone, web and pinned recall for every account and provider. Test released and mixed matches, raw and synced turns, links, paging and release races in test/title-access.js. No migration. Revert the reader and preview changes together to roll back.
 
 R1 excludes held material. R2 keeps local-only messages on this computer for remote, phone, web and remote recall readers, except for direct replies and progress on the starting account. History and recall stay filtered even for that app. R3 protects another account's private app saves. R4 covers existence, title, dates, order, counts and models. R5 removes machine and path metadata remotely. Project instructions, independently approved memory and quoted user text are separate inputs. The local terminal columns refer to players. Owners retain inspection and release notices. Tool names include the wire prefix. Remote dispatch runs through buildRemoteTools and createMcpHandler. Existing anonymous hold notices describe pending approvals. heldTitles, held and resumeContext exclude local-only rows from remote notices.
+
+For remote calls in this table, `spar_search_history` has its own search slot. The two read slots cover conversation lists, conversations, messages, resume, project lists, projects, memory lookup and search, working state, checkpoints and the three project file tools. The bridge rechecks access before delivery.
 
 | Output | R1 | R2 | R3 | R4 | R5 |
 | --- | --- | --- | --- | --- | --- |

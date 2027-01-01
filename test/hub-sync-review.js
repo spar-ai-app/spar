@@ -180,7 +180,7 @@ async function testSyncReview(ok) {
         const bridge = mode => {
           const activation = { mode, run: 'fixture', dir: g.dir, port: 12345, pid: process.pid };
           return createMcpHandler({ activation, db: mac, checkPrivate: () => {}, store: {
-            state: () => activation, config: () => config, audit: () => {}, saveConfig: () => {}
+            lock: work => work(), state: () => activation, config: () => config, audit: () => {}, saveConfig: () => {}
           } }).handle;
         };
         const caller = handle => async (name, args) => {

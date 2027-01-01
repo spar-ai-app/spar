@@ -748,7 +748,7 @@ const selectors = ['chat', 'conversation', 'segment'];
 // start_run and the run tools take account operation IDs, so held history selection
 // does not apply. chat_id, native_id and title supply new data.
 const others = [
-  'account', 'budget_chars', 'chat_id', 'closer', 'completed', 'content', 'cursor', 'decisions', 'end_line',
+  'account', 'budget_chars', 'budget_tokens', 'chat_id', 'closer', 'completed', 'content', 'cursor', 'decisions', 'end_line',
   'facts', 'file_id', 'files', 'folder_id', 'history', 'id', 'kind', 'limit', 'memory_id', 'messages', 'mode',
   'name', 'native_id', 'next_actions', 'objective', 'offset', 'open_issues', 'other_name', 'path_prefix',
   'plan_id', 'player', 'players', 'position', 'progress', 'project', 'provider', 'query', 'question', 'reason', 'recall',

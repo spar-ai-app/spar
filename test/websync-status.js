@@ -468,7 +468,7 @@ async function connectors() {
     for (const mode of ['PRIVATE', 'RUNS']) {
       const activation = { mode, run: 'fixture', dir: home, port: 1, pid: process.pid };
       const client = { id: remoteIds[mode], name: 'Phone', images: false, approved: true, last_used: new Date().toISOString() };
-      const store = { state: () => activation, config: () => ({ clients: [client] }), audit: () => {}, saveConfig: () => {} };
+      const store = { lock: work => work(), state: () => activation, config: () => ({ clients: [client] }), audit: () => {}, saveConfig: () => {} };
       const handler = createMcpHandler({ activation, db: live, store, checkPrivate: () => {}, checkRuns: () => {} });
       const rpc = (name, args) => new Promise((resolve, reject) => {
         let out;
