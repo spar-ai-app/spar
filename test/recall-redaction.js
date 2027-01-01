@@ -203,6 +203,7 @@ module.exports = function testRecallRedaction(ok) {
     const pinnedDb = openHubReadOnly(hub);
     try {
       const pinned = pinRecall(pinnedDb, { id: account, label: 'claude' }, 'lake', undefined, fingerprints);
+      for (const name of ['spar_health', 'spar_enterprise_context']) assert.equal(pinned.tools.has(name), false);
       const reply = pinned.tools.get('spar_search_history').run({ query: 'heron' });
       const excerpt = reply.items.find(item => item.message_id === 'm3').excerpt;
       for (let i = 0; i + 8 <= held.length; i++) assert.ok(!excerpt.includes(held.slice(i, i + 8)), excerpt);

@@ -295,7 +295,7 @@ function inventory(transform = source => source) {
   // It masks the values of this environment's secret variables in what it returns, and SPAR_PLAYER decides
   // whose chats it shows, so a narrower environment would show more (test/search-apart.js).
   own('hub/search-process', 'fork:__filename', 'search child',
-    "__filename, [], { execPath: settings.execPath, execArgv: [...flags, '--no-warnings', ...settings.execArgv], stdio: ['ignore', 'ignore', 'inherit', 'ipc'], serialization: 'advanced', windowsHide: true })");
+    "__filename, [], { execPath: settings.execPath, execArgv: [...flags, '--no-warnings', ...settings.execArgv], stdio: ['ignore', 'ignore', job.bridge ? 'ignore' : 'inherit', 'ipc'], serialization: 'advanced', windowsHide: true })");
   other('hub/mcp-front', 'spawn:file', 'MCP worker');
   other('hub/run-access', 'spawn:command', 'permission dialog');
   other('hub/run-keep', 'fork:__filename', 'Node clean-up worker');

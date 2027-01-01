@@ -693,7 +693,7 @@ module.exports = function testHub(ok) {
       delete schema.tools;
     }
     assert.equal(createHash('sha256').update(JSON.stringify([plainInit.instructions, snapshot])).digest('hex'),
-      'e944669c0600e92b9f7df363fb78c4dd58cf64bc5ddc2f9653b075bf239e2244');
+      '41ee9ecf68c6accd184f614a0337c9f802ff8954a2f50f92494bd4e1222b9f09');
     const { initialize, setRunsEverywhere } = require('../lib/hub/runs');
     initialize(db);
     db.prepare('INSERT INTO connector_runs (id, account_id, project_id, plan, created) VALUES (?, ?, ?, ?, ?)')
@@ -761,7 +761,7 @@ module.exports = function testHub(ok) {
       // (test/runs.js checks that the grant adds it). Local accounts run everywhere by default, so
       // spar_request_run_access is not listed (test/run-access.js checks the rule in full).
       assert.deepEqual(tools.map(tool => tool.name).sort(), [
-        'append_segment', 'cancel_run', 'consult', 'create_checkpoint', 'get_checkpoint', 'get_conversation', 'get_memory', 'get_messages',
+        'append_segment', 'health', 'enterprise_context', 'cancel_run', 'consult', 'create_checkpoint', 'get_checkpoint', 'get_conversation', 'get_memory', 'get_messages',
         'get_run', 'get_run_events', 'get_run_result',
         'get_project', 'get_working_state', 'list_conversations', 'list_players', 'list_project_files', 'list_projects', 'list_runs', 'plan_run', 'propose_alias', 'propose_memory', 'read_project_file',
         'resume_context', 'run', 'search_history', 'search_memory', 'search_project_files', 'start_run'

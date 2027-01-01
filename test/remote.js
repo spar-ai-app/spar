@@ -103,7 +103,7 @@ async function testRemote(ok = console.log, { http = true } = {}) {
       // The answer of a search is checked against the connection again, which reads this table.
       wireDb.exec('CREATE TABLE IF NOT EXISTS remote_checkpoint_grants (account_id TEXT, project_id TEXT)');
       const bridge = createMcpHandler({
-        activation, db: wireDb, store: { audit: entry => auditEntries.push(entry), state: () => activation,
+        activation, db: wireDb, store: { lock: work => work(), audit: entry => auditEntries.push(entry), state: () => activation,
           checkSynthetic() {}, config: () => ({ clients: [{ ...client, approved: true, revoked: false }] }) }
       });
       const query = 'private remote search fixture';
@@ -206,7 +206,7 @@ async function testRemote(ok = console.log, { http = true } = {}) {
       }), /synthetic remote hub/i);
     }
     ok('local hub commands refuse direct, relative and symlink aliases of the synthetic hub');
-    testStaleToolList(home, flags, ok);
+    await testStaleToolList(home, flags, ok);
     testTypedProjects(home, flags, ok);
     if (!http) return;
 
@@ -765,7 +765,7 @@ async function testRemote(ok = console.log, { http = true } = {}) {
   }
 }
 
-function testStaleToolList(parentHome, flags, ok) {
+async function testStaleToolList(parentHome, flags, ok) {
   const { createMcpHandler, toolListFingerprint, visibleRemoteTools } = require('../lib/remote/bridge');
   const { openHub, addAccount, grant } = require('../lib/hub/store');
   const { initialize } = require('../lib/hub/runs');
@@ -841,6 +841,8 @@ function testStaleToolList(parentHome, flags, ok) {
     let saves = 0;
     let failSaveConfig = false;
     const fakeStore = {
+      lock: work => work(), checkSynthetic() {}, state: () => ({ mode: 'SYNTHETIC' }),
+      config: () => ({ clients: [cidA, cidB, cidC, cidD, cidE].map(id => ({ id, approved: true })) }),
       audit: entry => audits.push(entry),
       saveConfig: () => {
         if (failSaveConfig) throw new Error('EACCES: config read-only');
@@ -848,9 +850,9 @@ function testStaleToolList(parentHome, flags, ok) {
       }
     };
     const handler = createMcpHandler({ activation: { mode: 'SYNTHETIC' }, db, store: fakeStore, clock });
-    const rpc = (client, method, params = {}) => {
+    const rpc = async (client, method, params = {}) => {
       let captured;
-      handler.handle(client, JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), { clients: [client] },
+      const pending = handler.handle(client, JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), { clients: [client] },
         (status, body) => {
           assert.equal(status, 200);
           captured = { raw: body, parsed: JSON.parse(body) };
@@ -860,12 +862,13 @@ function testStaleToolList(parentHome, flags, ok) {
           captured = { raw: JSON.stringify(body), parsed: body };
         },
         undefined, undefined, undefined, () => ({}));
+      await pending?.afterLock?.();
       return captured;
     };
 
     // 2. tools/list stores tools_seen equal to fingerprint; second identical call does not save again; audit written.
     const clientA = { id: cidA, name: 'Anthropic/ClaudeAI', last_used: new Date(nowMs).toISOString() };
-    const list1 = rpc(clientA, 'tools/list');
+    const list1 = await rpc(clientA, 'tools/list');
     const expectedFp = toolListFingerprint(list1.parsed.result.tools);
     assert.equal(clientA.tools_seen, expectedFp);
     assert.equal(clientA.tools_seen_at, new Date(nowMs).toISOString());
@@ -873,15 +876,15 @@ function testStaleToolList(parentHome, flags, ok) {
     assert.deepEqual(audits.at(-1), { client_id: cidA, event: 'tools_list', tools_hash: expectedFp });
 
     nowMs += 30_000;
-    rpc(clientA, 'tools/list');
+    await rpc(clientA, 'tools/list');
     assert.equal(saves, 1, 'identical tools/list must not save config again');
     assert.equal(clientA.tools_seen_at, '2026-12-16T10:00:00.000Z');
     assert.deepEqual(audits.at(-1), { client_id: cidA, event: 'tools_list', tools_hash: expectedFp });
 
     // 3. tools/call with matching tools_seen: no note (including on error).
-    const okCall = rpc(clientA, 'tools/call', { name: 'spar_list_projects', arguments: {} });
+    const okCall = await rpc(clientA, 'tools/call', { name: 'spar_list_projects', arguments: {} });
     assert.equal(okCall.parsed.result.content.length, 1);
-    const errCall = rpc(clientA, 'tools/call', { name: 'spar_not_a_tool', arguments: {} });
+    const errCall = await rpc(clientA, 'tools/call', { name: 'spar_not_a_tool', arguments: {} });
     assert.equal(errCall.parsed.result.isError, true);
     assert.equal(errCall.parsed.result.content.length, 1);
 
@@ -889,7 +892,7 @@ function testStaleToolList(parentHome, flags, ok) {
     //    note appears as last item, suppressed within 6h, returns after 6h.
     grant(db, cidA, 'fake-orchard');
     db.prepare('INSERT INTO remote_checkpoint_grants VALUES (?, ?)').run(cidA, 'fake-orchard');
-    const staleCall1 = rpc(clientA, 'tools/call', { name: 'spar_list_projects', arguments: {} });
+    const staleCall1 = await rpc(clientA, 'tools/call', { name: 'spar_list_projects', arguments: {} });
     assert.notEqual(staleCall1.parsed.result.isError, true);
     assert.equal(JSON.parse(staleCall1.parsed.result.content[0].text).items[0].id, 'fake-orchard');
     assert.equal(staleCall1.parsed.result.content.length, 2);
@@ -897,68 +900,70 @@ function testStaleToolList(parentHome, flags, ok) {
 
     nowMs += 60_000;
     clientA.last_used = new Date(nowMs).toISOString();
-    const staleCall2 = rpc(clientA, 'tools/call', { name: 'spar_list_projects', arguments: {} });
+    const staleCall2 = await rpc(clientA, 'tools/call', { name: 'spar_list_projects', arguments: {} });
     assert.equal(staleCall2.parsed.result.content.length, 1, 'second call within 6h must have no note');
 
     nowMs += sixHours - 60_000 - 1;
     clientA.last_used = new Date(nowMs).toISOString();
-    const staleCallBefore = rpc(clientA, 'tools/call', { name: 'spar_list_projects', arguments: {} });
+    const staleCallBefore = await rpc(clientA, 'tools/call', { name: 'spar_list_projects', arguments: {} });
     assert.equal(staleCallBefore.parsed.result.content.length, 1, 'call 1ms before 6h must have no note');
 
     nowMs += 1;
     clientA.last_used = new Date(nowMs).toISOString();
-    const staleCallAfter = rpc(clientA, 'tools/call', { name: 'spar_list_projects', arguments: {} });
+    const staleCallAfter = await rpc(clientA, 'tools/call', { name: 'spar_list_projects', arguments: {} });
     assert.equal(staleCallAfter.parsed.result.content.length, 2, 'after 6h note must come back');
     assert.deepEqual(staleCallAfter.parsed.result.content[1], { type: 'text', text: expectedNote });
 
     // Error results stay isError: true with note appended at the end.
     nowMs += sixHours;
     clientA.last_used = new Date(nowMs).toISOString();
-    const staleErr = rpc(clientA, 'tools/call', { name: 'spar_not_a_tool', arguments: {} });
+    const staleErr = await rpc(clientA, 'tools/call', { name: 'spar_not_a_tool', arguments: {} });
     assert.equal(staleErr.parsed.result.isError, true);
     assert.equal(staleErr.parsed.result.content.length, 2);
     assert.equal(staleErr.parsed.result.content[0].text, 'Tool request invalid, unavailable or access denied.');
     assert.deepEqual(staleErr.parsed.result.content[1], { type: 'text', text: expectedNote });
 
     // Refreshing via tools/list clears staleness and saves config once.
-    const list2 = rpc(clientA, 'tools/list');
+    const list2 = await rpc(clientA, 'tools/list');
     assert.equal(saves, 2);
     assert.equal(clientA.tools_seen, toolListFingerprint(list2.parsed.result.tools));
     assert.notEqual(clientA.tools_seen, expectedFp);
     nowMs += sixHours;
     clientA.last_used = new Date(nowMs).toISOString();
-    const refreshedCall = rpc(clientA, 'tools/call', { name: 'spar_list_projects', arguments: {} });
+    const refreshedCall = await rpc(clientA, 'tools/call', { name: 'spar_list_projects', arguments: {} });
     assert.equal(refreshedCall.parsed.result.content.length, 1);
 
     // 5. Client with no tools_seen gets the note across SYNTHETIC, PRIVATE and RUNS modes.
     const clientB = { id: cidB, name: 'ChatGPT', last_used: new Date(nowMs).toISOString() };
-    const noSeenSynth = rpc(clientB, 'tools/call', { name: 'spar_list_projects', arguments: {} });
+    const noSeenSynth = await rpc(clientB, 'tools/call', { name: 'spar_list_projects', arguments: {} });
     assert.equal(noSeenSynth.parsed.result.content.length, 2);
     assert.deepEqual(noSeenSynth.parsed.result.content[1], { type: 'text', text: expectedNote });
 
     for (const mode of ['PRIVATE', 'RUNS']) {
-      const modeHandler = createMcpHandler({ activation: { mode }, db, store: fakeStore, clock });
+      const modeHandler = createMcpHandler({ activation: { mode }, db, clock, checkPrivate() {}, checkRuns() {},
+        store: { ...fakeStore, state: () => ({ mode }) } });
       const modeClient = { id: cidB, name: 'Gemini', images: false, last_used: new Date(nowMs).toISOString() };
-      const callMode = (method, params = {}) => {
+      const callMode = async (method, params = {}) => {
         let out;
-        modeHandler.handle(modeClient, JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), { clients: [modeClient] },
+        const pending = modeHandler.handle(modeClient, JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), { clients: [modeClient] },
           (s, b) => { assert.equal(s, 200); out = JSON.parse(b); },
           (s, b) => { assert.equal(s, 200); out = b; },
           undefined, undefined, undefined, () => ({}));
+        await pending?.afterLock?.();
         return out.result;
       };
-      const first = callMode('tools/call', { name: 'spar_list_projects', arguments: {} });
+      const first = await callMode('tools/call', { name: 'spar_list_projects', arguments: {} });
       assert.equal(first.content.length, 2, `${mode}: missing tools_seen must get note`);
       assert.deepEqual(first.content[1], { type: 'text', text: expectedNote });
       // After tools/list with images: false, tools/call must not falsely see image tools as a mismatch.
-      callMode('tools/list');
+      await callMode('tools/list');
       nowMs += sixHours;
       modeClient.last_used = new Date(nowMs).toISOString();
-      const matched = callMode('tools/call', { name: 'spar_list_projects', arguments: {} });
+      const matched = await callMode('tools/call', { name: 'spar_list_projects', arguments: {} });
       assert.equal(matched.content.length, 1, `${mode}: matching tools_seen with images=false must have no note`);
       // Enabling images changes the visible tool list and triggers the note.
       modeClient.images = true;
-      const imageChanged = callMode('tools/call', { name: 'spar_list_projects', arguments: {} });
+      const imageChanged = await callMode('tools/call', { name: 'spar_list_projects', arguments: {} });
       assert.equal(imageChanged.content.length, 2, `${mode}: enabling images must trigger note`);
       assert.deepEqual(imageChanged.content[1], { type: 'text', text: expectedNote });
     }
@@ -975,33 +980,33 @@ function testStaleToolList(parentHome, flags, ok) {
     for (let i = 1; i <= 5; i++) capMessage.run(`cap-message-${i}`, `cap-seg-${i}`);
     require('../lib/hub/quarantine').release(db, 'fake-orchard-chat');
     const measureClient = { id: cidC, name: 'Measure', last_used: new Date(nowMs).toISOString() };
-    rpc(measureClient, 'tools/list');
-    const lookup = conversation => rpc(measureClient, 'tools/call', { name: 'spar_get_conversation', arguments: { conversation } }).parsed.result;
+    await rpc(measureClient, 'tools/list');
+    const lookup = async conversation => (await rpc(measureClient, 'tools/call', { name: 'spar_get_conversation', arguments: { conversation } })).parsed.result;
     db.prepare("UPDATE conversations SET title='Marble' WHERE id='fake-orchard-chat'").run();
-    const heldChat = lookup('fake-orchard-chat');
-    assert.deepEqual(heldChat, lookup('absent'));
+    const heldChat = await lookup('fake-orchard-chat');
+    assert.deepEqual(heldChat, await lookup('absent'));
     assert.match(heldChat.content[0].text, /1 held conversation/);
     require('../lib/hub/quarantine').release(db, 'fake-orchard-chat');
-    assert.match(lookup('fake-orchard-chat').content[0].text, /Marble/);
+    assert.match((await lookup('fake-orchard-chat')).content[0].text, /Marble/);
     ok('Marble phone bridge hides held identity and keeps the released title');
-    const baseline = rpc(measureClient, 'tools/call', { name: 'spar_get_conversation', arguments: { conversation: 'fake-orchard-chat' } });
+    const baseline = await rpc(measureClient, 'tools/call', { name: 'spar_get_conversation', arguments: { conversation: 'fake-orchard-chat' } });
     const pad = (40_000 - 80) - baseline.raw.length + 100;
     assert.ok(pad > 0 && pad <= 8000, `unexpected pad ${pad}`);
     db.prepare('UPDATE conversation_segments SET native_title = ? WHERE id = ?').run('b'.repeat(pad), 'cap-seg-5');
     require('../lib/hub/quarantine').release(db, 'fake-orchard-chat');
     const nearCapClient = { id: cidD, name: 'Near Cap', last_used: new Date(nowMs).toISOString() };
-    const nearCap = rpc(nearCapClient, 'tools/call', { name: 'spar_get_conversation', arguments: { conversation: 'fake-orchard-chat' } });
+    const nearCap = await rpc(nearCapClient, 'tools/call', { name: 'spar_get_conversation', arguments: { conversation: 'fake-orchard-chat' } });
     assert.notEqual(nearCap.parsed.result.isError, true);
     assert.ok(nearCap.raw.length <= 40_000 && nearCap.raw.length + expectedNote.length > 40_000);
     assert.equal(nearCap.parsed.result.content.length, 1, 'note must be skipped when it would pass maxResponse');
     // Skipping the note must not consume the 6h cooldown.
-    const smallAfterSkip = rpc(nearCapClient, 'tools/call', { name: 'spar_list_projects', arguments: {} });
+    const smallAfterSkip = await rpc(nearCapClient, 'tools/call', { name: 'spar_list_projects', arguments: {} });
     assert.equal(smallAfterSkip.parsed.result.content.length, 2, 'skipped note must not burn cooldown');
     assert.deepEqual(smallAfterSkip.parsed.result.content[1], { type: 'text', text: expectedNote });
     // Same JS length as nearCap, but the encoded response now exceeds the bridge limit.
     db.prepare('UPDATE conversation_segments SET native_title = ? WHERE id = ?').run('界'.repeat(pad), 'cap-seg-5');
     require('../lib/hub/quarantine').release(db, 'fake-orchard-chat');
-    const wide = rpc(measureClient, 'tools/call', { name: 'spar_get_conversation', arguments: { conversation: 'fake-orchard-chat' } });
+    const wide = await rpc(measureClient, 'tools/call', { name: 'spar_get_conversation', arguments: { conversation: 'fake-orchard-chat' } });
     assert.ok(Buffer.byteLength(wide.raw) <= 40_000);
     assert.match(wide.parsed.result.content[0].text, /Response too large/);
     // Response-size-cap error never gets the note.
@@ -1009,7 +1014,7 @@ function testStaleToolList(parentHome, flags, ok) {
     require('../lib/hub/quarantine').release(db, 'fake-orchard-chat');
     const overCapClient = { id: cidE, name: 'Over Cap', last_used: new Date(nowMs).toISOString() };
     grant(db, cidE, 'fake-orchard');
-    const overCap = rpc(overCapClient, 'tools/call', { name: 'spar_get_conversation', arguments: { conversation: 'fake-orchard-chat' } });
+    const overCap = await rpc(overCapClient, 'tools/call', { name: 'spar_get_conversation', arguments: { conversation: 'fake-orchard-chat' } });
     assert.equal(overCap.parsed.result.isError, true);
     assert.match(overCap.parsed.result.content[0].text, /Response too large/);
     assert.equal(overCap.parsed.result.content.length, 1, 'size-cap error must never get the note');
@@ -1018,7 +1023,7 @@ function testStaleToolList(parentHome, flags, ok) {
     const clientFail = { id: cidE, name: 'Fail Save', last_used: new Date(nowMs).toISOString() };
     failSaveConfig = true;
     try {
-      const failList = rpc(clientFail, 'tools/list');
+      const failList = await rpc(clientFail, 'tools/list');
       assert.ok(Array.isArray(failList.parsed.result.tools) && failList.parsed.result.tools.length > 0);
       assert.equal(clientFail.tools_seen, undefined);
       assert.ok(audits.some(entry => entry.client_id === cidE && entry.event === 'tools_list' && /^[a-f0-9]{16}$/.test(entry.tools_hash)));

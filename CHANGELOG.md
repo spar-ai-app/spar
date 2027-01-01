@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Remote history reads work without SQLite statement iteration or the optional activity index. Oversized pages, busy databases and read timeouts now give distinct replies.
+
+- Use `spar doctor --brief` for owner health, `spar_health` for app freshness and `spar_enterprise_context` for a scoped summary of projects, notes and recent chats.
+
+- Connected apps now recheck the messages behind chat dates and the owner’s current project selection before replying. The time limit includes lock waits. A busy bridge tells the app when to retry.
+
+- Slow history reads no longer block other requests from connected apps. Two reads can run alongside a history search. A search has 10 seconds and other reads 25, including time in line. Spar checks access again before replying and retries once if returned content changes. New messages and unrelated writes no longer interrupt a read.
+
+- Release on arrival keeps withdrawals held and checks the original source after a rename. Web sync verifies the open file. Failed upgrades now stop the write and preserve queued messages for retry.
+
 - Listing chats from a chat app on a large history now takes seconds. One very long chat could keep the phone and web connection busy for minutes, and every other request then failed. The list now looks at messages in detail only for as many chats as the page needs. `total` is null when counting all of them would take too long; `has_more` is always right.
 - A chat app that opens a new session for each tool call no longer uses up the rate limit with its session messages: these have their own limit of 300 a minute, tool calls keep 60. A refusal says how long to wait (`Retry-After`), in words the app can show, and is recorded in the audit.
 - When the phone and web connection stays busy, the app is told "spar is busy. Try again in a few seconds." instead of an internal error.
@@ -15,7 +25,7 @@
 - ChatGPT images work again with Codex 0.180, in the terminal, in chat apps and on the phone. Codex now names the image step differently, and spar was throwing the finished image away. Commands, file changes, web searches and other tools in an image turn are still refused, and on your own computer the message names which kind Codex reported.
 - When Claude is renewing a subscription sign-in, spar waits once, for one to two minutes, and then asks once more, in the terminal and in chat app and phone runs. Before, it said that the model could not be checked. The waiting is shown, player lists say that the sign-in is being renewed, and in a fast run, where all players answer at the same time, the other players start without waiting. An API-key sign-in is not waited for, and nothing is asked again if the turn had already begun.
 - A copy that another computer masked by other rules no longer replaces the fuller title, project instructions, checkpoint or memory note here, and a key that is hidden here is not brought back by a computer that still has it. Other edits, including shorter text, still arrive.
-- New: `spar history standing on <source>` releases new and edited messages of that source when they arrive, so every player and app with access to the chat can read them. It is off for every source, and only you can switch it on, at a terminal. Files, older messages, exports and messages from another computer stay held. After a sync from another computer, your next message in that chat may still wait for your release, even if nothing changed.
+- New: `spar history standing on <source>` releases new and edited messages of that source when they arrive, so every player and app with access to the chat can read them. It is off for every source, and only you can switch it on, at a terminal. The web sync can release its own ChatGPT, Claude and Gemini messages even when labelled as exports. Renaming a chat preserves releases under the same enabled source. Attachments, older held messages, separate exports and messages from another computer stay held. After a sync from another computer, your next message in that chat may still wait for your release, even if nothing changed.
 - When a turn is given up or stopped while it waits in spar's line for a local player, spar says that another order on this computer is using that player and how long it waited, and the match record keeps the sentence.
 - The line for a local player now has an order: requests of people and chats first, then a factory, then feeder jobs. A script sets SPAR_QUEUE_CLASS to factory or feeder for its own terminal matches. A running turn is never cut off, and an order that waited five minutes counts like a person's.
 - `spar players list --json` has `paid_overage` for each Claude account: whether paid overage is on, its amount and what was spent, or null when unknown.

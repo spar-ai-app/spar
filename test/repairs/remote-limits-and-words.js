@@ -81,6 +81,28 @@ function makeRig() {
 }
 
 async function main() {
+  const timers = [];
+  const schedule = global.setTimeout;
+  const probe = makeRig();
+  const { settings } = require('../../lib/hub/search-process');
+  const readMs = settings.readMs;
+  try {
+    global.setTimeout = (fn, ms, ...args) => {
+      if (ms === 55000) timers.push(ms);
+      return schedule(fn, ms, ...args);
+    };
+    await probe.send({ body: rpc('tools/call', { name: 'spar_run' }) });
+    settings.readMs = 30;
+    probe.front.dispatch = () => new Promise(resolve => schedule(() => resolve(okReply()), 80));
+    const late = await probe.send({ body: rpc('tools/call', { name: 'spar_get_conversation' }) });
+    assert.equal(late.headers['Retry-After'], undefined);
+    assert.match(late.chunks.join(''), /read timed out/i);
+    assert.equal(timers.length, 2);
+  } finally {
+    settings.readMs = readMs;
+    global.setTimeout = schedule;
+    probe.close();
+  }
   // (a) 40 rounds of handshake plus tools/call: no 429.
   let rig = makeRig();
   for (let i = 0; i < 40; i++) {
