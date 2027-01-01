@@ -705,7 +705,7 @@ async function testRemote(ok = console.log, { http = true } = {}) {
     assert.equal(counted.unavailable_last_site, 'bridge_exception');
     assert.doesNotMatch(JSON.stringify({ ...counted, clients: [] }), /spar_client_/);
     const responses = [];
-    for (let i = 0; i < 60; i++) responses.push((await rpc(bToken, 'ping')).status);
+    for (let i = 0; i < 300; i++) responses.push((await rpc(bToken, 'ping')).status);
     assert.ok(responses.includes(200));
     assert.equal(responses.at(-1), 429);
     // Past the rate window that opened after the refresh grace check above.

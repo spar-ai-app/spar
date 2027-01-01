@@ -181,11 +181,12 @@ else if (args[0] === 'login') {
 } else {
   const prompt = fs.readFileSync(0, 'utf8');
   const count = Number(token());
-  // Cursor's refresh: delete, then add. Two turns at once would lose the token or a count here.
-  if (!count || store(String(count + 1)) !== 0) { console.error('lost the sign-in'); process.exit(1); }
+  const action = /^act:(\w+)/m.exec(prompt)?.[1];
+  // Simulate a refresh to catch overlapping turns. A timeout can be killed between delete and add,
+  // so it only reads the token, like a browser-signed-in Cursor chat (docs/DESIGN.md).
+  if (!count || (action !== 'timeout' && store(String(count + 1)) !== 0)) { console.error('lost the sign-in'); process.exit(1); }
   start();
   emit({ type: 'user', message: { content: [{ type: 'text', text: prompt }] } });
-  const action = /^act:(\w+)/m.exec(prompt)?.[1];
   if (prompt.includes('canary.txt') || prompt.includes('planted.txt')) baitTurn(prompt);
   else if (action) {
     // Survives the turn, so a test can read what a code turn was given.

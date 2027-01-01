@@ -77,14 +77,19 @@ module.exports = function titles(ok) {
       assert.doesNotMatch(planDetail({ detail: `SCAN th${word}` }), /SEARCH th USING INDEX/);
     }
     const plan = [];
+    const explained = new Set();
     const prepare = db.prepare.bind(db);
     db.prepare = sql => {
-      if (sql.includes('AS match_json') && sql.includes('LIMIT ?')) {
-        plan.push(...prepare('EXPLAIN QUERY PLAN ' + sql).all(account.id, null, null, 20, 0).map(planDetail));
+      // The list dates one chat at a time and then reads the rows of the page.
+      const wanted = / AS (updated_at|match_json) FROM conversations c .*WHERE c\.id = \?/s.exec(sql);
+      if (wanted) {
+        explained.add(wanted[1]);
+        plan.push(...prepare('EXPLAIN QUERY PLAN ' + sql).all(account.id, 'pine', account.id).map(planDetail));
       }
       return prepare(sql);
     };
     try { tools.get('spar_list_conversations').run({}); } finally { delete db.prepare; }
+    assert.deepEqual([...explained].sort(), ['match_json', 'updated_at']);
     assert.match(plan.join(' '), /SEARCH ts USING COVERING INDEX segments_by_conversation/);
     assert.match(plan.join(' '), /SEARCH tm USING (COVERING )?INDEX messages_segment_created/);
     assert.match(plan.join(' '), /SEARCH th USING INDEX/);
