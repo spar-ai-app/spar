@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Listing chats from a chat app on a large history now takes seconds. One very long chat could keep the phone and web connection busy for minutes, and every other request then failed. The list now looks at messages in detail only for as many chats as the page needs. `total` is null when counting all of them would take too long; `has_more` is always right.
+- A chat app that opens a new session for each tool call no longer uses up the rate limit with its session messages: these have their own limit of 300 a minute, tool calls keep 60. A refusal says how long to wait (`Retry-After`), in words the app can show, and is recorded in the audit.
+- When the phone and web connection stays busy, the app is told "spar is busy. Try again in a few seconds." instead of an internal error.
+- A paused chat sync is reported again when the sync's state file is larger than 256 KB. Before, spar skipped such a file without a word.
+- An automatic run leaves out a player whose current reading says that its plan limit is used up, Gemini included. A fast turn with a long prompt gets up to 180 seconds.
 - New: `spar --solo <player> --json` writes one line of JSON to stdout: the answer, the player, the model it reported, whether the answer is complete and, if not, the cause. The exit codes stay the same. It does not go together with `--stream`.
 - When you cancel a confined player and its user cannot be stopped either, the run still counts as cancelled, with a note about the retired user. Before, it was reported as a failed run.
 - When a test list for a code match is cut short, the note to the players now says which limit was reached.

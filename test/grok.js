@@ -2205,10 +2205,12 @@ async function test() {
   await failed('errorresult', /^Grok stopped because of quota or billing/);
   await failed('billing', /^Grok stopped because of quota or billing/);
   await failed('signedout', /^Cursor is signed out\..*spar players signin grok/);
+  // Stop a running turn, even on a slow Mac. It must not have started a token refresh.
+  const beforeStop = JSON.parse((await agent.play({ prompt: 'before stop' })).text).count;
   const controller = new AbortController();
-  setTimeout(() => controller.abort(), 700);
-  await assert.rejects(agent.play({ prompt: 'act:timeout', signal: controller.signal }), { name: 'AbortError' });
-  assert.ok((await agent.play({ prompt: 'still allowed' })).text);
+  const child = { onOutput: () => controller.abort() };
+  await assert.rejects(agent.play({ prompt: 'act:timeout', signal: controller.signal, child, timeoutMs: 10000 }), { name: 'AbortError' });
+  assert.equal(JSON.parse((await agent.play({ prompt: 'still allowed' })).text).count, beforeStop + 1);
 
   // A log folder that is a link is not written to.
   fs.renameSync(errors, errors + '-old');
