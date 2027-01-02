@@ -693,7 +693,7 @@ module.exports = function testHub(ok) {
       delete schema.tools;
     }
     assert.equal(createHash('sha256').update(JSON.stringify([plainInit.instructions, snapshot])).digest('hex'),
-      '41ee9ecf68c6accd184f614a0337c9f802ff8954a2f50f92494bd4e1222b9f09');
+      'f8c9773ebeeae5f7ea85835a09ae13213025ef9891ef9ed1093550195f81bd21');
     const { initialize, setRunsEverywhere } = require('../lib/hub/runs');
     initialize(db);
     db.prepare('INSERT INTO connector_runs (id, account_id, project_id, plan, created) VALUES (?, ?, ?, ?, ?)')

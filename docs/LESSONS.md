@@ -2,6 +2,8 @@
 
 One line per mistake, so no agent makes it twice. Add a line whenever an agent gets corrected, a bug traces back to a wrong assumption, or a check catches something it shouldn't have had to. Newest first. Keep each line short and specific.
 
+- Finish every SQLite cursor and restore connection settings before yielding. Only a fresh locked snapshot can decide remote delivery.
+- A title witness must pass the display rule at capture and delivery. Matching two denials proves nothing.
 - Test a withdrawn activity date while a different message still keeps the chat title readable.
 - A process that outlives an install must also start its children from its own version.
 - A process group does not hold everything a CLI started: a shell tool that detaches gets a group of its own. Record descendants while their parents live.
@@ -454,3 +456,5 @@ A sync version can also describe a local publication. Check origin and actual wr
 - Cursor keeps HTTP/1 connections open and resets established tunnels during successful turns. Track connection setup separately and check the turn outcome before reporting a network failure.
 - A process killed with SIGKILL cannot run cleanup. Persist withdrawal before the first probe check and test it from a surviving process.
 - Test bounded SQLite reads with statement iteration hidden and optional indexes absent. A supported hub may have neither.
+- Count delivery witnesses before whole-chat fallback. One per imported path can exhaust the lock budget even when only a few paths decide the answer.
+- A message can contribute only to a count. Test its withdrawal separately from the messages that prove dates and paths.
