@@ -125,6 +125,8 @@ const HELP = `
     spar history show <id>                 read messages and see which files are held
     spar history status                    show held messages and attachments
     spar history release <id> | --source <source> | --account=<account> [--yes]
+      Add --messages-only to keep attachments and checkpoints held.
+    spar history release --checkpoint=<id>  release one checkpoint
     spar hub init                           create the local continuity store
     spar mailbox role add <scope> <role> --new-key-file <path>|--account <label>
                                             give a project chat a mailbox role

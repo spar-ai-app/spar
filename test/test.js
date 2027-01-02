@@ -1903,6 +1903,7 @@ check('draft-aside', () => {
 
 if (hasSqlite) check('recall', () => require('./recall')({ run, ok, parseCall, claudeCodeArgs, codexCodeArgs, CODE_OK }));
 
+if (hasSqlite) check('history-messages-only', () => require('./history-messages-only')(ok));
 if (hasSqlite) check('quarantine', () => require('./quarantine')(ok));
 
 if (hasSqlite) for (let share = 0; share < require('./history-orders').ORDER_SHARES; share++) {

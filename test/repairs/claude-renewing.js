@@ -250,7 +250,7 @@ async function testTwiceAndQueue() {
     }
   );
   assert.equal(spentCalls, 1);
-  assert.ok(Date.now() - spentStart < 100);
+  assert.equal(Date.now(), spentStart);
   assert.equal(renewing.state(agent).renewing, true);
 
   // Two failures report second-failure wording.
@@ -316,7 +316,7 @@ async function testTwiceAndQueue() {
   let idleSaid = 0;
   await renewing.queue(idleAgent, { say: () => { idleSaid++; } });
   assert.equal(idleSaid, 0);
-  assert.ok(Date.now() - idleStart < 100);
+  assert.equal(Date.now(), idleStart);
 
   // Pruning drops entries older than a day when writing.
   const store = privateJson(home, 'claude-renewing');
@@ -440,7 +440,7 @@ async function testTooLittleTime_f() {
       return true;
     }
   );
-  assert.ok(Date.now() - started < 120);
+  assert.equal(Date.now(), started);
   assert.equal(calls, 1);
   assert.equal(saidCount, 0);
   assert.equal(allow.used, false);
@@ -539,8 +539,6 @@ async function testStateAndUntouchedFiles_i() {
   fs.mkdirSync(profile, { recursive: true });
   const agent = { id: 'claude', configDir: profile };
   process.env.SPAR_TEST_DISABLE_AUTO_PROBE = '1';
-  process.env.SPAR_TEST_CLAUDE_RENEWAL_MS = '120';
-
   const credsFile = path.join(profile, '.credentials.json');
   const credsContent = '{"token":"made-up-secret"}\n';
   fs.writeFileSync(credsFile, credsContent, 'utf8');
@@ -580,6 +578,8 @@ async function testStateAndUntouchedFiles_i() {
   assert.equal(fs.lstatSync(lockDir).mtimeMs, lockMtimeStale);
 
   // While somebody waits, state reports waiting true, and queue waits too.
+  // The queue aborts on announcement, so a full renewal window costs no time.
+  process.env.SPAR_TEST_CLAUDE_RENEWAL_MS = '65000';
   renewing.reserve(agent);
   assert.equal(renewing.state(agent).waiting, true);
   const queueAc = new AbortController();
@@ -623,16 +623,7 @@ async function testStateAndUntouchedFiles_i() {
   await renewing.queue(badAgent, { say: () => { throw new Error('should not wait'); } });
 }
 
-async function testRealNumbersWithFakeClock_p() {
-  const home = makeHome('fake-clock');
-  const profile = path.join(home, 'profile');
-  fs.mkdirSync(profile, { recursive: true });
-  const agent = { id: 'claude', configDir: profile };
-
-  // Test variable must be ignored unless SPAR_TEST_DISABLE_AUTO_PROBE is '1'.
-  delete process.env.SPAR_TEST_DISABLE_AUTO_PROBE;
-  process.env.SPAR_TEST_CLAUDE_RENEWAL_MS = '100';
-
+async function testWithFakeClock() {
   const realDateNow = Date.now;
   const realSetTimeout = global.setTimeout;
   const realClearTimeout = global.clearTimeout;
@@ -657,6 +648,20 @@ async function testRealNumbersWithFakeClock_p() {
   };
 
   try {
+    await testTwiceAndQueue();
+    await testStopAndGuard_e();
+    await testTooLittleTime_f();
+    delays.length = 0;
+
+    const home = makeHome('fake-clock');
+    const profile = path.join(home, 'profile');
+    fs.mkdirSync(profile, { recursive: true });
+    const agent = { id: 'claude', configDir: profile };
+
+    // Test variable must be ignored unless SPAR_TEST_DISABLE_AUTO_PROBE is '1'.
+    delete process.env.SPAR_TEST_DISABLE_AUTO_PROBE;
+    process.env.SPAR_TEST_CLAUDE_RENEWAL_MS = '100';
+
     // 65 s real wait and 5 s look intervals.
     const start1 = clock;
     let calls1 = 0;
@@ -764,12 +769,9 @@ async function testRealNumbersWithFakeClock_p() {
 async function main() {
   try {
     testBasicsAndWords();
-    await testTwiceAndQueue();
-    await testStopAndGuard_e();
-    await testTooLittleTime_f();
     await testTwoProcesses_h();
     await testStateAndUntouchedFiles_i();
-    await testRealNumbersWithFakeClock_p();
+    await testWithFakeClock();
     console.log('claude-renewing: ok');
   } finally {
     restoreEnv();

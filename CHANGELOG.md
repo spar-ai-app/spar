@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Remote reads let other requests run between warm-up queries. Another program writing to the hub can now keep working during the final 250 ms access check. Only that check decides whether the app gets the answer.
+
+- Health and enterprise context report totals, held flags, source states and dates at the snapshot time shown in `as_of`. Remote checks verify access and named items without recounting history. A local-only release cannot authorize a remote overview title. If an import invalidates a private title before delivery, the app gets “Access changed” instead. A web sync status change alone triggers one retry. A verification timeout returns no data.
+
+- Add `--messages-only` to `spar history release` for a chat, source or account to share messages while keeping held attachments and checkpoints private. As with a normal release, approval applies only to this computer.
+
 - Remote history reads work without SQLite statement iteration or the optional activity index. Oversized pages, busy databases and read timeouts now give distinct replies.
 
 - Use `spar doctor --brief` for owner health, `spar_health` for app freshness and `spar_enterprise_context` for a scoped summary of projects, notes and recent chats.

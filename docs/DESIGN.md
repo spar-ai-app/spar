@@ -1,3 +1,40 @@
+## 2027-01-01 Responsive remote delivery
+
+- Goal. Keep the server responsive for remote chat connectors on phones and PCs across accounts and providers. Terminal and local connector reads stay unchanged.
+- In read-check and bridge, share statement steps between optional warm-up and delivery. Yield after each warm statement with no open cursor or transaction. Stop at the read deadline and discard all warm results and errors.
+- Only the operation lock and a fresh WAL read snapshot decide delivery within 250 ms. Restore ordinary read transactions in store. No schema change. Reverting could block other requests and refuse concurrent writers again.
+- Acceptance. In remote-reads-health, serve a second request within 200 ms during twenty 30 ms statements. In remote-reads-delivery, test a held writer, a concurrent commit, withdrawals during and after warming, ignored warm failures and a locked timeout without data.
+
+The bridge reuses prepared statements only on the same connection for one attempt. It restores the SQLite busy timeout between steps. A bounded list of segments is read in full before checking each segment so an outer cursor cannot pin a snapshot across turns. The locked check reads web status again and uses `BEGIN` to allow concurrent WAL writers.
+
+On macOS with Node 25.3.0, the second MCP request waited 758 ms before the change. In a rerun with the same twenty 30 ms delays it took 38.3 ms and the longest measured warm-up turn was 40.4 ms. In a separate conversation with 19,000 added messages, the longest synchronous warm-up step took 122 ms and the locked check took 116 ms. One SQLite statement can still hold the event loop until it finishes.
+
+### Earlier measurements with synchronous preparation
+
+On macOS with Node 25.3.0, after releasing SQLite cache pages on a synthetic hub with 5,000 paths and 10,000 attachments, health, enterprise context, list projects and get messages spent 0.13 to 0.49 ms preparing statements and 0.32 to 1.21 ms running the first check excluding transaction boundaries. The final checks prepared no statements and took 0.18 to 0.93 ms including the transaction. Opening and closing each transaction took at most 0.05 ms. Checking for absent web sync state took up to 0.16 ms under lock.
+
+A separate conversation with 19,000 added messages held the event loop for 137 ms before the lock and 142 ms in the final pass. This keeps each measured pause within the previous 250 ms budget, with an opportunity to serve other requests between passes. These are measurements, not a time bound on synchronous SQLite or filesystem calls. The first pass uses the remaining request deadline.
+
+## 2027-01-01 Overview delivery checks
+
+Source states and dates, like totals, are facts as of `as_of`; the final check must return “Access changed” if the account changes or any recorded evidence is withdrawn, edited, becomes unreadable or falls out of scope, but later arrivals and newly readable, released or relinked items may wait until the next call, even if they would change a source’s state.
+
+- Round 2. For all providers and accounts on phone, PC and remote chat connectors, use the same title rules in overview and read-check. Reject invalid proofs at capture and delivery, including private saves with imported messages. Terminal and local connector visibility stays unchanged. No schema change.
+- Test remote-reads-enterprise and delivery with withdrawn releases, private saves and empty matches. Use one clock for snapshot ordering and controlled time for claude-renewing. Reverting would reopen the saved title race.
+- Round 1. In overview and read-check, use remote title evidence, refuse unsupported capture lists and keep source states and dates at snapshot time. In the bridge retry a web-only change once within the original deadline. Test competing releases, unexpected keys, Fern 6 and 7 and concurrent sync. No new scans or schema changes.
+- For every account and provider, terminal health, local chat connectors and remote reads on phone and PC report totals and held flags at the authorized snapshot (`as_of`). Zero and false have the same meaning. An unnamed message hidden or deleted later can still affect a total or reveal its existence through a flag.
+- In overview and read-check, retain keys for source accounts including zero counts, deciding paths, dates, states and named items. In the bridge verify identity, effective grants, project access and these facts within 250 ms. Return Access changed on mismatch and no data on timeout. Keep the 25 second read limit and target 20 seconds for cold health reads.
+- Split remote read tests by workload. Trace final query plans, pause delivery for independent changes, check initial exclusions and preserve the original snapshot for aggregate changes. No schema change or stored counters. Reverting restores the risk of timeouts.
+
+## 2027-01-01 Messages-only history release
+
+Owners can share chat text while keeping files private.
+- In hub/cli.js keep selector and owner checks, show counts and audience, and stop on cancellation or zero held messages.
+- In quarantine.js bind the mode to the preview, recheck revisions under the write lock, clear retained file approvals for newly released messages and exclude checkpoints. No schema or standing changes.
+- Test history-messages-only across accounts and providers using terminal selectors, concurrent edits, local connector, phone and remote tools, search, recall and paired PC sync. Approval stays local to each device under the existing sync policy.
+- Compare both release modes on a fresh PC and one with held files. Check file privacy before and after owner approval. Test arrivals, edits and chats moving into or out of both bulk selections during confirmation.
+- Reverting removes the option. Readers can keep what they saw and there is no undo.
+
 ## 2027-01-01 Remote read review
 
 - Across accounts and providers, phone, remote and PC reads must verify the same bounded rows without SQLite iteration or the optional activity index. Keep terminal and local connector access unchanged.
